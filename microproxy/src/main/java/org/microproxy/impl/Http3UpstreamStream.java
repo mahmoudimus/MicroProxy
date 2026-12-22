@@ -157,7 +157,7 @@ final class Http3UpstreamStream extends ServerConnection {
                 writer.headers(fields, false);
                 writer.flush();
             } catch (IOException e) {
-                throw translate(e);
+                throw writeFailure(e);
             }
             return;
         }
@@ -172,7 +172,7 @@ final class Http3UpstreamStream extends ServerConnection {
             }
             writer.headers(fields, !bodyFollows);
         } catch (IOException e) {
-            throw translate(e);
+            throw writeFailure(e);
         }
     }
 
@@ -192,7 +192,7 @@ final class Http3UpstreamStream extends ServerConnection {
                 writer.data(data, 0, data.length, false);
             }
         } catch (IOException e) {
-            throw translate(e);
+            throw writeFailure(e);
         }
     }
 
@@ -201,7 +201,7 @@ final class Http3UpstreamStream extends ServerConnection {
         try {
             if (len > 0) writer.data(data, off, len, false);
         } catch (IOException e) {
-            throw translate(e);
+            throw writeFailure(e);
         }
     }
 
@@ -219,7 +219,7 @@ final class Http3UpstreamStream extends ServerConnection {
                 writer.end();
             }
         } catch (IOException e) {
-            throw translate(e);
+            throw writeFailure(e);
         }
     }
 
@@ -433,6 +433,19 @@ final class Http3UpstreamStream extends ServerConnection {
         } catch (IOException e) {
             throw translate(e);
         }
+    }
+
+    /**
+     * {@link #translate}, for a write. One under a {@link BoundedOutput#limit} that the connection's idle time
+     * ends took as long as the limit lets it, or longer than the server keeps an idle connection: which of
+     * the two ends it first is chance.
+     */
+    private IOException writeFailure(IOException e) {
+        IOException translated = translate(e);
+        if (translated == e || !(translated instanceof SocketTimeoutException) || BoundedOutput.limitMillis() == 0) {
+            return translated;
+        }
+        return new BoundedOutput.Stalled(translated.getMessage());
     }
 
     /** QUIC's failures as the exchange logic understands them. */

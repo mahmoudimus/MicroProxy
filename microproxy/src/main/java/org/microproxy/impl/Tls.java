@@ -415,6 +415,24 @@ final class Tls {
         return null;
     }
 
+    /**
+     * Ends the output of the connection {@code socket}, or the TLS over it, writes to, at once: a write in
+     * progress fails, and what the peer sent can still be read. A connection that cannot do that is closed.
+     */
+    static void endOutput(Socket socket) {
+        Socket tcp = socket;
+        while (true) {
+            Socket under = tcp instanceof ClientHelloSocket hello ? hello.underlying() : LAYERED.get(tcp);
+            if (under == null) break;
+            tcp = under;
+        }
+        try {
+            tcp.shutdownOutput();
+        } catch (IOException | UnsupportedOperationException e) {
+            closeQuietly(tcp);
+        }
+    }
+
     /** Ends {@code tcp} as {@link #cut} says, at once; closing it is left to the caller. */
     private static void cutTransport(Socket tcp) {
         try {

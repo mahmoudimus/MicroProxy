@@ -35,16 +35,41 @@ final class BytePipe {
     private boolean enough;
 
     /**
-     * Writes {@code len} bytes, waiting while the buffer is full.
+     * Writes {@code len} bytes, waiting while the buffer is full. If the calling thread has a {@link
+     * BoundedOutput#limit}, each {@link BoundedOutput#PIECE} of them has that long, however little of it the
+     * reader takes at a time.
      *
      * @return false if the reader has all it needs: they were dropped
      * @throws SocketException if the reader has closed the pipe, or it has failed, now or during the wait
      */
     boolean write(byte[] from, int off, int len) throws IOException {
+        int millis = BoundedOutput.limitMillis();
+        for (int n; len > 0; off += n, len -= n) {
+            n = millis == 0 ? len : Math.min(len, BoundedOutput.PIECE);
+            if (!write(from, off, n, millis)) return false;
+        }
         lock.lock();
         try {
+            return !enough;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** @param millis how long it may take, 0 for ever */
+    private boolean write(byte[] from, int off, int len, int millis) throws IOException {
+        lock.lock();
+        try {
+            long nanos = TimeUnit.MILLISECONDS.toNanos(millis);
             while (len > 0) {
-                while (count == SIZE && !closed && !enough && failure == null) changed.await();
+                while (count == SIZE && !closed && !enough && failure == null) {
+                    if (millis == 0) {
+                        changed.await();
+                    } else {
+                        if (nanos <= 0) throw new BoundedOutput.Stalled(millis, null);
+                        nanos = changed.awaitNanos(nanos);
+                    }
+                }
                 if (closed) throw new SocketException("the other side of the exchange is over");
                 if (enough) return false;
                 if (failure != null) throw new SocketException(failure.getMessage());

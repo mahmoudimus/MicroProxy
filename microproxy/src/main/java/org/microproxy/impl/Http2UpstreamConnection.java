@@ -406,8 +406,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             writeEnded = ended;
             close(ended);
         } else {
+            // (A stall of what carries this connection is the timeout of the exchange that wrote, which
+            // was told. For the others the connection failed: they get no Stalled as a cause.)
             close(failure == null ? new IOException("writing to the server failed")
-                    : new IOException("writing to the server failed: " + failure.getMessage(), failure));
+                    : new IOException("writing to the server failed: " + failure.getMessage(),
+                            BoundedOutput.stalled(failure) ? null : failure));
         }
     }
 
@@ -1841,6 +1844,9 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         if (writeStarted != 0 && now - writeStarted > idleNanos) {
             LOG.log(Level.DEBUG, logPrefix + "closing: no write progress for " + idle + " ms");
             stats.txFlushTimeout.inc();
+            // (For the exchange whose write it is, that is its server's timeout; for the others, a failed connection.)
+            writeStall = new WriteStall(writeStarted,
+                    new BoundedOutput.Stalled("the server read nothing of the request for " + idle + " ms"));
             Thread.ofVirtual().start(() -> close(new SocketTimeoutException("the server stopped reading")));
             return;
         }

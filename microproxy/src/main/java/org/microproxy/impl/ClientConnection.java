@@ -625,6 +625,8 @@ final class ClientConnection implements Runnable {
         volatile boolean responseStarted;
         /** The request body will never be read (server answered before 100-continue or mid-upload). */
         boolean bodyAbandoned;
+        /** The server stopped reading the request, all of which the proxy had: its connection has no further one. */
+        boolean serverStalled;
         /** The request-body pump running for a full-duplex exchange, or null. */
         RequestPump pump;
         /** The server side of the connection attempt in progress, once known. */
@@ -5638,20 +5640,28 @@ final class ClientConnection implements Runnable {
             else finish.run();
             // (Asked before the head is written: a connection that does not take it removes it.)
             boolean expectsContinue = HttpUtil.is100ContinueExpected(request);
-            try {
+            HttpResponse response = null;
+            boolean whole = !connect && request instanceof FullHttpRequest full && full.content().length > 0;
+            try (BoundedOutput.Limit limit = BoundedOutput.limit(whole ? conn.readTimeoutMillis() : 0)) {
                 conn.writeRequestHead(request, streamingBody, ex.trailersAccepted);
             } catch (IOException e) {
-                if (retryAllowed && conn.retryable(e)) throw new StaleConnection(e);
-                throw new ServerFailure("write to server failed", e);
+                if (whole && BoundedOutput.stalled(e)) {
+                    response = answerBeforeStall(ex, conn, e, false);
+                    ex.serverStalled = true;
+                } else if (retryAllowed && conn.retryable(e)) {
+                    throw new StaleConnection(e);
+                } else {
+                    throw new ServerFailure("write to server failed", e);
+                }
             }
             if (!conn.used && !conn.multiplexed()) cluster.cxHttp1.inc();
             conn.used = true;
-            if (!streamingBody) {
-                ex.flow.mark(ClientFlowContext.REQUEST_SENT);
+            // (With a response by now, the server stopped reading before all of it was sent.)
+            if (response == null) {
+                if (!streamingBody) ex.flow.mark(ClientFlowContext.REQUEST_SENT);
+                server.trackers.fire(t -> t.requestSentToServer(conn.flowContext, request));
             }
-            server.trackers.fire(t -> t.requestSentToServer(conn.flowContext, request));
 
-            HttpResponse response = null;
             boolean continueSent = false;
             if (streamingBody) {
                 HttpResponse early = null;
@@ -5680,12 +5690,13 @@ final class ClientConnection implements Runnable {
                     // response.
                     boolean finished = false;
                     if (!conn.multiplexed()) {
-                        try {
+                        try (BoundedOutput.Limit limit = BoundedOutput.limit(conn.readTimeoutMillis())) {
                             finished = drainBufferedRequestBody(ex, conn);
                         } catch (ServerWriteFailure e) {
                             LOG.log(Level.DEBUG, ex.log + "server stopped reading the request body", e);
-                            early = readResponseHead(ex, conn, false, retryAllowed && ex.bodyReplayable(), false,
-                                    null, continueSent);
+                            early = BoundedOutput.stalled(e) ? answerBeforeStall(ex, conn, e.getCause(), continueSent)
+                                    : readResponseHead(ex, conn, false, retryAllowed && ex.bodyReplayable(), false,
+                                            null, continueSent);
                             response = early;
                             ex.bodyAbandoned = true;
                         }
@@ -5696,15 +5707,16 @@ final class ClientConnection implements Runnable {
                         ex.pump = pump;
                     }
                 } else {
-                    try {
+                    try (BoundedOutput.Limit limit = BoundedOutput.limit(conn.readTimeoutMillis())) {
                         pumpRequestBody(ex, conn);
                         ex.flow.mark(ClientFlowContext.REQUEST_SENT);
                     } catch (ServerWriteFailure e) {
                         // The server may have answered early (e.g. 413) and stopped reading.
                         LOG.log(Level.DEBUG, ex.log + "server stopped reading the request body", e);
                         // (Unprocessed, it may go again when the relay kept its body: ReplayableBody.)
-                        early = readResponseHead(ex, conn, false, retryAllowed && ex.bodyReplayable(), false,
-                                null, continueSent);
+                        early = BoundedOutput.stalled(e) ? answerBeforeStall(ex, conn, e.getCause(), continueSent)
+                                : readResponseHead(ex, conn, false, retryAllowed && ex.bodyReplayable(), false,
+                                        null, continueSent);
                         response = early;
                         ex.bodyAbandoned = true;
                     }
@@ -6133,6 +6145,35 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /**
+     * The response a server gave before it stopped reading the request for the idle timeout ({@code stall}).
+     * Without one it timed out: the wait for a response is over with the wait for it to read.
+     */
+    private HttpResponse answerBeforeStall(Exchange ex, ServerConnection conn, Throwable stall, boolean continueSent)
+            throws IOException {
+        HttpResponse response = null;
+        // (One deadline for all of it: what came is read, interim responses too, but nothing more is waited for.)
+        ex.perTryDeadline = (System.nanoTime() + answerBeforeStallNanos) | 1;
+        Runnable hook = answerBeforeStallAwaited;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+        try {
+            response = readResponseHead(ex, conn, false, false, false, null, continueSent);
+        } catch (ServerFailure | ServerTimeout e) {
+            // (The stream, or its connection, ended with the wait, or not all of a head had come.)
+            LOG.log(Level.DEBUG, ex.log + "no whole response before the server stopped reading", e);
+        } finally {
+            ex.perTryDeadline = 0;
+        }
+        // (A tunnel would have no way to the server.)
+        if (response == null || response.status().code() == 101) throw new ServerTimeout(stall);
+        return response;
+    }
+
+    /** How long the response of a server that stopped reading may take to come and be read. (Longer in tests.) */
+    static volatile long answerBeforeStallNanos = TimeUnit.MILLISECONDS.toNanos(100);
+    /** Run as that time begins, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable answerBeforeStallAwaited;
+
     /** Waits up to {@code millis} for the server to send something; false on timeout. */
     private static boolean awaitServerData(ServerConnection conn, int millis) throws IOException {
         try {
@@ -6331,7 +6372,8 @@ final class ClientConnection implements Runnable {
             pump.abandonUpload();
         }
         boolean serverKeepAlive = HttpUtil.isKeepAlive(response)
-                && framing.kind() != Framing.Kind.UNTIL_CLOSE && !ex.bodyAbandoned && !framingConflict;
+                && framing.kind() != Framing.Kind.UNTIL_CLOSE && !ex.bodyAbandoned
+                && !ex.serverStalled && !framingConflict;
         boolean switching = response.status().code() == 101;
         String upgrade = response.headers().get(HttpHeaderNames.UPGRADE);
 
@@ -11591,7 +11633,7 @@ final class ClientConnection implements Runnable {
     /** {@code s}'s output, counted in {@code cluster}'s {@code upstream_cx_tx_bytes_total} and for trackers. */
     private OutputStream serverOutput(Socket s, Supplier<FullFlowContext> serverContext, ProxyStats.ClusterStats cluster)
             throws IOException {
-        OutputStream os = server.writeLimiter.wrap(s.getOutputStream());
+        OutputStream os = server.writeLimiter.wrap(new BoundedOutput(s));
         if (cluster.enabled) os = CountingStreams.counting(os, cluster.cxTxBytes::add);
         return trackedOutput(os, serverContext);
     }

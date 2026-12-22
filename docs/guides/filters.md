@@ -188,7 +188,7 @@ When the proxy has to answer a request itself, it sends a short plain-text body 
 | `UnresolvedHost` | the server's name did not resolve | `502` |
 | `ConnectFailed` | connection refused, unreachable or timed out; a chained proxy refused, or its own name did not resolve ([how a chained proxy failed the `CONNECT`](chained-proxies.md#when-a-chained-proxy-refuses-the-connect)) | `502` |
 | `TlsFailed` | the TLS handshake with the server (MITM, or [TLS origination](forward-proxy.md#tls-origination-https-uris-without-connect)) or a TLS chained proxy failed or timed out | `502` |
-| `ServerTimeout` | no response within the idle timeout | `504` |
+| `ServerTimeout` | no response within the idle timeout, or the server read nothing of the request for that long | `504` |
 | `BadServerResponse` | malformed response, or the server closed or failed before the head was complete | `502` |
 | `NoRoute` | the request names no host, or the chained proxy manager offered no route | `502` |
 | `NoConnectionAvailable` | the shared connection pool had no connection to spare | `503` |

@@ -52,6 +52,10 @@ The channel owns:
   shuts its output down and discards what the client still sends (at most 2 s and 1 MiB) before
   closing, since closing with bytes unread or still arriving resets the connection, and the reset
   can discard the response.
+- **Writing to a server.** With a body filter the exchange's own thread writes the request body, and
+  a socket write has no timeout. `BoundedOutput` gives each write the idle timeout (`limit`): one that
+  takes longer has the output of the TCP connection shut down under it, so that the write fails and an
+  answer sent before can still be read (`answerBeforeStall`); without one it is a `ServerTimeout`.
 - **Waiting.** `awaitUnlessClientLeaves` is the chained-proxy backoff wait, which stops early if
   the client disconnects. For HTTP/1, so does the wait for the server's response
   (`readResponseHead`, from `awaitingServer` to `serverAnswered`): nobody reads the client then, so
