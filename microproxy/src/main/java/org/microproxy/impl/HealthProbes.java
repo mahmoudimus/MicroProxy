@@ -143,6 +143,11 @@ final class HealthProbes {
      */
     static int http(DefaultHttpProxyServer server, Dial dial, String path, String host, long deadline)
             throws IOException {
+        return within(limit -> http(server, dial, path, host, deadline, limit));
+    }
+
+    private static int http(DefaultHttpProxyServer server, Dial dial, String path, String host, long deadline,
+            Limit limit) throws IOException {
         String hostHeader = host != null ? host : dial.named().hostHeader();
         List<ChainedProxy> route = route(server, HttpMethod.GET, hostHeader, path);
         if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
@@ -152,7 +157,7 @@ final class HealthProbes {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
-                socket = open(server, dial, proxy, deadline, false, false);
+                socket = open(server, dial, proxy, deadline, limit, false, false);
             } catch (SocketTimeoutException e) {
                 throw skipped != null ? skipped : e;
             } catch (HealthLookups.NoPlace e) {
@@ -182,6 +187,11 @@ final class HealthProbes {
      */
     static String tcp(DefaultHttpProxyServer server, Dial dial, byte[] send, List<byte[]> receive, long deadline)
             throws IOException {
+        return within(limit -> tcp(server, dial, send, receive, deadline, limit));
+    }
+
+    private static String tcp(DefaultHttpProxyServer server, Dial dial, byte[] send, List<byte[]> receive, long deadline,
+            Limit limit) throws IOException {
         List<ChainedProxy> route = route(server, HttpMethod.GET, dial.named().hostHeader(), "/");
         if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
         IOException last = null;
@@ -190,7 +200,7 @@ final class HealthProbes {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
-                socket = open(server, dial, proxy, deadline, true, false);
+                socket = open(server, dial, proxy, deadline, limit, true, false);
             } catch (SocketTimeoutException e) {
                 throw skipped != null ? skipped : e;
             } catch (HealthLookups.NoPlace e) {
@@ -227,6 +237,11 @@ final class HealthProbes {
      */
     static String grpc(DefaultHttpProxyServer server, Dial dial, String serviceName, String authority, long deadline)
             throws IOException {
+        return within(limit -> grpc(server, dial, serviceName, authority, deadline, limit));
+    }
+
+    private static String grpc(DefaultHttpProxyServer server, Dial dial, String serviceName, String authority,
+            long deadline, Limit limit) throws IOException {
         if (!dial.connect().tls() && !dial.connect().h2c()) {
             throw new IllegalArgumentException("a gRPC health check needs HTTP/2: " + dial.connect());
         }
@@ -239,7 +254,7 @@ final class HealthProbes {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
-                socket = open(server, dial, proxy, deadline, true, true);
+                socket = open(server, dial, proxy, deadline, limit, true, true);
             } catch (SocketTimeoutException e) {
                 throw skipped != null ? skipped : e;
             } catch (HealthLookups.NoPlace e) {
@@ -299,6 +314,42 @@ final class HealthProbes {
         return -1;
     }
 
+    /** Ends the check's connection at the check's deadline: a server that answers a byte at a time has no more time. */
+    static final class Limit implements AutoCloseable {
+        private Tls.TimeLimit of;
+
+        void on(Socket plain, long deadline) {
+            close(); // (of the route before)
+            of = new Tls.TimeLimit(plain, Math.max(1, deadline - System.nanoTime()));
+        }
+
+        @Override
+        public void close() {
+            if (of != null) of.close();
+        }
+    }
+
+    private static final String TIMED_OUT = "health check timed out";
+
+    @FunctionalInterface
+    interface Check<T> {
+        T run(Limit limit) throws IOException;
+    }
+
+    /** What {@code check} says, or a timeout if its {@link Limit} has cut the connection by then, whatever it says. */
+    static <T> T within(Check<T> check) throws IOException {
+        try (Limit limit = new Limit()) {
+            try {
+                T result = check.run(limit);
+                // (A connection that was cut may look like one the server closed.)
+                if (limit.of != null) limit.of.kept(TIMED_OUT);
+                return result;
+            } catch (IOException e) {
+                throw limit.of == null ? e : limit.of.failure(e, TIMED_OUT);
+            }
+        }
+    }
+
     /** The routes the chained proxy manager gives a {@code method path} with {@code Host: hostHeader}; direct without one. */
     private static List<ChainedProxy> route(DefaultHttpProxyServer server, HttpMethod method, String hostHeader,
             String path) {
@@ -319,15 +370,15 @@ final class HealthProbes {
      * tunnel}, to the proxy itself. With {@code h2Only}, TLS offers ALPN {@code h2} alone. A failure
      * here is the route's, which the next one takes over from.
      */
-    private static Socket open(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline,
+    private static Socket open(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
             boolean tunnel, boolean h2Only) throws IOException {
         // (The server is the operator's own: exempt in this scope, on this thread, for it alone.)
         try (DestinationGuard.Scope own = dial.scope().get()) {
-            return openIn(server, dial, proxy, deadline, tunnel, h2Only);
+            return openIn(server, dial, proxy, deadline, limit, tunnel, h2Only);
         }
     }
 
-    private static Socket openIn(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline,
+    private static Socket openIn(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
             boolean tunnel, boolean h2Only) throws IOException {
         ReverseProxyMode target = dial.connect();
         InetSocketAddress remote;
@@ -352,6 +403,7 @@ final class HealthProbes {
             plain.connect(remote, remainingMillis(deadline));
             plain.setTcpNoDelay(true);
             plain.setSoTimeout(remainingMillis(deadline));
+            limit.on(plain, deadline);
             Socket active = plain;
             if (proxy != null && proxy.requiresEncryption()) {
                 SSLContext context = proxy.getSslContext();
@@ -666,7 +718,7 @@ final class HealthProbes {
      */
     static int remainingMillis(long deadline, long now) throws SocketTimeoutException {
         long nanos = deadline - now;
-        if (nanos <= 0) throw new SocketTimeoutException("health check timed out");
+        if (nanos <= 0) throw new SocketTimeoutException(TIMED_OUT);
         long millis = nanos / 1_000_000 + (nanos % 1_000_000 == 0 ? 0 : 1);
         return (int) Math.min(Integer.MAX_VALUE, millis);
     }

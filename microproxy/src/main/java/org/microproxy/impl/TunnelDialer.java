@@ -14,6 +14,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -230,8 +231,7 @@ final class TunnelDialer {
      * @param relay the relay
      * @param connectTimeoutMillis how long the TCP connection may take; 0 for no limit
      * @param handshakeTimeout how long each TLS handshake may take; zero for no limit. It also
-     *     bounds each read of the proxy's answer to {@code CONNECT} ({@code connectTimeoutMillis}
-     *     when zero)
+     *     bounds the proxy's answer to {@code CONNECT} ({@code connectTimeoutMillis} when zero)
      * @param opening given the TCP socket before it connects, so that a stop can close it meanwhile
      * @return the connection, TLS for {@code https}, ready for the upgrade
      * @throws ProxyRefusedException if the proxy answers {@code CONNECT} with a status other than
@@ -280,20 +280,36 @@ final class TunnelDialer {
             }, handshakeTimeout, new TlsLog.Peer(prefix, "proxy", through.host()));
         }
         int previous = socket.getSoTimeout();
-        int timeout = handshakeTimeout.isPositive() ? (int) Math.min(Integer.MAX_VALUE, handshakeTimeout.toMillis())
-                : connectTimeoutMillis;
-        socket.setSoTimeout(Math.max(0, timeout));
+        long nanos = answerNanos(handshakeTimeout, connectTimeoutMillis);
+        int timeout = socketMillis(nanos);
+        socket.setSoTimeout(timeout);
         String authority = authority(relay);
-        writeConnect(socket.getOutputStream(), authority, through.authorization());
         int status;
-        try {
-            status = readConnectResponse(socket.getInputStream());
-        } catch (ProtocolException e) {
-            throw new ProxyRefusedException(through, authority, e);
+        try (Tls.TimeLimit limit = new Tls.TimeLimit(plain, nanos)) {
+            try {
+                writeConnect(socket.getOutputStream(), authority, through.authorization());
+                status = readConnectResponse(socket.getInputStream());
+                limit.kept("the proxy did not answer CONNECT within " + timeout + " ms");
+            } catch (ProtocolException e) {
+                throw new ProxyRefusedException(through, authority, e);
+            } catch (IOException e) {
+                throw limit.failure(e, "the proxy did not answer CONNECT within " + timeout + " ms");
+            }
         }
         if (status / 100 != 2) throw new ProxyRefusedException(through, authority, status);
         socket.setSoTimeout(previous);
         return socket;
+    }
+
+    /** How long an answer may take: {@code handshakeTimeout}, or without one {@code connectTimeoutMillis}; 0 for no limit. */
+    static long answerNanos(Duration handshakeTimeout, int connectTimeoutMillis) {
+        return handshakeTimeout.isPositive() ? ByteReader.nanos(handshakeTimeout)
+                : TimeUnit.MILLISECONDS.toNanos(Math.max(0, connectTimeoutMillis));
+    }
+
+    /** {@code nanos} as a socket's timeout, rounded up: less than a millisecond is not none. */
+    static int socketMillis(long nanos) {
+        return (int) Math.min(Integer.MAX_VALUE, nanos / 1_000_000 + (nanos % 1_000_000 == 0 ? 0 : 1));
     }
 
     /** {@code host:port} of {@code relay}, an IPv6 address in brackets: the {@code CONNECT} target. */

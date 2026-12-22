@@ -6,6 +6,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import javax.net.ssl.SSLContext;
@@ -380,10 +381,15 @@ class ServerConnection {
     /** Waits up to {@code millis} for the server to send something; false on timeout. */
     boolean awaitResponse(int millis) throws IOException {
         int original = socket.getSoTimeout();
-        socket.setSoTimeout(original > 0 ? Math.min(original, millis) : millis);
+        int wait = original > 0 ? Math.min(original, millis) : millis;
+        socket.setSoTimeout(wait);
+        // (Inside a TLS record of the server's too: nothing of it can be read before it is whole.)
+        DeadlineInput records = Tls.records(socket);
+        if (records != null && wait > 0) records.until(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(wait));
         try {
             return in.awaitData();
         } finally {
+            if (records != null) records.unbounded();
             socket.setSoTimeout(original);
         }
     }

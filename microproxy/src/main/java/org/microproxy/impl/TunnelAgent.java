@@ -395,10 +395,9 @@ final class TunnelAgent implements TunnelService {
                 if (!dialing()) Tls.closeQuietly(s); // stopped meanwhile: no new tunnel
             });
             if (!dialing()) throw new IOException("the agent is stopping");
-            Duration handshakeTimeout = server.tlsHandshakeTimeout;
-            int timeout = handshakeTimeout.isPositive() ? (int) Math.min(Integer.MAX_VALUE, handshakeTimeout.toMillis())
-                    : server.getConnectTimeout();
-            socket.setSoTimeout(Math.max(0, timeout));
+            long nanos = TunnelDialer.answerNanos(server.tlsHandshakeTimeout, server.getConnectTimeout());
+            int timeout = TunnelDialer.socketMillis(nanos);
+            socket.setSoTimeout(timeout);
             if (socket instanceof SSLSocket tls && "h2".equals(tls.getApplicationProtocol())) {
                 return openStream(relay, tls, token, timeout);
             }
@@ -406,9 +405,17 @@ final class TunnelAgent implements TunnelService {
                 LOG.log(Level.INFO, "{0} relay {1} chose HTTP/1.1: its tunnels are upgraded HTTP/1.1 connections",
                         server.name, relay);
             }
-            TunnelHandshake.writeRequest(socket.getOutputStream(), relay.hostHeader(), relay.path(), options.backend(),
-                    token, options.instance());
-            TunnelHandshake.readResponse(socket.getInputStream());
+            // (In all, as over HTTP/2: an answer that comes a byte at a time has no more time.)
+            try (Tls.TimeLimit limit = new Tls.TimeLimit(plain[0], nanos)) {
+                try {
+                    TunnelHandshake.writeRequest(socket.getOutputStream(), relay.hostHeader(), relay.path(),
+                            options.backend(), token, options.instance());
+                    TunnelHandshake.readResponse(socket.getInputStream());
+                    limit.kept("the relay did not answer within " + timeout + " ms");
+                } catch (IOException e) {
+                    throw limit.failure(e, "the relay did not answer within " + timeout + " ms");
+                }
+            }
             return socket;
         } catch (IOException | RuntimeException e) {
             Tls.closeQuietly(socket);
