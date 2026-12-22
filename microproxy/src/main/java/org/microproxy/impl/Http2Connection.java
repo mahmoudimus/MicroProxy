@@ -239,8 +239,8 @@ final class Http2Connection extends Http2Endpoint {
             ClientFlowContext connectionFlow, String logPrefix, HostAndPort target) {
         // The larger receive window applies at once: it only lets the client send more sooner.
         super(server, logPrefix,
-                new FlowController(server.http2Options.initialWindowSize(), Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE),
-                server.stats.http2Downstream, server.http2Options, !client.onTunnelPort());
+                new FlowController(client.http2Options().initialWindowSize(), Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE),
+                server.stats.http2Downstream, client.http2Options(), !client.agentsOnly());
         this.client = client;
         this.socket = socket;
         this.received = received;
@@ -426,7 +426,7 @@ final class Http2Connection extends Http2Endpoint {
         in = new BufferedInputStream(is, 16_384);
         OutputStream buffered = new BufferedOutputStream(os, 16_384);
         // (An agent's connection to the tunnel port is no client's: the trackers are told nothing of it.)
-        if (!server.trackers.isEmpty() && !client.onTunnelPort()) {
+        if (!server.trackers.isEmpty() && !client.agentsOnly()) {
             // Counted frame by frame above the buffers, for the stream each frame is of (countRead,
             // written); the bytes HTTP/1 read before handing the connection over it counted already.
             tracked = new TrackedBytes(connectionFlow, (flow, inbound, n) -> server.trackers.fire(inbound
@@ -916,11 +916,13 @@ final class Http2Connection extends Http2Endpoint {
         String refusal = tooLarge != null ? HttpCodec.headersTooLargeDetails(2)
                 : HttpCodec.tooManyFields(fields, HeaderField::name, maxHeadersCount)
                 ? HttpCodec.tooManyHeadersDetails(2) : null;
-        if (goingAway() || server.isStopping()) {
+        // (A relay that stops still needs its inverting-proxy agents' calls: their port ends them.)
+        boolean stopping = server.isStopping() && !client.onInvertingProxyPort();
+        if (goingAway() || stopping) {
             // (The HEADERS refused are counted before their RST_STREAM.)
             if (tracked != null) openingIsTheConnections();
             resetStream(id, ErrorCode.REFUSED_STREAM, null);
-            if (server.isStopping()) stopGracefully();
+            if (stopping) stopGracefully();
             return;
         }
         int limit = streamLimit;
@@ -1083,7 +1085,7 @@ final class Http2Connection extends Http2Endpoint {
             finishStream(stream);
             throw e;
         }
-        if (server.drainClose() && !client.onTunnelPort()) client.drain();
+        if (server.drainClose() && !client.agentsOnly()) client.drain();
     }
 
     /**
@@ -1479,7 +1481,10 @@ final class Http2Connection extends Http2Endpoint {
             // (Its bytes are reported as they come from now on: what it read before what it answers.)
             s.flowContext().settleBytes();
             s.writeComplete(response, true);
-            client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP2, null, response);
+            // (An agent's call is no flow, answered here or by its port.)
+            if (!client.onInvertingProxyPort()) {
+                client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP2, null, response);
+            }
         } catch (IOException e) {
             failure = e;
             LOG.log(Level.DEBUG, s.logPrefix() + "stream failed: " + e);
@@ -1489,7 +1494,7 @@ final class Http2Connection extends Http2Endpoint {
         } finally {
             boolean completed = s.responseEnded;
             finishStream(s);
-            if (!completed) {
+            if (!completed && !client.onInvertingProxyPort()) {
                 Throwable cause = failure != null ? failure : new IOException("stream " + s.id + " ended without a complete response");
                 server.trackers.fire(t -> t.connectionExceptionCaught(s.flowContext(), cause));
             }
@@ -1524,7 +1529,7 @@ final class Http2Connection extends Http2Endpoint {
         } finally {
             boolean completed = s.responseEnded;
             finishStream(s);
-            if (!completed) {
+            if (!completed && !client.onInvertingProxyPort()) {
                 // Trackers learn that this stream's exchange is over without a response.
                 Throwable cause = failure != null ? failure : s.resetCause != null ? s.resetCause
                         : new IOException("stream " + s.id + " ended without a complete response");
@@ -2076,7 +2081,7 @@ final class Http2Connection extends Http2Endpoint {
             LOG.log(Level.DEBUG, logPrefix + "HTTP/2 connection idle for " + idle + " ms");
             goAwayNanos = nanoTime(); // no second idle check while GOAWAY is on its way
             Thread.ofVirtual().start(() -> {
-                if (!client.onTunnelPort()) server.trackers.fire(t -> t.connectionTimedOut(connectionFlow));
+                if (!client.agentsOnly()) server.trackers.fire(t -> t.connectionTimedOut(connectionFlow));
                 goAway(ErrorCode.NO_ERROR, "idle");
             });
         }

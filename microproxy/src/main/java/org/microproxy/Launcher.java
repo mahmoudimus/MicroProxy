@@ -168,6 +168,13 @@ public final class Launcher {
               --tunnel-max-tunnels-per-agent <n>  with --mode relay, the tunnels one agent identity
                                            (credential) may have over all its backends (default no
                                            limit); more are refused 503
+              --tunnel-inverting-proxy-port <port>  with --mode relay, a port of its own for agents
+                                           of google/inverting-proxy, with the tunnel port's TLS
+                                           and tokens; 0 is any free port (default off)
+              --tunnel-inverting-proxy-backends <names>  the backends those agents serve, and no
+                                           other agent, separated by commas or spaces
+              --tunnel-inverting-proxy-path <path>  the path of those agents' -proxy URL
+                                           (default /)
               --tunnel-same-listener       with --mode relay, agents may also upgrade on the TLS
                                            listener at --tunnel-path, which users then get 404 at
               --tunnel-backend <name>      with --mode agent:, the backend the agent serves
@@ -915,6 +922,10 @@ public final class Launcher {
                 case "--tunnel-hash-policy" -> tunnel.add("tunnel_hash_policy", value(queue, arg), " ");
                 case "--tunnel-max-tunnels" -> tunnel.add("tunnel_max_tunnels", value(queue, arg), " ");
                 case "--tunnel-max-tunnels-per-agent" -> tunnel.set("tunnel_max_tunnels_per_agent", value(queue, arg));
+                case "--tunnel-inverting-proxy-port" -> tunnel.set("tunnel_inverting_proxy_port", value(queue, arg));
+                case "--tunnel-inverting-proxy-backends" ->
+                        tunnel.add("tunnel_inverting_proxy_backends", value(queue, arg), " ");
+                case "--tunnel-inverting-proxy-path" -> tunnel.set("tunnel_inverting_proxy_path", value(queue, arg));
                 case "--tunnel-allow-plaintext" -> tunnel.set("tunnel_allow_plaintext", "true");
                 case "--tunnel-http2" -> tunnel.set("tunnel_http2", "true");
                 case "--tunnel-forward-user" -> tunnel.set("tunnel_forward_user", "true");

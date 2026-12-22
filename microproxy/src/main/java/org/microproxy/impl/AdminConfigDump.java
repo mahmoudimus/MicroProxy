@@ -491,6 +491,20 @@ final class AdminConfigDump {
         m.put("backend_max_tunnels", maxTunnels);
         m.put("max_tunnels_per_agent", r.maxTunnelsPerAgent() == 0 ? null : r.maxTunnelsPerAgent());
         m.put("allow_plaintext_for_tests", r.allowPlaintextForTests());
+        org.microproxy.InvertingProxyOptions p = r.invertingProxy();
+        if (p != null) {
+            Map<String, Object> inverting = new LinkedHashMap<>();
+            inverting.put("port", p.port());
+            inverting.put("address", server.tunnel instanceof TunnelListener t && t.invertingProxy() != null
+                    ? AdminServer.hostPort(t.invertingProxy().address()) : null);
+            inverting.put("path", p.path());
+            inverting.put("backends", p.backends().stream().sorted().toList());
+            inverting.put("poll_timeout", duration(p.pollTimeout()));
+            inverting.put("max_polls", p.maxPolls());
+            inverting.put("max_polls_per_agent", p.maxPollsPerAgent());
+            inverting.put("max_waiting_requests", p.maxWaitingRequests());
+            m.put("inverting_proxy", inverting);
+        }
         return m;
     }
 

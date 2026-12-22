@@ -648,6 +648,8 @@ final class ClientFlowContext extends FlowContext {
         // So did the proxy, cutting the exchange off at its connection's drain_timeout (DT).
         if (hasResponseFlag(ResponseFlag.DURATION_TIMEOUT)) return;
         details = "proxy_failure:" + failureKind(failure);
+        String refused = InvertingProxyExchange.RefusedAnswer.detailsOf(failure);
+        if (refused != null) details = refused;
         switch (failure) {
             case ProxyFailure.UnresolvedHost f -> addResponseFlag(ResponseFlag.DNS_RESOLUTION_FAILED);
             case ProxyFailure.ConnectFailed f -> addResponseFlag(ResponseFlag.UPSTREAM_CONNECTION_FAILURE);

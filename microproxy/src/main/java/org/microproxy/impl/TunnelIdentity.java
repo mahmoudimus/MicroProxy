@@ -2,6 +2,7 @@ package org.microproxy.impl;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Predicate;
 import org.microproxy.AgentOptions;
 import org.microproxy.http.HttpContent;
 import org.microproxy.http.HttpHeaders;
@@ -41,7 +42,8 @@ final class TunnelIdentity {
         if (!keepUser) remove(request.headers(), AgentOptions.USER_HEADER);
         if (stripAuthorization) remove(request.headers(), AUTHORIZATION);
         if (body == null || !body.hasBody()) return body;
-        return new StrippedTrailers(body, stripAuthorization);
+        return new StrippedTrailers(body, n -> sameField(n, AgentOptions.USER_HEADER)
+                || stripAuthorization && sameField(n, AUTHORIZATION));
     }
 
     /**
@@ -89,40 +91,30 @@ final class TunnelIdentity {
         headers.removeIf(n -> sameField(n, name));
     }
 
-    /** Whether {@code headers} has a field a backend may read as {@code name}. */
-    private static boolean has(HttpHeaders headers, String name) {
-        if (headers == null || headers.isEmpty()) return false;
-        for (String n : headers.names()) {
-            if (sameField(n, name)) return true;
-        }
-        return false;
-    }
-
     /** Whether {@code field} is {@code name} in any case, with {@code _} for {@code -}. */
     static boolean sameField(String field, String name) {
         return field.length() == name.length() && field.replace('_', '-').equalsIgnoreCase(name);
     }
 
-    /** A request body whose trailers lose {@code MicroProxy-User}, and with stripping on, {@code Authorization}. */
+    /** A body whose trailers lose some fields. */
     static final class StrippedTrailers implements MessageBody {
 
         private final MessageBody body;
-        private final boolean stripAuthorization;
+        private final Predicate<String> lost;
 
-        StrippedTrailers(MessageBody body, boolean stripAuthorization) {
+        StrippedTrailers(MessageBody body, Predicate<String> lost) {
             this.body = body;
-            this.stripAuthorization = stripAuthorization;
+            this.lost = lost;
         }
 
         /** Whether {@code trailers} have a field to remove. */
         private boolean needsStripping(HttpHeaders trailers) {
-            return has(trailers, AgentOptions.USER_HEADER) || stripAuthorization && has(trailers, AUTHORIZATION);
+            return trailers != null && trailers.names().stream().anyMatch(lost);
         }
 
         /** Removes the fields from {@code trailers}. */
         private void strip(HttpHeaders trailers) {
-            remove(trailers, AgentOptions.USER_HEADER);
-            if (stripAuthorization) remove(trailers, AUTHORIZATION);
+            trailers.removeIf(lost);
         }
 
         @Override

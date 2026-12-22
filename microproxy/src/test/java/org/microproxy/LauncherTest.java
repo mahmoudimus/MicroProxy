@@ -166,7 +166,8 @@ class LauncherTest {
                 "--tunnel-client-key-password", "--tunnel-via", "--tunnel-no-proxy", "--tunnel-health-check",
                 "--tunnel-http2", "--tunnel-forward-user", "--tunnel-strip-authorization", "--tunnel-hash-policy",
                 "--tunnel-instance",
-                "--tunnel-max-tunnels", "--tunnel-max-tunnels-per-agent", "--help")) {
+                "--tunnel-max-tunnels", "--tunnel-max-tunnels-per-agent", "--tunnel-inverting-proxy-port",
+                "--tunnel-inverting-proxy-backends", "--tunnel-inverting-proxy-path", "--help")) {
             assertTrue(usage.contains(flag + " "), "usage lacks " + flag);
         }
         console.reset();
@@ -2182,6 +2183,29 @@ class LauncherTest {
         assertEquals("--tunnel-hash-policy is a relay's setting (--mode relay), not an agent's",
                 assertThrows(IllegalArgumentException.class, () -> parse("--mode", "agent:https://r.example",
                         "--tunnel-backend", "nb", "--tunnel-hash-policy", "nb=source_ip")).getMessage());
+    }
+
+    @Test
+    void theInvertingProxyPortParses(@TempDir Path dir) throws IOException {
+        String tokens = file(dir, "tunnel-tokens", "docs=t1\nnotebooks=t2\n").toString();
+        InvertingProxyOptions flags = BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-inverting-proxy-port", "8444", "--tunnel-inverting-proxy-path", "/ip",
+                "--tunnel-inverting-proxy-backends", "docs", "--tunnel-inverting-proxy-backends", "wiki,notebooks")
+                .bootstrap()).invertingProxy();
+        assertEquals(8444, flags.port());
+        assertEquals("/ip/", flags.path());
+        assertEquals(java.util.Set.of("docs", "wiki", "notebooks"), flags.backends());
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("mode", "relay");
+        props.setProperty("tunnel_tokens", tokens);
+        props.setProperty("tunnel_inverting_proxy_port", "8444");
+        props.setProperty("tunnel_inverting_proxy_path", "/ip/");
+        props.setProperty("tunnel_inverting_proxy_backends", "docs wiki notebooks");
+        assertEquals(flags.toString(), BootstrapView.relay(BootstrapView.fromProperties(props)).invertingProxy().toString());
+        assertNull(BootstrapView.relay(parse("--mode", "relay", "--tunnel-tokens", tokens).bootstrap()).invertingProxy());
+        String missing = assertThrows(IllegalArgumentException.class, () -> parse("--mode", "relay", "--tunnel-tokens", tokens,
+                "--tunnel-inverting-proxy-port", "8444")).getMessage();
+        assertTrue(missing.contains("--tunnel-inverting-proxy-backends"), missing);
     }
 
     @Test
