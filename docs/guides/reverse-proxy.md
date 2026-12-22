@@ -391,9 +391,13 @@ no white space. A `grpc` check needs a cluster whose members speak HTTP/2: `h2c`
   there is one), are judged by the destination policy as the operator's own upstream, and use no
   client's credentials, which belong to client traffic only. At most 64 checks run at once; a member
   whose check is still running when the next is due skips it, and the skip is counted. The timeout
-  bounds the connection and the answer, not a name lookup (an endpoint given by name in a `static`
-  cluster, a chained proxy's name): the JDK's lookup cannot be cut short, and a member whose check
-  waits on a resolver that hangs skips its checks until it answers.
+  bounds the lookup of a name too (an endpoint given by name in a `static` cluster, a chained
+  proxy's name): a resolver that does not answer in time fails the check. The JDK's lookup cannot be
+  cut short, so it goes on in the background, once at most for each name, and later checks of the
+  name wait for it. At most 32 such lookups run at once in the JVM, over all its proxies, and at
+  most 16 for one proxy. While that many hang, checks that need another lookup are skipped and
+  counted so, and their members keep the health they had: one that was never checked still takes
+  no requests. Members given by address are checked as ever.
 - **gRPC checks.** A `grpc` check calls `grpc.health.v1.Health/Check` over a new HTTP/2
   connection each time: with prior knowledge to an `h2c` cluster, and over TLS offering ALPN `h2`
   alone to an `https` one, whose server must choose it. The request is `POST`, with
@@ -429,7 +433,8 @@ no white space. A `grpc` check needs a cluster whose members speak HTTP/2: `h2c`
   member if its own has become unhealthy since it was picked, as if it had left, unless the
   cluster is in panic.
 - **Stats.** `cluster.<name>.health_check.attempt`, `.success`, `.failure`, `.network_failure`
-  (no connection or no answer in time) and `.skipped` count checks; `health_check.healthy` and
+  (no connection or no answer in time) count the checks made, and `.skipped` those that were not;
+  `health_check.healthy` and
   `membership_healthy` give the healthy members, `membership_total` all of them. The admin's
   `/clusters` gives each member's `health_flags` (`healthy`, `/failed_active_hc`, and
   `/pending_active_hc` before its first check) and `last_health_check_failure`, which the text

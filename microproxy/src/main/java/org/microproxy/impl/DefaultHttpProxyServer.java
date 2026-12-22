@@ -106,6 +106,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final ClusterDns clusterDns;
     /** The active health checks of the clusters among {@link #routes} that have one; null for none. */
     final ClusterHealth clusterHealth;
+    /** The name lookups of the health checks: the clusters' and the agent's. */
+    final HealthLookups healthLookups = new HealthLookups();
     /** The relay's options ({@code withRelay}); null when the proxy is no relay. */
     final RelayOptions relay;
     /** The agent's options ({@code withAgent}); null when the proxy is no agent. */
