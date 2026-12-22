@@ -34,8 +34,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Encrypted Client Hello against Go's crypto/tls server ({@code ech-server/main.go}, run with
- * {@code go run}): accepted with the Chrome profile, with and without a HelloRetryRequest, and
+ * Encrypted Client Hello against Go's crypto/tls server ({@code ech-server/main.go}, built with
+ * {@code go build}): accepted with the Chrome profile, with and without a HelloRetryRequest, and
  * rejected with {@code ech_required} and the server's retry configurations. Skipped when no Go
  * toolchain is found ({@code $GO}, {@code /opt/homebrew/bin/go}, then {@code go} on the PATH).
  */
@@ -43,6 +43,11 @@ class EchInteropTest {
 
     private static final String INNER = "secret.test";
     private static final String PUBLIC = "public.test";
+
+    @TempDir
+    static Path built;
+    /** The server, built by the first test that needs it. */
+    private static Path binary;
 
     @TempDir
     Path dir;
@@ -54,8 +59,8 @@ class EchInteropTest {
     private int port;
 
     @AfterEach
-    void stop() {
-        if (server != null) server.destroyForcibly();
+    void stop() throws InterruptedException {
+        if (server != null) server.destroyForcibly().waitFor();
     }
 
     private static String go() {
@@ -92,29 +97,47 @@ class EchInteropTest {
         return p;
     }
 
-    /** Starts the Go server with {@code extra} flags and reads its configs and port. */
-    private void startServer(String... extra) throws Exception {
+    /** Builds the Go server: {@code go run} would start it as a child that outlives a killed {@code go}. */
+    private static Path build() throws Exception {
+        if (binary != null) return binary;
         String go = go();
-        assumeTrue(go != null, "no Go 1.25+ toolchain to run the ECH server");
-        Path main = dir.resolve("main.go");
+        assumeTrue(go != null, "no Go 1.25+ toolchain to build the ECH server");
+        Path main = built.resolve("main.go");
         try (InputStream in = EchInteropTest.class.getResourceAsStream("/ech-server/main.go")) {
             assertNotNull(in, "ech-server/main.go");
             Files.write(main, in.readAllBytes());
         }
+        Path exe = built.resolve("ech-server");
+        Path log = built.resolve("build.log");
+        ProcessBuilder pb = new ProcessBuilder(go, "build", "-o", exe.toString(), main.toString())
+                .directory(built.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+        pb.environment().put("GOFLAGS", "-mod=mod");
+        Process build = pb.start();
+        try {
+            if (!build.waitFor(180, TimeUnit.SECONDS)) throw new IOException("go build hung: " + Files.readString(log));
+            assertEquals(0, build.exitValue(), Files.readString(log));
+        } finally {
+            build.descendants().forEach(ProcessHandle::destroyForcibly); // compilers of a build that hung
+            build.destroyForcibly();
+        }
+        return binary = exe;
+    }
+
+    /** Starts the Go server with {@code extra} flags and reads its configs and port. */
+    private void startServer(String... extra) throws Exception {
+        Path exe = build();
         CertifiedKey inner = TestCerts.CA.issue(KeyType.P256, INNER);
         CertifiedKey outer = TestCerts.CA.issue(KeyType.P256, PUBLIC);
-        List<String> command = new ArrayList<>(List.of(go, "run", main.toString(),
+        List<String> command = new ArrayList<>(List.of(exe.toString(),
                 "-cert", write("inner.pem", pem("CERTIFICATE", inner.chain().get(0).getEncoded())).toString(),
                 "-key", write("inner-key.pem", pem("PRIVATE KEY", inner.privateKey().getEncoded())).toString(),
                 "-public-cert", write("outer.pem", pem("CERTIFICATE", outer.chain().get(0).getEncoded())).toString(),
                 "-public-key", write("outer-key.pem", pem("PRIVATE KEY", outer.privateKey().getEncoded())).toString(),
                 "-public-name", PUBLIC));
         command.addAll(List.of(extra));
-        ProcessBuilder pb = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true);
-        pb.environment().put("GOFLAGS", "-mod=mod");
-        server = pb.start();
+        server = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true).start();
         BufferedReader out = new BufferedReader(new InputStreamReader(server.getInputStream(), StandardCharsets.UTF_8));
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (port == 0) {
             if (System.nanoTime() > deadline) throw new IOException("the ECH server never listened: " + serverOutput);
             String line = out.readLine();
@@ -177,6 +200,15 @@ class EchInteropTest {
         Socket s = new Socket(InetAddress.getLoopbackAddress(), port);
         s.setSoTimeout(20_000);
         return s;
+    }
+
+    /** {@link #stop} does not run in a JVM that is killed, but its end closes the server's standard input. */
+    @Test
+    void theServerIsOneProcessThatEndsWithItsStandardInput() throws Exception {
+        startServer();
+        assertEquals(0, server.descendants().count(), "processes that stopping the server would leave");
+        server.getOutputStream().close();
+        assertTrue(server.waitFor(30, TimeUnit.SECONDS), "still running: " + serverOutput);
     }
 
     @Test

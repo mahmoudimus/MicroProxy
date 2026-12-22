@@ -2,7 +2,8 @@
 // server side of ECH. It makes an ECH key, prints the ECHConfigList clients should use
 // ("ECHCONFIGS <base64>"), one for a key it does not have ("STALE <base64>"), and the port it
 // listens on ("LISTEN <port>"); then for each connection it writes the inner (or only) server
-// name and whether ECH was accepted, and echoes one line back.
+// name and whether ECH was accepted, and echoes one line back. It exits when its standard input
+// ends, as it does when the process that started it is gone.
 //
 // Run with: go run main.go -cert c.pem -key k.pem -public-cert pc.pem -public-key pk.pem -public-name public.test
 package main
@@ -16,6 +17,7 @@ import (
 	"encoding/binary"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -60,6 +62,10 @@ func main() {
 	curves := flag.String("curves", "", "comma-separated curve ids the server accepts (default: Go's)")
 	maxName := flag.Int("max-name-length", 64, "the ECHConfig maximum_name_length")
 	flag.Parse()
+	go func() {
+		io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}()
 
 	var aeads []uint16
 	for _, a := range strings.Split(*aeadList, ",") {
