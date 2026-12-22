@@ -12,7 +12,6 @@ import java.net.URI;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -47,7 +46,7 @@ class Http2StatsTest {
         origin = HttpsServer.create(new InetSocketAddress(TestSupport.LOOPBACK, 0), 100);
         origin.setHttpsConfigurator(new HttpsConfigurator(originCa.serverContext("127.0.0.1")));
         origin.createContext("/", TestSupport.echo());
-        origin.setExecutor(Executors.newCachedThreadPool());
+        origin.setExecutor(TestSupport.exchangeThreads());
         origin.start();
         return "127.0.0.1:" + origin.getAddress().getPort();
     }

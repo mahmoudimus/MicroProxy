@@ -164,6 +164,9 @@ class DestinationAllowanceProxyTest {
         final AtomicInteger accepts = new AtomicInteger();
         final AtomicInteger requests = new AtomicInteger();
         final List<String> requestLines = new CopyOnWriteArrayList<>();
+        private final List<java.net.SocketAddress> peers = new CopyOnWriteArrayList<>();
+        /** The connections {@link #connections} made. */
+        private int ours;
 
         CountingHttpOrigin(InetAddress bind) throws IOException {
             this.server = new ServerSocket(0, 50, bind);
@@ -173,6 +176,7 @@ class DestinationAllowanceProxyTest {
                     while (!server.isClosed()) {
                         Socket s = server.accept();
                         accepts.incrementAndGet();
+                        peers.add(s.getRemoteSocketAddress());
                         Thread.ofVirtual().start(() -> serve(s));
                     }
                 } catch (IOException ignored) {
@@ -218,9 +222,34 @@ class DestinationAllowanceProxyTest {
             return new InetSocketAddress(server.getInetAddress(), server.getLocalPort());
         }
 
+        /**
+         * How many connections had been made by now, for a test that says none was: a connection may be made
+         * and not accepted yet. One of the test's own comes after them, and is accepted after them.
+         */
+        synchronized int connections() throws IOException {
+            try (Socket last = new Socket()) {
+                last.bind(new InetSocketAddress(server.getInetAddress(), 0));
+                // (Its port may have been an earlier connection's.)
+                peers.removeIf(last.getLocalSocketAddress()::equals);
+                last.connect(server.getLocalSocketAddress());
+                TestSupport.eventually("the test's own connection accepted",
+                        () -> peers.contains(last.getLocalSocketAddress()));
+            }
+            return accepts.get() - ++ours;
+        }
+
         @Override
         public void close() throws IOException {
             server.close();
+        }
+    }
+
+    /** An origin on the IPv6 loopback address, or null on a machine without one. */
+    private CountingHttpOrigin ipv6LoopbackOrigin() throws IOException {
+        try {
+            return new CountingHttpOrigin(InetAddress.getByName("::1"));
+        } catch (java.net.BindException e) {
+            return null;
         }
     }
 
@@ -369,6 +398,7 @@ class DestinationAllowanceProxyTest {
         InetAddress priv = findPrivateAddress();
         assumeTrue(priv != null, "no bindable private network interface on this host");
         CountingHttpOrigin loopbackOrigin = new CountingHttpOrigin(TestSupport.LOOPBACK);
+        CountingHttpOrigin loopback6Origin = ipv6LoopbackOrigin();
         CountingHttpOrigin privateOrigin = new CountingHttpOrigin(priv);
 
         // Broad allowance attempting to open everything including metadata, loopback, and priv
@@ -402,10 +432,14 @@ class DestinationAllowanceProxyTest {
         String loopAuth = "127.0.0.1:" + loopbackOrigin.port();
         assertEquals("403", status(exchange(getClose("http://" + loopAuth + "/", loopAuth))));
         assertEquals("403", status(exchange(getClose("http://[::ffff:127.0.0.1]:" + loopbackOrigin.port() + "/", "[::ffff:127.0.0.1]:" + loopbackOrigin.port()))));
-        assertEquals("403", status(exchange(getClose("http://[::1]:" + loopbackOrigin.port() + "/", "[::1]:" + loopbackOrigin.port()))));
+        String loop6Auth = "[::1]:" + (loopback6Origin != null ? loopback6Origin : loopbackOrigin).port();
+        assertEquals("403", status(exchange(getClose("http://" + loop6Auth + "/", loop6Auth))));
         assertEquals("502", status(exchange(getClose("http://loop.example:" + loopbackOrigin.port() + "/", "loop.example:" + loopbackOrigin.port()))));
         assertEquals("403", status(exchange(connectClose(loopAuth))));
-        assertEquals(0, loopbackOrigin.accepts.get(), "loopback must never be opened by per-exchange allowance");
+        assertEquals(0, loopbackOrigin.connections(), "loopback must never be opened by per-exchange allowance");
+        if (loopback6Origin != null) {
+            assertEquals(0, loopback6Origin.connections(), "nor IPv6 loopback");
+        }
 
         // Proxy's own listen port and admin port, reached at the allowed private IP (and by name resolving to it)
         for (int ownPort : List.of(proxy.getListenAddress().getPort(), proxy.getAdminAddress().getPort())) {
@@ -420,7 +454,7 @@ class DestinationAllowanceProxyTest {
         proxy.abort();
 
         // Part B: denylisted block and host beat the per-exchange allowance
-        int before = privateOrigin.accepts.get();
+        int before = privateOrigin.connections();
         proxy = MicroProxy.bootstrap()
                 .withPort(0)
                 .withMetrics(true)
@@ -438,7 +472,7 @@ class DestinationAllowanceProxyTest {
         assertEquals("403", status(exchange(connectClose(okAuth))));
         assertEquals("403", status(exchange(getClose("http://platform.example:" + privateOrigin.port() + "/", "platform.example:" + privateOrigin.port()))));
         assertEquals("502", status(exchange(getClose("http://unlisted.example:" + privateOrigin.port() + "/", "unlisted.example:" + privateOrigin.port()))));
-        assertEquals(before, privateOrigin.accepts.get(), "denylisted block must never be connected");
+        assertEquals(before, privateOrigin.connections(), "denylisted block must never be connected");
         assertEquals(4, value(proxy.getStats(), "destination.denied.own_platform"));
     }
 
@@ -644,7 +678,7 @@ class DestinationAllowanceProxyTest {
 
         // Resolved private address from ChainedProxyManager: denied without allowance
         assertEquals("403", status(exchange(getClose("http://public.example:80/a", "public.example:80"))));
-        assertEquals(0, chained.accepts.get());
+        assertEquals(0, chained.connections());
 
         // With allowance: succeeds and logs/counts allowed_by_exchange
         granted.set(Allowance.of(cidrFor(priv)));
@@ -795,7 +829,7 @@ class DestinationAllowanceProxyTest {
 
         String host = "private.example:" + origin.port();
         assertEquals("502", status(exchange(getClose("http://" + host + "/", host))));
-        assertEquals(0, origin.accepts.get());
+        assertEquals(0, origin.connections());
         assertEquals(1, value(proxy.getStats(), deniedReasonStat(priv)));
     }
 }

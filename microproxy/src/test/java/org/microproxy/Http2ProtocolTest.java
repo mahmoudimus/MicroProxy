@@ -59,7 +59,7 @@ class Http2ProtocolTest {
         origin = HttpsServer.create(new InetSocketAddress(TestSupport.LOOPBACK, 0), 100);
         origin.setHttpsConfigurator(new HttpsConfigurator(originCa.serverContext("127.0.0.1")));
         origin.createContext("/", this::handle);
-        origin.setExecutor(Executors.newCachedThreadPool());
+        origin.setExecutor(TestSupport.exchangeThreads());
         origin.start();
         target = "127.0.0.1:" + origin.getAddress().getPort();
     }

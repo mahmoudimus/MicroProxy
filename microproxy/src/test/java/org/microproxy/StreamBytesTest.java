@@ -554,7 +554,8 @@ class StreamBytesTest {
             assertEquals(200, c.response(3).status());
             recorder.awaitEnded(3);
             sessionRequest(c, "/second");
-            TestSupport.eventually("the session's bytes reported", () -> recorder.stream(1, true) == tap.up.stream(1));
+            TestSupport.eventually("the session's bytes reported", () -> recorder.stream(1, true) == tap.up.stream(1)
+                    && recorder.stream(1, false) == tap.down.stream(1));
             assertEquals(Set.of("alice"), recorder.users(1), "the session's user");
         }
     }

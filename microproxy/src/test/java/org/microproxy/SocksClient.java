@@ -7,6 +7,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -153,10 +154,12 @@ public final class SocksClient implements AutoCloseable {
         write(s.getBytes(StandardCharsets.ISO_8859_1));
     }
 
-    /** Whether the server closed the connection: the next read sees its end (or a reset). */
+    /** Whether the server closed the connection: the next read sees its end (or a reset), not a timeout. */
     public boolean closedByServer() {
         try {
             return in.read() < 0;
+        } catch (SocketTimeoutException e) {
+            return false;
         } catch (IOException e) {
             return true;
         }
