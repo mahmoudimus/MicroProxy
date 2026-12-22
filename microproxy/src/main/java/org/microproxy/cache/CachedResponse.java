@@ -6,6 +6,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -142,12 +143,34 @@ public final class CachedResponse {
     /** This response with header fields updated by a {@code 304} from revalidation. */
     CachedResponse revalidated(HttpHeaders notModified, long newRequestTime, long newResponseTime) {
         HttpHeaders merged = headers.copy();
+        notModified = notModified.copy();
+        describeStored(notModified);
         for (String name : notModified.names()) {
             String lower = name.toLowerCase(Locale.ROOT);
             if (NOT_UPDATED.contains(lower) || HOP_BY_HOP.contains(lower)) continue;
             merged.set(name, notModified.getAll(name));
         }
         return new CachedResponse(key, vary, status, reason, merged, body, newRequestTime, newResponseTime);
+    }
+
+    /**
+     * Has a {@code 304}'s fields say no more of this response than its own do. If its {@code ETag} is
+     * weak, its bytes may not be the server's: the proxy may have compressed them, and made the tag weak
+     * for that. The server's {@code 304} is about its own bytes: its strong tag would let a client join
+     * parts of the two, so it is made weak, and the fields that describe those bytes go.
+     */
+    void describeStored(HttpHeaders notModified) {
+        if (!weak(headers.get("ETag"))) return;
+        String etag = notModified.get("ETag");
+        if (etag != null && !weak(etag)) notModified.set("ETag", "W/" + etag.strip());
+        // (What ResponseCompressor removes from a response it compresses.)
+        for (String name : List.of("Content-MD5", "Digest", "Content-Digest", "Repr-Digest", "Accept-Ranges")) {
+            notModified.remove(name);
+        }
+    }
+
+    private static boolean weak(String etag) {
+        return etag != null && etag.strip().regionMatches(true, 0, "W/", 0, 2);
     }
 
     // ---------------------------------------------------------------------------------------

@@ -15,10 +15,12 @@ import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,12 +28,16 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.microproxy.FlowContext;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersSource;
 import org.microproxy.HttpFiltersSourceAdapter;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.TestBootstrap;
+import org.microproxy.http.HttpHeaders;
 import org.microproxy.http.HttpObject;
 import org.microproxy.MicroProxy;
 import org.microproxy.TestSupport;
@@ -126,6 +132,13 @@ class HttpCacheTest {
                 h.set("Cache-Control", path.equals("/must-revalidate") ? "max-age=10, must-revalidate" : "max-age=10");
                 if ("\"v1\"".equals(inm)) status = 304;
             }
+            case "/strong-304" -> {
+                h.set("Cache-Control", "max-age=10");
+                h.set("ETag", "\"v1\"");
+                h.set("Accept-Ranges", "bytes");
+                h.set("Digest", "sha-256=AAAA");
+                if (inm != null) status = 304;
+            }
             case "/vary" -> {
                 h.set("Cache-Control", "max-age=60");
                 h.set("Vary", "Accept-Language");
@@ -160,6 +173,45 @@ class HttpCacheTest {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url(origin, path))).timeout(Duration.ofSeconds(20));
         if (headers.length > 0) b.headers(headers);
         return send(client(proxy), b.build());
+    }
+
+    private static void describedAsStored(HttpResponse<?> r, boolean weak) {
+        assertEquals(weak ? "W/\"v1\"" : "\"v1\"", r.headers().firstValue("ETag").orElse(null));
+        assertEquals(weak ? null : "sha-256=AAAA", r.headers().firstValue("Digest").orElse(null));
+        assertEquals(weak ? null : "bytes", r.headers().firstValue("Accept-Ranges").orElse(null));
+    }
+
+    /**
+     * An entry with a weak tag, as one the proxy compressed has, keeps it through the server's strong
+     * {@code 304}, on disk as in memory, for {@code GET} and {@code HEAD}; one with a strong tag takes all.
+     */
+    @ParameterizedTest
+    @CsvSource({"true, true", "true, false", "false, false"})
+    void aWeakTagStaysWeakThroughA304(boolean weak, boolean onDisk, @TempDir Path dir) throws Exception {
+        CacheStore entries = onDisk ? new DiskCacheStore(dir, 1 << 20) : store;
+        HttpHeaders h = new HttpHeaders();
+        h.set("Date", CachedResponse.formatDate(clock.millis()));
+        h.set("Cache-Control", "max-age=10");
+        h.set("ETag", weak ? "W/\"v1\"" : "\"v1\"");
+        entries.put(new CachedResponse(url(origin, "/strong-304"), Map.of(), 200, "OK", h,
+                "stored".getBytes(StandardCharsets.UTF_8), clock.millis(), clock.millis()));
+        start(HttpCache.builder().store(onDisk ? new DiskCacheStore(dir, 1 << 20) : entries).clock(clock));
+        for (int i = 1; i <= 3; i++) {
+            clock.advance(Duration.ofSeconds(100));
+            // The client's own condition: the server's 304 goes on to it, about what it may have from here.
+            HttpResponse<String> own = fetch("/strong-304", "If-None-Match", "W/\"v1\"");
+            assertEquals(304, own.statusCode());
+            describedAsStored(own, weak);
+            HttpResponse<String> head = send(client(proxy), HttpRequest.newBuilder(URI.create(url(origin, "/strong-304")))
+                    .timeout(Duration.ofSeconds(20)).HEAD().build());
+            describedAsStored(head, weak);
+            HttpResponse<String> get = fetch("/strong-304");
+            assertEquals("stored", get.body());
+            assertTrue(cacheStatus(get).contains("fwd-status=304"), cacheStatus(get));
+            describedAsStored(get, weak);
+            describedAsStored(fetch("/strong-304"), weak);
+            assertEquals(3 * i, originHits("/strong-304"));
+        }
     }
 
     private int originHits(String path) {
@@ -199,6 +251,20 @@ class HttpCacheTest {
         HttpResponse<String> onlyIfCached = fetch("/missing", "Cache-Control", "only-if-cached");
         assertEquals(504, onlyIfCached.statusCode());
         assertEquals(0, originHits("/missing"));
+        // What the cache never answers is not sent to the server either.
+        for (String path : List.of("/fresh", "/missing")) {
+            int before = originHits(path);
+            HttpResponse<String> range = fetch(path, "Range", "bytes=0-3", "Cache-Control", "only-if-cached");
+            HttpResponse<String> post = send(client(proxy), HttpRequest.newBuilder(URI.create(url(origin, path)))
+                    .timeout(Duration.ofSeconds(20)).header("Cache-Control", "only-if-cached")
+                    .POST(HttpRequest.BodyPublishers.ofString("x")).build());
+            for (HttpResponse<String> r : List.of(range, post)) {
+                assertEquals(504, r.statusCode());
+                assertEquals("MicroProxy; fwd=bypass; detail=only-if-cached", cacheStatus(r));
+            }
+            assertEquals(before, originHits(path));
+        }
+        assertEquals("/fresh #5", fetch("/fresh").body(), "nor does the refused POST remove an entry");
         clock.advance(Duration.ofSeconds(100));
         assertEquals("/fresh #5", fetch("/fresh", "Cache-Control", "max-stale=60").body());
         assertTrue(cacheStatus(fetch("/fresh", "Cache-Control", "max-stale")).contains("stale"));

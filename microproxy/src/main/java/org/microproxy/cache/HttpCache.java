@@ -50,10 +50,13 @@ import org.microproxy.http.HttpVersion;
  *       time since {@code Last-Modified} (at most a day); ages follow the RFC's calculation,
  *       including {@code Age} and response delay. Request directives {@code max-age}, {@code
  *       min-fresh}, {@code max-stale}, {@code no-cache}, {@code no-store} and {@code
- *       only-if-cached} are honoured.
+ *       only-if-cached} are honoured. A request with {@code only-if-cached} that the cache never
+ *       answers (one with {@code Range}, or of another method than {@code GET} and {@code HEAD}) gets
+ *       {@code 504}, and does not reach the server.
  *   <li><b>Validation:</b> stale entries with an {@code ETag} or {@code Last-Modified} are
  *       revalidated with a conditional request; a {@code 304} refreshes the entry and the client
- *       gets the stored response.
+ *       gets the stored response. A weak {@code ETag} stays weak whatever the {@code 304} says: the
+ *       proxy may have compressed the stored response, whose bytes are then not the server's.
  *   <li><b>Variants:</b> {@code Vary} is matched on normalized request field values; each URL may
  *       have several stored variants. {@code HEAD} is answered from a stored {@code GET}.
  *   <li><b>Invalidation:</b> a successful unsafe request ({@code POST}, {@code PUT}, ...) removes
@@ -342,10 +345,15 @@ public final class HttpCache implements HttpFiltersSource {
             requestTime = clock.millis();
             head = method.equals(HttpMethod.HEAD);
             boolean get = method.equals(HttpMethod.GET);
-            if ((!get && !head) || req.headers().contains("Range")) {
-                return offline ? answer(gatewayTimeout("offline mode: only cached GET requests are served"), "fwd=bypass; detail=offline") : null;
-            }
             requestCc = CacheControl.of(req.headers(), true);
+            if ((!get && !head) || req.headers().contains("Range")) {
+                if (offline) {
+                    return answer(gatewayTimeout("offline mode: only cached GET requests are served"),
+                            "fwd=bypass; detail=offline");
+                }
+                return requestCc.has("only-if-cached") ? answer(gatewayTimeout("the cache answers no "
+                        + (get || head ? "range" : method.name()) + " request"), "fwd=bypass; detail=only-if-cached") : null;
+            }
             if (compressionOverridden()) {
                 // Entries are made only under the compressor's own settings: a stored variant and
                 // the 304s that revalidate it are then described alike.
@@ -437,6 +445,10 @@ public final class HttpCache implements HttpFiltersSource {
                 revalidations.incrementAndGet();
                 answered = true;
                 return tag(updated.toResponse(now, head), "fwd=stale; fwd-status=304");
+            }
+            if (status == 304 && candidate != null) {
+                // (To the client's own conditions: what it has may be the stored response.)
+                candidate.describeStored(res.headers());
             }
             if (status >= 500 && candidate != null && withinStaleIfError(candidate, now)) {
                 staleServed.incrementAndGet();
