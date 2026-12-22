@@ -707,4 +707,20 @@ class Http3UpstreamTest {
         });
         assertFalse(h3.requestLines().isEmpty());
     }
+
+    /** A server that ends each response with empty DATA frames sends any number of responses on a connection. */
+    @Test
+    void aFewEmptyFramesInEachResponseDoNotEndTheConnection() throws Exception {
+        var origin = TestSupport.onSamePort(() -> tcpOrigin(TestSupport.fixed(200, "over tcp")), this::h3Origin);
+        HttpsServer tcp = origin.tcp();
+        H3TestOrigin h3 = origin.udp();
+        h3.emptyData = 2;
+        proxy = mitmProxy().withHttp3UpstreamHosts("^localhost:").withHttp3Options(Http3Options.builder()
+                .maxUnknownFrames(20).rateWindow(Duration.ofHours(1)).build()).start();
+        HttpClient client = client();
+        for (int i = 0; i < 40; i++) {
+            assertEquals("hello over h3", TestSupport.get(client, TestSupport.localhostUrl(tcp, "/hello")).body());
+        }
+        assertEquals(1, h3.connections.get(), "one QUIC connection for every exchange");
+    }
 }

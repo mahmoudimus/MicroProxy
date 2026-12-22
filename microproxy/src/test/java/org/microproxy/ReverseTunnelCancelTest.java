@@ -162,7 +162,7 @@ class ReverseTunnelCancelTest {
         closing.add(origin);
         tunnel = ReverseTunnelHarness.builder("http://127.0.0.1:" + origin.port()).relay(this::relay)
                 .agentOptions(o -> o.http2(http2))
-                .agent(b -> b.withHttp2Options(limits().maxWindowUpdates(5).maxResets(5).build())).start();
+                .agent(b -> b.withHttp2Options(limits().maxWindowUpdates(5).maxResets(3).build())).start();
         H2TestClient other = user();
         other.get(1, "/all");
         Frame first = other.awaitFrame(f -> f instanceof Frame.Data);
@@ -173,8 +173,9 @@ class ReverseTunnelCancelTest {
             user.get(id, "/some");
             int stream = id;
             user.awaitFrame(f -> f instanceof Frame.Data d && d.streamId() == stream);
-            user.rst(id, ErrorCode.CANCEL);
         }
+        // (All at once: of the resets that their streams account for, no more than the limit are kept.)
+        for (int id = 1; id <= 19; id += 2) user.rst(id, ErrorCode.CANCEL);
         // (On the tunnel the others were cancelled on: a new one would not have it.)
         H2TestClient.Response all = other.response(1);
         assertEquals(200, all.status());

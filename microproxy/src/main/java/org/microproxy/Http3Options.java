@@ -238,7 +238,13 @@ public final class Http3Options {
         return rateWindow;
     }
 
-    /** {@return frames of unknown and reserved types, and empty DATA frames, a peer may send per window} */
+    /**
+     * Frames of unknown and reserved types, and empty DATA frames, a peer may send per window, beyond
+     * those that the request streams opened account for.
+     *
+     * @return the maximum per rate window
+     * @see Builder#maxUnknownFrames(int)
+     */
     public int maxUnknownFrames() {
         return maxUnknownFrames;
     }
@@ -578,7 +584,9 @@ public final class Http3Options {
         /**
          * Frames of unknown and reserved types (which HTTP/3 says to ignore), and empty DATA
          * frames, a peer may send per window, on all its streams together (default 1000); more is
-         * a connection error H3_EXCESSIVE_LOAD.
+         * a connection error H3_EXCESSIVE_LOAD. PRIORITY_UPDATE is one of them. Peers send such
+         * frames for their requests or responses, so each request stream opened accounts for 10, with
+         * at most {@code n} kept for later, and the limit applies only to those beyond that.
          *
          * @param n the maximum per window
          * @return this builder

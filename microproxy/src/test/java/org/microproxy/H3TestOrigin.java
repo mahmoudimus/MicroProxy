@@ -88,6 +88,8 @@ final class H3TestOrigin implements AutoCloseable {
     /** An optional reserved control frame after SETTINGS, for tests that order peer SETTINGS against a request. */
     volatile boolean settingsMarker;
     static final long SETTINGS_MARKER = 0x21;
+    /** How many empty DATA frames follow each response's body. */
+    volatile int emptyData;
     final AtomicInteger resumed = new AtomicInteger();
     private final List<String> earlyRequestLines = new ArrayList<>();
     private final ReentrantLock lock = new ReentrantLock();
@@ -548,6 +550,7 @@ final class H3TestOrigin implements AutoCloseable {
                 for (int off = 0; off < body.length; off += 64 * 1024) {
                     w.writeData(body, off, Math.min(64 * 1024, body.length - off));
                 }
+                for (int i = 0; i < emptyData; i++) w.writeData(new byte[0]);
                 if (!trailers.isEmpty()) w.writeHeaders(encoder.encode(s.id(), trailers));
                 w.flush();
             }

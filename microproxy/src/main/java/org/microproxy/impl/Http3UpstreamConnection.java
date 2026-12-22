@@ -287,6 +287,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
                     throw new Unprocessed("GOAWAY from " + hostAndPort);
                 }
                 streams.put(s.id(), stream);
+                earnFrames();
                 opening--;
                 opened = true;
             } finally {

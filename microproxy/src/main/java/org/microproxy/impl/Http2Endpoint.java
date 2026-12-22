@@ -259,9 +259,9 @@ abstract class Http2Endpoint {
 
     /**
      * Stream {@code s} is about to write END_STREAM: called before the frame that carries it is
-     * written (and whether or not the write then succeeds), with no lock held but {@link
-     * #writeLock}, so the stream's state can change under {@link #stateLock} before the peer can see
-     * the frame.
+     * written (and whether or not the write then succeeds), with {@link #writeLock} held and no
+     * other lock, so the stream's state can change under {@link #stateLock} before the peer can see
+     * the frame, but not while the frame waits for others to be written.
      */
     void endingStream(Stream s) {}
 
@@ -658,14 +658,18 @@ abstract class Http2Endpoint {
     /** Writes a header block for stream {@code s}. */
     final void writeHeaders(Stream s, List<HeaderField> fields, boolean endStream) throws IOException {
         if (frames == null || s.agents) {
-            if (endStream) endingStream(s);
-            write(s, () -> writer.writeHeaders(s.id, encoder.encode(fields), endStream), true);
+            write(s, () -> {
+                if (endStream) endingStream(s);
+                writer.writeHeaders(s.id, encoder.encode(fields), endStream);
+            }, true);
             return;
         }
         // The interceptor's frames end the stream where the original did (Http2Frames.withEndStream).
         List<Http2Frame> out = sent(s, new Http2Frame.Headers(s.id, Http2Frames.fields(fields), endStream));
-        if (endStream) endingStream(s);
-        write(s, () -> writeFrames(s, out), true);
+        write(s, () -> {
+            if (endStream) endingStream(s);
+            writeFrames(s, out);
+        }, true);
     }
 
     /**
@@ -687,9 +691,10 @@ abstract class Http2Endpoint {
                     // An empty DATA frame that does not end the stream says nothing: not sent.
                     if (d.data().length > 0 || d.endStream()) writeDataFrames(s, d.data(), 0, d.data().length, d.endStream(), flush);
                 } else {
-                    if (f instanceof Http2Frame.Headers h && h.endStream()) endingStream(s);
-                    write(s, () -> writeFrames(s, List.of(f)),
-                            flush || f instanceof Http2Frame.Headers);
+                    write(s, () -> {
+                        if (f instanceof Http2Frame.Headers h && h.endStream()) endingStream(s);
+                        writeFrames(s, List.of(f));
+                    }, flush || f instanceof Http2Frame.Headers);
                 }
             }
             off += n;

@@ -134,7 +134,12 @@ public final class Http2Options {
         return rateWindow;
     }
 
-    /** {@return streams the client may reset (or open past the concurrency limit) before they complete, per window} */
+    /**
+     * Streams the client may reset (or open past the concurrency limit) before they complete, per window.
+     *
+     * @return the maximum rapid resets per rate window
+     * @see Builder#maxRapidResets(int)
+     */
     public int maxRapidResets() {
         return maxRapidResets;
     }
@@ -159,9 +164,10 @@ public final class Http2Options {
     }
 
     /**
-     * RST_STREAM and PRIORITY frames per window.
+     * RST_STREAM and PRIORITY frames per window, beyond those that the streams opened account for.
      *
      * @return the maximum RST_STREAM and PRIORITY frames per rate window
+     * @see Builder#maxResets(int)
      */
     public int maxResets() {
         return maxResets;
@@ -316,7 +322,9 @@ public final class Http2Options {
         /**
          * Streams the client may reset before their response completes, or open past the
          * concurrency limit, per window (default 100), against the Rapid Reset attack
-         * (CVE-2023-44487); more is {@code GOAWAY ENHANCE_YOUR_CALM}.
+         * (CVE-2023-44487); more is {@code GOAWAY ENHANCE_YOUR_CALM}. A stream reset once the proxy
+         * writes the frame that ends its response does not count, nor does an open tunnel, which a
+         * reset ends.
          *
          * @param n the maximum rapid resets per window
          * @return this builder
@@ -354,6 +362,10 @@ public final class Http2Options {
 
         /**
          * RST_STREAM and PRIORITY frames per window (default 1000); more is {@code GOAWAY ENHANCE_YOUR_CALM}.
+         * Clients send them for their requests, so each stream the client opens accounts for one
+         * RST_STREAM and 10 PRIORITY frames, with at most {@code n} of either kept for later, and the
+         * limit applies only to those beyond that. A stream reset before the proxy writes the frame that
+         * ends its response counts for {@link #maxRapidResets(int)} all the same.
          *
          * @param n the maximum RST_STREAM and PRIORITY frames per window
          * @return this builder
