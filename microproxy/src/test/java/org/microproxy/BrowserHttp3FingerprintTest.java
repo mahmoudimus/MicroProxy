@@ -11,7 +11,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
@@ -71,7 +70,7 @@ class BrowserHttp3FingerprintTest {
         }
 
         // the control stream first, and no QPACK streams yet (Chrome opens them when it needs them)
-        assertEquals(List.of(0L), h3.uniStreamTypes);
+        assertOpened(3, 0L);
         Map.Entry<Long, byte[]> first = h3.controlFrames.get(0);
         assertEquals(0x4L, first.getKey());
         List<Map.Entry<Long, Long>> sent = List.copyOf(settings(first.getValue()).entrySet());
@@ -96,7 +95,7 @@ class BrowserHttp3FingerprintTest {
             assertEquals(4096L, order.receivedSettings.get(Http3Frame.SETTINGS_QPACK_MAX_TABLE_CAPACITY));
             assertEquals(16L, order.receivedSettings.get(Http3Frame.SETTINGS_QPACK_BLOCKED_STREAMS));
         }
-        assertEquals(Set.of(0L, 2L), Set.copyOf(h3.uniStreamTypes));
+        assertOpened(3, 0L, 2L);
     }
 
     @Test
@@ -107,7 +106,24 @@ class BrowserHttp3FingerprintTest {
             requestOverChrome(order.interceptor());
             await(order.settingsApplied, "SETTINGS applied after the first request");
         }
-        assertEquals(List.of(0L), h3.uniStreamTypes);
+        assertOpened(3, 0L);
+    }
+
+    /**
+     * The proxy opened its one connection to the origin with unidirectional streams of these {@code types},
+     * in this order, and wrote {@code controlFrames} frames to the control stream; no other stream or frame
+     * reached the origin. Closes the proxy once those are there: what arrived before the close has been read
+     * when the connection is over.
+     */
+    private void assertOpened(int controlFrames, Long... types) throws InterruptedException {
+        TestSupport.eventually(types.length + " streams and " + controlFrames + " control frames",
+                () -> h3.uniStreamTypes.values().stream().filter(t -> t != H3TestOrigin.NO_TYPE).count() >= types.length
+                        && h3.controlFrames.size() >= controlFrames);
+        proxy.abort();
+        h3.awaitConnectionsOver();
+        assertEquals(1, h3.connections.get());
+        assertEquals(List.of(types), List.copyOf(h3.uniStreamTypes.values()));
+        assertEquals(controlFrames, h3.controlFrames.size(), h3.controlFrames.toString());
     }
 
     private void requestOverChrome(FrameInterceptor interceptor) throws Exception {
@@ -214,7 +230,7 @@ class BrowserHttp3FingerprintTest {
         assertTrue(h3.errors().isEmpty(), h3.errors().toString());
 
         // the control stream and both QPACK streams at once, as Firefox opens them
-        assertEquals(java.util.Set.of(0L, 2L, 3L), java.util.Set.copyOf(h3.uniStreamTypes));
+        assertOpened(2, 0L, 2L, 3L);
         Map.Entry<Long, byte[]> first = h3.controlFrames.get(0);
         assertEquals(0x4L, first.getKey());
         // quic/src/test/resources/fingerprints/firefox-159-quic/h3-control-and-request-0.txt: no GREASE setting
@@ -222,8 +238,7 @@ class BrowserHttp3FingerprintTest {
                 Map.entry(0xffd277L, 1L), Map.entry(0x33L, 1L), Map.entry(0x8L, 1L)),
                 List.copyOf(settings(first.getValue()).entrySet()));
         assertTrue(reserved(h3.controlFrames.get(1).getKey()), "GREASE frame");
-        // no PRIORITY_UPDATE: Firefox's priority is in the request's priority field alone
-        assertEquals(2, h3.controlFrames.size(), h3.controlFrames.toString());
+        // (and no PRIORITY_UPDATE after those two: Firefox's priority is in the request's priority field alone)
         List<String> names = h3.requestFieldNames.get(0);
         assertEquals(List.of(":method", ":scheme", ":authority", ":path", "user-agent", "accept", "accept-language",
                 "alt-used", "upgrade-insecure-requests"), names.subList(0, 9));

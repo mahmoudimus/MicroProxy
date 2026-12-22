@@ -93,12 +93,25 @@ final class H3TestOrigin implements AutoCloseable {
     private final ReentrantLock lock = new ReentrantLock();
     private final List<Throwable> errors = new ArrayList<>();
     private final List<String> requestLines = new ArrayList<>();
-    /** The type of each unidirectional stream clients opened, in the order they were read. */
-    final List<Long> uniStreamTypes = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /**
+     * The type of each unidirectional stream that was accepted, by the stream's id: in the order the client
+     * opened them (of one connection). It is {@link #NO_TYPE} until the type is read, and stays so for a
+     * stream that is reset before, or that only a later one's id opened. Each stream has a thread of its own
+     * that reads it, so nothing orders these, nor {@link #controlFrames}, before the answer to a request: a
+     * test waits for what must come, and for {@link #awaitConnectionsOver} before it says that nothing else
+     * reached the origin.
+     */
+    final Map<Long, Long> uniStreamTypes = new java.util.concurrent.ConcurrentSkipListMap<>();
+    static final long NO_TYPE = -1;
     /** Each frame on clients' control streams: its type and payload. */
     final List<Map.Entry<Long, byte[]>> controlFrames = new java.util.concurrent.CopyOnWriteArrayList<>();
     /** The field names of each request, in order. */
     final List<List<String>> requestFieldNames = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** The threads that serve a connection or read a stream. Guarded by {@link #lock}. */
+    private int serving;
+    /** {@link #serving} is 0. */
+    private final Condition idle = lock.newCondition();
 
     H3TestOrigin(CertificateAuthority ca) throws IOException {
         this(ca, 0);
@@ -195,9 +208,51 @@ final class H3TestOrigin implements AutoCloseable {
             } catch (IOException e) {
                 return;
             }
+            // (Counted before the connection shows, so that it is waited for whenever it does.)
+            count(1);
             connections.incrementAndGet();
             if (c.isResumed()) resumed.incrementAndGet();
-            Thread.ofVirtual().start(() -> new Connection(c).serve());
+            start(() -> new Connection(c).serve());
+        }
+    }
+
+    private void count(int threads) {
+        lock.lock();
+        try {
+            serving += threads;
+            if (serving == 0) idle.signalAll();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Runs {@code task} on a thread of its own, {@link #count counted} already. */
+    private void start(Runnable task) {
+        Thread.ofVirtual().start(() -> {
+            try {
+                task.run();
+            } finally {
+                count(-1);
+            }
+        });
+    }
+
+    /**
+     * Waits until the clients' connections are over, which they close, and all that reached the origin before
+     * is read and recorded: streams and bytes that arrived before the close are still given to whoever
+     * accepts and reads. What a client wrote just before it closed may never have been sent.
+     */
+    void awaitConnectionsOver() throws InterruptedException {
+        // (Longer than the idle timeout of 30 seconds, which ends a connection whose close was lost.)
+        long left = TimeUnit.SECONDS.toNanos(40);
+        lock.lock();
+        try {
+            while (serving > 0) {
+                if (left <= 0) throw new AssertionError("timed out waiting for the connections to end");
+                left = idle.awaitNanos(left);
+            }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -232,7 +287,9 @@ final class H3TestOrigin implements AutoCloseable {
                 decoderOut.write(Http3StreamType.encode(Http3StreamType.QPACK_DECODER));
                 while (true) {
                     QuicStream s = quic.acceptStream();
-                    Thread.ofVirtual().start(() -> {
+                    if (!s.isBidirectional()) uniStreamTypes.put(s.id(), NO_TYPE);
+                    count(1);
+                    H3TestOrigin.this.start(() -> {
                         try {
                             if (s.isBidirectional()) {
                                 lastStream.accumulateAndGet((int) s.id(), Math::max);
@@ -257,7 +314,7 @@ final class H3TestOrigin implements AutoCloseable {
         void readUni(QuicStream s) throws IOException {
             InputStream in = s.getInputStream();
             long type = Http3StreamType.read(in);
-            uniStreamTypes.add(type);
+            uniStreamTypes.put(s.id(), type);
             if (type == Http3StreamType.CONTROL) {
                 while (true) {
                     long frameType = io.github.mahmoudimus.http3.QuicVarInt.read(in);
