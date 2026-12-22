@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.concurrent.locks.ReentrantLock;
 import org.microproxy.FlowContext;
 
@@ -22,9 +23,14 @@ import org.microproxy.FlowContext;
  * acts on the frame, so that a reply is reported after what it answers), a stream's thread what it
  * wrote. A count made under a lock of the connection (a write's) is kept for the calling thread,
  * one total per flow and direction, and reported by its {@link #drain} once it holds none of them
- * ({@link #deferDrains}), so that no tracker runs under such a lock; nothing is kept past that, and
- * nothing is kept for another thread. A total larger than {@link Integer#MAX_VALUE} is reported in
- * several calls.
+ * ({@link #deferDrains}), so that no tracker runs under such a lock; nothing is kept past that. A
+ * total larger than {@link Integer#MAX_VALUE} is reported in several calls.
+ *
+ * <p>What a stream's thread writes over HTTP/2 is not kept so: it takes its place among the stream's
+ * counts before it goes to the peer ({@link Account#sending}). The writer reports it once it drains, or,
+ * if the answer to it is read before that, a thread of its own does, with the answer: the request is
+ * reported before the response, the reader waits for no writer, and it runs no tracker for one. The
+ * connection's own bytes have no such order between threads.
  *
  * <p>A stream's bytes are reported one report at a time, and before its exchange ends ({@link
  * Account#end}), so a byte reported after the end is the connection's. A thread with bytes of a
@@ -58,6 +64,7 @@ final class TrackedBytes {
 
     private final FlowContext connection;
     private final Sink sink;
+    private final Executor reporters;
 
     /** Run by a thread done reporting a stream's bytes, before it lets the stream go, with {@link Tls#TEST_HOOKS}. */
     static volatile Runnable beforeLettingGo;
@@ -81,6 +88,26 @@ final class TrackedBytes {
         }
     }
 
+    /** Counts of a stream's that wait to be reported, in their place. */
+    private static final class Handed {
+        long received;
+        long sent;
+        final boolean sentFirst;
+        /** The thread that is sending them, null if they are not on their way still ({@link Account#sending}). */
+        Thread sender;
+
+        Handed(long received, long sent, boolean sentFirst) {
+            this.received = received;
+            this.sent = sent;
+            this.sentFirst = sentFirst;
+        }
+
+        /** Whether another thread than this one is sending them. */
+        boolean anothers() {
+            return sender != null && sender != Thread.currentThread();
+        }
+    }
+
     /** The key of a flow with no account: its connection's bytes, and the flow. */
     private record Key(TrackedBytes tracked, FlowContext flow) {
         @Override
@@ -99,8 +126,14 @@ final class TrackedBytes {
      * @param sink reports a count to the trackers
      */
     TrackedBytes(FlowContext connection, Sink sink) {
+        this(connection, sink, reporter -> Thread.ofVirtual().name("microproxy-sent-bytes").start(reporter));
+    }
+
+    /** @param reporters starts a thread that reports what others are sending */
+    TrackedBytes(FlowContext connection, Sink sink, Executor reporters) {
         this.connection = connection;
         this.sink = sink;
+        this.reporters = reporters;
     }
 
     /** The connection's flow. */
@@ -243,8 +276,10 @@ final class TrackedBytes {
          * it but {@link #state}. Only {@link #end} waits for it.
          */
         private final ReentrantLock reporting = new ReentrantLock();
-        /** Counts to report, each received, sent, and whether sent first (1). Guarded by {@link #state}. */
-        private final ArrayDeque<long[]> handedOver = new ArrayDeque<>();
+        /** Counts to report. Guarded by {@link #state}. */
+        private final ArrayDeque<Handed> handedOver = new ArrayDeque<>();
+        /** A {@link #reporter} was started and has yet to take {@link #reporting}. Guarded by {@link #state}. */
+        private boolean reporterStarted;
         private long heldReceived;
         private long heldSent;
         private boolean settled;
@@ -279,6 +314,29 @@ final class TrackedBytes {
         }
 
         /**
+         * Adds {@code n} bytes of the stream's that go to the peer next. They take their place now,
+         * after what was counted before and before any answer, and are reported as this thread
+         * drains, or with what another counts before it does. Bytes sent with nothing received
+         * between them are added up.
+         */
+        void sending(long n) {
+            if (n <= 0) return;
+            synchronized (state) {
+                if (!settled) {
+                    heldSent += n;
+                } else {
+                    // (With nothing in it, it has the calling thread's drain report what was handed over.)
+                    Pending before = PENDING.get().put(this, new Pending(TrackedBytes.this, flow, this, true));
+                    if (before != null) handOver(before.received, before.sent, before.sentFirst);
+                    Handed last = handedOver.peekLast();
+                    if (last == null || last.received > 0) handedOver.add(last = new Handed(0, 0, true));
+                    last.sent += n;
+                    last.sender = Thread.currentThread();
+                }
+            }
+        }
+
+        /**
          * The stream's user is known: what it held is reported against its flow by the calling
          * thread, received before sent, and what follows as it comes.
          */
@@ -305,7 +363,7 @@ final class TrackedBytes {
             drainThread();
             reporting.lock();
             try {
-                reportHandedOver();
+                reportHandedOver(true);
                 reportedEnded = true;
                 Runnable hook = beforeLettingGo;
                 if (Tls.TEST_HOOKS && hook != null) hook.run();
@@ -316,21 +374,35 @@ final class TrackedBytes {
             flush();
         }
 
-        /** Adds counts for the thread reporting the stream's bytes (whichever it is) to report. */
+        /**
+         * Adds counts for the thread reporting the stream's bytes (whichever it is) to report. Bytes
+         * received with nothing sent between them are added up, so that a tracker that blocks lets
+         * no more than what alternates pile up.
+         */
         private void handOver(long received, long sent, boolean sentFirst) {
+            if (received == 0 && sent == 0) return;
             synchronized (state) {
-                handedOver.add(new long[] {received, sent, sentFirst ? 1 : 0});
+                Handed last = handedOver.peekLast();
+                if (sent == 0 && last != null && last.sent == 0) last.received += received;
+                else handedOver.add(new Handed(received, sent, sentFirst));
             }
         }
 
         /**
          * Reports what was handed over, unless another thread is reporting the stream's bytes:
-         * that one reports it before it stops, so this one waits for nothing.
+         * that one reports it before it stops, so this one waits for nothing. Where it comes to
+         * bytes another thread is sending, it leaves the rest to a {@link #reporter}: a tracker may
+         * block on those.
          */
         private void flush() {
+            flush(false);
+        }
+
+        /** @param everyones whether this is a thread that may report what another is sending */
+        private void flush(boolean everyones) {
             while (reporting.tryLock()) {
                 try {
-                    reportHandedOver();
+                    reportHandedOver(everyones);
                     Runnable hook = beforeLettingGo;
                     if (Tls.TEST_HOOKS && hook != null) hook.run();
                 } finally {
@@ -339,20 +411,43 @@ final class TrackedBytes {
                 // (Handed over as the lock was let go, by a thread that found it held: reported here.)
                 synchronized (state) {
                     if (handedOver.isEmpty()) return;
+                    if (everyones || !handedOver.peek().anothers()) continue;
+                    if (reporterStarted) return;
+                    reporterStarted = true;
                 }
+                reporters.execute(this::reporter);
+                return;
             }
         }
 
-        /** With {@link #reporting} held. */
-        private void reportHandedOver() {
-            while (true) {
-                long[] next;
+        /** Reports what was handed over, whoever's it is, on a thread started for that. */
+        private void reporter() {
+            reporting.lock();
+            try {
                 synchronized (state) {
-                    next = handedOver.poll();
+                    reporterStarted = false;
                 }
-                if (next == null) return;
+                reportHandedOver(true);
+            } finally {
+                reporting.unlock();
+            }
+            flush(true);
+        }
+
+        /**
+         * With {@link #reporting} held: up to what another thread is sending, or, for a thread that
+         * may report that ({@code everyones}), all of it.
+         */
+        private void reportHandedOver(boolean everyones) {
+            while (true) {
+                Handed next;
+                synchronized (state) {
+                    next = handedOver.peek();
+                    if (next == null || !everyones && next.anothers()) return;
+                    handedOver.remove();
+                }
                 try {
-                    reportBoth(reportedEnded ? connection : flow, next[0], next[1], next[2] == 1);
+                    reportBoth(reportedEnded ? connection : flow, next.received, next.sent, next.sentFirst);
                 } catch (RuntimeException e) {
                     LOG.log(System.Logger.Level.WARNING, "an activity tracker failed on a byte count", e);
                 }
@@ -417,7 +512,10 @@ final class TrackedBytes {
         }
     }
 
-    /** Counts the bytes written through it, above the buffer: those the frame writer accepted. Guarded by the write lock. */
+    /**
+     * Counts the bytes written through it, above the buffer, before it passes them on: those the
+     * frame writer accepted. Guarded by the write lock.
+     */
     static final class CountingOutput extends FilterOutputStream {
         private long count;
 
@@ -427,14 +525,14 @@ final class TrackedBytes {
 
         @Override
         public void write(int b) throws IOException {
-            out.write(b);
             count++;
+            out.write(b);
         }
 
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
-            out.write(b, off, len);
             count += len;
+            out.write(b, off, len);
         }
 
         /** The bytes written since the last call. */

@@ -8,6 +8,7 @@ import io.github.mahmoudimus.http2.HeaderField;
 import io.github.mahmoudimus.http2.HpackEncoder;
 import io.github.mahmoudimus.http2.Http2Exception;
 import io.github.mahmoudimus.http2.Http2Settings;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
@@ -207,6 +208,33 @@ abstract class Http2Endpoint {
     /** Called under {@link #writeLock} after each write for stream {@code s} (null: the connection). */
     void written(Stream s) {}
 
+    /** The stream whose frames are being written, null for the connection's own. Guarded by {@link #writeLock}. */
+    private Stream writingFor;
+
+    /**
+     * {@code out}, the connection's below its buffer, with what was written so far counted ({@link
+     * #written}) before any of it goes to the peer, whose answer is then counted after it.
+     */
+    final OutputStream countingFirst(OutputStream out) {
+        return new FilterOutputStream(out) {
+            @Override
+            public void write(int b) throws IOException {
+                countFirst();
+                out.write(b);
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+                countFirst();
+                out.write(b, off, len);
+            }
+        };
+    }
+
+    private void countFirst() {
+        if (writeLock.isHeldByCurrentThread()) written(writingFor);
+    }
+
     /** Called after each write, once {@link #writeLock} is released (what {@link #written} counted is reported). */
     void afterWrite() {}
 
@@ -300,8 +328,10 @@ abstract class Http2Endpoint {
                 // An extension frame an interceptor added is the connection's, as a peer's is: what
                 // was written before it is the stream's.
                 written(s);
+                writingFor = null;
                 writer.writeFrame(Http2Frames.toCodec(f));
                 written(null);
+                writingFor = s;
             } else if (f instanceof Http2Frame.Headers h) {
                 writer.writeHeaders(h.streamId(), encoder.encode(Http2Frames.codecFields(h.fields())), h.endStream());
             } else {
@@ -344,6 +374,12 @@ abstract class Http2Endpoint {
      */
     static volatile java.util.function.BiConsumer<Http2Endpoint, Boolean> writing = (endpoint, opening) -> {};
 
+    /**
+     * Told of each write on its way to the peer, and its stream (0 for none), with {@link #writeLock} held
+     * still, with {@link Tls#TEST_HOOKS}.
+     */
+    static volatile java.util.function.ObjIntConsumer<Http2Endpoint> wrote = (endpoint, stream) -> {};
+
     private void write(Stream s, FrameWrite action, boolean flush, boolean opening) throws IOException {
         boolean failed = false;
         IOException failure = null;
@@ -353,6 +389,8 @@ abstract class Http2Endpoint {
             // (Reset since its write began, by the peer or here: its RST_STREAM may still be on its way.)
             if (s != null && (s.rstWritten || !opening && s.resetCause != null)) throw s.failure();
             writeStartedNanos = nanoTime();
+            Stream outer = writingFor;
+            writingFor = s;
             try {
                 if (Tls.TEST_HOOKS) writing.accept(this, opening);
                 action.run();
@@ -360,6 +398,7 @@ abstract class Http2Endpoint {
                     writer.flush();
                     handedUnflushed = false;
                 }
+                if (Tls.TEST_HOOKS) wrote.accept(this, s == null ? 0 : s.id);
             } catch (IOException e) {
                 writesFailed = true;
                 failed = true;
@@ -369,6 +408,7 @@ abstract class Http2Endpoint {
             } finally {
                 writeStartedNanos = 0;
                 written(s);
+                writingFor = outer;
             }
         } finally {
             try {
