@@ -122,6 +122,14 @@ final class Http1ClientChannel implements ClientChannel {
         txBytes = tx::add;
     }
 
+    /** Whether the trackers are told of the connection's bytes. */
+    private boolean tracked = true;
+
+    /** The peer is an agent of the relay's, no client: the trackers are told of none of its bytes. */
+    void untracked() {
+        tracked = false;
+    }
+
     /** Reads and writes through {@code s} from now on (the accepted socket, or TLS over it). */
     void attach(Socket s) throws IOException {
         socket = s;
@@ -131,7 +139,7 @@ final class Http1ClientChannel implements ClientChannel {
             is = CountingStreams.counting(is, rxBytes);
             os = CountingStreams.counting(os, txBytes);
         }
-        if (!server.trackers.isEmpty()) {
+        if (tracked && !server.trackers.isEmpty()) {
             is = CountingStreams.counting(is, n -> server.trackers.fire(t -> t.bytesReceivedFromClient(flowContext, n)));
             os = CountingStreams.counting(os, n -> server.trackers.fire(t -> t.bytesSentToClient(flowContext, n)));
         }

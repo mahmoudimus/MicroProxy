@@ -113,6 +113,8 @@ final class TunnelListener implements TunnelService {
     private final DefaultHttpProxyServer server;
     private final RelayOptions options;
     private final TunnelRegistry registry;
+    /** The port of inverting-proxy agents ({@link RelayOptions#invertingProxy()}), or null. */
+    private final InvertingProxyListener invertingProxy;
     /** The TLS agents connect with; null for plaintext, which only a test allows. */
     private final SslContextSource tls;
     /**
@@ -137,6 +139,10 @@ final class TunnelListener implements TunnelService {
     private long closeDeadline;
     private ScheduledFuture<?> closeTimer;
     private boolean tunnelsClosed;
+    /** The thread in {@link #closeTunnels}, until it is through. */
+    private Thread closer;
+    /** Signalled once it is. */
+    private final Condition tunnelsGone = closeLock.newCondition();
 
     /**
      * @throws IllegalStateException if neither the options nor the proxy's listener have TLS and
@@ -160,6 +166,22 @@ final class TunnelListener implements TunnelService {
             this.agentContext = TunnelTls.relayContext(tls, options.agentTrust());
         }
         this.registry = new TunnelRegistry(server, options);
+        this.invertingProxy = options.invertingProxy() == null ? null
+                : new InvertingProxyListener(server, options, attempts, this::secured);
+        if (invertingProxy != null) registry.invertingProxy = invertingProxy.exchanges();
+    }
+
+    /** {@return the port of inverting-proxy agents, or null for a relay without one} */
+    InvertingProxyListener invertingProxy() {
+        return invertingProxy;
+    }
+
+    /** {@return {@code plain}, inside the TLS agents connect with (itself without)} */
+    private Socket secured(Socket plain, String logPrefix) throws IOException {
+        if (tls == null) return plain;
+        SSLContext context = agentContext != null ? agentContext : tls.getSslContext();
+        return Tls.serverHandshake(context, plain, new byte[0], false, server.tlsProtocols, this::configure,
+                server.tlsHandshakeTimeout, new TlsLog.Peer(logPrefix, "agent", null));
     }
 
     /** {@return the tunnels, for the relay's user requests} */
@@ -223,12 +245,15 @@ final class TunnelListener implements TunnelService {
      */
     @Override
     public void start() {
+        if (invertingProxy != null) invertingProxy.start();
         if (options.tunnelPort() < 0) {
             // Agents on the user listener only (acceptUpgraded): nothing to bind.
             accepting.set(true);
             started = true;
-            LOG.log(Level.INFO, "{0} accepting reverse-tunnel agents on its listener at {1}{2}", server.name,
-                    options.tunnelPath(), tls == null ? " without TLS (allowPlaintextForTests)" : "");
+            if (options.sameListener()) {
+                LOG.log(Level.INFO, "{0} accepting reverse-tunnel agents on its listener at {1}{2}", server.name,
+                        options.tunnelPath(), tls == null ? " without TLS (allowPlaintextForTests)" : "");
+            }
             return;
         }
         InetSocketAddress listener = server.getListenAddress();
@@ -241,6 +266,7 @@ final class TunnelListener implements TunnelService {
             socket.bind(new InetSocketAddress(host, options.tunnelPort()), 1024);
         } catch (IOException e) {
             Tls.closeQuietly(socket);
+            if (invertingProxy != null) invertingProxy.close();
             throw new UncheckedIOException("unable to bind the relay's tunnel port " + options.tunnelPort(), e);
         }
         serverSocket = socket;
@@ -257,6 +283,7 @@ final class TunnelListener implements TunnelService {
     public void stopAccepting() {
         if (!started || !accepting.compareAndSet(true, false)) return;
         if (serverSocket != null) Tls.closeQuietly(serverSocket);
+        // (Not the inverting-proxy agents' port: each request in progress takes them new calls.)
     }
 
     @Override
@@ -269,7 +296,10 @@ final class TunnelListener implements TunnelService {
         long nanos = Math.max(0, drain.toNanos());
         closeLock.lock();
         try {
-            if (tunnelsClosed) return;
+            if (tunnelsClosed) {
+                awaitClosed();
+                return;
+            }
             long deadline = System.nanoTime() + nanos;
             if (closeTimer != null) {
                 if (deadline - closeDeadline >= 0) return; // an earlier deadline stands
@@ -288,20 +318,65 @@ final class TunnelListener implements TunnelService {
         closeTunnels();
     }
 
-    /** Closes every tunnel, once. */
+    /** Whether a call waits for another's {@link #closeTunnels} (for tests). */
+    boolean awaitsClose() {
+        closeLock.lock();
+        try {
+            return closeLock.hasWaiters(tunnelsGone);
+        } finally {
+            closeLock.unlock();
+        }
+    }
+
+    /** Closes every tunnel, once. A call that finds another's under way returns when that is through. */
     private void closeTunnels() {
         closeLock.lock();
         try {
-            if (tunnelsClosed) return;
+            if (tunnelsClosed) {
+                awaitClosed();
+                return;
+            }
             tunnelsClosed = true;
+            closer = Thread.currentThread();
             if (closeTimer != null) closeTimer.cancel(false);
         } finally {
             closeLock.unlock();
         }
-        closeCarried();
-        ClientConnection.closeAll(http2Clients());
-        registry.close();
+        try {
+            closeCarried();
+            ClientConnection.closeAll(http2Clients());
+            if (invertingProxy != null) invertingProxy.close();
+            registry.close();
+        } finally {
+            closeLock.lock();
+            try {
+                closer = null;
+                tunnelsGone.signalAll();
+            } finally {
+                closeLock.unlock();
+            }
+        }
     }
+
+    /**
+     * Waits for the {@link #closeTunnels} under way, if any: each of its steps has a bound of its own,
+     * and it runs trackers, one of which may be what calls this. Holds closeLock.
+     */
+    private void awaitClosed() {
+        boolean interrupted = false;
+        long left = CLOSE_WAIT_NANOS;
+        while (closer != null && closer != Thread.currentThread() && left > 0) {
+            try {
+                left = tunnelsGone.awaitNanos(left);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    /** How long a stop waits for the close another call began, for trackers that never return. */
+    private static final long CLOSE_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     /** Guards the fields below; taken before the registry's lock, never after it. */
     private final ReentrantLock carriedLock = new ReentrantLock();
@@ -611,10 +686,7 @@ final class TunnelListener implements TunnelService {
             server.socketBuffers.client(plain);
             plain.setTcpNoDelay(true);
             if (headMillis > 0) plain.setSoTimeout((int) Math.min(Integer.MAX_VALUE, headMillis));
-            if (tls == null) return;
-            SSLContext context = agentContext != null ? agentContext : tls.getSslContext();
-            SSLSocket secure = Tls.serverHandshake(context, plain, new byte[0], false, server.tlsProtocols,
-                    TunnelListener.this::configure, server.tlsHandshakeTimeout, new TlsLog.Peer(logPrefix, "agent", null));
+            if (!(secured(plain, logPrefix) instanceof SSLSocket secure)) return;
             socket = secure;
             session = secure.getSession();
         }
@@ -1098,7 +1170,9 @@ final class TunnelListener implements TunnelService {
             }
             charged = true;
             TunnelPrincipal principal = authenticate(head, remote, door.session, logPrefix);
-            int refusal = principal == null ? 401 : principal.backend().equals(head.backend()) ? 0 : 403;
+            // (Inverting-proxy agents' backends are theirs alone.)
+            int refusal = principal == null ? 401 : principal.backend().equals(head.backend())
+                    && !registry.invertingProxyServes(head.backend()) ? 0 : 403;
             if (refusal != 0) {
                 LOG.log(Level.DEBUG, logPrefix + "upgrade for backend " + head.backend() + " refused (" + refusal + ")"
                         + (refusal == 403 ? ": the agent " + principal.agentId() + " serves " + principal.backend() : ""));

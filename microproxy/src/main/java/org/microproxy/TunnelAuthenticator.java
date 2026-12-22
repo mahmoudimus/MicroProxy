@@ -14,6 +14,10 @@ package org.microproxy;
  * counts towards {@link RelayOptions#maxUpgradeAttemptsPerAddress()}.
  *
  * <p>Implementations must be thread-safe: agents connect concurrently.
+ *
+ * <p>For agents of google/inverting-proxy ({@link RelayOptions.Builder#invertingProxy}) it is asked on
+ * each of their calls, and only the agent that took a request may answer it: it must return the same
+ * {@link TunnelPrincipal#agentId()} for an agent each time, though its token may have changed.
  */
 @FunctionalInterface
 public interface TunnelAuthenticator {

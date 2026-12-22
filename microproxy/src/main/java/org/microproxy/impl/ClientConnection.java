@@ -2410,6 +2410,87 @@ final class ClientConnection implements Runnable {
         return tunnelPort != null;
     }
 
+    /** The connection as the port of inverting-proxy agents has it ({@link #serveInvertingProxy}), or null. */
+    private volatile InvertingProxyListener.Connection agentCalls;
+
+    /** Whether the connection is an inverting-proxy agent's, on their port. */
+    boolean onInvertingProxyPort() {
+        return agentCalls != null;
+    }
+
+    /** Whether the connection is an agent's, on a port of theirs: no client's, so no tracker is told of it. */
+    boolean agentsOnly() {
+        return tunnelPort != null || agentCalls != null;
+    }
+
+    /**
+     * The options of the connection's HTTP/2. An inverting-proxy agent's are its port's own: its
+     * calls carry the bodies of many users' responses, and a user who reads none must not use up
+     * the window that the others' need, so the connection's has room for every stream's.
+     */
+    org.microproxy.Http2Options http2Options() {
+        org.microproxy.Http2Options options = server.http2Options;
+        if (agentCalls == null) return options;
+        int stream = 65_535;
+        long all = (long) stream * options.maxConcurrentStreams();
+        return options.toBuilder().initialWindowSize(stream)
+                .connectionWindowSize((int) Math.min(Integer.MAX_VALUE, Math.max(all, options.connectionWindowSize()))).build();
+    }
+
+    /**
+     * Serves a connection to the port of inverting-proxy agents on the calling thread, until it
+     * ends: each request is one of their calls, and nothing else of the proxy's sees any.
+     *
+     * @param socket the connection, past any TLS handshake
+     */
+    void serveInvertingProxy(InvertingProxyListener.Connection calls, Socket socket, InetSocketAddress remote) {
+        agentCalls = calls;
+        clientDetails.setClientAddress(remote);
+        try {
+            socket.setSoTimeout(server.clientIdleTimeoutMillis());
+            if (socket instanceof SSLSocket tls) {
+                sslSession = tls.getSession();
+                if ("h2".equals(tls.getApplicationProtocol())) {
+                    Http2Connection h2 = new Http2Connection(server, this, tls, new byte[0], flowContext, logPrefix, null);
+                    http2 = h2;
+                    if (closed) return;
+                    try {
+                        h2.serve();
+                    } finally {
+                        h2.awaitStreams(STREAMS_END_WAIT_NANOS);
+                    }
+                    return;
+                }
+            }
+            http1.untracked();
+            http1.attach(socket);
+            while (!closed) {
+                HttpRequest request;
+                try {
+                    http1.awaitRequest();
+                    request = http1.readRequest();
+                } catch (RequestHeadTimeoutException e) {
+                    http1.reject(HttpResponseStatus.REQUEST_TIMEOUT);
+                    return;
+                } catch (HttpParseException e) {
+                    http1.reject(e.status());
+                    return;
+                }
+                if (request == null || !calls.serve(http1, request)) return;
+            }
+        } catch (IOException e) {
+            LOG.log(Level.DEBUG, logPrefix + "inverting-proxy agent's connection failed: " + e);
+        } finally {
+            close();
+        }
+    }
+
+    /** The connection takes no more of an inverting-proxy agent's calls, and closes once those in progress are done. */
+    void stopAgentCalls() {
+        Http2Connection h2 = http2;
+        if (h2 != null) h2.stopGracefully();
+    }
+
     /** The connection's address, for an agent's attempts: a PROXY header's source when it had one. */
     InetSocketAddress clientAddress() {
         return clientDetails.getClientAddress();
@@ -4438,7 +4519,10 @@ final class ClientConnection implements Runnable {
             }
         }
         boolean replayable = ex.bodyReplayable();
-        ex.retries = webSocket || ex.forwarding != null ? null : Retries.forRequest(ex.retryPolicy, ex.request, ex.body);
+        // (Nor one for an inverting-proxy agent, which may have acted on it once it has it.)
+        boolean once = ex.tunnelBackend != null && server.tunnels != null
+                && server.tunnels.invertingProxyServes(ex.tunnelBackend);
+        ex.retries = webSocket || once || ex.forwarding != null ? null : Retries.forRequest(ex.retryPolicy, ex.request, ex.body);
         // A request a coalesced HTTP/2 connection answered 421 goes again on one of its own.
         boolean coalesce = true;
         // The retry policy sends the request again: after its backoff.
@@ -4856,6 +4940,10 @@ final class ClientConnection implements Runnable {
         if (refusal != null) {
             return respondDirect(ex, refusal, false, ResponseSource.PROXY);
         }
+        if (noInvertingProxySessions(backend, ex.channel.tunnelProtocol() != null
+                || ProxyUtils.isSwitchingToWebSocketProtocol(ex.request))) {
+            return invertingProxyRefusal(ex);
+        }
         // Who the user is, for the agent to pass on (forwardUser): the exchange's own
         // (tunnelRequestArrived, updated by authorizeTunnelBackend), which proxyToServerRequest
         // filters see; set again after them.
@@ -4901,9 +4989,10 @@ final class ClientConnection implements Runnable {
      * @param unprocessed the stream a tunnel left unprocessed, which the request is sent again
      *     for: its tunnel is used only if no other has room; null on the first attempt
      */
-    private ServerConnection tunnelStream(Exchange ex, ServerConnection unprocessed) {
+    private ServerConnection tunnelStream(Exchange ex, ServerConnection unprocessed) throws IOException {
         TunnelRegistry tunnels = server.tunnels;
         if (tunnels == null) return null;
+        if (tunnels.invertingProxyServes(ex.tunnelBackend)) return invertingProxyExchange(ex, tunnels.invertingProxy);
         ServerConnection avoid = unprocessed instanceof Http2UpstreamStream stream ? stream.carrier() : null;
         try {
             ServerConnection stream = tunnels.stream(ex.tunnelBackend, avoid, ex.flow, ex.log,
@@ -4917,6 +5006,82 @@ final class ClientConnection implements Runnable {
         } catch (IOException e) {
             LOG.log(Level.DEBUG, ex.log + "no tunnel stream to " + ex.tunnelBackend + ": " + e.getMessage());
             return null;
+        }
+    }
+
+    /** Whether {@code backend}'s agents carry requests alone, and this is a {@code session} (a WebSocket, a {@code CONNECT}). */
+    private boolean noInvertingProxySessions(String backend, boolean session) {
+        return session && server.tunnels != null && server.tunnels.invertingProxyServes(backend);
+    }
+
+    private boolean invertingProxyRefusal(Exchange ex) throws IOException {
+        ex.flow.setResponseCodeDetails("inverting_proxy_requests_only");
+        return respondDirect(ex, errorResponse(ex, HttpResponseStatus.valueOf(501),
+                "Not Implemented: the backend's agents carry no WebSockets and no CONNECT"), true, ResponseSource.PROXY);
+    }
+
+    /**
+     * Has an inverting-proxy agent take {@code ex}'s request ({@link InvertingProxyExchanges}), waiting
+     * for one up to the connect timeout (at least a second, as for a tunnel's stream).
+     *
+     * @return the exchange with the agent that did; null if there is none, if as many requests wait
+     *     as may, or if none did in time
+     * @throws ClientFailure if the client left meanwhile
+     */
+    private ServerConnection invertingProxyExchange(Exchange ex, InvertingProxyExchanges exchanges) throws IOException {
+        if (!exchanges.hasAgents(ex.tunnelBackend)) {
+            server.stats.reverseTunnels.backend(ex.tunnelBackend).noAgent.inc();
+            return null;
+        }
+        String name = ex.flow.getClientDetails().getUserName();
+        String user = name == null || name.isEmpty() || !TunnelIdentity.isFieldValue(name) ? null
+                : TunnelIdentity.fieldValue(name);
+        InvertingProxyExchanges.Exchange offered = exchanges.offer(ex.tunnelBackend, user);
+        if (offered == null) return null;
+        InvertingProxyExchange conn = null;
+        boolean taken = false;
+        try {
+            conn = new InvertingProxyExchange(server, offered, TunnelRegistry.hostAndPort(ex.tunnelBackend), ex.flow);
+            // (A client that resets its stream closes it, which ends the wait.)
+            ex.channel.serverConnectionInUse(conn);
+            Http1ClientChannel h1 = ex.channel instanceof Http1ClientChannel c ? c : null;
+            IOException left = null;
+            if (h1 != null) {
+                h1.awaitingServer(() -> true, () -> {
+                    try {
+                        if (h1.watch().endedByProxy()) endedUnderneath();
+                    } finally {
+                        offered.done();
+                    }
+                });
+            }
+            try {
+                taken = offered.awaitFetch(TimeUnit.MILLISECONDS.toNanos(Math.max(1000, connectTimeoutMillis(ex))));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                if (h1 != null) left = h1.serverAnswered();
+            }
+            if (left != null) {
+                taken = false;
+                throw new ClientFailure(left);
+            }
+            if (!ex.channel.serverConnectionDone(conn)) {
+                taken = false;
+                throw new ClientFailure(new IOException("the client left"));
+            }
+            if (!taken) {
+                exchanges.counters(ex.tunnelBackend).expired().inc();
+                return null;
+            }
+            conn.fetched(ex.flow);
+            ex.flow.tunnelAgent(offered.agentId());
+            return conn;
+        } finally {
+            if (!taken) {
+                if (conn != null) conn.close();
+                offered.done();
+            }
         }
     }
 
@@ -4977,6 +5142,7 @@ final class ClientConnection implements Runnable {
         if (refusal != null) {
             return respondDirect(ex, refusal, false, ResponseSource.PROXY);
         }
+        if (noInvertingProxySessions(backend, true)) return invertingProxyRefusal(ex);
         // What the agent is asked for: its backend's port, which it maps to its own host.
         HostAndPort agentTarget = new HostAndPort(backend, target.port());
         String hostAndPort = agentTarget.toString();
@@ -5464,6 +5630,8 @@ final class ClientConnection implements Runnable {
             };
             if (ex.hopChanges != null) ex.hopChanges.make(request, finish);
             else finish.run();
+            // (Asked before the head is written: a connection that does not take it removes it.)
+            boolean expectsContinue = HttpUtil.is100ContinueExpected(request);
             try {
                 conn.writeRequestHead(request, streamingBody, ex.trailersAccepted);
             } catch (IOException e) {
@@ -5481,12 +5649,12 @@ final class ClientConnection implements Runnable {
             boolean continueSent = false;
             if (streamingBody) {
                 HttpResponse early = null;
-                if (HttpUtil.is100ContinueExpected(request)) {
+                if (expectsContinue) {
                     // Let the server decide whether it wants the body before reading it from the
                     // client, which is waiting for a 100 (Continue). Servers that ignore Expect
                     // never answer, so after a short wait the proxy continues on their behalf.
                     // (No body has been read yet: a 421 on a coalesced stream may go again.)
-                    early = awaitServerData(conn, CONTINUE_TIMEOUT_MS)
+                    early = conn.takesExpect() && awaitServerData(conn, CONTINUE_TIMEOUT_MS)
                             ? readResponseHead(ex, conn, true, retryAllowed, true, null, false) : null;
                     if (early == null || early.status().code() == 100) {
                         writeToClient(ex.channel::writeContinue);
@@ -8946,7 +9114,11 @@ final class ClientConnection implements Runnable {
      * logic as any request. Returns false if the exchange closed (reset) its stream.
      */
     boolean handleStream(ClientChannel channel, HttpRequest request) throws IOException {
-        return handleRequest(channel, request);
+        InvertingProxyListener.Connection calls = agentCalls;
+        if (calls == null) return handleRequest(channel, request);
+        boolean more = calls.serve(channel, request);
+        if (!more && calls.refusedTooOften()) stopAgentCalls();
+        return more;
     }
 
     /** Forgets a server connection that closed. */

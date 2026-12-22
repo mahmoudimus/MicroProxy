@@ -629,6 +629,12 @@ final class AdminServer {
             protocols.addAll(List.of("http/1.1", TunnelHandshake.UPGRADE_TOKEN));
             list.add(listener(server.name + "_tunnel", "tcp", tunnels.address(), protocols, tunnels.accepting()));
         }
+        if (server.tunnel instanceof TunnelListener tunnels && tunnels.invertingProxy() != null
+                && tunnels.invertingProxy().address() != null) {
+            List<String> protocols = tunnels.tls() ? List.of("tls", "http/1.1", "h2") : List.of("http/1.1");
+            list.add(listener(server.name + "_inverting_proxy", "tcp", tunnels.invertingProxy().address(), protocols,
+                    tunnels.invertingProxy().accepting()));
+        }
         return list;
     }
 
@@ -928,6 +934,21 @@ final class AdminServer {
             m.put("going_away", a.goingAway());
             byBackend.computeIfAbsent(a.backend(), k -> new ArrayList<>()).add(m);
         }
+        InvertingProxyExchanges inverting = registry.invertingProxy;
+        if (inverting != null) {
+            for (InvertingProxyExchanges.Seen a : inverting.snapshot()) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("agent_id", a.agentId());
+                m.put("kind", "inverting-proxy");
+                m.put("remote_address", hostPort(a.remoteAddress()));
+                m.put("connected_at", a.since().toString());
+                m.put("age_seconds", Math.max(0, Duration.between(a.since(), now).toMillis()) / 1000.0);
+                m.put("active_streams", a.running());
+                m.put("requests", a.requests());
+                m.put("going_away", false);
+                byBackend.computeIfAbsent(a.backend(), k -> new ArrayList<>()).add(m);
+            }
+        }
         byBackend.forEach((backend, agents) -> {
             Map<String, Object> b = new LinkedHashMap<>();
             b.put("name", backend);
@@ -948,6 +969,7 @@ final class AdminServer {
                         .append("::age_seconds=").append(a.get("age_seconds"))
                         .append("::active_streams=").append(a.get("active_streams"))
                         .append("::requests=").append(a.get("requests"))
+                        .append(a.get("kind") != null ? "::kind=" + a.get("kind") : "")
                         .append(a.get("instance") != null ? "::instance=" + a.get("instance") : "")
                         .append((Boolean) a.get("going_away") ? "::going_away" : "").append('\n');
             }

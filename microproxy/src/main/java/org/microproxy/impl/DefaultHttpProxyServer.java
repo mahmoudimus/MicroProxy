@@ -772,11 +772,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                         + " answer requests routed to one backend with another's responses; drop the cache or the"
                         + " route");
             }
-            if (relay.tunnelPort() < 0 && relay.tls() != null) {
+            if (relay.tunnelPort() < 0 && relay.invertingProxy() == null && relay.tls() != null) {
                 throw new IllegalStateException("RelayOptions.tls is the TLS of a separate tunnel port"
                         + " (RelayOptions.Builder.tunnelPort); agents on the listener use its TLS (withSslContextSource)");
             }
-            if ((relay.tunnelPort() < 0 || relay.sameListener()) && b.http2CleartextOnly) {
+            if ((relay.tunnelPort() < 0 && relay.invertingProxy() == null || relay.sameListener()) && b.http2CleartextOnly) {
                 throw new IllegalStateException("agents upgrade with HTTP/1.1, which an h2c-only listener"
                         + " (withHttp2CleartextOnly) does not serve; give them a tunnel port (RelayOptions.Builder.tunnelPort)");
             }
@@ -837,12 +837,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     /**
      * The relay's or agent's tunnels, or null when the proxy is neither (or a relay with no place
-     * for its agents: neither a tunnel port nor the user listener).
+     * for its agents: no tunnel port, not the user listener, no port of inverting-proxy agents).
      */
     private TunnelService tunnelService(DefaultHttpProxyServerBootstrap b) {
         if (b.tunnelServiceForTests != null) return b.tunnelServiceForTests.apply(this);
         if (b.agent != null) return new TunnelAgent(this, b.agent);
-        if (b.relay != null && (b.relay.tunnelPort() >= 0 || b.relay.sameListener())) {
+        if (b.relay != null && (b.relay.tunnelPort() >= 0 || b.relay.sameListener()
+                || b.relay.invertingProxy() != null)) {
             return new TunnelListener(this, b.relay);
         }
         return null;
@@ -1679,6 +1680,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // So is a relay's tunnel port: the clone's agents connect on any free one.
         if (config.relay != null && config.relay.tunnelPort() > 0) {
             copy.withRelay(config.relay.toBuilder().tunnelPort(0).build());
+        }
+        if (config.relay != null && config.relay.invertingProxy() != null) {
+            RelayOptions.Builder relay = (config.relay.tunnelPort() > 0 ? config.relay.toBuilder().tunnelPort(0)
+                    : config.relay.toBuilder());
+            copy.withRelay(relay.invertingProxy(config.relay.invertingProxy().toBuilder().port(0).build()).build());
         }
         return copy;
     }

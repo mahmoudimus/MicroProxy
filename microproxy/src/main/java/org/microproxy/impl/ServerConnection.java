@@ -313,6 +313,14 @@ class ServerConnection {
         return false;
     }
 
+    /**
+     * Whether a request's {@code Expect: 100-continue} may be left to the server: if not, the proxy
+     * answers it itself, once it has the connection.
+     */
+    boolean takesExpect() {
+        return true;
+    }
+
     boolean supportsWebSockets() {
         return true;
     }

@@ -659,6 +659,8 @@ final class TunnelRegistry {
      * unhealthy) does not count: a backend whose agents have all paused has no agent to wait for.
      */
     boolean hasAgents(String backend) {
+        InvertingProxyExchanges inverting = invertingProxy;
+        if (inverting != null && inverting.serves(backend)) return inverting.hasAgents(backend);
         for (Http2UpstreamConnection c : origins.connections(key(backend))) {
             if (!c.refusesStreams()) return true;
         }
@@ -673,7 +675,18 @@ final class TunnelRegistry {
      * not {@code 404}.
      */
     boolean connected(String backend) {
+        InvertingProxyExchanges inverting = invertingProxy;
+        if (inverting != null && inverting.serves(backend)) return inverting.hasAgents(backend);
         return !origins.connections(key(backend)).isEmpty();
+    }
+
+    /** The requests of backends that inverting-proxy agents serve, which have no tunnels; null for a relay without any. */
+    volatile InvertingProxyExchanges invertingProxy;
+
+    /** Whether inverting-proxy agents serve {@code backend}. */
+    boolean invertingProxyServes(String backend) {
+        InvertingProxyExchanges inverting = invertingProxy;
+        return inverting != null && inverting.serves(backend);
     }
 
     /** {@return the tunnels of {@code backend} that take new streams, full or not} */

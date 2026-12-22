@@ -363,6 +363,68 @@ Each backend is an upstream of its own, named `tunnel:<backend>`, for the
   `upstream_max_connection_duration`) never retire a tunnel. A tunnel is the agent's connection,
   which the relay could not make again.
 
+### Agents of google/inverting-proxy
+
+A relay can also take the unmodified agent of
+[google/inverting-proxy](https://github.com/google/inverting-proxy), for backends that run it
+already. Use MicroProxy's own [agent](#agent) wherever both can run, for one reason above all: **a
+backend that fails in the middle of a response looks as if it had finished.** The inverting-proxy
+agent ends such a response properly and drops its `Content-Length`, so neither the relay nor the
+user can tell that part of it is missing.
+
+These agents call a port of their own, with the relay's tunnel TLS and authenticator:
+
+```java
+RelayOptions.builder()
+        .authenticator(TunnelTokens.fromFile(Path.of("tunnel-tokens")))
+        .route(RelayOptions.Route.host("docs.example.com", "docs"))
+        .invertingProxy(InvertingProxyOptions.builder().port(8444).backends(List.of("docs")).build())
+        .build();
+```
+
+On the command line these are `--tunnel-inverting-proxy-port 8444
+--tunnel-inverting-proxy-backends docs`, and `--tunnel-inverting-proxy-path` when the agent's
+`-proxy` URL has a path. That URL must end in `/`:
+
+```bash
+inverting-proxy-agent -proxy=https://relay.example.com:8444/ -backend=docs -host=localhost:8080
+```
+
+- **Backends.** The ones named here are served by these agents alone: any other agent that asks for
+  one gets `403`. They take routes, access rules and circuit breakers like others, but no hash
+  policy, since agents take requests as they come.
+- **Tokens.** The agent has no option for a token. It sends an access token of the Google account it
+  finds. For a `TunnelTokens` token, give it a home directory with `.config/gcloud/properties`
+  naming an account, and `.config/gcloud/credentials` with that account's `access_token`. For real
+  Google credentials, write a `TunnelAuthenticator` that checks them.
+- **Agent identity.** The authenticator is asked on every call, and only the agent that took a
+  request may answer it. So it must return the same `agentId` for an agent each time, whatever its
+  token is by then, or every answer after a new token is refused with `404`.
+- **What does not work.** WebSockets and `CONNECT` are answered `501`. So the
+  [TCP](#tcp) ports of a backend are out of reach too.
+- **Time limits.** The agent gives up on a whole response after `-request-forwarding-timeout` (60
+  seconds unless set), however fast it comes. Raise it for long downloads and streams.
+- **Users who leave.** The relay cannot tell the agent, so its backend goes on with the request.
+- **User identity.** With `-forward-user-id` the agent passes on the user's name as
+  `X-Inverting-Proxy-User-ID`. The relay removes fields of that kind from users' requests.
+
+What users get when something goes wrong:
+
+| What happens | Status, [flag](../reference/response-flags.md) |
+|---|---|
+| no agent has polled in the last 10 seconds | `503`, `UH` |
+| no agent takes the request within the connect timeout (at least 1 second), or 100 wait already | `503`, `UO` |
+| the agent takes it but never answers | `504`, `UT` |
+| the agent's call ends before it has the whole request | `502`, `UC` |
+| the agent answers with a `1xx` status, which is all it passes on of a backend that sends one | `502`, details `inverting_proxy_interim_response` |
+| the agent's answer has no body length, or more than one (its backend may speak HTTP/1.0) | `502`, details `inverting_proxy_response_framing` |
+| the agent's connection ends in the middle of the response | the response is cut |
+
+The relay never sends such a request again, whatever the
+[retry policy](upstream-resilience.md#retry-policy) says, since it cannot know whether the agent
+that took it acted on it.
+`InvertingProxyOptions` has the limits on polls, waiting requests and how long a poll lasts.
+
 ## Agent
 
 An agent runs next to the backend and needs no inbound port. Start it with `withAgent`, giving
@@ -1069,6 +1131,9 @@ part is their kind.
 | `affinity_hit`, `affinity_miss` | relay | streams of requests with a hash ([Affinity](#affinity)) on the agent instance it fell to, or on another because that one had no room |
 | `cx_overflow` | relay | upgrades refused `503` because the backend or the agent had as many tunnels as the relay allows ([Relay](#relay)) |
 | `reconnects` | agent | tunnels opened again after an earlier one closed or failed |
+| `inverting_proxy_polls_active`, `inverting_proxy_rq_waiting` | relay | for a backend of [inverting-proxy agents](#agents-of-googleinverting-proxy): their polls open now, and user requests that wait for one of them to take it |
+| `inverting_proxy_rq_total`, `inverting_proxy_rq_expired` | relay | user requests those agents took, and those none took in time (`503`, `UO`) |
+| `inverting_proxy_answers_refused` | relay | those agents' answers to a request that was not theirs, or over (`404`), or being answered already (`409`) |
 
 Backends are bounded as clusters are: at most `--stats-max-clusters` (100 by default) have stats of
 their own, and past that a new backend counts in `reverse_tunnel.other.*`, or with
@@ -1087,7 +1152,10 @@ notebooks::tunnel-tokens#1::203.0.113.7:51234::age_seconds=3612.5::active_stream
 notebooks::tunnel-tokens#2::198.51.100.4:40112::age_seconds=12.031::active_streams=0::requests=3::going_away
 ```
 
-`/listeners` shows the tunnel port as `<name>_tunnel`, and `/config_dump` shows the relay's
+`/tunnels` lists inverting-proxy agents too, with `kind=inverting-proxy`: they are there while
+they poll, and for 10 seconds after, and their active streams are the requests they have taken.
+`/listeners` shows the tunnel port as `<name>_tunnel`, and the port of inverting-proxy agents as
+`<name>_inverting_proxy`, and `/config_dump` shows the relay's
 settings (`relay`: tunnel port and address, whether agents may use the user listener, path,
 authenticator by class, agents' CAs, default backend, routes, declared backends, user authenticator
 by class, per-backend access rules and hash policies, keepalive) or the
@@ -1203,7 +1271,6 @@ The relay and agent enforce these properties:
   the relay opens bidirectional streams carrying HTTP/3 framing, since HTTP/3 forbids
   server-initiated request streams.
 
-- **Phase 6, inverting-proxy compatibility:** optional, planned (tracked in
-  [issue #253](https://github.com/mahmoudimus/MicroProxy/issues/253)). The relay speaks
-  inverting-proxy's agent protocol, authenticated, so its existing agents can use a MicroProxy
-  relay.
+- **Phase 6, inverting-proxy compatibility:** built. The relay speaks inverting-proxy's agent
+  protocol on a port of its own, authenticated, so its existing agents can serve a MicroProxy
+  relay's backends (see [Agents of google/inverting-proxy](#agents-of-googleinverting-proxy)).

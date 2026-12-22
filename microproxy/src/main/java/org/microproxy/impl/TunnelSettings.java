@@ -49,6 +49,7 @@ import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.KeyMaterial;
 import org.microproxy.NoProxyRules;
 import org.microproxy.ProxyAuthenticator;
+import org.microproxy.InvertingProxyOptions;
 import org.microproxy.RelayOptions;
 import org.microproxy.ReverseProxyMode;
 import org.microproxy.TunnelAuthenticator;
@@ -71,7 +72,8 @@ public final class TunnelSettings {
     /** The keys only a relay takes. */
     static final List<String> RELAY_KEYS = List.of("tunnel_port", "tunnel_path", "tunnel_tokens", "tunnel_agent_ca",
             "tunnel_default_backend", "tunnel_routes", "tunnel_backends", "tunnel_user_auth", "tunnel_backend_access",
-            "tunnel_hash_policy", "tunnel_max_tunnels", "tunnel_max_tunnels_per_agent", "tunnel_same_listener");
+            "tunnel_hash_policy", "tunnel_max_tunnels", "tunnel_max_tunnels_per_agent", "tunnel_same_listener",
+            "tunnel_inverting_proxy_port", "tunnel_inverting_proxy_path", "tunnel_inverting_proxy_backends");
     /** The keys only an agent takes. */
     static final List<String> AGENT_KEYS = List.of("tunnel_backend", "tunnel_instance", "tunnel_to", "tunnel_connections",
             "tunnel_token", "tunnel_token_file", "tunnel_token_env", "tunnel_client_cert", "tunnel_client_key",
@@ -350,6 +352,20 @@ public final class TunnelSettings {
         });
         set(s, "tunnel_max_tunnels_per_agent", names, v -> r.maxTunnelsPerAgent(integer(v)));
         set(s, "tunnel_same_listener", names, v -> r.sameListener(bool(v)));
+        if (s.keySet().stream().anyMatch(k -> k.startsWith("tunnel_inverting_proxy_"))) {
+            InvertingProxyOptions before = base != null ? base.invertingProxy() : null;
+            InvertingProxyOptions.Builder p = before != null ? before.toBuilder() : InvertingProxyOptions.builder();
+            set(s, "tunnel_inverting_proxy_port", names, v -> p.port(integer(v)));
+            set(s, "tunnel_inverting_proxy_path", names, v -> p.path(v.strip()));
+            set(s, "tunnel_inverting_proxy_backends", names, v -> p.backends(backends(v)));
+            try {
+                r.invertingProxy(p.build());
+            } catch (IllegalStateException e) {
+                throw new IllegalArgumentException(names.mode("relay") + ": " + e.getMessage() + " ("
+                        + names.keyLikeMode("tunnel_inverting_proxy_port") + ", "
+                        + names.keyLikeMode("tunnel_inverting_proxy_backends") + ")", e);
+            }
+        }
         set(s, "tunnel_allow_plaintext", names, v -> r.allowPlaintextForTests(bool(v)));
         if (base == null && tokens.get() == null && agentCas.get() == null) {
             throw new IllegalArgumentException(names.mode("relay") + " needs " + names.keyLikeMode("tunnel_tokens")

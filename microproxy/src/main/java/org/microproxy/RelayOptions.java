@@ -98,6 +98,7 @@ public final class RelayOptions {
 
     private final int tunnelPort;
     private final boolean sameListener;
+    private final InvertingProxyOptions invertingProxy;
     private final String tunnelPath;
     private final SslContextSource tls;
     private final TunnelAuthenticator authenticator;
@@ -120,6 +121,7 @@ public final class RelayOptions {
     private RelayOptions(Builder b) {
         tunnelPort = b.tunnelPort;
         sameListener = b.sameListener;
+        invertingProxy = b.invertingProxy;
         tunnelPath = b.tunnelPath;
         tls = b.tls;
         authenticator = b.authenticator;
@@ -151,6 +153,7 @@ public final class RelayOptions {
             }
         }
         if (defaultBackend != null) known.add(defaultBackend);
+        if (invertingProxy != null) known.addAll(invertingProxy.backends());
         known.addAll(AnyTunnelAuthenticator.tokenBackends(authenticator));
         knownBackends = Collections.unmodifiableSet(known);
     }
@@ -173,6 +176,7 @@ public final class RelayOptions {
         Builder b = new Builder();
         b.tunnelPort = tunnelPort;
         b.sameListener = sameListener;
+        b.invertingProxy = invertingProxy;
         b.tunnelPath = tunnelPath;
         b.tls = tls;
         b.authenticator = authenticator;
@@ -211,6 +215,15 @@ public final class RelayOptions {
      */
     public boolean sameListener() {
         return sameListener;
+    }
+
+    /**
+     * What google/inverting-proxy agents may serve ({@link Builder#invertingProxy}).
+     *
+     * @return the options, or null if the relay takes none
+     */
+    public InvertingProxyOptions invertingProxy() {
+        return invertingProxy;
     }
 
     /** {@return the path agents ask to upgrade at ({@link #DEFAULT_TUNNEL_PATH} by default)} */
@@ -494,6 +507,7 @@ public final class RelayOptions {
     @Override
     public String toString() {
         return "RelayOptions[tunnelPort=" + tunnelPort + (sameListener ? ", sameListener=true" : "")
+                + (invertingProxy != null ? ", invertingProxy=" + invertingProxy : "")
                 + ", tunnelPath=" + tunnelPath
                 + ", tls=" + (tls == null ? "listener" : tls.getClass().getName())
                 + ", authenticator=" + authenticator + ", allowPlaintextForTests=" + allowPlaintextForTests
@@ -1016,6 +1030,7 @@ public final class RelayOptions {
     public static final class Builder {
         private int tunnelPort = -1;
         private boolean sameListener;
+        private InvertingProxyOptions invertingProxy;
         private String tunnelPath = DEFAULT_TUNNEL_PATH;
         private SslContextSource tls;
         private TunnelAuthenticator authenticator;
@@ -1090,6 +1105,18 @@ public final class RelayOptions {
          */
         public Builder sameListener(boolean enabled) {
             sameListener = enabled;
+            return this;
+        }
+
+        /**
+         * Lets agents of google/inverting-proxy serve some of the relay's backends, on a port of
+         * their own with the relay's TLS and {@link #authenticator}. Off by default.
+         *
+         * @param options the port and the backends, or null for none
+         * @return this builder
+         */
+        public Builder invertingProxy(InvertingProxyOptions options) {
+            invertingProxy = options;
             return this;
         }
 
@@ -1445,13 +1472,21 @@ public final class RelayOptions {
                 throw new IllegalStateException("a relay needs a TunnelAuthenticator (RelayOptions.Builder.authenticator),"
                         + " such as TunnelTokens");
             }
-            if (!agentTrust.isEmpty() && tunnelPort < 0) {
+            if (!agentTrust.isEmpty() && tunnelPort < 0 && invertingProxy == null) {
                 throw new IllegalStateException("agents' client certificates (RelayOptions.Builder.agentTrust) are asked"
                         + " for on a tunnel port of their own (RelayOptions.Builder.tunnelPort), never on the user listener");
             }
             if (agentTrust.isEmpty() && AnyTunnelAuthenticator.usesCertificates(authenticator)) {
                 throw new IllegalStateException("a CertificateTunnelAuthenticator accepts certificates the relay verified;"
                         + " give RelayOptions.Builder.agentTrust the CAs that issue the agents' certificates");
+            }
+            if (invertingProxy != null) {
+                for (String b : invertingProxy.backends()) {
+                    if (!backendHashPolicies.getOrDefault(b, List.of()).isEmpty()) {
+                        throw new IllegalStateException("the backend " + b + " has a hash policy, but its inverting-proxy"
+                                + " agents take requests as they come: the relay cannot choose one");
+                    }
+                }
             }
             return new RelayOptions(this);
         }

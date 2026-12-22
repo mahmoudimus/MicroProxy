@@ -1070,6 +1070,8 @@ tunnel with an HTTP/1.1 upgrade, after which the connection carries HTTP/2 with 
 
 ## Reverse tunnels: `TunnelListener` and `TunnelRegistry`
 
+(Agents of google/inverting-proxy: see the section after this one.)
+
 A relay with a tunnel port (`RelayOptions.tunnelPort() >= 0`) gets a `TunnelListener` as its
 `TunnelService` (`DefaultHttpProxyServer.tunnelService`). It binds the port on the listener's address, and runs each connection on a
 virtual thread of its own: TLS as the server (`RelayOptions.tls()`, else the listener's
@@ -1466,3 +1468,28 @@ records its backend and `tunnel-<n>@<relay>`.
 - `AllocationTest` guards the allocation per small keep-alive request (about 4 KB with its
   allocation-free client; the 4.7 KB in [Architecture](../../../../../../../docs/architecture.md#why-virtual-threads-instead-of-netty) includes a simple benchmark client's own); the
   HTTP/2 additions cost HTTP/1 requests nothing.
+
+## Inverting-proxy agents: `InvertingProxyListener`, `InvertingProxyExchanges`, `InvertingProxyExchange`
+
+- **The port.** `TunnelListener` owns an `InvertingProxyListener` when `RelayOptions.invertingProxy()`
+  is set, starts it with itself, and closes it with the last tunnels: while the relay drains, its
+  agents need calls, on new connections too, for the requests in progress. It shares the tunnel port's TLS
+  (`TunnelListener.secured`) and `Attempts`. Each connection is a `ClientConnection` served by
+  `serveInvertingProxy`: HTTP/2 when ALPN says `h2`, else an HTTP/1.1 loop. `agentsOnly()` keeps
+  trackers, the drain of user connections and the `isStopping` refusal of streams away from it,
+  and `http2Options()` gives it a connection window with room for every stream's.
+- **A call.** `Connection.serve`: path and method, then the authenticator, before a byte of a body
+  is read. Until a call is accepted the connection is an attempt in progress of its address, and
+  the first calls are asked one at a time (`Connection.first`); after that only refusals count.
+- **The states.** `InvertingProxyExchanges`: one lock per backend; WAITING, LISTED, FETCHED,
+  ANSWERING, DONE, each step once. The fetch binds an exchange to an agent. An agent counts as
+  present while it polls and for `ABSENT_NANOS` after.
+- **The bytes.** Each exchange has two `BytePipe`s of 64 KiB: the user's side writes the request to
+  one, the fetch's handler reads it; the answer's handler writes the response to the other, the
+  user's side reads it. The user's side is an `InvertingProxyExchange`, a `ServerConnection` over a
+  `StreamSocket` on the pipes, so the proxy's own writer, parser, limits and timeouts apply. It is
+  `multiplexed()` (never pooled), `retryable` never, `takesExpect()` false (the relay answers `100`).
+- **Cuts.** `Exchange.onCut`/`cutDone` hold what ends each of the agent's calls while it runs, run
+  under `cutLock` so that a cut never reaches the next call on the connection. `close(hasAll)`
+  ends the user's side: with the whole response read, the answer may end by itself.
+
