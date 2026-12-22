@@ -53,7 +53,20 @@ The channel owns:
   closing, since closing with bytes unread or still arriving resets the connection, and the reset
   can discard the response.
 - **Waiting.** `awaitUnlessClientLeaves` is the chained-proxy backoff wait, which stops early if
-  the client disconnects.
+  the client disconnects. For HTTP/1, so does the wait for the server's response
+  (`readResponseHead`, from `awaitingServer` to `serverAnswered`): nobody reads the client then, so
+  after a second or two a `ClientWatch` does, on a virtual thread of its own. The client's end closes
+  the server connection, which ends the wait; the exchange fails as the client's (`ClientFailure`), not
+  the server's: no retry, no outlier. What the client sends meanwhile stays in its `ByteReader` for the
+  next request. A read cannot be ended without closing the socket, so the response is written while
+  the watch still reads, and whoever reads the client next takes the reader back first (`reader()`).
+  If the proxy itself ended the HTTP/2 or HTTP/3 stream the client's connection runs in, or that
+  stream's connection (`StreamSocket.Stream.endedByProxy`), the wait ends too, but as the proxy's
+  close of the client connection does.
+  With `withHalfClosedClients` only a reset is the client's leaving, and TLS 1.2 clients are not watched:
+  the JDK ends its own output as it reads their `close_notify`. Not watched either: a `CONNECT`'s wait
+  (the server may speak first in its tunnel), and the rest of a response once its head came, where a
+  client that left is noticed as the proxy writes to it.
 - **The exchange's `ClientFlowContext`** (timings, upstream status). For HTTP/1 it is the
   connection's single one; each HTTP/2 or HTTP/3 stream has its own (`FlowContext.getStreamId()`,
   `getHttpVersion()`).

@@ -164,6 +164,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     boolean sendProxyProtocol;
     /** Accept requests with both Transfer-Encoding and Content-Length (dropping the latter). */
     boolean allowChunkedLength;
+    /** Keep the request of a client that ended its output. */
+    boolean halfClosedClients;
     int maxWebSocketFrameBufferSize = 1 << 20;
     int maxWebSocketMessageSize = 16 << 20;
     boolean sharedServerConnectionPool;
@@ -324,6 +326,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.trustedProxyHeader = trustedProxyHeader;
         c.sendProxyProtocol = sendProxyProtocol;
         c.allowChunkedLength = allowChunkedLength;
+        c.halfClosedClients = halfClosedClients;
         c.maxWebSocketFrameBufferSize = maxWebSocketFrameBufferSize;
         c.maxWebSocketMessageSize = maxWebSocketMessageSize;
         c.sharedServerConnectionPool = sharedServerConnectionPool;
@@ -568,6 +571,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             withProxyAuthenticator(org.microproxy.extras.BasicCredentials.load(java.nio.file.Path.of(p.getProperty("proxy_auth_file").strip())));
         }
         if (p.containsKey("allow_chunked_length")) withAllowChunkedLength(bool(p, "allow_chunked_length"));
+        if (p.containsKey("half_closed_clients")) withHalfClosedClients(bool(p, "half_closed_clients"));
         if (p.containsKey("use_shared_server_connection_pool")) {
             withSharedServerConnectionPool(bool(p, "use_shared_server_connection_pool"));
         }
@@ -1846,6 +1850,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withSendProxyProtocol(boolean sendProxyProtocol) {
         this.sendProxyProtocol = sendProxyProtocol;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withHalfClosedClients(boolean keep) {
+        this.halfClosedClients = keep;
         return this;
     }
 

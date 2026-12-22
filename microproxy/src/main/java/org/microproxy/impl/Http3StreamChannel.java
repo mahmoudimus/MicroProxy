@@ -489,8 +489,25 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
         writer.headers(Http3Messages.responseFields(code, response.headers()), end);
     }
 
+    /** What {@link #drained()} returns, set before the stream is reset. */
+    volatile String drained;
+
+    @Override
+    public String drained() {
+        return drained;
+    }
+
+    /** The proxy reset the stream; set before its reads fail. */
+    volatile boolean endedByProxy;
+
+    @Override
+    public boolean endedByProxy() {
+        return endedByProxy || connection.byProxy();
+    }
+
     /** Resets the stream both ways with {@code code}, as a stream error or a cancelled exchange does. */
     void resetStream(Http3ErrorCode code) {
+        endedByProxy = true;
         writer.reset(code);
         reader.abort(code);
     }

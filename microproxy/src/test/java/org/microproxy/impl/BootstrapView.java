@@ -358,4 +358,14 @@ public record BootstrapView(
         DefaultHttpProxyServer s = (DefaultHttpProxyServer) server;
         return new long[] {s.readLimiter.rate(), s.writeLimiter.rate()};
     }
+
+    /** {@return a copy of {@code b}, as a proxy that starts takes one} */
+    public static HttpProxyServerBootstrap copy(HttpProxyServerBootstrap b) {
+        return ((DefaultHttpProxyServerBootstrap) b).copy();
+    }
+
+    /** Whether {@code b} keeps the requests of clients that ended their output. */
+    public static boolean halfClosedClients(HttpProxyServerBootstrap b) {
+        return ((DefaultHttpProxyServerBootstrap) b).halfClosedClients;
+    }
 }

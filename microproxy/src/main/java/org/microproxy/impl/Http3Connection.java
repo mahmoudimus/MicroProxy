@@ -389,6 +389,7 @@ final class Http3Connection extends Http3Endpoint {
         if (tracked != null) writer.afterWrite = tracked::drain;
         Http3StreamChannel stream = new Http3StreamChannel(this, reader, writer, flow);
         channel[0] = stream;
+        reader.onResetHere = () -> stream.endedByProxy = true;
         stateLock.lock();
         try {
             streams.put(id, stream);
@@ -797,6 +798,7 @@ final class Http3Connection extends Http3Endpoint {
         for (Http3StreamChannel s : open) {
             s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
             s.flowContext().defaultResponseCodeDetails(details);
+            s.drained = details;
             s.resetStream(Http3ErrorCode.H3_REQUEST_CANCELLED);
         }
     }
@@ -812,6 +814,26 @@ final class Http3Connection extends Http3Endpoint {
         } finally {
             stateLock.unlock();
         }
+    }
+
+    /** The proxy closes the client connection ({@link #closed()}), not the client; set before {@link #closed}. */
+    private volatile boolean byProxy;
+
+    /** Whether it was the proxy that closed the client connection: its streams ended by that. */
+    boolean byProxy() {
+        return byProxy;
+    }
+
+    /** {@link #closed()}, by the proxy. */
+    void closedByProxy() {
+        closingItself();
+        closed();
+    }
+
+    /** An error of the client's too is answered by the proxy closing the connection, as over HTTP/2. */
+    @Override
+    void closingItself() {
+        if (!closed) byProxy = true;
     }
 
     /**
@@ -831,7 +853,9 @@ final class Http3Connection extends Http3Endpoint {
             stateLock.unlock();
         }
         IOException cause = new IOException("HTTP/3 connection closed");
-        for (Http3StreamChannel s : open) s.reader.failWith(cause);
+        for (Http3StreamChannel s : open) {
+            s.reader.failWith(cause);
+        }
         if (quic.isOpen()) quic.close(Http3ErrorCode.H3_NO_ERROR.code(), "");
         if (tracked != null) tracked.close();
         client.close();

@@ -1748,6 +1748,7 @@ final class ClientConnection implements Runnable {
         ServerConnection.cutLeft(ServerConnection.forEachTogether(all, c -> ServerConnection.rethrow(c.closeSockets(null))),
                 "client connections", c -> {
                     Socket s = c.http1.socket();
+                    c.http1.closing();
                     if (!c.handedOff) Tls.cut(s != null ? s : c.rawSocket);
                 });
         ServerConnection.forEachOnItsOwn(all, c -> ServerConnection.rethrow(c.finishClose(null)));
@@ -1772,7 +1773,7 @@ final class ClientConnection implements Runnable {
         });
         failed = ServerConnection.step(failed, () -> {
             Http3Connection h3 = http3;
-            if (h3 != null) h3.closed();
+            if (h3 != null) h3.closedByProxy();
         });
         return ServerConnection.step(failed, () -> {
             QuicSession streams = quicSession;
@@ -2308,7 +2309,7 @@ final class ClientConnection implements Runnable {
             try {
                 if (server.overload.reducesTimeouts() && hasLifetimeLimits()) {
                     // reduce_timeouts: the idle timeout as it is now, for this wait and this request's reads.
-                    http1.socket().setSoTimeout(server.clientIdleTimeoutMillis());
+                    http1.readTimeout(server.clientIdleTimeoutMillis());
                 }
                 // Wait for the next request without holding a buffer: idle connections are cheap.
                 if (http1.awaitRequest()) {
@@ -5238,7 +5239,7 @@ final class ClientConnection implements Runnable {
             sleeper.accept(wait);
             return;
         }
-        ex.channel.awaitUnlessClientLeaves(System.nanoTime() + wait);
+        awaitUnlessClientLeaves(ex, System.nanoTime() + wait);
     }
 
     /**
@@ -5977,6 +5978,60 @@ final class ClientConnection implements Runnable {
      *     can be sent again); otherwise the 421 is relayed
      */
     private HttpResponse readResponseHead(
+            Exchange ex, ServerConnection conn, boolean stopAtContinue, boolean retryAllowed,
+            boolean misdirectedRetry, RequestPump pump, boolean continueSent)
+            throws IOException {
+        // Not a CONNECT's: the server may speak first in its tunnel, which must not wait for the watch.
+        if (!(ex.channel instanceof Http1ClientChannel h1) || ProxyUtils.isCONNECT(ex.request)) {
+            return awaitResponseHead(ex, conn, stopAtContinue, retryAllowed, misdirectedRetry, pump, continueSent);
+        }
+        // (Its body read is not enough: until the pump is done, it asks the client's stream for the end.)
+        h1.awaitingServer(() -> pump == null || pump.isDone(), () -> {
+            try {
+                if (h1.watch().endedByProxy()) endedUnderneath();
+            } finally {
+                conn.close();
+            }
+        });
+        HttpResponse response = null;
+        IOException failure = null;
+        IOException left;
+        try {
+            response = awaitResponseHead(ex, conn, stopAtContinue, retryAllowed, misdirectedRetry, pump, continueSent);
+        } catch (IOException e) {
+            failure = e;
+        } finally {
+            left = h1.serverAnswered();
+        }
+        // The wait's failure is then the client's doing: neither a retry nor the server's fault.
+        if (left != null) throw new ClientFailure(left);
+        if (failure != null) throw failure;
+        return response;
+    }
+
+    /** {@link ClientChannel#awaitUnlessClientLeaves} for {@code ex}, which also ends as the proxy ends its connection. */
+    private void awaitUnlessClientLeaves(Exchange ex, long deadline) throws IOException {
+        try {
+            ex.channel.awaitUnlessClientLeaves(deadline);
+        } catch (ClientFailure e) {
+            if (ex.channel instanceof Http1ClientChannel h1 && h1.watch().endedByProxy()) endedUnderneath();
+            throw e;
+        }
+    }
+
+    /** The proxy ended the stream this connection runs in, or that one's connection: this one closes as they did. */
+    private void endedUnderneath() {
+        StreamSocket.Stream stream = Tls.carrier(http1.socket());
+        String drained = stream == null ? null : stream.drained();
+        if (drained != null) {
+            flowContext.addResponseFlag(ResponseFlag.DURATION_TIMEOUT);
+            flowContext.defaultResponseCodeDetails(drained);
+        }
+        close();
+    }
+
+    /** {@link #readResponseHead}, whether or not the client leaves meanwhile. */
+    private HttpResponse awaitResponseHead(
             Exchange ex, ServerConnection conn, boolean stopAtContinue, boolean retryAllowed,
             boolean misdirectedRetry, RequestPump pump, boolean continueSent)
             throws IOException {
@@ -10416,7 +10471,7 @@ final class ClientConnection implements Runnable {
                 sleeper.accept(wait);
                 return wait;
             }
-            ex.channel.awaitUnlessClientLeaves(start + wait);
+            awaitUnlessClientLeaves(ex, start + wait);
         } finally {
             cluster.backoffActive.dec();
         }

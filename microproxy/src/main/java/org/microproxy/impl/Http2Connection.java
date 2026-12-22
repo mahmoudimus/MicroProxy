@@ -323,6 +323,14 @@ final class Http2Connection extends Http2Endpoint {
 
     @Override
     void writeFailed() {
+        // The client is lost, though the reader has not seen it yet; but not if the proxy closes the
+        // connection, which sets closed before it cuts a write.
+        if (!closed && !Tls.endedByProxy(socket)) endedByClient = true;
+        client.close();
+    }
+
+    @Override
+    void windowOverflowed() {
         client.close();
     }
 
@@ -445,6 +453,7 @@ final class Http2Connection extends Http2Endpoint {
         // (Closed meanwhile, before there was one to cancel: it would keep the connection for good.)
         if (closing.get()) ticking.cancel(false);
         LOG.log(Level.DEBUG, logPrefix + "serving HTTP/2 (" + (target != null ? "ALPN h2" : "prior knowledge") + ")");
+        boolean ended = false;
         try {
             int idle = server.idleTimeoutMillis();
             socket.setSoTimeout(idle > 0 ? idle : (int) options.settingsAckTimeout().toMillis());
@@ -499,6 +508,7 @@ final class Http2Connection extends Http2Endpoint {
             lastFrameNanos = System.nanoTime();
             onFrame(settings);
             readFrames();
+            ended = true;
             udpFlowsEnded();
             finishAnswers();
         } catch (Http2Exception e) {
@@ -511,6 +521,7 @@ final class Http2Connection extends Http2Endpoint {
         } catch (SocketTimeoutException e) {
             LOG.log(Level.DEBUG, logPrefix + "no HTTP/2 preface from the client in time");
         } catch (IOException e) {
+            ended = true;
             if (!closed) LOG.log(Level.DEBUG, logPrefix + "HTTP/2 connection failed: " + e);
         } finally {
             // (What no frame took: a frame cut short or that failed to decode, and what was drained.)
@@ -520,6 +531,7 @@ final class Http2Connection extends Http2Endpoint {
             if (until == 0) awaitHanded();
             else awaitHanded(until - System.nanoTime());
             reading = null;
+            if (ended && !closed && !Tls.endedByProxy(socket)) endedByClient = true;
             closed();
         }
     }
@@ -1542,7 +1554,7 @@ final class Http2Connection extends Http2Endpoint {
                     // The response is complete; the client need not send the rest of its request.
                     code = ErrorCode.NO_ERROR;
                 }
-                if (code != null) s.markReset(new IOException("stream " + s.id + " ended"));
+                if (code != null) s.resetHere(new IOException("stream " + s.id + " ended"));
             }
             if (s.reset) recentlyClosed.putIfAbsent(s.id, CLOSED_HERE);
             if (streams.remove(s.id, s)) {
@@ -1599,7 +1611,7 @@ final class Http2Connection extends Http2Endpoint {
             if (s.reset) return null;
             ErrorCode code = !s.responseEnded ? ErrorCode.CANCEL : !s.remoteClosed ? ErrorCode.NO_ERROR : null;
             if (code == null) return null;
-            s.markReset(new IOException("stream " + s.id + " closed"));
+            s.resetHere(new IOException("stream " + s.id + " closed"));
             recentlyClosed.putIfAbsent(s.id, CLOSED_HERE);
             windowOpened.signalAll();
             return code;
@@ -1626,7 +1638,7 @@ final class Http2Connection extends Http2Endpoint {
                 if (s.reset) return;
                 // A CONNECT-UDP flow's places go back before the client can read the reset.
                 udpFlowEnded(s);
-                s.markReset(cause != null ? cause : new IOException("stream " + id + " reset: " + code));
+                s.resetHere(cause != null ? cause : new IOException("stream " + id + " reset: " + code));
                 serverConnection = s.cancelServer();
                 windowOpened.signalAll();
             }
@@ -1868,6 +1880,7 @@ final class Http2Connection extends Http2Endpoint {
         for (Http2StreamChannel s : open) {
             s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
             s.flowContext().defaultResponseCodeDetails(details);
+            s.drained = details;
             resetStream(s.id, ErrorCode.CANCEL, new IOException("drain_timeout after " + details), true);
         }
         // (One time for all of it, the close too: what holds the writer up may never end.)
@@ -1915,11 +1928,15 @@ final class Http2Connection extends Http2Endpoint {
         ScheduledFuture<?> w = watchdog;
         if (w != null) w.cancel(false);
         List<Http2StreamChannel> open;
+        boolean byClient = endedByClient; // (one answer for all)
         stateLock.lock();
         try {
             open = new ArrayList<>(streams.values());
             for (Http2StreamChannel s : open) {
-                if (!s.reset) s.markReset(new IOException("HTTP/2 connection closed"));
+                if (s.reset) continue;
+                IOException cause = new IOException("HTTP/2 connection closed");
+                if (byClient) s.markReset(cause);
+                else s.resetHere(cause);
             }
             windowOpened.signalAll();
         } finally {
@@ -1931,6 +1948,9 @@ final class Http2Connection extends Http2Endpoint {
         if (tracked != null) tracked.close();
         return true;
     }
+
+    /** The client ended the connection, or it was lost: the reader, or a write that failed, says so before {@link #closed()}. */
+    private volatile boolean endedByClient;
 
     /** {@link #closed()} has run, or runs. */
     private final AtomicBoolean closing = new AtomicBoolean();

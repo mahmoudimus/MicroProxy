@@ -388,6 +388,25 @@ final class Tls {
         }
     }
 
+    /**
+     * Whether {@code socket} runs in a stream ({@link StreamSocket}), under any TLS, that the proxy
+     * ended, or whose connection it did: what its reads fail with is not the peer's doing.
+     */
+    static boolean endedByProxy(Socket socket) {
+        StreamSocket.Stream stream = carrier(socket);
+        return stream != null && stream.endedByProxy();
+    }
+
+    /** The stream {@code socket} runs in, under any TLS, or null if in none. */
+    static StreamSocket.Stream carrier(Socket socket) {
+        Socket s = socket;
+        while (s != null) {
+            if (s instanceof StreamSocket stream) return stream.stream;
+            s = s instanceof ClientHelloSocket hello ? hello.underlying() : LAYERED.get(s);
+        }
+        return null;
+    }
+
     /** Ends {@code tcp} as {@link #cut} says, at once; closing it is left to the caller. */
     private static void cutTransport(Socket tcp) {
         try {

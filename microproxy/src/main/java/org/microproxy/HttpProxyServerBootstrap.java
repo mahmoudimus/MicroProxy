@@ -1650,6 +1650,28 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Whether an HTTP/1.x client that ends its output (a TCP half-close, or a TLS {@code
+     * close_notify}) while its request waits for the server's response still gets that response.
+     *
+     * <p>Off by default. A client that exits or gives up ends its connection in the same way, and
+     * the proxy cannot tell the two apart. So once a request has waited for a second or two, the
+     * client's end also ends the request to the server, which would otherwise go on for as long as
+     * the server takes, or until the idle timeout. An answer that comes sooner is sent. Turn this on
+     * for clients that shut down their output after a request and then wait for a slow answer, such
+     * as {@code printf ... | nc}. A connection that the client resets still ends its request, unless
+     * it uses TLS 1.2 or older: there the proxy could write no answer once it has read the client's
+     * {@code close_notify}. So with this on it does not read such clients while their requests wait,
+     * and notices no end of theirs before it writes to them.
+     *
+     * @param keep whether to keep such requests
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withHalfClosedClients(boolean keep) {
+        if (!keep) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " cannot keep the requests of half-closed clients");
+    }
+
+    /**
      * Largest WebSocket frame payload buffered for {@link
      * HttpFilters#webSocketFrameReceived(org.microproxy.http.WebSocketFrame, boolean)}; larger
      * frames are streamed and reported as truncated. Default 1 MiB.

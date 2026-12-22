@@ -114,6 +114,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `trusted_proxy_header` | the header the trusted hops write, `x-forwarded-for` or `forwarded`; the other is ignored | `x-forwarded-for` |
 | `proxy_auth_file` | a file of Basic proxy credentials, `user:password` lines with optional `source=`, `upstream=` and `ports=` bindings ([Credential binding](../security.md#credential-binding)) | none |
 | `allow_chunked_length` | accept HTTP/1.1 requests with both `Transfer-Encoding: chunked` and `Content-Length`: the `Content-Length` is removed and the connection closes after the response ([Request parsing](../security.md#request-parsing)) | `false` |
+| `half_closed_clients` | keep the request of an HTTP/1 client that ended its output (a TCP half-close, or a TLS `close_notify`) while waiting for a slow answer; otherwise such a client counts as gone after a second or two, and its request ends. With `true`, a client that resets its connection still ends its request, but not over TLS 1.2 or older, where the proxy does not read a client that waits | `false` |
 | `throttle_read_bytes_per_second` / `throttle_write_bytes_per_second` | global server bandwidth | `0` (unlimited) |
 | `use_shared_server_connection_pool` | share server connections between clients | `false` |
 | `server_connection_pool_type` | pool implementation (`CONCURRENT_MAP`) | `CONCURRENT_MAP` |

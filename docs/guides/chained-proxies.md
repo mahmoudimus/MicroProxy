@@ -116,9 +116,9 @@ another policy for it, including `none()`, with `HttpFilters.chainedProxyRetryBa
 [Filters](filters.md#per-request-retry-backoff)).
 
 - It never waits before the first attempt or after the last one.
-- It stops waiting, and gives up on the request, if the client disconnects meanwhile. Once the
-  client has sent more bytes (a request body, a pipelined request) a disconnect can no longer be
-  seen, and the rest of the wait is a plain sleep.
+- It stops waiting, and gives up on the request, if the client disconnects meanwhile. What the
+  client sends meanwhile (a pipelined request) is kept for later. Once 64 KiB are kept, a disconnect
+  can no longer be seen.
 - By default the waits of one request add up to at most 30 seconds or the connect timeout,
   whichever is less, so a long candidate list cannot hold a request for minutes. Once that budget
   is spent, the remaining candidates are tried without waiting (the wait that would overrun it is

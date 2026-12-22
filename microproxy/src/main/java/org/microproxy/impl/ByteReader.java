@@ -409,6 +409,27 @@ final class ByteReader {
         return n;
     }
 
+    /**
+     * {@link #readMore}, which holds no buffer while it waits with nothing buffered: a single byte is
+     * read then.
+     */
+    int watch(int cap) throws IOException {
+        if (pos < limit) return readMore(cap);
+        release();
+        int first;
+        try {
+            first = in.read();
+        } catch (SocketTimeoutException e) {
+            return 0;
+        }
+        if (first < 0) return -1;
+        buf = pool.take();
+        buf[0] = (byte) first;
+        pos = 0;
+        limit = 1;
+        return 1;
+    }
+
     /** A copy of the bytes buffered and not yet consumed; nothing is consumed. */
     byte[] peekBuffered() {
         return buf == null ? new byte[0] : Arrays.copyOfRange(buf, pos, limit);
