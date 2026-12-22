@@ -2,12 +2,17 @@ package org.microproxy.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.SocketTimeoutException;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.microproxy.http.DefaultHttpResponse;
+import org.microproxy.http.HttpResponse;
+import org.microproxy.http.HttpResponseStatus;
+import org.microproxy.http.HttpVersion;
 
 /**
  * Which deadline ended a wait for a response head: the per-try timeout, or the connection's own
@@ -124,5 +129,35 @@ class PerTryClassificationTest {
     @Test
     void aDeadlineAlreadyPastIsAPerTryTimeout() {
         assertThrows(ClientConnection.PerTryTimeout.class, () -> ClientConnection.awaitPerTry(in(-1), 1, new Silent(100)));
+    }
+
+    /** A proxy whose next answer to a {@code CONNECT} is always there: an interim one, for ten seconds. */
+    private static final class AnswersInterimOnly extends ServerConnection {
+        private final long until = in(10_000);
+        int answers;
+
+        AnswersInterimOnly() {
+            super("k", "127.0.0.1:1", null, true, null, null, OutputStream.nullOutputStream(), null, null, null);
+        }
+
+        @Override
+        boolean awaitResponse(int millis) {
+            return true;
+        }
+
+        @Override
+        HttpResponse readResponseBy(HttpCodec.Limits limits, long deadlineNanos) {
+            answers++;
+            return new DefaultHttpResponse(HttpVersion.HTTP_1_1,
+                    HttpResponseStatus.valueOf(System.nanoTime() - until < 0 ? 103 : 200));
+        }
+    }
+
+    /** The time for a {@code CONNECT}'s answer ends though there is no wait that it could end. */
+    @Test
+    void interimAnswersThatNeverLetTheProxyWaitGiveAConnectNoMoreTime() {
+        AnswersInterimOnly conn = new AnswersInterimOnly();
+        assertThrows(SocketTimeoutException.class, () -> ClientConnection.connectAnswer(conn, 100, null));
+        assertTrue(conn.answers > 1, conn.answers + " interim answers");
     }
 }
