@@ -6,22 +6,29 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.microproxy.TestSupport;
 import org.microproxy.http.HttpBodies;
 import org.microproxy.tls.CertificateAuthority;
@@ -153,6 +160,94 @@ class Http2CodecAbsentTest {
         Throwable refused = assertThrows(InvocationTargetException.class, () -> start(b)).getCause();
         assertTrue(refused instanceof IllegalStateException && refused.getMessage().contains("gRPC health check")
                 && refused.getMessage().contains("http2-codec"), refused.toString());
+    }
+
+    /** How filters see a request's body. */
+    enum Seen { NOT_AT_ALL, IN_PIECES, WHOLE }
+
+    /** A filters source from the isolated classes whose filters see request bodies as {@code seen} says. */
+    private Object filters(Seen seen) throws Exception {
+        Class<?> filtersType = load("org.microproxy.HttpFilters");
+        Object filters = Proxy.newProxyInstance(isolated, new Class<?>[] {filtersType}, (proxy, method, args) ->
+                method.getName().equals("clientToProxyRequest") ? null : own(proxy, method, args));
+        return Proxy.newProxyInstance(isolated, new Class<?>[] {load("org.microproxy.HttpFiltersSource")},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "filterRequest" -> filters;
+                    case "getMaximumRequestBufferSizeInBytes" -> seen == Seen.WHOLE ? 1 << 25 : 0;
+                    default -> own(proxy, method, args);
+                });
+    }
+
+    private static Object own(Object proxy, Method method, Object[] args) throws Throwable {
+        if (method.isDefault()) return InvocationHandler.invokeDefault(proxy, method, args);
+        return switch (method.getName()) {
+            case "hashCode" -> System.identityHashCode(proxy);
+            case "equals" -> proxy == args[0];
+            default -> "a test's filters";
+        };
+    }
+
+    private Object filtering(Seen seen, Duration idle) throws Exception {
+        Class<?> bootstrapType = load("org.microproxy.HttpProxyServerBootstrap");
+        Object b = bootstrap(load("org.microproxy.tls.CertificateAuthority").getMethod("generate", String.class)
+                .invoke(null, "Proxy CA"));
+        bootstrapType.getMethod("withIdleConnectionTimeout", Duration.class).invoke(b, idle);
+        if (seen != Seen.NOT_AT_ALL) {
+            bootstrapType.getMethod("withFiltersSource", load("org.microproxy.HttpFiltersSource")).invoke(b, filters(seen));
+        }
+        return start(b);
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void requestBodiesReachTheirServer(Seen seen) throws Exception {
+        Object server = filtering(seen, Duration.ofSeconds(30));
+        Class<?> serverType = load("org.microproxy.HttpProxyServer");
+        HttpServer echo = TestSupport.origin(TestSupport.echo());
+        try {
+            InetSocketAddress address = (InetSocketAddress) serverType.getMethod("getListenAddress").invoke(server);
+            HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                    .proxy(java.net.ProxySelector.of(address)).build();
+            for (String body : List.of("short", "long".repeat(100_000))) {
+                HttpResponse<String> r = TestSupport.send(client, HttpRequest.newBuilder(URI.create(TestSupport.url(echo, "/")))
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build());
+                assertEquals(200, r.statusCode());
+                assertEquals(body, TestSupport.echoedBody(r.body()));
+            }
+        } finally {
+            echo.stop(0);
+            serverType.getMethod("abort").invoke(server);
+        }
+    }
+
+    /** What ends a write to a server that stops reading needs no codec either. */
+    @ParameterizedTest
+    @EnumSource
+    void aServerThatStopsReadingTimesOut(Seen seen) throws Exception {
+        Object server = filtering(seen, Duration.ofSeconds(1));
+        Class<?> serverType = load("org.microproxy.HttpProxyServer");
+        try (ServerSocket listener = new ServerSocket()) {
+            listener.setReceiveBufferSize(16_384);
+            listener.bind(new InetSocketAddress(TestSupport.LOOPBACK, 0));
+            InetSocketAddress address = (InetSocketAddress) serverType.getMethod("getListenAddress").invoke(server);
+            // (It accepts nobody: the system takes the connection, and as much as its buffers hold.)
+            try (Socket client = new Socket(address.getAddress(), address.getPort())) {
+                client.setSoTimeout(30_000);
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        TestSupport.write(client.getOutputStream(), "POST http://127.0.0.1:" + listener.getLocalPort()
+                                + "/ HTTP/1.1\r\nHost: a.test\r\nContent-Length: 24000000\r\n\r\n");
+                        client.getOutputStream().write(new byte[24_000_000]);
+                    } catch (IOException e) {
+                        // answered before all of it was sent
+                    }
+                });
+                String answer = TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+                assertTrue(answer.startsWith("HTTP/1.1 504"), answer);
+            }
+        } finally {
+            serverType.getMethod("abort").invoke(server);
+        }
     }
 
     /** Without {@code zstd-decoder}, which is not there either, the other codings are still decompressed. */

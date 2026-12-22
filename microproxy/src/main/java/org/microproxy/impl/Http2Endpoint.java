@@ -138,6 +138,13 @@ abstract class Http2Endpoint {
 
     /** What the write that failed threw; read by {@link #writeFailed()}, which runs right after. */
     volatile IOException lastWriteFailure;
+    /**
+     * What the write that started at {@code startedNanos} fails with, once the connection was closed since it
+     * made no progress. (Another that is cut as the connection closes is not the one that waited.)
+     */
+    record WriteStall(long startedNanos, BoundedOutput.Stalled cause) {}
+
+    volatile WriteStall writeStall;
     /** When the write in progress started (System.nanoTime, never 0), or 0: for stall detection. */
     volatile long writeStartedNanos;
 
@@ -388,7 +395,8 @@ abstract class Http2Endpoint {
             if (writesFailed || closed) throw writeFailure(new IOException("HTTP/2 connection closed"));
             // (Reset since its write began, by the peer or here: its RST_STREAM may still be on its way.)
             if (s != null && (s.rstWritten || !opening && s.resetCause != null)) throw s.failure();
-            writeStartedNanos = nanoTime();
+            long started = nanoTime();
+            writeStartedNanos = started;
             Stream outer = writingFor;
             writingFor = s;
             try {
@@ -403,7 +411,8 @@ abstract class Http2Endpoint {
                 writesFailed = true;
                 failed = true;
                 lastWriteFailure = e;
-                failure = writeFailure(e);
+                WriteStall stall = writeStall;
+                failure = stall != null && stall.startedNanos() == started ? stall.cause() : writeFailure(e);
                 throw failure;
             } finally {
                 writeStartedNanos = 0;
@@ -765,7 +774,7 @@ abstract class Http2Endpoint {
                             : stats.streamFlowControlBlocked).inc();
                 }
                 if (remaining <= 0) {
-                    throw writeFailure(new SocketTimeoutException("the " + peer() + " opened no flow-control window for "
+                    throw writeFailure(new BoundedOutput.Stalled("the " + peer() + " opened no flow-control window for "
                             + idle + " ms"));
                 }
                 remaining = windowOpened.awaitNanos(remaining);

@@ -61,6 +61,8 @@ final class Http3MessageWriter {
         this.id = stream.id();
         this.response = response;
         OutputStream os = stream.getOutputStream();
+        // (To a server: only its connection would time out, and other streams keep that from idling.)
+        if (!response) os = new BoundedOutput(os, () -> reset(Http3ErrorCode.H3_REQUEST_CANCELLED));
         this.out = onBytes == null ? os : CountingStreams.counting(os, onBytes);
         this.writer = new Http3FrameWriter(out);
     }

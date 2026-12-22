@@ -41,6 +41,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.microproxy.http.HttpObject;
 import org.microproxy.impl.RelayProbe;
 import org.microproxy.tls.SelfSignedSslContextSource;
 import org.microproxy.tls.SslContexts;
@@ -861,11 +862,32 @@ class InvertingProxyTest {
     }
 
     /** An agent that takes a request and then reads no more of it: the user's wait ends at the idle timeout. */
-    @Test
-    void anAgentThatStopsReadingIsNotWaitedForForever() throws Exception {
+    /** @param seen how filters see the user's body: 0 not at all, 1 in pieces, 2 whole */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2})
+    void anAgentThatStopsReadingIsNotWaitedForForever(int seen) throws Exception {
         start(p -> { }, o -> o.tls(null).allowPlaintextForTests(true)
                 .keepaliveInterval(Duration.ofSeconds(1)).pingAckTimeout(Duration.ofMillis(500)),
-                b -> b.withIdleConnectionTimeout(Duration.ofSeconds(2)));
+                b -> {
+                    b.withIdleConnectionTimeout(Duration.ofSeconds(2));
+                    if (seen == 0) return;
+                    b.withFiltersSource(new HttpFiltersSourceAdapter() {
+                        @Override
+                        public HttpFilters filterRequest(org.microproxy.http.HttpRequest request, FlowContext flow) {
+                            return new HttpFiltersAdapter(request, flow) {
+                                @Override
+                                public org.microproxy.http.HttpResponse clientToProxyRequest(HttpObject piece) {
+                                    return null;
+                                }
+                            };
+                        }
+
+                        @Override
+                        public int getMaximumRequestBufferSizeInBytes() {
+                            return seen == 2 ? 50_000_000 : 0;
+                        }
+                    });
+                });
         String call = "GET %s HTTP/1.1\r\nHost: r\r\nX-Inverting-Proxy-Backend-ID: docs\r\n"
                 + "Authorization: Bearer t0ken\r\n%s\r\n";
         try (Socket agent = new Socket(); Socket user = new Socket(TestSupport.LOOPBACK, relay.getListenAddress().getPort())) {

@@ -35,6 +35,25 @@ class BytePipeTest {
         return written;
     }
 
+    /** A write has its limit in all, though the reader takes a byte now and then. */
+    @Test
+    void aReaderThatTakesLittleDoesNotStretchTheLimit() throws Exception {
+        CompletableFuture<Object> written = new CompletableFuture<>();
+        Thread.ofVirtual().start(() -> {
+            try (BoundedOutput.Limit limit = BoundedOutput.limit(1_000)) {
+                // (The first piece fills the pipe.)
+                written.complete(pipe.write(new byte[BytePipe.SIZE + 1_000], 0, BytePipe.SIZE + 1_000));
+            } catch (Throwable t) {
+                written.complete(t);
+            }
+        });
+        while (!written.isDone()) {
+            pipe.read(new byte[1], 0, 1, 1_000);
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+        }
+        assertInstanceOf(BoundedOutput.Stalled.class, written.get());
+    }
+
     /** An exchange closed from another thread: its writer neither waits on nor starts. */
     @Test
     void aFailedPipeTakesNoMore() throws Exception {
