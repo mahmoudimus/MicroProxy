@@ -2312,9 +2312,15 @@ final class ClientConnection implements Runnable {
                     http1.readTimeout(server.clientIdleTimeoutMillis());
                 }
                 // Wait for the next request without holding a buffer: idle connections are cheap.
-                if (http1.awaitRequest()) {
+                boolean arrived;
+                try {
+                    arrived = http1.awaitRequest();
+                } catch (RequestHeadTimeoutException | RequestTimeoutException e) {
+                    // (It began, but its first record did not come in time: its 408 is not the exchange before's.)
                     flowContext.startExchange();
+                    throw e;
                 }
+                if (arrived) flowContext.startExchange();
                 request = http1.readRequest();
             } catch (RequestTimeoutException e) {
                 // The whole request's deadline (request_timeout) came before the head's.
@@ -7532,8 +7538,13 @@ final class ClientConnection implements Runnable {
             }
         }
         // An HTTP/1 request starts with a method token (upper-case letters here) and a space.
+        // (All of it within the time of a head, whose start it is, and no wait for more than the idle time.)
+        long time = ByteReader.nanos(server.requestHeadTimeout());
+        long headBy = time == 0 ? 0 : (System.nanoTime() + time) | 1;
         for (int i = 0; i <= MAX_METHOD_LENGTH; i++) {
-            if (!in.ensureBuffered(i + 1)) return ClientStart.other("not HTTP");
+            long deadline = in.buffered() > i ? 0 : idleDeadline();
+            if (headBy != 0 && (deadline == 0 || headBy - deadline < 0)) deadline = headBy;
+            if (!ensureBuffered(in, i + 1, deadline, "the client's first bytes")) return ClientStart.other("not HTTP");
             byte[] head = in.peekBuffered();
             int b = head[i];
             if (b == ' ' && i >= 3) {
@@ -7556,16 +7567,26 @@ final class ClientConnection implements Runnable {
         if (in.buffered() >= n || deadline == 0) return in.ensureBuffered(n);
         long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
         if (remaining <= 0) {
-            throw new SocketTimeoutException(what + " not complete within " + server.tlsHandshakeTimeout.toMillis() + " ms");
+            throw new SocketTimeoutException(what + " not complete in time");
         }
         Socket client = http1.socket();
+        DeadlineInput records = Tls.records(client);
+        // (Inside a TLS record of the client's too.)
+        if (records != null) records.until(deadline);
         int original = client.getSoTimeout();
         client.setSoTimeout((int) Math.max(1, original > 0 ? Math.min(original, remaining) : Math.min(Integer.MAX_VALUE, remaining)));
         try {
             return in.ensureBuffered(n);
         } finally {
+            if (records != null) records.unbounded();
             if (!client.isClosed()) client.setSoTimeout(original);
         }
+    }
+
+    /** When the client will have been idle for its read timeout, if it sends nothing from now on; 0 without one. */
+    private long idleDeadline() throws IOException {
+        int idle = http1.socket().getSoTimeout();
+        return idle > 0 ? (System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idle)) | 1 : 0;
     }
 
     /**
@@ -7575,14 +7596,19 @@ final class ClientConnection implements Runnable {
      */
     private boolean awaitClientFirst(ByteReader in, ServerConnection conn) throws IOException {
         if (in.buffered() > 0) return true;
-        if (conn == null) return in.ensureBuffered(1);
+        if (conn == null) return ensureBuffered(in, 1, idleDeadline(), "the client's first bytes");
         Socket client = http1.socket();
+        DeadlineInput records = Tls.records(client);
         int original = client.getSoTimeout();
         long deadline = original > 0 ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(original) : Long.MAX_VALUE;
         try {
             client.setSoTimeout(SERVER_FIRST_CHECK_MILLIS);
             while (true) {
                 try {
+                    // (A TLS record in pieces does not keep the look at the server waiting.)
+                    if (records != null) {
+                        records.until(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SERVER_FIRST_CHECK_MILLIS));
+                    }
                     return in.ensureBuffered(1);
                 } catch (SocketTimeoutException e) {
                     if (serverSpoke(conn)) return false;
@@ -7590,6 +7616,7 @@ final class ClientConnection implements Runnable {
                 }
             }
         } finally {
+            if (records != null) records.unbounded();
             if (!client.isClosed()) {
                 try {
                     client.setSoTimeout(original);

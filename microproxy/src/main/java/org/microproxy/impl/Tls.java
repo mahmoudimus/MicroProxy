@@ -1,6 +1,5 @@
 package org.microproxy.impl;
 
-import java.io.ByteArrayInputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.Socket;
@@ -140,10 +139,11 @@ final class Tls {
             TlsLog.Peer peer)
             throws IOException {
         long start = System.nanoTime();
-        SSLSocket socket =
-                (SSLSocket) context.getSocketFactory()
-                        .createSocket(plain, consumed.length == 0 ? null : new ByteArrayInputStream(consumed), true);
+        // (The JDK reads that stream to its end, here the connection's, before the socket's own.)
+        DeadlineInput records = new DeadlineInput(plain, consumed);
+        SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(plain, records, true);
         LAYERED.put(socket, plain);
+        RECORDS.put(socket, records);
         try {
             socket.setUseClientMode(false);
             pinProtocols(socket, protocols);
@@ -289,6 +289,14 @@ final class Tls {
      * forgotten.
      */
     private static final Map<Socket, Socket> LAYERED = Collections.synchronizedMap(new WeakHashMap<>());
+
+    /** What the TLS sockets of {@link #serverHandshake} read their records from. Weak, as {@link #LAYERED}. */
+    private static final Map<Socket, DeadlineInput> RECORDS = Collections.synchronizedMap(new WeakHashMap<>());
+
+    /** {@return what {@code socket}, a client's TLS, reads its records from: its reads can have a deadline; null for another} */
+    static DeadlineInput records(Socket socket) {
+        return socket instanceof SSLSocket ? RECORDS.get(socket) : null;
+    }
 
     /** Closes sockets whose handshake overran its deadline. One daemon thread serves the whole JVM. */
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlines();

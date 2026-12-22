@@ -59,6 +59,8 @@ final class ClientWatch {
 
     private final Socket socket;
     private final ByteReader in;
+    /** What {@link #in}'s TLS reads its records from; null for a plain client. */
+    private final DeadlineInput records;
     /** Whether the end of the client's output is not its leaving (it still reads). */
     private final boolean halfCloses;
     /** False if reading the client's end would keep the response from being written. */
@@ -98,6 +100,7 @@ final class ClientWatch {
     ClientWatch(Socket socket, ByteReader in, boolean halfCloses) {
         this.socket = socket;
         this.in = in;
+        this.records = Tls.records(socket);
         this.halfCloses = halfCloses;
         // (The JDK ends its own output too as it reads a close_notify, before TLS 1.3.)
         watchable = !(halfCloses && socket instanceof SSLSocket tls && !"TLSv1.3".equals(tls.getSession().getProtocol()));
@@ -351,6 +354,8 @@ final class ClientWatch {
                     return;
                 }
                 socket.setSoTimeout(timeout);
+                // (A record in pieces keeps the reader no longer than a client that sends nothing.)
+                if (records != null) records.until(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout));
                 int n = in.watch(Http1ClientChannel.MAX_KEPT_WHILE_WAITING);
                 if (n < 0) {
                     // (Closing TLS may end the read like the client's end.)
@@ -394,6 +399,7 @@ final class ClientWatch {
     private Runnable giveBack(IOException end) {
         Runnable here = null;
         lock.lock();
+        if (records != null) records.unbounded();
         try {
             if (!socket.isClosed()) socket.setSoTimeout(readTimeout);
         } catch (SocketException e) {

@@ -8,16 +8,24 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.TestBootstrap;
 import org.microproxy.TestSupport;
+import org.microproxy.tls.CertificateAuthority;
 
 /** {@link Http1ClientChannel#awaitUnlessClientLeaves}: the wait before a retry, over HTTP/1. */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
@@ -173,7 +181,7 @@ class Http1ClientChannelWaitTest {
                 Socket accepted = listener.accept()) {
             Http1ClientChannel channel = readAhead(client, accepted);
             byte[] lots = new byte[Http1ClientChannel.MAX_KEPT_WHILE_WAITING * 2];
-            java.util.Arrays.fill(lots, (byte) 'x');
+            Arrays.fill(lots, (byte) 'x');
             Thread writer = Thread.ofVirtual().start(() -> {
                 try {
                     client.getOutputStream().write(lots);
@@ -366,6 +374,60 @@ class Http1ClientChannelWaitTest {
             assertInstanceOf(ClientConnection.ClientFailure.class, wait.get(20, TimeUnit.SECONDS));
             assertThrows(ClientConnection.ClientFailure.class,
                     () -> channel.awaitUnlessClientLeaves(System.nanoTime() + TimeUnit.MINUTES.toNanos(10)));
+        }
+    }
+
+    /**
+     * A TLS client that sends a record a byte at a time, each well before any read of the socket times
+     * out, does not hold the wait past its deadline. The record comes to the next read, whole.
+     *
+     * @param sent how much of the record has come before: part of its header, or of its body
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 100})
+    void aTlsRecordInPiecesDoesNotHoldTheWait(int sent) throws Exception {
+        proxy = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0).start();
+        CertificateAuthority ca = CertificateAuthority.generate("Pieces CA");
+        try (ServerSocket listener = new ServerSocket(0, 1, TestSupport.LOOPBACK);
+                Socket toProxy = new Socket(TestSupport.LOOPBACK, listener.getLocalPort());
+                Socket accepted = listener.accept();
+                TlsRecordInPieces between = new TlsRecordInPieces(toProxy);
+                SSLSocket client = (SSLSocket) ca.clientContext().getSocketFactory()
+                        .createSocket(TestSupport.LOOPBACK, between.port())) {
+            accepted.setSoTimeout(30_000);
+            Http1ClientChannel channel = new Http1ClientChannel(proxy, accepted, null, "", () -> { });
+            channel.attach(accepted);
+            CompletableFuture<Void> handshake = CompletableFuture.runAsync(() -> {
+                try {
+                    client.startHandshake();
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+            SSLSocket tls = channel.startTls(ca.serverContext("127.0.0.1"), false, null,
+                    new TlsLog.Peer("", "client", "127.0.0.1"));
+            handshake.get(20, TimeUnit.SECONDS);
+            // A head's time runs from the first byte of its first record, not from when that was whole.
+            client.getOutputStream().write('G');
+            assertTrue(channel.awaitRequest());
+            assertTrue(Tls.records(tls).begun() != 0);
+            assertEquals(Tls.records(tls).begun(), channel.requestHeadStartedNanos());
+            channel.input().drainBuffered();
+
+            byte[] bytes = new byte[1_000]; // (a record of 20 s at the pace of its pieces)
+            Arrays.fill(bytes, (byte) 'x');
+            between.nextInPieces(sent);
+            client.getOutputStream().write(bytes);
+            between.begun.get(20, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(250);
+            channel.awaitUnlessClientLeaves(deadline);
+            assertTrue(deadline - System.nanoTime() <= 0, "returned before its deadline");
+            assertTrue(between.rest() > 0, "the wait lasted until the record was whole");
+
+            ByteReader in = channel.input();
+            assertEquals(30_000, accepted.getSoTimeout(), "the socket's own read timeout, once the reader is back");
+            assertTrue(in.ensureBuffered(bytes.length));
+            assertArrayEquals(bytes, in.peekBuffered());
         }
     }
 }

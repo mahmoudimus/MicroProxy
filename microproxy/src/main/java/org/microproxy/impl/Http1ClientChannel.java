@@ -65,6 +65,8 @@ final class Http1ClientChannel implements ClientChannel {
     private final Socket transport;
     /** Read only through {@link #reader()} once a request was served: a {@link ClientWatch} may have it. */
     private ByteReader in;
+    /** What a client's TLS socket reads its records from; null for a plain client. */
+    private DeadlineInput records;
     /** Notices that the client leaves while an exchange waits; null until one has. */
     private volatile ClientWatch watch;
     /** The proxy closes the socket ({@link #closing()}). */
@@ -87,6 +89,8 @@ final class Http1ClientChannel implements ClientChannel {
      * DefaultHttpProxyServer#allowChunkedLength}): the connection closes after its response.
      */
     private boolean closeAfterResponse;
+    /** When the first record of the request {@link #awaitRequest} waits for began, over TLS; 0 if not known. */
+    private long firstRecordNanos;
     /** When the current request's first byte arrived, for its whole-head deadline. */
     private long requestHeadStartedNanos;
     /** When the request being served started: its head's first byte, for its request_timeout. */
@@ -143,7 +147,8 @@ final class Http1ClientChannel implements ClientChannel {
             is = CountingStreams.counting(is, n -> server.trackers.fire(t -> t.bytesReceivedFromClient(flowContext, n)));
             os = CountingStreams.counting(os, n -> server.trackers.fire(t -> t.bytesSentToClient(flowContext, n)));
         }
-        in = new ByteReader(is, server.ioBuffers).strictLineEndings().idleWaitsOn(s);
+        records = Tls.records(s);
+        in = new ByteReader(is, server.ioBuffers).strictLineEndings().idleWaitsOn(s).records(records);
         watch = null;
         out = new PooledOutputStream(os, server.ioBuffers);
         writer = new HttpCodec.HttpWriter(out);
@@ -271,14 +276,44 @@ final class Http1ClientChannel implements ClientChannel {
      * @return whether bytes arrived (false at end of stream)
      */
     boolean awaitRequest() throws IOException {
+        firstRecordNanos = 0;
         ClientWatch w = watch;
         if (w != null && w.reading()) {
-            firstBytes(w, in::awaitNext, null);
+            firstBytes(w, this::awaitFirstBytes, null);
         }
-        in.awaitNext();
+        if (in.buffered() == 0) awaitFirstBytes();
         boolean arrived = in.buffered() > 0;
-        requestHeadStartedNanos = arrived ? System.nanoTime() : 0;
+        requestHeadStartedNanos = !arrived ? 0 : firstRecordNanos != 0 ? firstRecordNanos : System.nanoTime();
         return arrived;
+    }
+
+    /** When the first byte of the request {@link #awaitRequest} waited for came (for tests). */
+    long requestHeadStartedNanos() {
+        return requestHeadStartedNanos;
+    }
+
+    /**
+     * Waits for a client's next request. Over TLS its first record, once begun, has the time a request's
+     * head has: it is all of the head there may be, and nothing of it can be read before it is whole.
+     */
+    private void awaitFirstBytes() throws IOException {
+        if (records == null) {
+            in.awaitNext();
+            return;
+        }
+        long head = ByteReader.nanos(server.requestHeadTimeout());
+        long whole = ByteReader.nanos(server.policy(1).requestTimeout());
+        boolean wholeRequest = whole != 0 && (head == 0 || whole <= head);
+        // (Idle for the read timeout at most, whatever records without a request come meanwhile.)
+        records.awaitRecord(wholeRequest ? whole : head, socket.getSoTimeout());
+        try {
+            in.awaitNext();
+            firstRecordNanos = records.begun();
+        } catch (DeadlineInput.Passed e) {
+            throw wholeRequest ? RequestTimeoutException.wholeRequest(e) : new RequestHeadTimeoutException(e);
+        } finally {
+            records.unbounded();
+        }
     }
 
     /**
@@ -633,7 +668,7 @@ final class Http1ClientChannel implements ClientChannel {
             if (!w.takeBack(Math.max(1, TimeUnit.NANOSECONDS.toMillis(left) + 1))) {
                 RequestTimeoutException passed = body.passed();
                 if (passed != null) throw passed;
-                w.takeBack(); // (the response started: no deadline any more, and that read is over soon)
+                w.takeBack(); // (the response started: no deadline any more, and that read ends within its tick)
             }
         } else if (!w.takeBack(timeout) && !(w.kept() && w.takeBack(2 * ClientWatch.TICK_MILLIS))) {
             // (With bytes of the client's kept, it is not idle: they are served once that read is over.)
