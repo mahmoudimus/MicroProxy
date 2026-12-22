@@ -16,6 +16,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIServerName;
@@ -88,9 +89,11 @@ final class Tls {
             TlsLog.Peer peer)
             throws IOException {
         long start = System.nanoTime();
-        SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(plain, host, port, true);
+        ClientHelloSocket under = plain instanceof ClientHelloSocket hello ? hello : new ClientHelloSocket(plain, false);
+        SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(under, host, port, true);
         LAYERED.put(socket, plain);
         try {
+            RECORDS.put(socket, under.records());
             socket.setUseClientMode(true);
             pinProtocols(socket, protocols);
             p256Last(socket, context);
@@ -290,10 +293,10 @@ final class Tls {
      */
     private static final Map<Socket, Socket> LAYERED = Collections.synchronizedMap(new WeakHashMap<>());
 
-    /** What the TLS sockets of {@link #serverHandshake} read their records from. Weak, as {@link #LAYERED}. */
+    /** What the proxy's TLS sockets read their records from. Weak, as {@link #LAYERED}. */
     private static final Map<Socket, DeadlineInput> RECORDS = Collections.synchronizedMap(new WeakHashMap<>());
 
-    /** {@return what {@code socket}, a client's TLS, reads its records from: its reads can have a deadline; null for another} */
+    /** {@return what {@code socket} reads its records from, for its reads' deadlines; null if it is no TLS of the proxy's} */
     static DeadlineInput records(Socket socket) {
         return socket instanceof SSLSocket ? RECORDS.get(socket) : null;
     }
@@ -352,6 +355,52 @@ final class Tls {
         SocketTimeoutException e = new SocketTimeoutException("TLS handshake not finished within " + deadline.toMillis() + " ms");
         if (cause != null) e.initCause(cause);
         return e;
+    }
+
+    /**
+     * Cuts a socket ({@link Tls#cut}) once a time has passed, unless the answer it is for is there before:
+     * that has so long in all, however its bytes come. Either the socket is cut or it is kept, never both.
+     */
+    static final class TimeLimit implements AutoCloseable {
+
+        private enum State { RUNNING, CUT, KEPT }
+
+        /** Run on the timer's thread before it decides, with {@link #TEST_HOOKS}. */
+        static volatile Runnable timeUp = () -> {};
+
+        private final AtomicReference<State> state = new AtomicReference<>(State.RUNNING);
+        private final ScheduledFuture<?> timer;
+
+        /** @param nanos how long from now; 0 or less for no limit */
+        TimeLimit(Socket socket, long nanos) {
+            timer = nanos <= 0 ? null : DEADLINES.schedule(() -> {
+                if (TEST_HOOKS) timeUp.run();
+                if (state.compareAndSet(State.RUNNING, State.CUT)) cut(socket);
+            }, nanos, TimeUnit.NANOSECONDS);
+        }
+
+        /** The answer is there: the socket is not cut any more. Fails, with {@code what}, if it was. */
+        void kept(String what) throws SocketTimeoutException {
+            if (!keep()) throw new SocketTimeoutException(what);
+        }
+
+        /** {@code e}, or if the socket was cut, a timeout of that cause that says {@code what}. */
+        IOException failure(IOException e, String what) {
+            if (keep() || e instanceof SocketTimeoutException) return e;
+            SocketTimeoutException late = new SocketTimeoutException(what);
+            late.initCause(e);
+            return late;
+        }
+
+        private boolean keep() {
+            if (state.compareAndSet(State.RUNNING, State.KEPT) && timer != null) timer.cancel(false);
+            return state.get() == State.KEPT;
+        }
+
+        @Override
+        public void close() {
+            keep();
+        }
     }
 
     /**

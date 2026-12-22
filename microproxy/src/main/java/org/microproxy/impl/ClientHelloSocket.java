@@ -20,18 +20,36 @@ import org.microproxy.ClientHelloNotSentException;
  * it), it fails with a {@link ClientHelloNotSentException} instead, whose cause is the socket's
  * own exception. Everything else is the underlying socket's.
  *
+ * <p>The TLS above reads its records through a {@link DeadlineInput} ({@link #records}), so that a read of
+ * a response can have a deadline inside a record too. That goes for any connection as whose client the
+ * proxy speaks TLS; only for one to a server is a ClientHello that was not sent told apart.
+ *
  * <p>A connection the peer only closed (without a reset) still takes the ClientHello: its end shows
  * when the answer is read, as a close after the ClientHello.
  */
 final class ClientHelloSocket extends Socket {
 
     private final Socket socket;
+    /** Whether a ClientHello that was not sent is told apart. */
+    private final boolean tellsUnsent;
+    private DeadlineInput records;
     private volatile OutputStream out;
     /** Whether a write reached the connection. */
     private volatile boolean written;
 
     ClientHelloSocket(Socket socket) {
+        this(socket, true);
+    }
+
+    ClientHelloSocket(Socket socket, boolean tellsUnsent) {
         this.socket = socket;
+        this.tellsUnsent = tellsUnsent;
+    }
+
+    /** What the TLS over this socket reads its records from. */
+    synchronized DeadlineInput records() throws IOException {
+        if (records == null) records = new DeadlineInput(socket, new byte[0]);
+        return records;
     }
 
     /** The socket this one writes through. */
@@ -41,7 +59,7 @@ final class ClientHelloSocket extends Socket {
 
     @Override
     public InputStream getInputStream() throws IOException {
-        return socket.getInputStream();
+        return records();
     }
 
     @Override
@@ -89,7 +107,7 @@ final class ClientHelloSocket extends Socket {
      * peer's doing.
      */
     private IOException failed(IOException e) {
-        return written || e instanceof InterruptedIOException || socket.isClosed()
+        return !tellsUnsent || written || e instanceof InterruptedIOException || socket.isClosed()
                 ? e : new ClientHelloNotSentException(e);
     }
 

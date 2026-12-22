@@ -8087,10 +8087,12 @@ final class ClientConnection implements Runnable {
         Supplier<FullFlowContext> context = () -> conn.flowContext;
         if (conn.overHttp2Stream()) {
             // (The HTTP/2 connection whose stream the tunnel is throttles it and counts it in the cluster.)
-            conn.layerTls(tls, new ByteReader(trackedInput(tls.getInputStream(), context), server.ioBuffers),
+            conn.layerTls(tls, new ByteReader(trackedInput(tls.getInputStream(), context), server.ioBuffers)
+                            .records(Tls.records(tls)),
                     new PooledOutputStream(trackedOutput(tls.getOutputStream(), context), server.ioBuffers));
         } else {
-            conn.layerTls(tls, new ByteReader(serverInput(tls, context, conn.cluster), server.ioBuffers),
+            conn.layerTls(tls, new ByteReader(serverInput(tls, context, conn.cluster), server.ioBuffers)
+                            .records(Tls.records(tls)),
                     new PooledOutputStream(serverOutput(tls, context, conn.cluster), server.ioBuffers));
         }
         conn.http2 = ClientHello.H2.equals(tls.getApplicationProtocol());
@@ -10935,7 +10937,7 @@ final class ClientConnection implements Runnable {
             Supplier<FullFlowContext> currentContext =
                     () -> holder[0] != null ? holder[0].flowContext : serverContext;
             ByteReader reader = new ByteReader(serverInput(active, currentContext, cluster), server.ioBuffers)
-                    .idleWaitsOn(active);
+                    .idleWaitsOn(active).records(Tls.records(active));
             OutputStream output = new PooledOutputStream(serverOutput(active, currentContext, cluster), server.ioBuffers);
             InputStream rawIn = active.getInputStream();
             OutputStream rawOut = active.getOutputStream();
@@ -10950,10 +10952,23 @@ final class ClientConnection implements Runnable {
                 LOG.log(Level.DEBUG, ex.log + "not sending a PROXY header: no tunnel to {0} through {1} chained proxy {2}",
                         hostAndPort, type, remote);
             }
-            if (type == ChainedProxyType.SOCKS4) {
-                Socks.connect4(rawIn, rawOut, target.host(), target.port(), seen.getUsername());
-            } else if (type == ChainedProxyType.SOCKS5) {
-                Socks.connect5(rawIn, rawOut, target.host(), target.port(), seen.getUsername(), seen.getPassword());
+            if (socks) {
+                // (Its replies have the idle timeout in all, however their bytes come.)
+                try (Tls.TimeLimit limit = new Tls.TimeLimit(plain,
+                        TimeUnit.MILLISECONDS.toNanos(server.idleTimeoutMillis()))) {
+                    String late = "the SOCKS proxy did not answer within the idle timeout";
+                    try {
+                        if (type == ChainedProxyType.SOCKS4) {
+                            Socks.connect4(rawIn, rawOut, target.host(), target.port(), seen.getUsername());
+                        } else {
+                            Socks.connect5(rawIn, rawOut, target.host(), target.port(), seen.getUsername(),
+                                    seen.getPassword());
+                        }
+                        limit.kept(late);
+                    } catch (IOException e) {
+                        throw limit.failure(e, late);
+                    }
+                }
             }
             if (type == ChainedProxyType.HTTP && mode != Mode.PLAIN) {
                 HttpRequest connectRequest = upstreamConnectRequest(ex.request, hostAndPort, seen);
@@ -10963,7 +10978,17 @@ final class ClientConnection implements Runnable {
                 HttpResponse reply;
                 try {
                     new HttpCodec.HttpWriter(output).writeHead(connectRequest, false);
-                    reply = HttpCodec.readResponse(reader, server.limits);
+                    // (The answer has the idle timeout in all, however its bytes come.)
+                    // (A throttled read's wait counts against it too.)
+                    int idle = server.idleTimeoutMillis();
+                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idle);
+                    if (idle > 0) reader.beginResponseDeadline(active, deadline);
+                    try (RateLimiter.Bound bound = idle > 0 ? RateLimiter.bound(deadline) : null) {
+                        reply = HttpCodec.readResponse(reader, server.limits);
+                        reader.checkRequestHeadDeadline();
+                    } finally {
+                        reader.endDeadline();
+                    }
                 } catch (java.io.EOFException e) {
                     throw ChainedProxyConnectException.closed(e);
                 } catch (java.io.InterruptedIOException | ProtocolException e) {
@@ -10990,7 +11015,8 @@ final class ClientConnection implements Runnable {
                     throw new ProtocolException("unexpected data from server before TLS handshake");
                 }
                 active = loopServerTls(ex, active, target, hostAndPort, serverContext);
-                reader = new ByteReader(serverInput(active, currentContext, cluster), server.ioBuffers);
+                reader = new ByteReader(serverInput(active, currentContext, cluster), server.ioBuffers)
+                        .records(Tls.records(active));
                 output = new PooledOutputStream(serverOutput(active, currentContext, cluster), server.ioBuffers);
             }
             holder[0] = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, identity, mode != Mode.PLAIN,
@@ -11359,7 +11385,8 @@ final class ClientConnection implements Runnable {
                 HostAndPort target = HostAndPort.parse(hostAndPort, 80);
                 active = loopServerTls(ex, tunnel, target, hostAndPort, serverContext);
             }
-            ByteReader reader = new ByteReader(trackedInput(active.getInputStream(), currentContext), server.ioBuffers);
+            ByteReader reader = new ByteReader(trackedInput(active.getInputStream(), currentContext), server.ioBuffers)
+                    .records(Tls.records(active));
             OutputStream output = new PooledOutputStream(trackedOutput(active.getOutputStream(), currentContext),
                     server.ioBuffers);
             conn = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, identity, true, active, reader,
