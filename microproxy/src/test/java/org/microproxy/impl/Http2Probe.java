@@ -28,4 +28,32 @@ public final class Http2Probe {
         Http2Origins origins = ((DefaultHttpProxyServer) proxy).http2Origins;
         return origins == null ? 0 : origins.connections().size();
     }
+
+    /** Whether {@code thread} waits to write to one of the proxy's HTTP/2 clients. */
+    public static boolean waitsToWrite(HttpProxyServer proxy, Thread thread) {
+        return ((DefaultHttpProxyServer) proxy).connections.stream().map(c -> c.http2)
+                .anyMatch(h2 -> h2 != null && h2.writeLock.hasQueuedThread(thread));
+    }
+
+    /** Whether each HTTP/2 connection's write lock is fair: first those to clients, then those to servers or agents. */
+    public static java.util.List<java.util.List<Boolean>> fairWriters(HttpProxyServer proxy) {
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) proxy;
+        java.util.stream.Stream<Http2UpstreamConnection> up = java.util.stream.Stream.concat(
+                server.http2Origins == null ? java.util.stream.Stream.of() : server.http2Origins.connections().stream(),
+                server.tunnels == null ? java.util.stream.Stream.of() : server.tunnels.membersNow("nb").stream());
+        return java.util.List.of(
+                server.connections.stream().map(c -> c.http2).filter(java.util.Objects::nonNull)
+                        .map(h -> h.writeLock.isFair()).toList(),
+                up.map(h -> h.writeLock.isFair()).toList());
+    }
+
+    /** Whether the write lock of each HTTP/2 connection that carries a tunnel on a stream is fair, at {@code proxy}'s end. */
+    public static java.util.List<Boolean> fairCarriers(HttpProxyServer proxy) {
+        if (((DefaultHttpProxyServer) proxy).tunnel instanceof TunnelListener relay) {
+            return relay.http2Clients().stream().map(c -> c.http2.writeLock.isFair()).toList();
+        }
+        return ((TunnelAgent) ((DefaultHttpProxyServer) proxy).tunnel).tunnels.stream().map(c -> c.rawSocket)
+                .filter(s -> s instanceof StreamSocket).map(s -> ((TunnelHttp2) ((StreamSocket) s).stream).writeLock.isFair())
+                .toList();
+    }
 }

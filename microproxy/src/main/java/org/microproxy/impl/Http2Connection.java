@@ -240,7 +240,7 @@ final class Http2Connection extends Http2Endpoint {
         // The larger receive window applies at once: it only lets the client send more sooner.
         super(server, logPrefix,
                 new FlowController(client.http2Options().initialWindowSize(), Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE),
-                server.stats.http2Downstream, client.http2Options(), !client.agentsOnly());
+                server.stats.http2Downstream, client.http2Options(), !client.agentsOnly(), client.agentTunnel());
         this.client = client;
         this.socket = socket;
         this.received = received;

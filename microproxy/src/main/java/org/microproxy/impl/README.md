@@ -244,7 +244,10 @@ Writing frames, send flow control, SETTINGS and PING are `Http2Endpoint`'s, whic
   that writes.
 - **Locks.** `writeLock` serializes writing: the `FrameWriter`, the `HpackEncoder` (a header block
   is encoded and written under one hold, so blocks reach the client in encoding order) and the
-  socket. `stateLock` guards the stream map, the `FlowController` windows and each stream's
+  socket. It is held for one DATA frame at a time, and is fair on an agent's tunnel, at both its ends:
+  otherwise a large body, whose thread takes it again at once, would keep the other streams waiting while
+  the peer reads slowly. Elsewhere it is not fair, which costs less with many small answers at a time.
+  `stateLock` guards the stream map, the `FlowController` windows and each stream's
   buffered request data. A thread that needs both takes `writeLock` first, then `stateLock`, never
   the other way round, and nothing is written or flushed under `stateLock`. Stream threads wait on its
   conditions: their own for request data (and resets), the connection's `windowOpened` for send

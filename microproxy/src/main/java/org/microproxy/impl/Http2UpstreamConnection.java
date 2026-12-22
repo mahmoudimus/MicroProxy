@@ -348,7 +348,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         super(server, "[h2 " + carrier.hostAndPort + "] ",
                 new FlowController(effective(server.http2Options, profileOf(carrier, server.http2Options)).initialWindowSize(),
                         Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE),
-                server.stats.http2Upstream, effective(server.http2Options, profileOf(carrier, server.http2Options)));
+                server.stats.http2Upstream, effective(server.http2Options, profileOf(carrier, server.http2Options)),
+                true, origins.tunnels);
         this.profile = profileOf(carrier, server.http2Options);
         this.firstStreamId = profile != null ? profile.firstStreamId() : 1;
         this.nextStreamId = firstStreamId;
