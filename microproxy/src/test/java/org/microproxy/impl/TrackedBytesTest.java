@@ -28,6 +28,179 @@ class TrackedBytesTest {
         return flow == connection ? "connection" : flow == stream ? "stream" : "other";
     }
 
+    /** Bytes about to be sent keep their place before the answer, and both are reported while their writer holds on. */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void whatIsSentIsReportedBeforeItsAnswerWhileItsWriterHoldsOn() throws Exception {
+        TrackedBytes.Account account = tracked.settledAccount(stream);
+        CountDownLatch sending = new CountDownLatch(1);
+        CountDownLatch answered = new CountDownLatch(1);
+        Thread writer = Thread.ofVirtual().start(() -> {
+            TrackedBytes.deferDrains();
+            account.sending(5);
+            sending.countDown();
+            try {
+                answered.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            account.sending(4);
+            TrackedBytes.resumeDrains();
+            tracked.drain();
+        });
+        sending.await();
+        account.count(true, 3);
+        drained();
+        TestSupport.eventually("both reported", () -> reported.size() == 2);
+        assertEquals(List.of("stream out 5", "stream in 3"), reported);
+        answered.countDown();
+        writer.join();
+        assertEquals(List.of("stream out 5", "stream in 3", "stream out 4"), reported, "each once");
+        account.count(true, 1);
+        drained();
+        assertEquals("stream in 1", reported.getLast(), "by the reader itself again");
+    }
+
+    /** A tracker that blocks on what a writer sent holds up the writer, not the reader. */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void theReaderRunsNoTrackerForAWriter() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        TrackedBytes blocking = new TrackedBytes(connection, (flow, received, n) -> {
+            if (!received) {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            reported.add(name(flow) + (received ? " in " : " out ") + n);
+        });
+        TrackedBytes.Account account = blocking.settledAccount(stream);
+        Thread.ofVirtual().start(() -> {
+            TrackedBytes.deferDrains();
+            account.sending(5);
+            TrackedBytes.resumeDrains();
+        }).join();
+        for (int n = 1; n <= 3; n++) {
+            account.count(true, n);
+            blocking.drain();
+        }
+        assertEquals(List.of(), reported);
+        release.countDown();
+        account.end();
+        assertEquals(List.of("stream out 5", "stream in 6"), reported, "what was received meanwhile is added up");
+    }
+
+    /** Nor does it when the writer sends while the reader is in a tracker for what it received: another stream goes on. */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void theReaderStopsBeforeWhatAWriterSendsMeanwhile() throws Exception {
+        CountDownLatch received = new CountDownLatch(1);
+        CountDownLatch sending = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        TrackedBytes blocking = new TrackedBytes(connection, (flow, in, n) -> {
+            try {
+                if (flow == stream && in && n == 1) {
+                    received.countDown();
+                    sending.await();
+                } else if (!in) {
+                    release.await();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            reported.add(name(flow) + (in ? " in " : " out ") + n);
+        });
+        TrackedBytes.Account account = blocking.settledAccount(stream);
+        TrackedBytes.Account another = blocking.settledAccount(other);
+        Thread reader = Thread.ofVirtual().start(() -> {
+            account.count(true, 1);
+            blocking.drain();
+            another.count(true, 7);
+            blocking.drain();
+        });
+        received.await();
+        TrackedBytes.deferDrains();
+        account.sending(5);
+        TrackedBytes.resumeDrains();
+        account.count(true, 2);
+        sending.countDown();
+        reader.join();
+        assertEquals(List.of("stream in 1", "other in 7"), reported);
+        release.countDown();
+        blocking.drain();
+        account.end();
+        assertEquals(List.of("stream in 1", "other in 7", "stream out 5", "stream in 2"), reported);
+    }
+
+    /** One thread is started for what a writer is sending, however many frames are read before it runs. */
+    @Test
+    void oneReporterIsStartedAtATime() throws Exception {
+        List<Runnable> reporters = new ArrayList<>();
+        TrackedBytes own = new TrackedBytes(connection, (flow, received, n) -> reported.add(name(flow)
+                + (received ? " in " : " out ") + n), reporters::add);
+        TrackedBytes.Account account = own.settledAccount(stream);
+        for (int round = 1; round <= 2; round++) {
+            Thread.ofVirtual().start(() -> {
+                TrackedBytes.deferDrains();
+                account.sending(5);
+                TrackedBytes.resumeDrains();
+            }).join();
+            for (int n = 1; n <= 3; n++) {
+                account.count(true, n);
+                own.drain();
+            }
+            assertEquals(round, reporters.size());
+            reporters.getLast().run();
+            assertEquals(2 * round, reported.size());
+        }
+        assertEquals(List.of("stream out 5", "stream in 6", "stream out 5", "stream in 6"), reported);
+    }
+
+    /** What the thread counted before comes first; sends with nothing received between them are one report. */
+    @Test
+    void sendsAreAddedUpAfterWhatTheThreadCountedBefore() {
+        TrackedBytes.Account account = tracked.settledAccount(stream);
+        account.count(true, 2);
+        account.sending(3);
+        account.sending(4);
+        account.count(true, 5);
+        account.sending(6);
+        assertEquals(List.of(), reported, "nothing before the drain");
+        drained();
+        assertEquals(List.of("stream in 2", "stream out 7", "stream in 5", "stream out 6"), reported);
+    }
+
+    /** The end reports what is being sent, before it returns; what is sent after it is the connection's. */
+    @Test
+    void theEndReportsWhatIsBeingSent() throws Exception {
+        TrackedBytes.Account account = tracked.settledAccount(stream);
+        Thread writer = Thread.ofVirtual().start(() -> {
+            TrackedBytes.deferDrains();
+            account.sending(5);
+            TrackedBytes.resumeDrains();
+        });
+        writer.join();
+        account.end();
+        assertEquals(List.of("stream out 5"), reported);
+        account.sending(6);
+        drained();
+        assertEquals(List.of("stream out 5", "connection out 6"), reported);
+    }
+
+    /** What is sent before the stream's user is known is held as what is received is. */
+    @Test
+    void whatIsSentBeforeTheUserIsKnownIsHeld() {
+        TrackedBytes.Account account = tracked.account(stream);
+        account.count(true, 1);
+        account.sending(2);
+        drained();
+        assertEquals(List.of(), reported);
+        account.settle();
+        assertEquals(List.of("stream in 1", "stream out 2"), reported);
+    }
+
     /** Nothing is kept past a drain: what a thread counted is reported then, or never. */
     @AfterEach
     void nothingIsLeft() {

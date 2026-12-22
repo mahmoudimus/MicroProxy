@@ -542,7 +542,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                     ? t -> t.bytesReceivedFromServer((FullFlowContext) flow, n)
                     : t -> t.bytesSentToServer((FullFlowContext) flow, n)));
         }
-        countedOut = new CountingOutput(new BufferedOutputStream(rawOut, 16_384));
+        countedOut = new CountingOutput(new BufferedOutputStream(tracked == null ? rawOut : countingFirst(rawOut), 16_384));
         reader = new FrameReader(countedIn);
         // Extension frames are skipped unread unless an interceptor is to see them, or, with
         // coalescing, they are ORIGIN frames.
@@ -693,6 +693,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 frame = reader.readFrame();
             } catch (Http2Exception e) {
                 stats.rxMessagingError.inc();
+                // (A frame that failed to decode is the connection's, counted before what answers it.)
+                countRead(null);
                 if (e.isConnectionError()) throw e;
                 resetStream(e.streamId(), e.errorCode(), e);
                 checkFlood();
@@ -1900,14 +1902,15 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     /**
      * Counts the bytes read since the last count: {@code frame}'s for its stream if it is a DATA,
      * HEADERS or RST_STREAM frame of an open one, the rest (frames skipped before it, connection
-     * frames, a stream's WINDOW_UPDATE) for the connection. Reported on the reading thread.
+     * frames, a stream's WINDOW_UPDATE) for the connection, as is all of it without a frame.
+     * Reported on the reading thread.
      */
     private void countRead(Frame frame) {
         long n = countedIn.take();
         if (n <= 0 || tracked == null) return;
         long own = 0;
         StreamState s = null;
-        if (frame.streamId() != 0
+        if (frame != null && frame.streamId() != 0
                 && (frame instanceof Frame.Data || frame instanceof Frame.Headers || frame instanceof Frame.RstStream)) {
             stateLock.lock();
             try {
@@ -1976,12 +1979,14 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         }
         TrackedBytes.Account account = s != null ? s.account : null;
         if (account != null) {
-            account.count(received, n);
+            if (received) account.count(true, n);
+            else account.sending(n);
         } else {
             tracked.queue(ctx, received, n);
         }
     }
 
+    /** Counts what is written through it before it passes it on ({@link #countingFirst}). */
     private static final class CountingOutput extends FilterOutputStream {
         private long count;
 
@@ -1991,14 +1996,14 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
         @Override
         public void write(int b) throws IOException {
-            out.write(b);
             count++;
+            out.write(b);
         }
 
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
-            out.write(b, off, len);
             count += len;
+            out.write(b, off, len);
         }
     }
 

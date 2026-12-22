@@ -24,10 +24,13 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.impl.TrackedBytesProbe;
 import org.microproxy.tls.CertificateAuthority;
 
@@ -178,7 +181,8 @@ class StreamBytesTest {
             if (d == org.microproxy.frames.FrameDirection.TO_CLIENT
                     && (f instanceof org.microproxy.frames.Http2Frame.Headers || f instanceof org.microproxy.frames.Http2Frame.Data)) {
                 int stream = ((org.microproxy.frames.Http2Frame) f).streamId();
-                ctx.send(new org.microproxy.frames.Http2Frame.Unknown(0xee, 0, 0, new byte[11]));
+                // (Larger than the proxy's buffer: part of it goes out before all of it was written.)
+                ctx.send(new org.microproxy.frames.Http2Frame.Unknown(0xee, 0, 0, new byte[16_376]));
                 ctx.send(new org.microproxy.frames.Http2Frame.Unknown(0xef, 0, stream, new byte[5]));
             }
             return f;
@@ -198,7 +202,7 @@ class StreamBytesTest {
         long[] totals = {tap.up.total(), tap.down.total()};
         TestSupport.eventually("every byte reported",
                 () -> recorder.total(true) == totals[0] && recorder.total(false) == totals[1]);
-        assertTrue(tap.down.connection() > 0);
+        assertTrue(tap.down.connection() > 2 * 16_376, "the frames were added");
         assertEquals(tap.down.stream(1), recorder.stream(1, false), "sent on stream 1: its own frames");
         assertEquals(tap.down.connection(), recorder.connection(false), "sent on the connection, the extension frames included");
     }
@@ -282,6 +286,192 @@ class StreamBytesTest {
             }
         } finally {
             origin.close();
+        }
+    }
+
+    /**
+     * The byte reports of one stream in order, sent ones negative; {@code answered} opens with the
+     * {@code reads}th received one. Its writer is held until then ({@link TrackedBytesProbe#onWrote}).
+     */
+    private static class Order implements ActivityTracker {
+        private final int id;
+        private final CountDownLatch answered;
+        private final List<Integer> reports = Collections.synchronizedList(new ArrayList<>());
+        private final CountDownLatch warm = new CountDownLatch(1);
+        private final CountDownLatch ended = new CountDownLatch(1);
+
+        Order(int id, int reads) {
+            this.id = id;
+            answered = new CountDownLatch(reads);
+        }
+
+        final void add(FlowContext flow, int n) {
+            if (flow.getConnectionId() == 0 || flow.getStreamId() != id) return;
+            reports.add(n);
+            if (n > 0) answered.countDown();
+        }
+
+        /**
+         * Holds each write of the stream to the servers, or to the clients, until the answer was
+         * reported, but for the first {@code but}. Not for ever, so that a failure is one.
+         */
+        void holdWrites(boolean upstream, int but) {
+            AtomicInteger left = new AtomicInteger(but);
+            TrackedBytesProbe.onWrote(upstream, stream -> {
+                if (stream != id || left.getAndDecrement() > 0) return;
+                try {
+                    answered.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
+
+        @Override
+        public void flowEnded(FlowRecord record) {
+            (record.context().getStreamId() == id ? ended : warm).countDown();
+        }
+    }
+
+    /** A server's answer is reported after the request, though the request's writer has not come to report it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aServersAnswerIsReportedAfterWhatItAnswers(boolean body) throws Exception {
+        Order order = new Order(3, 1) {
+            @Override
+            public void bytesReceivedFromServer(FullFlowContext flow, int n) {
+                add(flow.getClientContext(), n);
+            }
+
+            @Override
+            public void bytesSentToServer(FullFlowContext flow, int n) {
+                add(flow.getClientContext(), -n);
+            }
+        };
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = true;
+        // (It answers the first DATA frame: one that is larger than the proxy's buffer goes out before any flush.)
+        try (H2TestOrigin origin = new H2TestOrigin(null, options, stream -> {
+            if (stream.header(":method").equals("POST")) stream.read();
+            stream.respond(200, false);
+            stream.readBody();
+            stream.data("ok".getBytes(StandardCharsets.UTF_8), true);
+        })) {
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true)
+                    .withReverseProxy("h2c://127.0.0.1:" + origin.port()).plusActivityTracker(order));
+            try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), "client.test").handshake()) {
+                c.get(1, "/");
+                assertEquals(200, c.response(1).status());
+                order.warm.await();
+                order.holdWrites(true, body ? 1 : 0);
+                if (body) {
+                    c.headers(3, c.request("POST", "/"), false);
+                    c.data(3, new byte[16_384], false);
+                    c.data(3, new byte[10], true);
+                } else {
+                    c.get(3, "/");
+                }
+                assertEquals(200, c.response(3).status());
+                order.ended.await();
+                int sent = 0;
+                for (int n : order.reports) {
+                    if (n > 0) break;
+                    sent -= n;
+                }
+                assertTrue(sent >= (body ? 9 + 16_384 : 9), "sent before the answer: " + order.reports);
+            }
+        } finally {
+            TrackedBytesProbe.onWrote(true, null);
+        }
+    }
+
+    /** A client's DATA sent once it had the response's head is reported after that head. */
+    @Test
+    void aClientsAnswerIsReportedAfterWhatItAnswers() throws Exception {
+        Order order = new Order(3, 2) {
+            @Override
+            public void bytesReceivedFromClient(FlowContext flow, int n) {
+                add(flow, n);
+            }
+
+            @Override
+            public void bytesSentToClient(FlowContext flow, int n) {
+                add(flow, -n);
+            }
+        };
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = true;
+        try (H2TestOrigin origin = new H2TestOrigin(null, options, stream -> {
+            stream.respond(200, false);
+            stream.readBody();
+            stream.data("ok".getBytes(StandardCharsets.UTF_8), true);
+        })) {
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true)
+                    .withReverseProxy("h2c://127.0.0.1:" + origin.port()).plusActivityTracker(order));
+            try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), "client.test").handshake()) {
+                c.get(1, "/");
+                assertEquals(200, c.response(1).status());
+                order.warm.await();
+                order.holdWrites(false, 0);
+                c.headers(3, c.request("POST", "/"), false);
+                c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Headers && f.streamId() == 3);
+                c.data(3, new byte[10], true);
+                order.ended.await();
+                assertEquals(List.of(1, -1, 1), order.reports.stream().map(Integer::signum).limit(3).toList(),
+                        "the request's head, the response's, the DATA: " + order.reports);
+            }
+        } finally {
+            TrackedBytesProbe.onWrote(false, null);
+        }
+    }
+
+    /** A frame of a server's that fails to decode is reported before the RST_STREAM that answers it. */
+    @Test
+    void aServersMalformedFrameIsReportedBeforeTheResetThatAnswersIt() throws Exception {
+        List<Integer> reports = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch reset = new CountDownLatch(1);
+        AtomicBoolean malformed = new AtomicBoolean();
+        ActivityTracker tracker = new ActivityTracker() {
+            @Override
+            public void bytesReceivedFromServer(FullFlowContext flow, int n) {
+                if (flow.getClientContext().getConnectionId() == 0 && malformed.get()) reports.add(n);
+            }
+
+            @Override
+            public void bytesSentToServer(FullFlowContext flow, int n) {
+                // (A RST_STREAM is 13 bytes long; the SETTINGS' acknowledgement, which may come late, 9.)
+                if (flow.getClientContext().getConnectionId() != 0 || !malformed.get() || n != 13) return;
+                reports.add(-n);
+                reset.countDown();
+            }
+        };
+        List<Tap> taps = new java.util.concurrent.CopyOnWriteArrayList<>();
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = true;
+        try (java.net.ServerSocket listener = new java.net.ServerSocket(0, 50, TestSupport.LOOPBACK);
+                H2TestOrigin origin = new H2TestOrigin(options, stream -> {
+                    malformed.set(true);
+                    // PRIORITY of a stream that depends on itself: a stream error.
+                    stream.conn.write(() -> taps.getFirst().inject(
+                            frame(0x2, 0, stream.id, new byte[] {0, 0, 0, (byte) stream.id, 15})));
+                })) {
+            Thread.ofVirtual().start(() -> {
+                try {
+                    Tap tap = Tap.server(listener.accept());
+                    taps.add(tap);
+                    origin.serve(tap);
+                } catch (IOException e) {
+                    // the test is over
+                }
+            });
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true)
+                    .withReverseProxy("h2c://127.0.0.1:" + listener.getLocalPort()).plusActivityTracker(tracker));
+            try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), "client.test").handshake()) {
+                c.get(1, "/");
+                assertEquals(502, c.response(1).status());
+                reset.await();
+                assertEquals(List.of(9 + 5, -13), reports.stream().filter(n -> n == 14 || n < 0).toList(), "of " + reports);
+            }
         }
     }
 

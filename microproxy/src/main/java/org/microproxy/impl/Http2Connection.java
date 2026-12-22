@@ -433,7 +433,7 @@ final class Http2Connection extends Http2Endpoint {
                     ? t -> t.bytesReceivedFromClient(flow, n) : t -> t.bytesSentToClient(flow, n)));
             countedIn = new TrackedBytes.CountingInput(in, received.length);
             in = countedIn;
-            countedOut = new TrackedBytes.CountingOutput(buffered);
+            countedOut = new TrackedBytes.CountingOutput(new BufferedOutputStream(countingFirst(os), 16_384));
             buffered = countedOut;
         }
         reader = new FrameReader(in);
@@ -635,7 +635,7 @@ final class Http2Connection extends Http2Endpoint {
         long n = countedOut.take();
         TrackedBytes.Account account = s instanceof Http2StreamChannel c ? c.flowContext().trackedBytes() : null;
         if (account != null) {
-            account.count(false, n);
+            account.sending(n);
         } else {
             tracked.connection(false, n);
         }
