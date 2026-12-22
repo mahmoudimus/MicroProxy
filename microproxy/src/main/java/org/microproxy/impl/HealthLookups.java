@@ -6,6 +6,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -122,9 +123,10 @@ final class HealthLookups {
                 Flight flight = join(name, lookup, placeBy);
                 try {
                     return flight.result.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-                } catch (ExecutionException e) {
+                } catch (ExecutionException | CancellationException e) {
                     if (abandoned(flight)) continue; // (Interrupted for the checks before: looked up anew.)
-                    Throwable cause = e.getCause();
+                    // (A CancellationException of the lookup's own comes as it is, not as a cause.)
+                    Throwable cause = e instanceof ExecutionException ? e.getCause() : e;
                     if (cause instanceof IOException x) throw x;
                     if (cause instanceof RuntimeException x) throw x;
                     throw new IOException("the name lookup for " + name.host() + " failed", cause);
