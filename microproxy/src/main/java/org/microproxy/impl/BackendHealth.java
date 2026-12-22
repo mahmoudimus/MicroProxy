@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -250,6 +251,9 @@ final class BackendHealth {
             if (cause instanceof HealthLookups.NoPlace skipped) throw skipped;
             return cause instanceof SocketTimeoutException ? "no answer within " + timeout.toMillis() + " ms"
                     : String.valueOf(cause);
+        } catch (CancellationException e) {
+            // (The probe's own, which comes as it is: a failure as any other.)
+            return String.valueOf(e);
         } catch (InterruptedException e) {
             t.interrupt();
             Thread.currentThread().interrupt();

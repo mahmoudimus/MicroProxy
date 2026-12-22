@@ -14,6 +14,7 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -87,6 +88,49 @@ class HealthLookupsTest {
             }
             return FOUND;
         };
+    }
+
+    /** A lookup that ends as it is interrupted, once {@code joined} is open, with an exception of its own. */
+    private static HealthLookups.Lookup cancels(CountDownLatch interrupted, CountDownLatch joined) {
+        return () -> {
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+            }
+            try {
+                joined.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            throw new CancellationException("interrupted");
+        };
+    }
+
+    /** A resolver may answer an interrupt with a CancellationException, which a future does not wrap. */
+    @Test
+    void aCheckThatJoinedAnAbandonedLookupLooksTheNameUpItself() throws Exception {
+        HealthLookups all = new HealthLookups(new HealthLookups.Places(4));
+        CountDownLatch interrupted = new CountDownLatch(1);
+        CountDownLatch joined = new CountDownLatch(1);
+        closing.add(joined::countDown);
+        assertThrows(SocketTimeoutException.class, () -> all.resolve(name("a.test"), cancels(interrupted, joined), in(20)));
+        assertTrue(interrupted.await(20, TimeUnit.SECONDS));
+        CompletableFuture<Object> check = later(() -> all.resolve(name("a.test"), () -> FOUND, in(20_000)));
+        TestSupport.eventually("the later check waits for it", () -> all.waiting() == 1);
+        joined.countDown();
+        assertEquals(FOUND, check.get(20, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void aLookupsOwnCancellationIsItsFailure() {
+        HealthLookups all = new HealthLookups(new HealthLookups.Places(4));
+        AtomicInteger tries = new AtomicInteger();
+        assertThrows(CancellationException.class, () -> all.resolve(name("a.test"), () -> {
+            tries.incrementAndGet();
+            throw new CancellationException("the resolver is closed");
+        }, in(20_000)));
+        assertEquals(1, tries.get());
     }
 
     private static CompletableFuture<Object> later(java.util.concurrent.Callable<Object> check) {

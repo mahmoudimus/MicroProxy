@@ -151,6 +151,18 @@ class BackendHealthTest {
         assertFalse(health.healthy());
     }
 
+    /** One thrown by a resolver, say: it must not end the loop. */
+    @Test
+    void aCancellationIsAFailureToo() {
+        BackendHealth health = health(check(2, 1), timeout -> {
+            throw new java.util.concurrent.CancellationException("the resolver is closed");
+        });
+        assertFalse(health.check());
+        assertFalse(health.check());
+        assertFalse(health.healthy());
+        assertEquals(List.of(false), changes);
+    }
+
     @Test
     void aProbeThatTakesLongerThanTheTimeoutIsAFailureAndIsInterrupted() throws Exception {
         CountDownLatch interrupted = new CountDownLatch(1);
