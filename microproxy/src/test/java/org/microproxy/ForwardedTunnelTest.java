@@ -1,6 +1,7 @@
 package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.TestSupport.echoedHeader;
 import static org.microproxy.TestSupport.echoedUri;
@@ -10,23 +11,30 @@ import static org.microproxy.TestSupport.write;
 
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsServer;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
@@ -378,6 +386,87 @@ class ForwardedTunnelTest {
     // -------------------------------------------------------------------------------------------
     // The client's first bytes decide
     // -------------------------------------------------------------------------------------------
+
+    /**
+     * The client's proxy is asked for a second tunnel, for a request after the first one's server closed,
+     * and does not open it in time, or at all.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"interim answers", "a head in pieces", "a head read too slowly", "closed"})
+    void aTunnelTheClientsProxyDoesNotOpenInTimeFails(String how) throws Exception {
+        Duration idle = Duration.ofSeconds(4);
+        String interim = "HTTP/1.1 103 Early Hints\r\n\r\n";
+        // (At the throttle's 100 bytes a second, a single read of 2,000 bytes takes longer than the client waits.)
+        String head = "HTTP/1.1 200 OK\r\nX: " + "x".repeat(40_000) + "\r\n\r\n";
+        RecordedFlows flows = new RecordedFlows();
+        AtomicLong received = new AtomicLong();
+        CountDownLatch over = new CountDownLatch(1);
+        AtomicInteger tunnels = new AtomicInteger();
+        CompletableFuture<Boolean> closed = new CompletableFuture<>();
+        TestSupport.RawServer theirs = rawServer(s -> {
+            readUntil(s.getInputStream(), "\r\n\r\n");
+            if (tunnels.incrementAndGet() == 1) {
+                write(s.getOutputStream(), "HTTP/1.1 200 OK\r\n\r\n");
+                readUntil(s.getInputStream(), "\r\n\r\n");
+                write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                return;
+            }
+            if (how.equals("closed")) {
+                closed.complete(true);
+                return;
+            }
+            try {
+                if (how.equals("a head read too slowly")) {
+                    write(s.getOutputStream(), head);
+                    closed.complete(s.getInputStream().read() < 0);
+                    return;
+                }
+                for (int i = 0; !over.await(50, TimeUnit.MILLISECONDS); i++) {
+                    write(s.getOutputStream(), how.equals("interim answers") ? interim : head.substring(i, i + 1));
+                }
+                closed.complete(false);
+            } catch (IOException e) {
+                closed.complete(true);
+            }
+        });
+        HttpProxyServerBootstrap b = microProxy().withIdleConnectionTimeout(idle).plusActivityTracker(flows)
+                .plusActivityTracker(new ActivityTrackerAdapter() {
+                    @Override
+                    public void bytesReceivedFromServer(FullFlowContext ctx, int bytes) {
+                        received.addAndGet(bytes);
+                    }
+                });
+        proxy = (how.equals("a head read too slowly") ? b.withThrottling(100, 0) : b).start();
+        InetSocketAddress address = proxy.getListenAddress();
+        try (Socket client = new Socket(address.getAddress(), address.getPort())) {
+            client.setSoTimeout(20_000);
+            assertTrue(connect(client, "127.0.0.1:" + theirs.port()).startsWith("HTTP/1.1 200"));
+            assertTrue(connect(client, "server.test:80").startsWith("HTTP/1.1 200"));
+            String first = request(client, "GET /1 HTTP/1.1", "server.test");
+            assertTrue(first.startsWith("HTTP/1.1 200"), first);
+            assertEquals("ok", body(client, first));
+            long before = received.get();
+            long start = System.nanoTime();
+            String second = request(client, "GET /2 HTTP/1.1", "server.test");
+            long millis = millisSince(start);
+            assertTrue(second.startsWith("HTTP/1.1 502"), second);
+            FlowRecord record = flows.await("the second request's record", r -> r.failure().isPresent());
+            Throwable cause = ((ProxyFailure.ConnectFailed) record.failure().orElseThrow()).cause();
+            if (how.equals("closed")) {
+                assertInstanceOf(EOFException.class, cause);
+            } else {
+                assertInstanceOf(SocketTimeoutException.class, cause);
+                assertTrue(millis >= idle.toMillis() && millis < 15_000, millis + " ms");
+            }
+            if (how.equals("interim answers")) {
+                assertTrue(received.get() - before >= 5 * interim.length(), "the interim answers were read");
+            }
+            assertEquals(2, tunnels.get());
+            assertTrue(closed.get(10, TimeUnit.SECONDS), "the connection is given up");
+        } finally {
+            over.countDown();
+        }
+    }
 
     @ParameterizedTest
     @EnumSource(Way.class)

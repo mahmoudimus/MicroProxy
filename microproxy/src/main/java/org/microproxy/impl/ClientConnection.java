@@ -8540,6 +8540,38 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * Reads the final answer to a {@code CONNECT} just written to {@code conn}. It has the idle timeout
+     * in all, however many interim (1xx) answers come before it: nobody but this waits for those.
+     *
+     * @param idle the idle timeout in milliseconds, 0 for none
+     * @return the answer, or null if the connection ended without one
+     * @throws SocketTimeoutException if it did not come in time
+     */
+    static HttpResponse connectAnswer(ServerConnection conn, int idle, HttpCodec.Limits limits) throws IOException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idle);
+        // (A throttled read's wait counts against it too, the first byte's included.)
+        try (RateLimiter.Bound bound = idle > 0 ? RateLimiter.bound(deadline) : null) {
+            while (true) {
+                HttpResponse reply;
+                if (idle <= 0) {
+                    conn.awaitResponseHead();
+                    reply = conn.readResponse(limits);
+                } else {
+                    // (Looked at before each: an interim answer may be there whenever the last was read.)
+                    long left = deadline - System.nanoTime();
+                    if (left <= 0 || !conn.awaitResponse((int) TimeUnit.NANOSECONDS.toMillis(left - 1) + 1)) {
+                        throw new SocketTimeoutException("no final answer to CONNECT within " + idle + " ms");
+                    }
+                    // (On a stream, an answer that comes before this thread woke at the deadline is taken: it
+                    // is there whole, and that late at most.)
+                    reply = conn.readResponseBy(limits, deadline);
+                }
+                if (reply == null || reply.status().code() / 100 != 1) return reply;
+            }
+        }
+    }
+
+    /**
      * Opens a tunnel to {@code hostAndPort} through {@code hop}'s proxy, with the client's {@code
      * CONNECT} fields, for a request of the session inside a forwarded tunnel: with the proxy's TLS
      * to the server in it ({@link Mode#TLS}), offering the protocols a direct connection would, or
@@ -8559,11 +8591,8 @@ final class ClientConnection implements Runnable {
             stripRequestHeaders(connect.headers());
             traceUpstream(ex, connect.headers());
             tunnel.writeRequestHead(connect, false, false);
-            do {
-                if (!tunnel.awaitResponseHead()) throw new EOFException(hop.proxy + " closed the connection");
-                reply = tunnel.readResponse(server.limits);
-                if (reply == null) throw new EOFException(hop.proxy + " closed the connection");
-            } while (reply.status().code() / 100 == 1);
+            reply = connectAnswer(tunnel, server.idleTimeoutMillis(), server.limits);
+            if (reply == null) throw new EOFException(hop.proxy + " closed the connection");
         } catch (IOException | RuntimeException | Error e) {
             tunnel.close();
             throw e;
@@ -11391,10 +11420,7 @@ final class ClientConnection implements Runnable {
             HttpResponse reply;
             try {
                 stream.writeRequestHead(connect, false, false);
-                do {
-                    stream.awaitResponseHead();
-                    reply = stream.readResponse(server.limits);
-                } while (reply.status().code() / 100 == 1);
+                reply = connectAnswer(stream, server.idleTimeoutMillis(), server.limits);
             } catch (Http2UpstreamConnection.Unprocessed e) {
                 throw e; // sent again on another connection (connectViaHttp2)
             } catch (IOException e) {

@@ -48,6 +48,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.TagExtractor;
 import org.microproxy.tls.CertificateAuthority;
@@ -1589,6 +1591,82 @@ class Http2ChainedProxyTest {
             assertEquals(List.of("GET " + url(origin, "/next")), received.lines());
             assertEquals(1, value(stats, cluster(nowhere) + ".failover"));
             assertEquals(1, value(stats, cluster(nowhere) + ".upstream_cx_connect_fail"));
+        }
+    }
+
+    private static boolean causedBy(FlowRecord record, Class<? extends Throwable> type) {
+        if (!(record.failure().orElse(null) instanceof ProxyFailure.ConnectFailed failed)) return false;
+        for (Throwable t = failed.cause(); t != null; t = t.getCause()) {
+            if (type.isInstance(t)) return true;
+        }
+        return false;
+    }
+
+    /** Where {@link #throughH2c}'s chained proxy is. */
+    private InetSocketAddress chainedAddress;
+
+    /** A chained proxy that answers each stream as {@code handler} does. */
+    private HttpProxyServer throughH2c(Duration idle, H2TestOrigin.Handler handler) throws IOException {
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = true;
+        H2TestOrigin chained = new H2TestOrigin(null, options, handler);
+        closeables.add(chained);
+        chainedAddress = new InetSocketAddress(TestSupport.LOOPBACK, chained.port());
+        return proxies.start(TestBootstrap.bootstrap().withIdleConnectionTimeout(idle).withStats(stats)
+                .plusActivityTracker(flows)
+                .withChainProxyManager(always(chained(chainedAddress, true, false, null, null))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 50})
+    void interimAnswersGiveAConnectNoMoreTime(int everyMillis) throws Exception {
+        CountDownLatch over = new CountDownLatch(1);
+        CompletableFuture<Boolean> reset = new CompletableFuture<>();
+        AtomicInteger sent = new AtomicInteger();
+        HttpProxyServer proxy = throughH2c(Duration.ofSeconds(2), s -> {
+            try {
+                do {
+                    s.respond(103, false);
+                    sent.incrementAndGet();
+                } while (!over.await(everyMillis, TimeUnit.MILLISECONDS));
+                reset.complete(false);
+            } catch (IOException e) {
+                reset.complete(true);
+            }
+        });
+        try (Socket socket = open(proxy.getListenAddress())) {
+            long start = System.nanoTime();
+            assertEquals(502, status(connect(socket, "server.test:443")));
+            long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue(millis >= 2_000 && millis < 12_000, millis + " ms");
+            assertTrue(reset.get(10, TimeUnit.SECONDS), "the stream is given up");
+            FlowRecord tunnel = flows.await(FlowRecord.Kind.TUNNEL);
+            assertTrue(causedBy(tunnel, java.net.SocketTimeoutException.class), tunnel.toString());
+            // (Each is a frame of 10 bytes or more. They were read, not left waiting.)
+            assertTrue(sent.get() >= 5, sent + " interim answers");
+            TestSupport.eventually("the interim answers read",
+                    () -> value(stats, cluster(chainedAddress) + ".upstream_cx_rx_bytes_total") >= 10 * 5 + 100);
+        } finally {
+            over.countDown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 30})
+    void aConnectIsAnsweredAfterInterimAnswers(int idleSeconds) throws Exception {
+        CountDownLatch never = new CountDownLatch(1);
+        HttpProxyServer proxy = throughH2c(Duration.ofSeconds(idleSeconds), s -> {
+            for (int status : new int[] {100, 103, 103}) {
+                s.respond(status, false);
+                never.await(100, TimeUnit.MILLISECONDS);
+            }
+            s.respond(200, false);
+            s.data(s.read(), true);
+        });
+        try (Socket socket = open(proxy.getListenAddress())) {
+            assertEquals(200, status(connect(socket, "server.test:443")));
+            TestSupport.write(socket.getOutputStream(), "hello");
+            assertEquals("hello", new String(socket.getInputStream().readNBytes(5), StandardCharsets.US_ASCII));
         }
     }
 
