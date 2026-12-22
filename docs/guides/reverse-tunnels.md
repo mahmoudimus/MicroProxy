@@ -10,9 +10,8 @@ serving a backend that MicroProxy can reach directly is described in
 
 **Status:** Phases 1 through 4 (tunnel core, routing, multi-agent draining, authentication, user
 identity, per-backend access, observability, and TCP) are built on `main` (delivered under
-[issue #94](https://github.com/mahmoudimus/MicroProxy/issues/94)); Phases 5 and 6 (QUIC
-transport and inverting-proxy compatibility) are tracked in
-[issue #253](https://github.com/mahmoudimus/MicroProxy/issues/253). See
+[issue #94](https://github.com/mahmoudimus/MicroProxy/issues/94)), and so is Phase 6
+(inverting-proxy compatibility). Phase 5 (QUIC transport) was measured and is not planned. See
 [Status by phase](#status-by-phase).
 
 ## Protocol
@@ -1116,6 +1115,55 @@ When a `CONNECT` cannot cross:
 | The backend is unknown, has no agent connected, or no route matches. | As for any user request: `404`, `503` (`UH`), `502` (`NR`). |
 | The agent leaves the stream unprocessed (`REFUSED_STREAM`, or `GOAWAY` below it). | The relay tries once more, on another agent when there is one, then answers `502`. |
 
+## Slow and lossy links
+
+All of a tunnel's requests share one TCP connection, so a large download and the small requests
+beside it compete for it. The streams take turns to write, one DATA frame of at most 16 KiB each.
+That does not help with what the kernel has already accepted: a small response queues behind it,
+and a lost packet delays everything after it.
+
+Two Linux settings shorten that wait. Set them on the machine that sends the large bodies: the
+agent's for downloads, the relay's for uploads.
+
+```bash
+# /etc/sysctl.d/90-microproxy-tunnel.conf, loaded with: sysctl --system
+net.ipv4.tcp_notsent_lowat = 16384
+net.ipv4.tcp_congestion_control = bbr
+```
+
+- **`tcp_notsent_lowat`** limits how much a connection may have waiting unsent in the kernel. The
+  default is no limit. A change applies at once, to open connections too.
+- **`tcp_congestion_control = bbr`** keeps sending at the rate the link delivers when packets are
+  lost, where CUBIC, the usual default, slows down. The kernel needs BBR (the `tcp_bbr` module). It
+  applies only to connections opened afterwards, so restart the agent to move its tunnels to it.
+  Check with `sysctl net.ipv4.tcp_congestion_control`.
+
+Both apply to every TCP connection in the same network namespace, not only to tunnels. BBR can take
+more than its share of a link that it shares with CUBIC connections; that was not tested here, so
+try it on your own link first.
+
+**In containers.** The host's file does not set `tcp_notsent_lowat` in a container with a network of
+its own: set it on the container (`docker run --sysctl net.ipv4.tcp_notsent_lowat=16384`). Such a
+container takes the host's congestion control when it is created, so set BBR on the host, then
+recreate the container.
+
+Measured through a tunnel over a 100 Mbit/s link with a 50 ms round trip and 1% packet loss, with
+one download and 50 small requests a second; medians of 10 runs each:
+
+| Setting | 95th percentile of the small requests | Download |
+|---|---|---|
+| Neither (CUBIC) | 1.9 s | 2 Mbit/s |
+| `tcp_notsent_lowat` | 0.43 s | 2 Mbit/s |
+| BBR | 0.23 s | 83 Mbit/s |
+| Both | 0.15 s | 83 Mbit/s |
+
+Without the settings the runs vary widely, from 0.9 to 6 seconds. Without packet loss (3 runs each),
+`tcp_notsent_lowat` cut the 95th percentile from 173 to 101 ms, and the download stayed at 95
+Mbit/s. Faster links were not measured.
+
+Smaller socket send buffers are no substitute: without loss, a limit of 256 KiB cut the download from
+94 to 32 Mbit/s.
+
 ## Observability
 
 A relay and an agent keep stats per backend under `reverse_tunnel.<backend>.*`, tagged
@@ -1266,10 +1314,10 @@ The relay and agent enforce these properties:
 
 - **Phase 4, TCP:** built. TCP through the tunnel to allow-listed ports (see [TCP](#tcp)).
 
-- **Phase 5, QUIC transport:** planned (tracked in
-  [issue #253](https://github.com/mahmoudimus/MicroProxy/issues/253)). A tunnel ALPN in which
-  the relay opens bidirectional streams carrying HTTP/3 framing, since HTTP/3 forbids
-  server-initiated request streams.
+- **Phase 5, QUIC transport:** not planned. On a lossy link small requests were much faster over
+  QUIC, but it took 3.65 times TCP's CPU per GB at full speed, and most of the gain can be had over
+  TCP (see [Slow and lossy links](#slow-and-lossy-links)). The design and the measurements are in
+  [pull request #396](https://github.com/mahmoudimus/MicroProxy/pull/396).
 
 - **Phase 6, inverting-proxy compatibility:** built. The relay speaks inverting-proxy's agent
   protocol on a port of its own, authenticated, so its existing agents can serve a MicroProxy
