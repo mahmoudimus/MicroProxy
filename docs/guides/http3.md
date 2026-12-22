@@ -84,13 +84,18 @@ window of 10 seconds (`rateWindow`).
 | Request header fields, pseudo-header fields not counted | 100 (`max_headers_count`) | `431` (the connection goes on) | [`max_headers_count`](protocol-policies.md#header-limits) |
 | QPACK dynamic table, each way | 4096 bytes | `QPACK_ENCODER_STREAM_ERROR` | `qpackMaxTableCapacity` |
 | Streams blocked on the peer's QPACK encoder stream | 16, each for at most `idle_connection_timeout` | `QPACK_DECOMPRESSION_FAILED` / the stream is rejected | `qpackBlockedStreams` |
-| Frames of unknown and reserved types, and empty DATA frames | 1000 per window | `H3_EXCESSIVE_LOAD` | `maxUnknownFrames` |
+| Frames of unknown and reserved types (`PRIORITY_UPDATE` is one), and empty DATA frames, beyond 10 for each request stream | 1000 per window | `H3_EXCESSIVE_LOAD` | `maxUnknownFrames` |
 | Unidirectional streams of unknown and reserved types | 100 per window (each abandoned with `STOP_SENDING`) | `H3_EXCESSIVE_LOAD` | `maxUnknownStreams` |
 | Requests reset by the client before their response completed (Rapid Reset) | 100 per window | `H3_EXCESSIVE_LOAD` | `maxRapidResets` |
 | A connection with nothing to do | `idle_connection_timeout` (70 s) | QUIC's idle timeout closes it (under pressure, [sooner](overload-manager.md#timeouts-that-reduce_timeouts-scales)) | `withIdleConnectionTimeout` |
 | A request stream waiting for request data | `stream_idle_timeout`, unset: `idle_connection_timeout` | `408` (`SI`) before the response, else the stream is reset | `withStreamIdleTimeout`, [`stream_idle_timeout`](protocol-policies.md#request-and-stream-timeouts) |
 | A whole request (head and body), from the stream's opening | `request_timeout`, off by default | `408` before the response, else the stream is reset | `withRequestTimeout`, [`request_timeout`](protocol-policies.md#request-and-stream-timeouts) |
 | Client address validation (QUIC Retry) | off | | `retry` |
+
+Some browsers send a `PRIORITY_UPDATE` for a request, and some clients a frame of a reserved type. So each
+request stream accounts for 10 of the frames that `maxUnknownFrames` limits, and only those beyond that
+count. What is accounted for and has not come is kept for later, up to the limit. The limit holds for
+servers too, on the proxy's HTTP/3 connections to them.
 
 <a id="http3-congestion-control"></a>
 

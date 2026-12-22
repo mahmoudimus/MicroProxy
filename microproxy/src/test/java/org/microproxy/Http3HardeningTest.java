@@ -14,6 +14,7 @@ import io.github.mahmoudimus.quic.QuicConnectionException;
 import io.github.mahmoudimus.quic.QuicStream;
 import io.github.mahmoudimus.quic.QuicStreamException;
 import io.github.mahmoudimus.quic.connection.ConnectionError;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -218,6 +219,87 @@ class Http3HardeningTest {
                 for (int i = 0; i < 100; i++) fw.writeFrame(new io.github.mahmoudimus.http3.Http3Frame.Unknown(0x21, new byte[0]));
                 fo.flush();
             });
+            assertEquals(0x0107, closeCode(client), "H3_EXCESSIVE_LOAD");
+        }
+    }
+
+    /** The rate window is an hour, so that no limit depends on how fast the test is. */
+    private static Http3Options unknownFrames(int max) {
+        return Http3Options.builder().maxUnknownFrames(max).rateWindow(Duration.ofHours(1)).build();
+    }
+
+    /** Writes {@code n} frames of a reserved type. */
+    private static void grease(Http3FrameWriter w, int n) throws IOException {
+        for (int i = 0; i < n; i++) w.writeFrame(new io.github.mahmoudimus.http3.Http3Frame.Unknown(0x21, new byte[] {1}));
+        w.flush();
+    }
+
+    /** The answer to a request with {@code grease} frames of a reserved type and {@code empty} DATA frames. */
+    private static H3TestClient.Response request(H3TestClient client, int grease, int empty) throws IOException {
+        QuicStream s = client.quic.openBidirectionalStream();
+        OutputStream out = s.getOutputStream();
+        Http3FrameWriter w = new Http3FrameWriter(out);
+        grease(w, grease);
+        w.writeHeaders(client.encode(s.id(), client.head("POST", "/x", List.of())));
+        for (int i = 0; i < empty; i++) w.writeData(new byte[0]);
+        out.close();
+        return client.readResponse(s);
+    }
+
+    /**
+     * A PRIORITY_UPDATE for each request (RFC 9218), as a browser sends, a frame of a reserved type, as
+     * other clients do, and an empty DATA frame: any number of requests may have them.
+     */
+    @Test
+    void aFewUnknownFramesForEachRequestAreAllowed() throws Exception {
+        int n = 101;
+        start(b -> b.withMetrics(true).withHttp3Options(unknownFrames(100)));
+        try (H3TestClient client = client()) {
+            for (int i = 0; i < n; i++) {
+                ByteArrayOutputStream update = new ByteArrayOutputStream();
+                update.write(io.github.mahmoudimus.http3.QuicVarInt.encode(4L * i));
+                update.write("u=1".getBytes(StandardCharsets.US_ASCII));
+                client.controlOut.writeFrame(new io.github.mahmoudimus.http3.Http3Frame.Unknown(0xF0700, update.toByteArray()));
+                client.controlOut.flush();
+                assertEquals(200, request(client, 1, 1).status());
+            }
+            MetricsAssertions.awaitValue(proxy.getStats(), "http3.downstream.unknown_frames", 3 * n);
+            assertEquals(200, client.get("/after").status());
+        }
+    }
+
+    @Test
+    void aRequestEarnsTenUnknownFrames() throws Exception {
+        start(b -> b.withHttp3Options(unknownFrames(50)));
+        try (H3TestClient client = client()) {
+            assertEquals(200, request(client, 10 + 25, 0).status());
+            assertEquals(200, request(client, 0, 10 + 25).status());
+            untilClosed(() -> request(client, 10 + 1, 0));
+            assertEquals(0x0107, closeCode(client), "H3_EXCESSIVE_LOAD");
+        }
+    }
+
+    /** Twenty requests earn more than the limit, but no more than the limit is kept. */
+    @Test
+    void whatRequestsEarnIsKeptUpToTheLimitOnly() throws Exception {
+        start(b -> b.withHttp3Options(unknownFrames(50)));
+        try (H3TestClient client = client()) {
+            for (int i = 0; i < 20; i++) assertEquals(200, client.get("/x").status());
+            assertEquals(200, request(client, 50 + 50, 0).status());
+            untilClosed(() -> request(client, 10 + 1, 0));
+            assertEquals(0x0107, closeCode(client), "H3_EXCESSIVE_LOAD");
+        }
+    }
+
+    @Test
+    void aFloodOfUnknownFramesEndsWhereItDidButForTheRequests() throws Exception {
+        start(b -> b.withMetrics(true).withHttp3Options(unknownFrames(50)));
+        try (H3TestClient client = client()) {
+            grease(client.controlOut, 50);
+            MetricsAssertions.awaitValue(proxy.getStats(), "http3.downstream.unknown_frames", 50);
+            // The request earns ten, which come before its answer; the next closes the connection.
+            assertEquals(200, request(client, 10, 0).status());
+            untilClosed(() -> grease(client.controlOut, 1));
             assertEquals(0x0107, closeCode(client), "H3_EXCESSIVE_LOAD");
         }
     }

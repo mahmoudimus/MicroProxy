@@ -6,29 +6,40 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.net.httpserver.HttpServer;
 import io.github.mahmoudimus.http2.ErrorCode;
 import io.github.mahmoudimus.http2.Frame;
+import io.github.mahmoudimus.http2.HeaderField;
 import io.github.mahmoudimus.http2.Http2Settings;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.microproxy.frames.Field;
+import org.microproxy.frames.FrameDirection;
+import org.microproxy.frames.Http2Frame;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.CloseProbe;
 import org.microproxy.impl.Http2Probe;
 
 /**
- * The WINDOW_UPDATEs and PINGs that answer the proxy's DATA are no flood, however many they are;
- * others are ({@link Http2Options#maxWindowUpdates()}, {@link Http2Options#maxPings()}). The rate
- * window is an hour, so nothing depends on the time a test takes.
+ * The WINDOW_UPDATEs and PINGs that answer the proxy's DATA are no flood, however many they are, nor
+ * are a few PRIORITY frames and a reset for each request; others are ({@link
+ * Http2Options#maxWindowUpdates()}, {@link Http2Options#maxPings()}, {@link Http2Options#maxResets()}).
+ * The rate window is an hour, so nothing depends on the time a test takes.
  */
 class Http2EarnedFramesTest {
 
@@ -92,15 +103,20 @@ class Http2EarnedFramesTest {
         origin.stop(0);
     }
 
-    /** Answers {@code /whole} with 65,535 bytes in one piece, which nothing but the client's window cuts. */
+    /**
+     * Answers {@code /whole} with 65,535 bytes in one piece, which nothing but the client's window cuts,
+     * and {@code /none} with none, before the request has ended.
+     */
     private static final HttpFiltersSource WHOLE = new HttpFiltersSourceAdapter() {
         @Override
         public HttpFilters filterRequest(HttpRequest request, FlowContext ctx) {
             return new HttpFiltersAdapter(request, ctx) {
                 @Override
                 public HttpResponse clientToProxyRequest(HttpObject o) {
-                    if (!(o instanceof HttpRequest r) || !r.uri().endsWith("/whole")) return null;
-                    return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, new byte[65_535]);
+                    if (!(o instanceof HttpRequest r)) return null;
+                    int size = r.uri().endsWith("/whole") ? 65_535 : r.uri().endsWith("/none") ? 0 : -1;
+                    if (size < 0) return null;
+                    return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, new byte[size]);
                 }
             };
         }
@@ -111,9 +127,18 @@ class Http2EarnedFramesTest {
     }
 
     private H2TestClient client(Http2Options.Builder options, Duration rateWindow) throws IOException {
-        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withFiltersSource(WHOLE)
-                .withHttp2Options(options.rateWindow(rateWindow).build()).start();
-        return H2TestClient.cleartext(proxy.getListenAddress(), "127.0.0.1:" + origin.getAddress().getPort()).handshake();
+        return client(options, rateWindow, b -> {});
+    }
+
+    private H2TestClient client(Http2Options.Builder options, Duration rateWindow,
+            Consumer<HttpProxyServerBootstrap> configure) throws IOException {
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withFiltersSource(WHOLE)
+                .withHttp2Options(options.rateWindow(rateWindow).build());
+        configure.accept(b);
+        proxy = b.start();
+        H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), "127.0.0.1:" + origin.getAddress().getPort());
+        c.tls.setTcpNoDelay(true); // (or each small write waits for the last one's acknowledgement)
+        return c.handshake();
     }
 
     private static void updates(H2TestClient c, int n) throws IOException {
@@ -369,6 +394,176 @@ class Http2EarnedFramesTest {
             }
             pings(c, 50 + 49);
             assertAnswers(c);
+            assertFlood(c);
+        }
+    }
+
+    /** Sends {@code n} RST_STREAM frames for stream {@code id}, whose response has ended, or as many PRIORITY frames. */
+    private static void send(H2TestClient c, boolean reset, int id, int n) throws IOException {
+        for (int i = 0; i < n; i++) {
+            if (reset) c.writer.writeRstStream(id, ErrorCode.NO_ERROR);
+            else c.writer.writeFrame(new Frame.Priority(id, new Frame.PrioritySpec(0, true, 110)));
+        }
+        c.writer.flush();
+    }
+
+    /** Makes {@code n} requests from stream {@code id}, each answered before it has ended. */
+    private static void requests(H2TestClient c, int id, int n) throws IOException {
+        for (int i = 0; i < n; i++, id += 2) {
+            c.headers(id, c.request("POST", "/none"), false);
+            assertEquals(200, c.response(id).status());
+        }
+    }
+
+    /**
+     * A browser that changes the priority of a request sends two PRIORITY frames, and Go's clients reset
+     * a stream whose response came before its request had ended. They may make any number of requests.
+     */
+    @ParameterizedTest
+    @CsvSource({"2, 0", "0, 1", "2, 1"})
+    void aFewPrioritiesAndAResetForEachRequestAreAllowed(int priorities, int resets) throws IOException {
+        try (H2TestClient c = client(Http2Options.builder())) {
+            int n = Http2Options.DEFAULT.maxResets() + 1;
+            for (int id = 1; id <= 2 * n; id += 2) {
+                requests(c, id, 1);
+                send(c, false, id, priorities);
+                send(c, true, id, resets);
+            }
+            assertAnswers(c);
+        }
+    }
+
+    @Test
+    void withoutRequestsAFloodOfPrioritiesEndsWhereItDid() throws IOException {
+        try (H2TestClient c = client(Http2Options.builder().maxResets(50))) {
+            send(c, false, 1, 50);
+            assertAnswers(c);
+            send(c, false, 1, 1);
+            assertFlood(c);
+        }
+    }
+
+    /** Neither earns for the other; those beyond count together. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRequestEarnsTenPrioritiesAndOneReset(boolean reset) throws IOException {
+        try (H2TestClient c = client(Http2Options.builder().maxResets(50))) {
+            requests(c, 1, 3);
+            send(c, false, 1, 3 * 10 + 25);
+            send(c, true, 1, 3 + 25);
+            assertAnswers(c);
+            send(c, reset, 1, 1);
+            assertFlood(c);
+        }
+    }
+
+    /** One hundred requests earn more of both than the limit, but no more than the limit is kept. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void whatRequestsEarnIsKeptUpToTheLimitOnly(boolean reset) throws IOException {
+        try (H2TestClient c = client(Http2Options.builder().maxResets(50))) {
+            requests(c, 1, 100);
+            send(c, reset, 1, 50 + 50);
+            assertAnswers(c);
+            send(c, reset, 1, 1);
+            assertFlood(c);
+        }
+    }
+
+    /**
+     * A reset once END_STREAM was read is no rapid reset, though the stream's thread is not yet done with
+     * what it wrote: here a tracker holds it until the resets are counted.
+     */
+    @Test
+    void aResetAfterTheResponseIsNoRapidReset() throws IOException {
+        java.util.concurrent.atomic.AtomicInteger held = new java.util.concurrent.atomic.AtomicInteger();
+        ActivityTracker holding = new ActivityTracker() {
+            @Override
+            public void bytesSentToClient(FlowContext flow, int bytes) {
+                if (flow.getStreamId() == 0) return;
+                held.incrementAndGet();
+                awaitRelease();
+            }
+        };
+        try (H2TestClient c = client(Http2Options.builder().maxRapidResets(1), Duration.ofHours(1),
+                b -> b.plusActivityTracker(holding))) {
+            for (int id = 1; id <= 5; id += 2) {
+                requests(c, id, 1);
+                int streams = (id + 1) / 2;
+                TestSupport.eventually(streams + " streams' threads held", () -> held.get() == streams);
+                send(c, true, id, 1);
+            }
+            assertAnswers(c);
+        }
+    }
+
+    @Test
+    void aResetBeforeTheResponseIsARapidReset() throws IOException {
+        try (H2TestClient c = client(Http2Options.builder().maxRapidResets(1))) {
+            c.get(1, "/held");
+            c.rst(1, ErrorCode.CANCEL);
+            assertAnswers(c);
+            c.get(3, "/held");
+            c.rst(3, ErrorCode.CANCEL);
+            assertFlood(c);
+        }
+    }
+
+    /** What ends a response that waits for the connection's writer. */
+    private enum End { HEAD, INTERCEPTED_HEAD, ADDED_TRAILERS }
+
+    /**
+     * Responses that wait for the writer, which a client that reads nothing keeps busy, have not ended,
+     * though nothing but the HEADERS that end them is left: their resets are rapid resets.
+     */
+    @ParameterizedTest
+    @EnumSource
+    void aResetOfAResponseThatWaitsForTheWriterIsARapidReset(End end) throws IOException {
+        AtomicInteger ending = new AtomicInteger();
+        try (H2TestClient c = client(Http2Options.builder().maxRapidResets(1), Duration.ofHours(1), b -> {
+            b.withMetrics(true);
+            if (end != End.HEAD) b.withFrameInterceptor((frame, direction, context) -> {
+                if (end == End.INTERCEPTED_HEAD || direction != FrameDirection.TO_CLIENT
+                        || !(frame instanceof Http2Frame.Data d) || !d.endStream()) {
+                    return frame;
+                }
+                // (In place of the DATA, once its writer is held.)
+                context.send(new Http2Frame.Headers(d.streamId(), List.of(new Field("x-end", "1")), true));
+                ending.incrementAndGet();
+                awaitRelease();
+                return null;
+            });
+        })) {
+            if (end == End.ADDED_TRAILERS) {
+                for (int id = 1; id <= 3; id += 2) c.get(id, "/1");
+                TestSupport.eventually("two responses about to end", () -> ending.get() == 2);
+            }
+            Runnable letGo = CloseProbe.holdWrites(proxy);
+            try {
+                if (end == End.ADDED_TRAILERS) release.countDown();
+                else for (int id = 1; id <= 3; id += 2) c.headers(id, c.request("HEAD", "/none"), true);
+                TestSupport.eventually("two responses wait to be written", () -> Http2Probe.waitingToWrite(proxy) == 2);
+                for (int id = 1; id <= 3; id += 2) c.rst(id, ErrorCode.CANCEL);
+                MetricsAssertions.awaitValue(proxy.getStats(), "http2.downstream.inbound_rapid_reset_flood", 1);
+            } finally {
+                letGo.run();
+            }
+        }
+    }
+
+    /** Only the HEADERS that open a stream earn: not trailers, nor those of a stream that has closed. */
+    @Test
+    void laterHeadersOfAStreamEarnNothing() throws IOException {
+        List<HeaderField> trailers = List.of(new HeaderField("x-end", "1"));
+        try (H2TestClient c = client(Http2Options.builder().maxResets(50))) {
+            requests(c, 1, 1);
+            c.awaitReset(1); // (the request's rest is not needed: the stream has closed)
+            for (int i = 0; i < 5; i++) c.headers(1, trailers, true);
+            c.headers(3, c.request("POST", "/held"), false);
+            c.headers(3, trailers, true);
+            send(c, false, 3, 2 * 10 + 50);
+            assertAnswers(c);
+            send(c, false, 3, 1);
             assertFlood(c);
         }
     }

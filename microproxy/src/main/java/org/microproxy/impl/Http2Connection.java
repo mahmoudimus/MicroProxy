@@ -106,8 +106,10 @@ final class Http2Connection extends Http2Endpoint {
     private static final int WINDOW_UPDATE = 3;
     private static final int EMPTY_FRAME = 4;
     private static final int RAPID_RESET = 5;
+    /** Counted as {@link #RESET}, but earned apart: neither takes what streams earned for the other. */
+    private static final int PRIORITY = 6;
     private static final String[] KINDS = {"PING", "SETTINGS", "RST_STREAM/PRIORITY", "WINDOW_UPDATE", "empty frame",
-        "rapid reset"};
+        "rapid reset", "RST_STREAM/PRIORITY"};
 
     /**
      * WINDOW_UPDATEs a DATA frame accounts for, Envoy's default (2 * 10): one for the stream and one
@@ -116,6 +118,10 @@ final class Http2Connection extends Http2Endpoint {
     private static final int UPDATES_PER_DATA = 20;
     /** PINGs a DATA frame accounts for: gRPC clients measure the round trip with one as data arrives. */
     private static final int PINGS_PER_DATA = 1;
+    /** PRIORITY frames a stream accounts for: a browser sends two each time a request's priority changes. */
+    private static final int PRIORITIES_PER_STREAM = 10;
+    /** RST_STREAMs a stream accounts for; one before its response ended is a rapid reset besides. */
+    private static final int RESETS_PER_STREAM = 1;
 
     private final ClientConnection client;
     final Socket socket;
@@ -146,7 +152,7 @@ final class Http2Connection extends Http2Endpoint {
     /** The clock of {@link #count}'s windows; for tests to change. */
     static volatile java.util.function.LongSupplier rateClock = System::nanoTime;
     private long rateWindowStart = rateClock.getAsLong();
-    /** By kind, the frames that the DATA sent accounts for and that have not come ({@link #countUnearned}). */
+    /** By kind, the frames that the DATA sent, or the streams opened, account for and that have not come. */
     private final long[] earned = new long[KINDS.length];
     /** By kind, the {@link #dataFramesSent} that {@link #earned} has. */
     private final long[] earnedFrom = new long[KINDS.length];
@@ -249,7 +255,7 @@ final class Http2Connection extends Http2Endpoint {
         this.maxHeaderListSize = options.maxHeaderListSize() > 0 ? options.maxHeaderListSize()
                 : (int) server.requestFieldSectionSize(2);
         this.limits = new int[] {options.maxPings(), options.maxSettings(), options.maxResets(),
-            options.maxWindowUpdates(), options.maxEmptyFrames(), options.maxRapidResets()};
+            options.maxWindowUpdates(), options.maxEmptyFrames(), options.maxRapidResets(), options.maxResets()};
         this.rateWindowNanos = options.rateWindow().toNanos();
         this.streamLimit = options.maxConcurrentStreams();
     }
@@ -703,8 +709,10 @@ final class Http2Connection extends Http2Endpoint {
             case Frame.Settings s -> count(SETTINGS);
             case Frame.Ping p -> countUnearned(PING, PINGS_PER_DATA);
             case Frame.WindowUpdate w -> countUnearned(WINDOW_UPDATE, UPDATES_PER_DATA);
-            case Frame.RstStream r -> countUsers(RESET);
-            case Frame.Priority p -> count(RESET);
+            case Frame.RstStream r -> {
+                if (!client.agentTunnel()) countUnearned(RESET); // (as countUsers)
+            }
+            case Frame.Priority p -> countUnearned(PRIORITY);
             case Frame.Data d -> {
                 if (d.data().length == 0 && !d.endStream()) count(EMPTY_FRAME);
             }
@@ -774,12 +782,22 @@ final class Http2Connection extends Http2Endpoint {
      * one without.
      */
     private void countUnearned(int kind, int perData) throws Http2Exception {
-        rollRateWindow();
         long sent = dataFramesSent;
-        earned[kind] = Math.min(limits[kind], earned[kind] + perData * (sent - earnedFrom[kind]));
+        earn(kind, perData * (sent - earnedFrom[kind]));
         earnedFrom[kind] = sent;
+        countUnearned(kind);
+    }
+
+    /** Accounts for {@code n} more frames of {@code kind}; at most the limit is kept for later. */
+    private void earn(int kind, long n) {
+        earned[kind] = Math.min(limits[kind], earned[kind] + n);
+    }
+
+    /** {@link #count}s a frame of {@code kind} if nothing accounts for it. */
+    private void countUnearned(int kind) throws Http2Exception {
+        rollRateWindow();
         if (earned[kind] > 0) earned[kind]--;
-        else countInWindow(kind);
+        else countInWindow(kind == PRIORITY ? RESET : kind);
     }
 
     /** Begins a new rate window if the last is over: with every frame of a limited kind, counted or not. */
@@ -799,7 +817,7 @@ final class Http2Connection extends Http2Endpoint {
 
     /** {@link #count}s a frame for which {@link #rollRateWindow} has run: once a frame, or two readings of the clock differ. */
     private void countInWindow(int kind) throws Http2Exception {
-        if (++counts[kind] > limits[kind]) {
+        if (counts[kind]++ >= limits[kind]) {
             flooded(kind).inc();
             throw Http2Exception.connectionError(ErrorCode.ENHANCE_YOUR_CALM, KINDS[kind] + " flood: more than "
                     + limits[kind] + " in " + options.rateWindow().toMillis() + " ms");
@@ -903,7 +921,10 @@ final class Http2Connection extends Http2Endpoint {
             onTrailers(existing, endStream, fields, tooLarge);
             return;
         }
-        if (id <= last) {
+        if (id > last) {
+            earn(PRIORITY, PRIORITIES_PER_STREAM);
+            earn(RESET, RESETS_PER_STREAM);
+        } else {
             stats.headersCbNoStream.inc();
             // (An agent's relay sends the rest of a stream closed here until it knows. It may have had any
             // number closed since: its users cancel as they like.)
@@ -1306,6 +1327,7 @@ final class Http2Connection extends Http2Endpoint {
         int id = rst.streamId();
         Http2StreamChannel s;
         boolean early = false;
+        boolean rapid = false;
         ServerConnection serverConnection = null;
         stateLock.lock();
         try {
@@ -1317,6 +1339,8 @@ final class Http2Connection extends Http2Endpoint {
             if (s != null && !s.reset) {
                 // Resetting an open tunnel is how a client ends it: not a rapid reset.
                 early = !s.responseEnded && !s.tunnelOpen;
+                // (The client may have read END_STREAM before the stream's thread says that it was sent.)
+                rapid = early && !s.localClosed;
                 if (early) {
                     s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_REMOTE_RESET);
                     s.flowContext().defaultResponseCodeDetails("downstream_remote_reset");
@@ -1334,7 +1358,7 @@ final class Http2Connection extends Http2Endpoint {
         }
         // The exchange stops waiting on its server, whose connection is in an unknown state.
         if (serverConnection != null) serverConnection.closeAside();
-        if (early) countUsers(RAPID_RESET);
+        if (rapid) countUsers(RAPID_RESET);
     }
 
     private void onGoAway(Frame.GoAway goAway) {

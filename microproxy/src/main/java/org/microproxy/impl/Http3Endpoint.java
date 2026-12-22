@@ -69,6 +69,11 @@ abstract class Http3Endpoint {
     static final int UNKNOWN_STREAM = 1;
     static final int RAPID_RESET = 2;
     private static final String[] KINDS = {"unknown or empty frame", "unknown stream", "rapid reset"};
+    /**
+     * Unknown and empty frames a request stream accounts for: some browsers send a PRIORITY_UPDATE for a
+     * request, and more when its priority changes, and some clients a reserved (grease) frame.
+     */
+    private static final int UNKNOWN_FRAMES_PER_STREAM = 10;
 
     final DefaultHttpProxyServer server;
     final QuicConnection quic;
@@ -113,6 +118,8 @@ abstract class Http3Endpoint {
     long peerGoAway = -1;
     private final int[] counts = new int[KINDS.length];
     private long rateWindowStart = System.nanoTime();
+    /** The unknown and empty frames that request streams account for and that have not come. Guarded by stateLock. */
+    private int earnedFrames;
 
     volatile boolean closed;
     /** A connection error has closed the connection, once. */
@@ -621,7 +628,15 @@ abstract class Http3Endpoint {
     // Limits and errors
     // ---------------------------------------------------------------------------------------
 
-    /** Counts an event against its rate limit; over it, the connection ends with H3_EXCESSIVE_LOAD. */
+    /** A request stream opened: it accounts for a few unknown frames; at most the limit is kept. Holds stateLock. */
+    void earnFrames() {
+        earnedFrames = (int) Math.min(limits[UNKNOWN_FRAME], (long) earnedFrames + UNKNOWN_FRAMES_PER_STREAM);
+    }
+
+    /**
+     * Counts an event against its rate limit, but not a frame that a request stream accounts for ({@link
+     * #earnFrames}); over it, the connection ends with H3_EXCESSIVE_LOAD.
+     */
     void count(int kind) throws Http3Exception {
         if (kind == UNKNOWN_FRAME) {
             stats.unknownFrames.inc();
@@ -636,7 +651,11 @@ abstract class Http3Endpoint {
                 Arrays.fill(counts, 0);
                 rateWindowStart = now;
             }
-            over = ++counts[kind] > limits[kind];
+            if (kind == UNKNOWN_FRAME && earnedFrames > 0) {
+                earnedFrames--;
+                return;
+            }
+            over = counts[kind]++ >= limits[kind];
         } finally {
             stateLock.unlock();
         }

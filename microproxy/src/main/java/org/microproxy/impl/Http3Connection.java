@@ -394,6 +394,7 @@ final class Http3Connection extends Http3Endpoint {
         try {
             streams.put(id, stream);
             activeStreams = streams.size();
+            earnFrames();
         } finally {
             stateLock.unlock();
         }

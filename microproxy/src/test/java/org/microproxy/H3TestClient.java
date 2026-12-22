@@ -95,6 +95,8 @@ public final class H3TestClient implements AutoCloseable {
     private final QpackEncoder encoder;
     /** The client's QPACK encoder stream, for tests that write their own instructions on it. */
     final OutputStream encoderOut;
+    /** The client's control stream, its SETTINGS written, for tests that send other frames on it. */
+    final Http3FrameWriter controlOut;
     private final ReentrantLock decoderLock = new ReentrantLock();
     private final Condition decoderReady = decoderLock.newCondition();
     private final QpackDecoder decoder;
@@ -127,6 +129,7 @@ public final class H3TestClient implements AutoCloseable {
                 .grease(3, 7)
                 .build());
         w.flush();
+        controlOut = w;
         QuicStream enc = quic.openUnidirectionalStream();
         encoderOut = enc.getOutputStream();
         encoderOut.write(Http3StreamType.encode(Http3StreamType.QPACK_ENCODER));

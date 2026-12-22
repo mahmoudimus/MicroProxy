@@ -375,11 +375,11 @@ buffers of a client's request bodies, and of a server's responses.
 | Encoded header block (with CONTINUATION frames) | 64 KiB, or the header list limit plus 4 KiB if larger | `GOAWAY ENHANCE_YOUR_CALM` | |
 | CONTINUATION frames per header block | 128 | `GOAWAY ENHANCE_YOUR_CALM` | |
 | HPACK dynamic table / frame size | 4096 / 16384 bytes | `GOAWAY COMPRESSION_ERROR` / `FRAME_SIZE_ERROR` | |
-| Streams reset by the client before their response completed, or refused (Rapid Reset, CVE-2023-44487) | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxRapidResets` |
+| Streams reset by the client before their response completed, or refused (Rapid Reset, CVE-2023-44487); not those reset once the proxy writes the frame that ends the response, nor open tunnels | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxRapidResets` |
 | PING frames, beyond one for each DATA frame sent ([details](#frames-that-answer-a-download)) | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxPings` |
 | SETTINGS frames | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxSettings` |
 | Answers the peer leaves unread (PING and SETTINGS acknowledgements, WINDOW_UPDATE, RST_STREAM) | 1000 | `GOAWAY ENHANCE_YOUR_CALM` | fixed; towards servers too |
-| RST_STREAM and PRIORITY frames | 1000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxResets` |
+| RST_STREAM and PRIORITY frames, beyond one RST_STREAM and 10 PRIORITY for each stream opened ([details](#frames-that-come-with-requests)) | 1000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxResets` |
 | WINDOW_UPDATE frames, beyond 20 for each DATA frame sent ([details](#frames-that-answer-a-download)) | 10000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxWindowUpdates` |
 | Empty DATA frames (no data, no END_STREAM) | 1000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxEmptyFrames` |
 | Acknowledging the proxy's SETTINGS | 10 seconds | `GOAWAY SETTINGS_TIMEOUT` | `settingsAckTimeout` |
@@ -399,6 +399,18 @@ send more of them than the limits say. What is accounted for and has not come is
 the limit. Two kinds of DATA frame account for nothing: an empty one, and one that the client's window
 cut to less than 1 KiB with data left to send, since a client could otherwise ask for its data byte by
 byte and send as many frames as it liked. Without DATA, the limits are what they say.
+
+### Frames that come with requests
+
+A client may reset each stream whose response came before its request had ended, and a browser sends
+PRIORITY frames when a request's priority changes. So each stream the client opens accounts for one
+RST_STREAM and 10 PRIORITY frames, and `maxResets` applies only to those beyond that. What is accounted
+for and has not come is kept for later, up to the limit, for each of the two kinds. Without new
+streams, the limit is what it says.
+
+`maxRapidResets` still counts a stream reset before its response completed. A client may reset a stream
+as soon as it reads the end of the response, so a reset that comes once the proxy writes the frame that
+ends it does not count; one that comes while that frame waits for others to be written does.
 
 Protocol violations end the connection with `GOAWAY` and the error RFC 9113 names: a bad preface,
 frames other than SETTINGS first, even or decreasing stream ids (`PROTOCOL_ERROR` /
