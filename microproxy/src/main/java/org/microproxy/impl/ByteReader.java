@@ -34,6 +34,8 @@ final class ByteReader {
     private boolean requestHead;
     /** The plain socket {@link #in} reads, when {@link #awaitNext()} waits through {@link IdleWaits}. */
     private Socket idleSocket;
+    /** What the TLS socket {@link #in} reads has its records from, for the deadlines; null without. */
+    private DeadlineInput records;
     /**
      * The socket and absolute deadline used while a request is being read, when enabled: its
      * head's ({@link #beginRequestHeadDeadline}), or the whole request's ({@link
@@ -86,6 +88,12 @@ final class ByteReader {
      */
     ByteReader idleWaitsOn(Socket socket) {
         this.idleSocket = IdleWaits.supports(socket) ? socket : null;
+        return this;
+    }
+
+    /** Has the deadlines of reads hold inside a TLS record too: {@code records} is what {@link #in} reads them from. */
+    ByteReader records(DeadlineInput records) {
+        this.records = records;
         return this;
     }
 
@@ -205,6 +213,7 @@ final class ByteReader {
         deadlineTimeoutChanged = false;
         deadlineActive = null;
         deadlineSocket = null;
+        if (records != null) records.unbounded();
         if (changed && socket != null && !socket.isClosed()) {
             try {
                 socket.setSoTimeout(originalTimeout);
@@ -251,7 +260,7 @@ final class ByteReader {
                 return in.read();
             } catch (SocketTimeoutException e) {
                 if (cappedOut()) continue;
-                if (deadlineCancelled() && (deadlineBound || e instanceof RequestTimeoutException)) {
+                if (deadlineCancelled() && (passed(e) || e instanceof RequestTimeoutException)) {
                     endDeadline();
                     return in.read();
                 }
@@ -663,7 +672,7 @@ final class ByteReader {
                 return in.read(b, off, len);
             } catch (SocketTimeoutException e) {
                 if (cappedOut()) continue;
-                if (deadlineCancelled() && (deadlineBound || e instanceof RequestTimeoutException)) {
+                if (deadlineCancelled() && (passed(e) || e instanceof RequestTimeoutException)) {
                     endDeadline();
                     return in.read(b, off, len);
                 }
@@ -713,6 +722,7 @@ final class ByteReader {
                 : deadlineMillis;
         deadlineSocket.setSoTimeout(Math.max(1, effective));
         deadlineTimeoutChanged = true;
+        if (records != null) records.until(deadlineStartedNanos + deadlineTimeoutNanos);
     }
 
     /**
@@ -721,7 +731,12 @@ final class ByteReader {
      * the deadline).
      */
     private IOException deadlineExpiredIfBound(SocketTimeoutException cause) {
-        return deadlineEnabled && deadlineBound ? deadlineExpired(cause) : cause;
+        return deadlineEnabled && passed(cause) ? deadlineExpired(cause) : cause;
+    }
+
+    /** Whether the deadline ended a read with {@code cause}: it bounded the read, or passed inside a TLS record. */
+    private boolean passed(SocketTimeoutException cause) {
+        return deadlineBound || cause instanceof DeadlineInput.Passed;
     }
 
     private SocketTimeoutException deadlineExpired(Throwable cause) {
