@@ -30,6 +30,7 @@ import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -1213,7 +1214,7 @@ final class ClientConnection implements Runnable {
     }
 
     private final DefaultHttpProxyServer server;
-    private final Socket rawSocket;
+    final Socket rawSocket;
     private final long id = IDS.incrementAndGet();
     /**
      * The client connection whose HTTP/2 connections to servers this one's requests share: itself,
@@ -1241,7 +1242,9 @@ final class ClientConnection implements Runnable {
     /** For an agent's tunnel ({@link #limitTunnelStreams}): the stream limit to advertise; -1 for the options'. */
     private volatile int tunnelStreamLimit = -1;
     /** Serializes {@link #applyTunnelStreamLimit}, so the last call sends the latest limit. */
-    private final ReentrantLock tunnelStreamLimitLock = new ReentrantLock();
+    final ReentrantLock tunnelStreamLimitLock = new ReentrantLock();
+    /** Whether the thread that sends {@link #tunnelStreamLimit} runs: one at most. */
+    final AtomicBoolean tunnelStreamLimitSending = new AtomicBoolean();
     /** For an agent's tunnel ({@link #agentTunnelName(String)}): its name on the flows of its requests; null otherwise. */
     private volatile String agentTunnelName;
     /**
@@ -1554,23 +1557,52 @@ final class ClientConnection implements Runnable {
      * Sets the SETTINGS_MAX_CONCURRENT_STREAMS this connection, an agent's tunnel ({@link
      * TunnelAgent}), advertises: {@code 0} while the agent's backend is unhealthy, the options'
      * value when it is healthy again ({@link Http2Connection#limitStreams}). Called before the
-     * tunnel starts, it sets what its preface says.
+     * tunnel starts, it sets what its preface says; after, a thread of its own sends the limit: the
+     * caller waits for no relay. A relay that reads nothing holds up one such thread, which sends
+     * the latest limit once it can and ends with the tunnel; if it fails, it closes the tunnel.
      *
      * @param limit 0 to the options' {@link org.microproxy.Http2Options#maxConcurrentStreams()}
      */
     void limitTunnelStreams(int limit) {
         tunnelStreamLimit = limit;
-        applyTunnelStreamLimit();
+        // (Without HTTP/2 yet, serveHttp2 applies it.)
+        if (http2 == null || !tunnelStreamLimitSending.compareAndSet(false, true)) return;
+        boolean started = false;
+        try {
+            Thread.ofVirtual().name(server.name + "-tunnel-limit").start(this::sendTunnelStreamLimit);
+            started = true;
+        } finally {
+            if (!started) tunnelStreamLimitSending.set(false);
+        }
     }
 
-    /** Hands {@link #tunnelStreamLimit} to the HTTP/2 connection, once there is one. */
-    private void applyTunnelStreamLimit() {
+    /** Sends the limit, and again if another was set meanwhile, whose caller left it to this thread. */
+    private void sendTunnelStreamLimit() {
+        int sent;
+        do {
+            try {
+                sent = applyTunnelStreamLimit();
+            } catch (RuntimeException | Error e) {
+                // (Code of the application's runs in there too: a log handler, or an interceptor that ends in an
+                // Error. The relay may not know the limit then, nor would it be told another. The agent
+                // dials again, and the new tunnel says it.)
+                close();
+                throw e;
+            } finally {
+                tunnelStreamLimitSending.set(false);
+            }
+        } while (tunnelStreamLimit != sent && tunnelStreamLimitSending.compareAndSet(false, true));
+    }
+
+    /** Hands {@link #tunnelStreamLimit} to the HTTP/2 connection, once there is one; returns the limit. */
+    private int applyTunnelStreamLimit() {
         // (No monitor: the SETTINGS may wait for a relay that reads nothing.)
         tunnelStreamLimitLock.lock();
         try {
             Http2Connection h2 = http2;
             int limit = tunnelStreamLimit;
             if (h2 != null && limit >= 0) h2.limitStreams(limit);
+            return limit;
         } finally {
             tunnelStreamLimitLock.unlock();
         }

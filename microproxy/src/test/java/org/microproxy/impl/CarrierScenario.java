@@ -14,9 +14,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -172,27 +170,22 @@ final class CarrierScenario {
         try {
             TestSupport.eventually("the tunnels", () -> TunnelProbe.agents(relay, "nb") == carriers);
             List<ClientConnection> tunnels = List.copyOf(((TunnelAgent) ((DefaultHttpProxyServer) agent).tunnel).tunnels);
+            // (What tells a tunnel's relay has a thread of its own, whose end by an exception is a failure.)
+            Thread.setDefaultUncaughtExceptionHandler((thread, e) -> FAILED.add(e));
             // (As a write that waits for the relay does.)
             tunnels.forEach(t -> t.http2.writeLock.lock());
-            Map<ClientConnection, Thread> telling = new HashMap<>();
             try {
-                for (ClientConnection t : tunnels) {
-                    telling.put(t, Thread.ofVirtual().uncaughtExceptionHandler((thread, e) -> FAILED.add(e))
-                            .start(() -> t.limitTunnelStreams(0)));
-                }
+                for (ClientConnection t : tunnels) t.limitTunnelStreams(0);
+                // (The limit is set by the thread that sends it, before it waits to write.)
                 TestSupport.eventually("each waits to write",
-                        () -> tunnels.stream().allMatch(t -> t.http2.writeLock.hasQueuedThread(telling.get(t))));
+                        () -> tunnels.stream().allMatch(t -> t.http2.streamLimit() == 0));
                 answered(proxy, other);
             } finally {
                 tunnels.forEach(t -> t.http2.writeLock.unlock());
             }
-            for (Thread t : telling.values()) {
-                if (!t.join(Duration.ofSeconds(30))) throw new AssertionError("still waits to write");
-            }
+            TestSupport.eventually("each has written",
+                    () -> tunnels.stream().noneMatch(t -> t.tunnelStreamLimitSending.get()));
             answered(proxy, other);
-            for (ClientConnection t : tunnels) {
-                if (t.http2.streamLimit() != 0) throw new AssertionError("no new limit");
-            }
         } finally {
             agent.abort();
             relay.abort();
