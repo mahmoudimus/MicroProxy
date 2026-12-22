@@ -151,7 +151,7 @@ final class ClusterHealth implements AutoCloseable {
     void register(StatsRegistry registry) {
         for (Target t : targets) {
             String p = "cluster." + TagExtractor.sanitize(t.balancer.name()) + ".";
-            registry.counter(p + "health_check.attempt", "Active health checks of the cluster's members",
+            registry.counter(p + "health_check.attempt", "Active health checks made of the cluster's members",
                     t.attempts::get);
             registry.counter(p + "health_check.success", "Active health checks that passed", t.successes::get);
             registry.counter(p + "health_check.failure", "Active health checks that failed, for any reason",
@@ -159,7 +159,8 @@ final class ClusterHealth implements AutoCloseable {
             registry.counter(p + "health_check.network_failure",
                     "Active health checks that failed for no connection or no answer in time", t.networkFailures::get);
             registry.counter(p + "health_check.skipped",
-                    "Active health checks not made: the member's last was still in progress, or too many were",
+                    "Active health checks not made: the member's last was still in progress, or too many checks or name"
+                            + " lookups were",
                     t.skipped::get);
             registry.gauge(p + "health_check.healthy", "The cluster's members its health checks find healthy",
                     () -> t.balancer.healthy());
@@ -429,7 +430,6 @@ final class ClusterHealth implements AutoCloseable {
         }
         // (The member as it is now: another name may answer its address since it was scheduled.)
         m = current;
-        t.attempts.incrementAndGet();
         long timeout = t.check.timeout().toNanos();
         long deadline = System.nanoTime() + timeout;
         // (Only a check's own virtual thread is interrupted: it ends right after.)
@@ -447,6 +447,12 @@ final class ClusterHealth implements AutoCloseable {
             failure = probe.check(t.balancer, m, t.check, deadline);
         } catch (DestinationDeniedException e) {
             failure = "denied: " + e.getMessage();
+        } catch (HealthLookups.NoPlace e) {
+            // (Nothing was found out about the member.)
+            t.skipped.incrementAndGet();
+            LOG.log(Level.DEBUG, "a health check of the member " + m.key() + " of the cluster " + t.balancer.name()
+                    + " was skipped: " + e.getMessage());
+            return false;
         } catch (IOException e) {
             network = true;
             boolean late = e instanceof SocketTimeoutException || e instanceof InterruptedIOException
@@ -461,6 +467,7 @@ final class ClusterHealth implements AutoCloseable {
                 Thread.interrupted();
             }
         }
+        t.attempts.incrementAndGet();
         if (failure == null && System.nanoTime() - deadline >= 0) {
             // (An answer that came after the timeout is none: a check passes within it.)
             network = true;

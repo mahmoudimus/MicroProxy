@@ -37,6 +37,7 @@ import org.microproxy.ChainedProxyAdapter;
 import org.microproxy.ChainedProxyType;
 import org.microproxy.ClientDetails;
 import org.microproxy.ReverseProxyMode;
+import org.microproxy.DestinationPolicy;
 import org.microproxy.TlsServerIdentity;
 import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.HttpHeaderNames;
@@ -55,9 +56,9 @@ import org.microproxy.http.HttpVersion;
  * <p>What a check reads is bounded: an HTTP check reads the status line (and those of interim
  * answers), never the body; a TCP check at most {@link #MAX_RECEIVE} bytes; a gRPC check at most
  * {@link #MAX_GRPC_MESSAGE} bytes of message and {@link #MAX_GRPC_READ} in all; and all of it within
- * the check's deadline, by its sockets' timeouts. A name it resolves (an endpoint given by name in
- * a static cluster, a chained proxy's) is not bounded by it: the JDK's lookup cannot be cut short,
- * and a check waits for a resolver that hangs, keeping its member's next checks skipped.
+ * the check's deadline, by its sockets' timeouts. So is the lookup of a name (an endpoint given by
+ * name in a static cluster, a chained proxy's), by {@link HealthLookups}: a check that could not
+ * have one, as too many are in progress, fails with {@link HealthLookups.NoPlace}, and is skipped.
  */
 final class HealthProbes {
 
@@ -146,13 +147,17 @@ final class HealthProbes {
         List<ChainedProxy> route = route(server, HttpMethod.GET, hostHeader, path);
         if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
         IOException last = null;
+        HealthLookups.NoPlace skipped = null; // (A route nothing was found out about: unless another tells.)
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
                 socket = open(server, dial, proxy, deadline, false, false);
             } catch (SocketTimeoutException e) {
-                throw e;
+                throw skipped != null ? skipped : e;
+            } catch (HealthLookups.NoPlace e) {
+                skipped = e;
+                continue;
             } catch (IOException e) {
                 // The route failed: the next one, as a request's attempt fails over.
                 last = e;
@@ -164,7 +169,7 @@ final class HealthProbes {
                 Tls.closeQuietly(socket);
             }
         }
-        throw last;
+        throw skipped != null ? skipped : last;
     }
 
     /**
@@ -180,13 +185,17 @@ final class HealthProbes {
         List<ChainedProxy> route = route(server, HttpMethod.GET, dial.named().hostHeader(), "/");
         if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
         IOException last = null;
+        HealthLookups.NoPlace skipped = null; // (A route nothing was found out about: unless another tells.)
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
                 socket = open(server, dial, proxy, deadline, true, false);
             } catch (SocketTimeoutException e) {
-                throw e;
+                throw skipped != null ? skipped : e;
+            } catch (HealthLookups.NoPlace e) {
+                skipped = e;
+                continue;
             } catch (IOException e) {
                 last = e;
                 continue;
@@ -202,7 +211,7 @@ final class HealthProbes {
                 Tls.closeQuietly(socket);
             }
         }
-        throw last;
+        throw skipped != null ? skipped : last;
     }
 
     /**
@@ -225,13 +234,17 @@ final class HealthProbes {
         List<ChainedProxy> route = route(server, HttpMethod.POST, host, GRPC_CHECK_PATH);
         if (route.isEmpty()) throw new ConnectException("the chained proxy manager offers no route to " + dial.connect());
         IOException last = null;
+        HealthLookups.NoPlace skipped = null; // (A route nothing was found out about: unless another tells.)
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
                 socket = open(server, dial, proxy, deadline, true, true);
             } catch (SocketTimeoutException e) {
-                throw e;
+                throw skipped != null ? skipped : e;
+            } catch (HealthLookups.NoPlace e) {
+                skipped = e;
+                continue;
             } catch (IOException e) {
                 last = e;
                 continue;
@@ -247,7 +260,7 @@ final class HealthProbes {
                 Tls.closeQuietly(socket);
             }
         }
-        throw last;
+        throw skipped != null ? skipped : last;
     }
 
     /** Reads until the answer holds each block in order; null if it does, else why not. */
@@ -319,13 +332,16 @@ final class HealthProbes {
         ReverseProxyMode target = dial.connect();
         InetSocketAddress remote;
         if (proxy == null) {
-            remote = server.serverResolver.resolve(target.host(), target.port());
+            remote = lookup(server, dial, false, target.host(), target.port(), deadline,
+                    () -> server.serverResolver.resolve(target.host(), target.port()));
         } else {
             // The chained proxy resolves the server: its name and literal are judged here.
             server.destinations.checkDestination(target.hostAndPort(), true);
-            remote = proxy.getChainedProxyAddress();
-            if (remote == null) throw new ConnectException("chained proxy has no address");
-            remote = server.resolveChainedProxy(remote);
+            InetSocketAddress configured = proxy.getChainedProxyAddress();
+            if (configured == null) throw new ConnectException("chained proxy has no address");
+            remote = !configured.isUnresolved() ? server.resolveChainedProxy(configured)
+                    : lookup(server, dial, true, configured.getHostString(), configured.getPort(), deadline,
+                            () -> server.resolveChainedProxy(configured));
         }
         Socket plain = new Socket(Proxy.NO_PROXY);
         try {
@@ -380,6 +396,23 @@ final class HealthProbes {
             Tls.closeQuietly(plain);
             throw e;
         }
+    }
+
+    /**
+     * What {@code lookup} finds for {@code host}: made here for a literal address, which nothing is
+     * waited for, and else by {@link HealthLookups}, in the operator's scope of this thread.
+     */
+    private static InetSocketAddress lookup(DefaultHttpProxyServer server, Dial dial, boolean chainedProxy, String host,
+            int port, long deadline, HealthLookups.Lookup lookup) throws IOException {
+        if (DestinationPolicy.parseLiteral(host) != null) return lookup.run();
+        // (The operator's scope is the server's, by its port and by its name or address: a chained proxy on
+        // another port is judged alike for every server, and looked up once.)
+        String judgedFor = chainedProxy && port == dial.connect().port() ? dial.connect().host() : null;
+        return server.healthLookups.resolve(new HealthLookups.Name(chainedProxy, host, port, judgedFor), () -> {
+            try (DestinationGuard.Scope own = dial.scope().get()) {
+                return lookup.run();
+            }
+        }, deadline);
     }
 
     /**

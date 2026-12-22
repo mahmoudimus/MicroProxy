@@ -186,7 +186,14 @@ final class BackendHealth {
      * @return whether the probe passed
      */
     boolean check() {
-        String failure = probeOnce();
+        String failure;
+        try {
+            failure = probeOnce();
+        } catch (HealthLookups.NoPlace e) {
+            // (Nothing was found out about the target.)
+            LOG.log(Level.DEBUG, "{0} health check of the target skipped: {1}", name, e.getMessage());
+            return false;
+        }
         boolean passed = failure == null;
         Boolean changed = null;
         if (passed) {
@@ -217,8 +224,12 @@ final class BackendHealth {
         return passed;
     }
 
-    /** Runs one probe within the check's timeout; null if it passed, else why it failed. */
-    private String probeOnce() {
+    /**
+     * Runs one probe within the check's timeout; null if it passed, else why it failed.
+     *
+     * @throws HealthLookups.NoPlace if it could not be made
+     */
+    private String probeOnce() throws HealthLookups.NoPlace {
         Duration timeout = check.timeout();
         CompletableFuture<Integer> result = new CompletableFuture<>();
         Thread t = Thread.ofVirtual().name(name + "-health-probe").start(() -> {
@@ -236,6 +247,7 @@ final class BackendHealth {
             return "no answer within " + timeout.toMillis() + " ms";
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
+            if (cause instanceof HealthLookups.NoPlace skipped) throw skipped;
             return cause instanceof SocketTimeoutException ? "no answer within " + timeout.toMillis() + " ms"
                     : String.valueOf(cause);
         } catch (InterruptedException e) {
