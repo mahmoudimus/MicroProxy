@@ -148,6 +148,7 @@ nav:
           - Packet trace verification: project/2026-10-29-quic-packet-traces.md
           - SHAKE and ML-KEM foundations: project/2026-10-29-shake-mlkem-dafny-foundations.md
           - Complete crypto proof goal: project/2026-10-29-dafny-crypto-completion.md
+      - Tunnels over QUIC (proposal): project/2026-12-21-tunnels-over-quic-design.md
       - Building and testing: project/building-and-testing.md
       - Benchmarks against LittleProxy: project/benchmarks.md
       - Load and capacity testing: project/load-testing.md
