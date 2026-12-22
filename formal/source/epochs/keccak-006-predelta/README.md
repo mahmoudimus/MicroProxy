@@ -128,6 +128,8 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/tls/FingerprintSslSocket.java` | `15b68c6c…` | `098fd0d1…` | a browser profile's TLS holds locks, not monitors, while it waits for the server |
 | `quic/.../quic/tls/TlsClientConnection.java` | `03c3add7…` | `58a568dc…` | a browser profile's TLS holds locks, not monitors, while it waits for the server |
 | `quic/src/test/.../FingerprintSslContextTest.java` | `e81ba0f4…` | `c1584b4b…` | a browser profile's TLS holds locks, not monitors, while it waits for the server |
+| `quic/src/test/.../tls/EchInteropTest.java` | `87f261bc…` | `9b382d7b…` | the ECH test stops its Go server in every case |
+| `quic/src/test/resources/ech-server/main.go` | `d5989891…` | `4f2661c4…` | the ECH test stops its Go server in every case |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
