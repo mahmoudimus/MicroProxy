@@ -49,8 +49,9 @@ import org.microproxy.frames.Http2Frame;
  *       #writeLock} first. Stream threads wait on its conditions, the connection's {@link
  *       #windowOpened} among them.
  *   <li>Response or request DATA waits until the stream and the connection both have send window,
- *       in frames of at most 16 KiB (or the peer's SETTINGS_MAX_FRAME_SIZE if smaller), so the
- *       streams of a connection take turns.
+ *       in frames of at most 16 KiB (or the peer's SETTINGS_MAX_FRAME_SIZE if smaller), each written
+ *       under a hold of its own of {@link #writeLock}: so the streams of a connection take turns,
+ *       strictly where that lock is fair.
  *   <li>SETTINGS from the peer are applied (and acknowledged), PINGs answered.
  *   <li>With a {@link org.microproxy.frames.FrameInterceptor}, {@link #frames} shows it every frame
  *       written here before it is encoded (DATA in pieces of at most 16 KiB, before waiting for
@@ -77,8 +78,14 @@ abstract class Http2Endpoint {
     final String logPrefix;
     final Http2Options options;
 
+    /**
+     * Fair on an agent's tunnel, at both its ends: a stream lets go of it after each DATA frame and takes it
+     * again at once, and would overtake every thread that waits. While the peer reads slowly, a large body
+     * kept all other streams waiting so, and a tunnel carries the requests of all the backend's users. On
+     * other connections it is not: many small answers at a time cost more with a fair one.
+     */
+    final ReentrantLock writeLock;
     // Guarded by writeLock.
-    final ReentrantLock writeLock = new ReentrantLock();
     /**
      * How many write locks the calling thread holds, HTTP/2 connections' {@link #writeLock}s and
      * their streams' tunnel outputs', for tests ({@link Tls#TEST_HOOKS}): no tracker may run under
@@ -94,10 +101,7 @@ abstract class Http2Endpoint {
     HpackEncoder encoder;
     boolean writesFailed;
     /** What the reading thread left to be written: never waits for the socket. */
-    final HandedFrames handed = new HandedFrames(writeLock, () -> {
-        lockWrites();
-        return letWritesGo();
-    });
+    final HandedFrames handed;
     /** Handed frames were written since the last flush. Guarded by writeLock. */
     private boolean handedUnflushed;
     /** Writing handed frames failed: whoever lets the lock go tells the connection. Guarded by writeLock. */
@@ -187,17 +191,25 @@ abstract class Http2Endpoint {
     }
 
     Http2Endpoint(DefaultHttpProxyServer server, String logPrefix, FlowController flow, ProtocolStats.Http2Stats stats) {
-        this(server, logPrefix, flow, stats, server.http2Options, true);
+        this(server, logPrefix, flow, stats, server.http2Options);
     }
 
     Http2Endpoint(DefaultHttpProxyServer server, String logPrefix, FlowController flow, ProtocolStats.Http2Stats stats,
             Http2Options options) {
-        this(server, logPrefix, flow, stats, options, true);
+        this(server, logPrefix, flow, stats, options, true, false);
     }
 
-    /** @param intercepted whether the server's frame interceptor, if it has one, sees the connection's frames */
+    /**
+     * @param intercepted whether the server's frame interceptor, if it has one, sees the connection's frames
+     * @param tunnel whether it is an agent's tunnel, whose {@link #writeLock} is fair
+     */
     Http2Endpoint(DefaultHttpProxyServer server, String logPrefix, FlowController flow, ProtocolStats.Http2Stats stats,
-            Http2Options options, boolean intercepted) {
+            Http2Options options, boolean intercepted, boolean tunnel) {
+        this.writeLock = new ReentrantLock(tunnel);
+        this.handed = new HandedFrames(writeLock, () -> {
+            lockWrites();
+            return letWritesGo();
+        });
         this.server = server;
         this.logPrefix = logPrefix;
         this.options = options;
