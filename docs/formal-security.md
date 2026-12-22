@@ -195,7 +195,7 @@ checks. Normal Maven/interop tests still run separately. Formal tools are develo
 
 ### Direct Java bytecode proof
 
-The opt-in [SAW experiment](https://github.com/mahmoudimus/MicroProxy/tree/diff/dafny-shake-mlkem/formal/saw) verifies the checksum-pinned Java 21
+The opt-in [SAW experiment](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/saw) verifies the checksum-pinned Java 21
 `MlKem768.reduceOnce(int)` class-file method from before Dafny adoption against mathematical remainder:
 for every integer `0 <= a < 6658`, its result is `a mod 3329`. The proof has no
 method overrides or admitted dependencies. It establishes one scalar method's
@@ -339,7 +339,7 @@ its F*/C theorems do not automatically transfer to our Java implementation.
 
 ### SHAKE and ML-KEM implementations in Dafny
 
-The [native crypto component](https://github.com/mahmoudimus/MicroProxy/tree/diff/dafny-shake-mlkem/formal/crypto)
+The [native crypto component](https://github.com/mahmoudimus/MicroProxy/tree/main/formal/crypto)
 connects primitive-array implementations to separate standards equations. Its
 functional refinements cover Keccak-f[1600], the byte-oriented SHAKE128/256 sponge
 and segmented API, canonical polynomial ranges, both NTT inverse directions,
@@ -386,7 +386,7 @@ second run of the pinned relocation over those classes and the pinned runtime,
 byte for byte. Compiler, runtime, maven-shade-plugin's relocation, providers and
 the small handwritten facades remain trusted.
 
-A scoped [toolchain review](https://github.com/mahmoudimus/MicroProxy/blob/diff/dafny-shake-mlkem/formal/crypto/TOOLCHAIN-REVIEW.md)
+A scoped [toolchain review](https://github.com/mahmoudimus/MicroProxy/blob/main/formal/crypto/TOOLCHAIN-REVIEW.md)
 checks three known upstream issues against our actual source and emitted axioms,
 with focused cross-checks under Dafny 4.11. None has an affected construct in the
 reviewed graph; this is not a general verifier-soundness proof or full 4.11 replay.
