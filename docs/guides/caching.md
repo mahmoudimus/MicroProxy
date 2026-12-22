@@ -30,9 +30,14 @@ What it does:
 - **Freshness:** from `s-maxage`, `max-age`, `Expires`, or 10% of the time since
   `Last-Modified` (at most a day). Ages follow the RFC, including `Age` and the response delay.
   The request directives `max-age`, `min-fresh`, `max-stale`, `no-cache` (and `Pragma: no-cache`),
-  `no-store` and `only-if-cached` are honoured.
+  `no-store` and `only-if-cached` are honoured. A request with `only-if-cached` that the cache
+  never answers (one with `Range`, or of another method than `GET` and `HEAD`) gets `504` and does
+  not reach the server.
 - **Revalidation:** a stale entry with an `ETag` or `Last-Modified` is checked with a conditional
-  request. A `304` refreshes the entry, and the client still gets the full response.
+  request. A `304` refreshes the entry, and the client still gets the full response. An entry whose
+  `ETag` is weak keeps it weak, whatever the `304` says, and takes no `Digest`, `Content-MD5` or
+  `Accept-Ranges` from it: the proxy may have compressed the entry, and the server's `304` is about
+  its own bytes.
 - **Per-route compression:** an exchange given compression settings of its own (a script's
   `filter_config` turning `compression` off or changing it) neither looks up nor stores, and its
   response says `Cache-Status: MicroProxy; fwd=bypass; detail=route-compression`. Entries are made
@@ -60,5 +65,6 @@ responses after they have been rewritten.
 A [relay](reverse-tunnels.md#routing) with a header route takes no cache: the header picks a backend
 that the cache's key, the URL, does not name.
 
-Not implemented: `stale-while-revalidate`, `Range` requests (they bypass the cache) and caching
+Not implemented: `stale-while-revalidate`, `Range` requests (they bypass the cache, or get `504`
+with `only-if-cached`) and caching
 `POST` responses.

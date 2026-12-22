@@ -147,7 +147,7 @@ class ResponseCompressorTest {
                     out.write(BIG, HELD_PREFIX, BIG.length - HELD_PREFIX);
                 }
             }
-            case "/revalidate", "/revalidate-png" -> {
+            case "/revalidate", "/revalidate-png", "/revalidate-tiny-304" -> {
                 // Always stale; the validator answers a conditional request with 304, as origins do.
                 String validator = exchange.getRequestHeaders().getFirst("If-None-Match");
                 ifNoneMatch.add(String.valueOf(validator));
@@ -156,6 +156,7 @@ class ResponseCompressorTest {
                 if (path.equals("/revalidate-png")) h.set("Content-Type", "image/png");
                 if (validator != null) {
                     if (path.equals("/revalidate")) h.remove("Content-Type");
+                    if (path.equals("/revalidate-tiny-304")) h.set("Content-Length", "1");
                     exchange.sendResponseHeaders(304, -1);
                     exchange.close();
                     return;
@@ -646,6 +647,39 @@ class ResponseCompressorTest {
         HttpResponse<byte[]> none = get(client, url, null);
         assertNull(header(none, "Content-Encoding"));
         assertEquals("\"v1\"", header(none, "ETag"), "the plain variant keeps the strong ETag");
+    }
+
+    /**
+     * A {@code 304} the compressor leaves alone (to a {@code HEAD}, or for a body too small to compress)
+     * brings a compressed entry no strong tag back, with one compressor or two.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void aCompressedCachedResponseKeepsItsWeakETagWhateverRevalidatesIt(int compressors) throws Exception {
+        HttpServer origin = origin();
+        org.microproxy.HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0)
+                .withHttpCache(org.microproxy.cache.HttpCache.builder()
+                        .store(new org.microproxy.cache.MemoryCacheStore(8 << 20)).build());
+        for (int i = 0; i < compressors; i++) b = b.plusFiltersSource(ResponseCompressor.create());
+        HttpProxyServer proxy = b.start();
+        closeables.add(proxy::abort);
+        HttpClient client = TestSupport.client(proxy);
+        for (String path : List.of("/revalidate", "/revalidate-tiny-304")) {
+            String url = TestSupport.url(origin, path);
+            HttpResponse<byte[]> first = get(client, url, "gzip");
+            assertEquals("gzip", header(first, "Content-Encoding"));
+            assertEquals("W/\"v1\"", header(first, "ETag"));
+            HttpResponse<byte[]> head = client.send(HttpRequest.newBuilder(URI.create(url))
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody()).header("Accept-Encoding", "gzip").build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> again = get(client, url, "gzip");
+            for (HttpResponse<byte[]> r : List.of(head, again)) {
+                assertTrue(header(r, "Cache-Status").contains("fwd-status=304"), header(r, "Cache-Status"));
+                assertEquals("gzip", header(r, "Content-Encoding"));
+                assertEquals("W/\"v1\"", header(r, "ETag"), path);
+            }
+            assertArrayEquals(first.body(), again.body());
+        }
     }
 
     @Test
