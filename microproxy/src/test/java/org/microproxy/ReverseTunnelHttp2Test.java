@@ -1239,7 +1239,7 @@ class ReverseTunnelHttp2Test {
     private static boolean waitsForWindow(Thread writer) {
         List<String> stack = java.util.Arrays.stream(writer.getStackTrace())
                 .filter(f -> f.getClassName().endsWith(".TunnelHttp2")).map(StackTraceElement::getMethodName).toList();
-        return stack.size() > 1 && stack.get(0).equals("await") && stack.get(1).equals("reserve");
+        return stack.size() > 1 && stack.get(0).equals("await") && stack.get(1).equals("awaitWindow");
     }
 
     /** The agent writes no more than the relay's windows allow, and goes on as soon as either is raised. */

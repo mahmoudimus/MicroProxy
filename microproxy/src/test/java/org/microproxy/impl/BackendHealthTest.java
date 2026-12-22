@@ -198,6 +198,27 @@ class BackendHealthTest {
     }
 
     @Test
+    void aStopWaitsForNoListener() throws Exception {
+        BackendHealth[] health = new BackendHealth[1];
+        CountDownLatch stopped = new CountDownLatch(1);
+        health[0] = new BackendHealth(check(1, 1), answers(500), healthy -> {
+            // On the listener's own thread, and on one the listener waits for.
+            health[0].stop();
+            Thread.ofVirtual().start(() -> {
+                health[0].stop();
+                stopped.countDown();
+            });
+            try {
+                if (stopped.await(10, TimeUnit.SECONDS)) changes.add(healthy);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "test");
+        health[0].check();
+        assertEquals(List.of(false), changes);
+    }
+
+    @Test
     void aHealthCheckIsValidated() {
         Duration s = Duration.ofSeconds(1);
         assertThrows(IllegalArgumentException.class, () -> new AgentOptions.HealthCheck("healthz", s, s, 1, 1));

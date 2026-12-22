@@ -447,13 +447,18 @@ final class TunnelHttp2 implements StreamSocket.Stream {
 
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
-            int at = off;
+            int[] at = {off};
             int end = off + len;
-            while (at < end) {
-                int n = reserve(end - at);
-                int from = at;
-                TunnelHttp2.this.write(() -> writer.writeData(STREAM, b, from, n, false));
-                at += n;
+            while (at[0] < end) {
+                awaitWindow();
+                // (Taken with the write lock held, so that DATA that counts on a window the relay has
+                // lowered never follows the acknowledgement of that. It may be gone again by then:
+                // another write took it, or the relay did.)
+                TunnelHttp2.this.write(() -> {
+                    int n = takeWindow(end - at[0]);
+                    if (n > 0) writer.writeData(STREAM, b, at[0], n, false);
+                    at[0] += n;
+                });
             }
         }
     }
@@ -463,24 +468,35 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         return new IOException("the tunnel's connection failed: " + failure.getMessage(), failure);
     }
 
-    /** Waits for window and takes it for up to {@code wanted} bytes. */
-    private int reserve(int wanted) throws IOException {
+    /** Waits until the relay gives window for DATA, and takes none. Not called with {@link #writeLock} held. */
+    private void awaitWindow() throws IOException {
         lock.lock();
         try {
-            while (true) {
-                if (closed) throw new SocketException("Socket closed");
-                if (failure != null) throw lost();
-                if (localEnded) throw new SocketException("Socket output is shutdown");
-                int n = Math.min(Math.min(wanted, MAX_DATA), flow.sendable(STREAM));
-                if (n > 0) {
-                    flow.onDataSent(STREAM, n);
-                    return n;
-                }
-                await(0);
-            }
+            while (sendable() <= 0) await(0);
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Takes window for up to {@code wanted} bytes; 0 if there is none. Holds {@link #writeLock}. */
+    private int takeWindow(int wanted) throws IOException {
+        lock.lock();
+        try {
+            int n = Math.min(Math.min(wanted, MAX_DATA), sendable());
+            if (n <= 0) return 0;
+            flow.onDataSent(STREAM, n);
+            return n;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The window there is, with {@link #lock} held; fails once nothing more may be written. */
+    private int sendable() throws IOException {
+        if (closed) throw new SocketException("Socket closed");
+        if (failure != null) throw lost();
+        if (localEnded) throw new SocketException("Socket output is shutdown");
+        return flow.sendable(STREAM);
     }
 
     /** Waits for a change, up to {@code nanos} (0 for ever), with {@link #lock} held; returns what is left. */

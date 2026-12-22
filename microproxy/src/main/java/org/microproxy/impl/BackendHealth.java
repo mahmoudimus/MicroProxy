@@ -134,7 +134,11 @@ final class BackendHealth {
         Thread.ofVirtual().name(name + "-health").start(this::loop);
     }
 
-    /** Stops the checking loop; the listener is told nothing more. */
+    /**
+     * Stops the checking loop. A check that ends from now on tells the listener nothing; one that found
+     * a change just before may still tell it, for this waits for neither. (Waiting could end in a
+     * deadlock: the caller may hold locks, and the listener logs, so any log handler runs in it.)
+     */
     void stop() {
         lock.lock();
         try {
