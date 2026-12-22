@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.microproxy.tls.CertificateAuthority;
@@ -216,12 +218,17 @@ class SharedConnectionPoolTest {
         assertEquals(2, serverConnections.get());
     }
 
-    @Test
-    void staleIdleConnectionIsReplacedTransparently() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void staleIdleConnectionIsReplacedTransparently(boolean whenUsedAgain) throws Exception {
+        AtomicInteger stale = new AtomicInteger();
         try (TestSupport.RawServer closing = TestSupport.rawServer(socket -> {
             TestSupport.readUntil(socket.getInputStream(), "\r\n\r\n");
             TestSupport.write(socket.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-            // claims keep-alive, then closes
+            // claims keep-alive, then closes: at once, or as the next request is there already
+            if (whenUsedAgain && TestSupport.readUntil(socket.getInputStream(), "\r\n\r\n").endsWith("\r\n\r\n")) {
+                stale.incrementAndGet();
+            }
         })) {
             proxy = bootstrap().withSharedServerConnectionPool(true).start();
             for (int i = 0; i < 3; i++) {
@@ -231,6 +238,8 @@ class SharedConnectionPoolTest {
                 TestSupport.eventually("the connection given back",
                         () -> proxy.getServerConnectionPoolMetrics().activeConnections() == 0);
             }
+            assertEquals(whenUsedAgain ? 2 : 0, stale.get(), "requests sent on a stale connection first");
+            assertEquals(3, serverConnections.get(), "one that answered for each");
         }
     }
 
@@ -272,10 +281,20 @@ class SharedConnectionPoolTest {
                 try (HttpClient c = client(proxy, proxyCa.clientContext())) {
                     assertEquals(200, get(c, url(secure, "/s" + i)).statusCode());
                     assertEquals(200, get(c, url(secure, "/t" + i)).statusCode());
+                    // (The exchange before is over once the next is answered: not given back after it.)
+                    assertEquals(200, get(c, url(secure, "/u" + i)).statusCode());
+                    PoolMetrics held = proxy.getServerConnectionPoolMetrics();
+                    assertEquals(1, held.activeConnections(), "the client's, between its requests too");
+                    assertEquals(i + 1, held.borrowCount());
+                    assertEquals(i, held.returnCount(), "not given back while the client is there");
                 }
                 // The proxy notices the client closed and returns the connection.
                 TestSupport.eventually("the connection idle in the pool",
                         () -> proxy.getServerConnectionPoolMetrics().idleConnections() == 1);
+                // (Not for each request: it was the client's until then.)
+                PoolMetrics metrics = proxy.getServerConnectionPoolMetrics();
+                assertEquals(i + 1, metrics.borrowCount(), "borrowed once for each client");
+                assertEquals(i + 1, metrics.returnCount());
             }
             assertEquals(1, serverConnections.get());
         } finally {

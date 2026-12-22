@@ -285,26 +285,30 @@ class ReverseRoutesDnsTest {
                 Thread.currentThread().interrupt();
             }
         });
-        int port = origins[0].server.getAddress().getPort();
-        answer("web.test", V4);
-        HttpProxyServer proxy = start(bootstrap().withSharedServerConnectionPool(shared), cluster("http", port));
-        java.net.http.HttpClient keeping = shared ? null : keepingClient();
-        CompletableFuture<String> slow = CompletableFuture.supplyAsync(() -> send(keeping, proxy, "/slow"));
-        assertTrue(entered.await(30, TimeUnit.SECONDS));
-        answer("web.test", V6);
-        ClusterDnsProbe.refresh(proxy, "web");
-        assertEquals(List.of("[::1]:" + port), ClusterDnsProbe.members(proxy, "web"));
-        java.net.http.HttpClient other = shared ? null : keepingClient();
-        assertEquals("v6", send(other, proxy, "/"), "new requests go to the member there is now");
-        release.countDown();
-        assertEquals("v4", slow.get(30, TimeUnit.SECONDS), "the request in progress finished where it was");
-        // Only the connection to the member there is now is kept.
-        TestSupport.eventually("one connection kept", () -> upstreamConnections() == 1);
-        TestSupport.eventually("no requests in progress",
-                () -> RouteTableProbe.active(proxy, "web").stream().allMatch(n -> n == 0));
-        assertEquals("v6", send(keeping, proxy, "/"), "the client that had the request goes on to the new member");
-        TestSupport.eventually("a connection to it kept for that client too",
-                () -> upstreamConnections() == (shared ? 1 : 2));
+        try {
+            int port = origins[0].server.getAddress().getPort();
+            answer("web.test", V4);
+            HttpProxyServer proxy = start(bootstrap().withSharedServerConnectionPool(shared), cluster("http", port));
+            java.net.http.HttpClient keeping = shared ? null : keepingClient();
+            CompletableFuture<String> slow = CompletableFuture.supplyAsync(() -> send(keeping, proxy, "/slow"));
+            assertTrue(entered.await(30, TimeUnit.SECONDS));
+            answer("web.test", V6);
+            ClusterDnsProbe.refresh(proxy, "web");
+            assertEquals(List.of("[::1]:" + port), ClusterDnsProbe.members(proxy, "web"));
+            java.net.http.HttpClient other = shared ? null : keepingClient();
+            assertEquals("v6", send(other, proxy, "/"), "new requests go to the member there is now");
+            release.countDown();
+            assertEquals("v4", slow.get(30, TimeUnit.SECONDS), "the request in progress finished where it was");
+            // Only the connection to the member there is now is kept.
+            TestSupport.eventually("one connection kept", () -> upstreamConnections() == 1);
+            TestSupport.eventually("no requests in progress",
+                    () -> RouteTableProbe.active(proxy, "web").stream().allMatch(n -> n == 0));
+            assertEquals("v6", send(keeping, proxy, "/"), "the client that had the request goes on to the new member");
+            TestSupport.eventually("a connection to it kept for that client too",
+                    () -> upstreamConnections() == (shared ? 1 : 2));
+        } finally {
+            release.countDown();
+        }
     }
 
     @org.junit.jupiter.params.ParameterizedTest(name = "shared pool: {0}")

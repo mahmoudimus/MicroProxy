@@ -557,36 +557,40 @@ class OverloadActionsTest {
             }
             TestSupport.fixed(200, "done").handle(exchange);
         });
-        proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
-                .withIdleConnectionTimeout(Duration.ofMinutes(10)).withReverseProxy("http://" + target())
-                .withOverloadManager(overload().action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9))
-                        .timerMinimum(Timer.IDLE_CONNECTION, Duration.ofMillis(200)).build()).start();
-        H3TestClient busy = h3(tls);
-        H3TestClient idle = h3(tls);
-        QuicStream slow = busy.send(busy.head("GET", "/slow", List.of()), true);
-        assertEquals(200, idle.get("/before").status());
+        try {
+            proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withSslContextSource(tls).withHttp3(true)
+                    .withIdleConnectionTimeout(Duration.ofMinutes(10)).withReverseProxy("http://" + target())
+                    .withOverloadManager(overload().action(OverloadAction.REDUCE_TIMEOUTS, Trigger.threshold(0.9))
+                            .timerMinimum(Timer.IDLE_CONNECTION, Duration.ofMillis(200)).build()).start();
+            H3TestClient busy = h3(tls);
+            H3TestClient idle = h3(tls);
+            QuicStream slow = busy.send(busy.head("GET", "/slow", List.of()), true);
+            assertEquals(200, idle.get("/before").status());
 
-        // Idle before the pressure rises, and so at once.
-        pressure(1);
-        ConnectionError why = idle.quic.awaitClosed(Duration.ofMinutes(1));
-        assertNotNull(why, "open a minute later");
-        assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, why.kind());
-        assertEquals(Http3ErrorCode.H3_NO_ERROR.code(), why.code());
-        assertEquals("idle", why.reason());
-        // One that comes under pressure.
-        H3TestClient next = h3(tls);
-        assertEquals(200, next.get("/under").status());
-        assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, next.quic.awaitClosed(Duration.ofMinutes(1)).kind());
+            // Idle before the pressure rises, and so at once.
+            pressure(1);
+            ConnectionError why = idle.quic.awaitClosed(Duration.ofMinutes(1));
+            assertNotNull(why, "open a minute later");
+            assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, why.kind());
+            assertEquals(Http3ErrorCode.H3_NO_ERROR.code(), why.code());
+            assertEquals("idle", why.reason());
+            // One that comes under pressure.
+            H3TestClient next = h3(tls);
+            assertEquals(200, next.get("/under").status());
+            assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, next.quic.awaitClosed(Duration.ofMinutes(1)).kind());
 
-        assertTrue(busy.quic.isOpen(), "its request is not answered yet");
-        // (Those closed may still be there.)
-        assertEquals(Set.of(200), Set.copyOf(OverloadProbe.idleLimits(proxy)));
-        pressure(0);
-        assertEquals(Set.of(0), Set.copyOf(OverloadProbe.idleLimits(proxy)), "the full timeout again");
-        pressure(1);
-        answer.countDown();
-        assertEquals(200, busy.readResponse(slow).status());
-        assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, busy.quic.awaitClosed(Duration.ofMinutes(1)).kind());
+            assertTrue(busy.quic.isOpen(), "its request is not answered yet");
+            // (Those closed may still be there.)
+            assertEquals(Set.of(200), Set.copyOf(OverloadProbe.idleLimits(proxy)));
+            pressure(0);
+            assertEquals(Set.of(0), Set.copyOf(OverloadProbe.idleLimits(proxy)), "the full timeout again");
+            pressure(1);
+            answer.countDown();
+            assertEquals(200, busy.readResponse(slow).status());
+            assertEquals(ConnectionError.Kind.APPLICATION_CLOSED, busy.quic.awaitClosed(Duration.ofMinutes(1)).kind());
+        } finally {
+            answer.countDown();
+        }
     }
 
     @Test

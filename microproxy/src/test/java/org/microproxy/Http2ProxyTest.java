@@ -85,7 +85,7 @@ class Http2ProxyTest {
         origin.setHttpsConfigurator(new com.sun.net.httpserver.HttpsConfigurator(
                 originCa.serverContext("localhost", "127.0.0.1")));
         origin.createContext("/", this::handle);
-        origin.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        origin.setExecutor(TestSupport.exchangeThreads());
         origin.start();
     }
 

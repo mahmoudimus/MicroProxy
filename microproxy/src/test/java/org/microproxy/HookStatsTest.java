@@ -11,7 +11,6 @@ import io.github.mahmoudimus.http2.ErrorCode;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -92,7 +91,7 @@ class HookStatsTest {
         origin = HttpsServer.create(new InetSocketAddress(TestSupport.LOOPBACK, 0), 10);
         origin.setHttpsConfigurator(new HttpsConfigurator(originCa.serverContext("127.0.0.1")));
         origin.createContext("/", TestSupport.echo());
-        origin.setExecutor(Executors.newCachedThreadPool());
+        origin.setExecutor(TestSupport.exchangeThreads());
         origin.start();
         // PINGs from the client are dropped; everything else goes on as it is.
         HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withMetrics(true)
