@@ -1,50 +1,82 @@
 # DNSSEC
 
-Resolve server names with a validating DNSSEC resolver written for this project, over UDP/TCP or
-DNS over HTTPS, with no dependencies. Use this page when the proxy must not be fooled by forged DNS
-answers.
+Check DNS answers for forgery before the proxy connects. MicroProxy brings its own validating resolver, which works over
+UDP, TCP and DNS over HTTPS.
 
-`withUseDnsSec(true)` (or `--dnssec`) resolves server names with
-`org.microproxy.dns.DnssecHostResolver`, a validating resolver written for this project:
+<div class="mp-tabs" markdown>
 
-- **Validation:** queries go to a recursive resolver with the DO and CD bits set, and every answer
-  is validated locally from the IANA root trust anchors (KSK-2017 and KSK-2024) down through DS
-  records.
-- **Algorithms:** RSA/SHA-1/256/512, ECDSA P-256/P-384, Ed25519 and Ed448.
-- **Unsigned zones:** names in unsigned zones resolve only with a validated NSEC or NSEC3
-  (including opt-out) proof that their delegation is unsigned. Signed wildcards need their
-  denial proof.
-- **Rejection:** anything else is *bogus* and fails with `DnssecValidationException`. Stripping
-  signatures therefore cannot downgrade a signed zone. `Policy.REQUIRE_SECURE` also rejects
-  unsigned zones.
-- **Failure behaviour:** network failures fail the lookup. Unlike dnssec4j, there is no silent
-  fallback to unvalidated DNS.
-- **Transport:** UDP/TCP to the resolvers in `/etc/resolv.conf` by default, or DNS over HTTPS:
-  `DnssecHostResolver.builder().resolver("https://cloudflare-dns.com/dns-query").build()`.
-  Use DoH where port 53 is intercepted or blocked.
+**Command line**
+
+```bash
+java -jar microproxy.jar --dnssec
+java -jar microproxy.jar --dnssec --dnssec-resolver https://cloudflare-dns.com/dns-query
+```
+
+**Java**
+
+```java
+MicroProxy.bootstrap().withUseDnsSec(true).start();
+
+MicroProxy.bootstrap()
+        .withServerResolver(DnssecHostResolver.builder()
+                .resolver("https://cloudflare-dns.com/dns-query")
+                .build())
+        .start();
+```
+
+</div>
+
+By default it asks the resolvers in `/etc/resolv.conf`, which must pass DNSSEC records on. Use DNS over HTTPS where port 53
+is blocked or intercepted.
+
+## What resolves and what fails
+
+| The name | By default | With `Policy.REQUIRE_SECURE` |
+|---|---|---|
+| is in a signed zone, with valid signatures | resolves | resolves |
+| is in a zone proven to be unsigned | resolves | fails |
+| has a bad or missing signature, or no proof | fails | fails |
+| cannot be looked up, as DNS does not answer | fails | fails |
+
+- **It never falls back to unvalidated DNS.** Removing the signatures does not make a signed zone pass as unsigned.
+- **An unsigned zone is as open to forgery as before.** `builder().policy(Policy.REQUIRE_SECURE)` refuses those names, and
+  many sites are not signed.
+- **It does not say who may be reached.** The owner of a signed zone can point a name at an internal address. The
+  [destination policy](../security.md#which-servers-clients-can-reach-ssrf) guards against that.
+
+<details markdown>
+<summary>How an answer is checked</summary>
+
+- The recursive resolver is asked with the DO and CD bits set. Each answer is then validated here, from the IANA root keys
+  (KSK-2017 and KSK-2024) down through DS records.
+- Algorithms: RSA/SHA-1, RSA/SHA-256, RSA/SHA-512, ECDSA P-256 and P-384, Ed25519, Ed448.
+- An unsigned zone needs a validated NSEC or NSEC3 proof, opt-out included. A signed wildcard needs its denial proof.
+- Everything else is *bogus* and fails with `DnssecValidationException`.
+- LittleProxy's dnssec4j checked signatures where there were any, never tied them to the root key, and fell back to plain
+  DNS on network errors.
+
+</details>
 
 ## Resource limits
 
-Each resolution has an aggregate work budget of 8192 units, shared by aliases, trust-chain
-validation and IPv4-to-IPv6 fallback. A signature check costs 128 units, a DS digest costs 8,
-and each NSEC3 SHA-1 round costs 1. The resolver refuses an NSEC3 record with more than 150
-additional iterations. Exceeding either limit fails validation; it does not mark the answer
-unsigned or fall back to unvalidated DNS. These are operation-count limits, not wall-clock
-guarantees for every cryptographic provider.
-
-Answer, zone-key, unsigned-delegation and non-delegation caches each retain at most 1024
-entries. Access and insertion discard expired entries; eviction causes authenticated
-revalidation when the name is needed again. An idle cache may retain its bounded entries
-until the next access.
-
-For deployments that need different bounds, configure the resolver through its builder:
+A hostile zone cannot make the proxy validate without end. A lookup that goes over a limit fails, and does not pass as
+unsigned. The limits count operations, not time, so a slow cryptographic provider may take longer.
 
 ```java
 DnssecHostResolver resolver = DnssecHostResolver.builder()
         .maxValidationWork(8192)
-        .cacheCapacity(1024) // per cache; zero disables retention
+        .cacheCapacity(1024)   // for each cache; zero keeps nothing
         .build();
 ```
 
-LittleProxy used dnssec4j, which checked signatures where present but never anchored them to the
-root key or compared DS digests. It fell back to plain DNS on network errors.
+<details markdown>
+<summary>What the limits count</summary>
+
+- One lookup has 8192 units of work, shared by aliases, the chain of keys and the change from IPv4 to IPv6. A signature
+  costs 128, a DS digest 8, an NSEC3 SHA-1 round 1.
+- An NSEC3 record with more than 150 extra iterations is refused.
+- There are four caches, for answers, zone keys, unsigned delegations and names that are no delegation. Each holds 1024
+  entries at most, for their TTL, answers for up to an hour. What was dropped is validated again.
+- Expired entries leave when the cache is next used, so an idle cache may keep them.
+
+</details>

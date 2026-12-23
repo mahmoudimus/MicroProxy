@@ -1,171 +1,215 @@
 # QUIC stream hooks
 
-Intercept QUIC that does not carry HTTP/3 (DNS over QUIC, `hq-interop`, protocols of your own) and
-see, rewrite, drop and add its stream bytes, whole framed messages and datagrams. Use this page for
-non-HTTP QUIC arriving through [transparent QUIC](transparent-mode.md#transparent-quic) or
-[CONNECT-UDP flows](masque.md#quic-inside-connect-udp-flows); scripts use the [`on_quic_*`
-hooks](scripting.md#quic-hooks).
+See, change, drop or add what QUIC connections carry when it is not HTTP/3, such as DNS over QUIC. HTTP/3 goes to
+[filters](filters.md). Scripts use the [`on_quic_*` hooks](scripting.md#quic-hooks).
 
 ## Intercepting QUIC stream by stream
 
-QUIC that does not carry HTTP/3 can be intercepted too, stream by stream:
-`withQuicInterceptor(QuicInterceptor)` (or a script's [`on_quic_*`](scripting.md#quic-hooks) hooks) makes the
-proxy intercept the [transparent QUIC](transparent-mode.md#transparent-quic) flows, and the QUIC inside
-[CONNECT-UDP flows](masque.md#quic-inside-connect-udp-flows) with `--masque-intercept-quic`, whose ALPN
-offers no `h3` (`doq`, `hq-interop`, a protocol of its own), once the other rules allow it, as the
-[TCP hooks](tcp-hooks.md#raw-tcp-streams) do for TLS that carries no HTTP. `withQuicHosts(...)` (`--quic-hosts`,
-`quic_hosts`) names hosts, by regular expressions searched for in the server's host name and the
-SNI, whose QUIC is relayed this way whatever its ALPN: their HTTP/3 too, which filters and frame
-hooks then do not see, and their other QUIC even without an interceptor.
+QUIC reaches the hooks through [transparent QUIC](transparent-mode.md#transparent-quic), or inside
+[CONNECT-UDP](masque.md#quic-inside-connect-udp-flows) with `--masque-intercept-quic`. Both need the `quic` and
+`http3-codec` jars.
 
 ```java
 MicroProxy.bootstrap()
         .withTransparent(true)
         .withTransparentQuicPort(8443)
         .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))
-        .withQuicHosts("^quic\\.example\\.com$")                         // --quic-hosts, quic_hosts
         .withQuicInterceptor(new QuicInterceptor() {
             @Override
-            public void quicStart(QuicContext ctx) {
-                log("QUIC " + ctx.alpn() + " to " + ctx.host() + ":" + ctx.port() + " (" + ctx.sni() + ")");
-            }
-
-            @Override
             public byte[] streamData(QuicStreamMessage msg, QuicStreamContext stream) {
-                return stream.clientInitiated() && !msg.fromClient()
-                        ? msg.text().replace("secret", "******").getBytes(UTF_8) : msg.data();
+                if (msg.fromClient()) return msg.data();                // pass it on
+                return msg.text().replace("secret", "******").getBytes(UTF_8);
             }
 
-            @Override
+            @Override   // drop large datagrams
             public byte[] datagram(QuicDatagram datagram, QuicContext ctx) {
-                return datagram.length() > 1000 ? null : datagram.data();   // drop large ones
+                return datagram.length() > 1000 ? null : datagram.data();
             }
         })
         .start();
 ```
 
-- **Pairing the connections.** The proxy first connects to the server, from a UDP socket of the
-  flow's own, with the client's SNI and ALPN protocols, validating the server as it validates
-  [HTTP/3 servers](http3.md#http3-to-servers) (the MITM manager's server trust). Then it completes the
-  client's handshake with a certificate its CA issues for the SNI, choosing the protocol the
-  server chose, and taking DATAGRAM frames only when the server does. A server that cannot be
-  reached drops the flow, as a relay that cannot be made does.
-- **Streams.** Each stream one side opens, bidirectional or unidirectional, is opened on the
-  other connection when the peers' stream limits allow it, in order, so the stream IDs on both
-  connections are usually the same (`QuicStreamContext.streamId()` is the client's,
-  `serverStreamId()` the server's). The hooks: `quicStart`; `streamOpened`; `streamData` for the
-  bytes of each read, which returns the bytes to pass on (`msg.data()` as it is or changed in
-  place, others, or `null` or an empty array to drop them); `streamFinished` before a FIN is passed
-  on; `streamReset` (RESET_STREAM, passed on with its code) and `streamStopped` (STOP_SENDING:
-  the other side is asked the same, and the stream reset towards the side that asked); `datagram`
-  for each datagram, which returns the payload or `null`; then `quicEnd`, or `quicError` when a
-  connection timed out, was reset or failed with a transport error, never both. When one side
-  closes its connection, the other is closed with the same application error code and reason.
-- **Adding data.** `QuicStreamContext.send(fromClient, bytes)` writes bytes to a stream as if that
-  side had sent them, after the message being handled when called from a `streamData` of the same
-  direction; `QuicContext.sendDatagram(fromClient, bytes)` sends a datagram. Neither passes
-  through the hooks.
-- **Messages.** A stream is a byte stream, as TCP is: a `QuicStreamMessage` is whatever one read
-  returned (at most 16 KiB), so a peer's write may show up in pieces, or joined with the next one.
-  Hooks that look for a protocol's messages keep the start of one until its end arrives, or let
-  the proxy cut the stream into messages for `streamMessage`
-  ([QUIC message framing](#quic-message-framing)).
-- **Flow control.** End to end: each direction of each stream is read only as fast as the other
-  side takes the bytes, so QUIC's flow control holds a fast sender back while a slow receiver
-  reads, and the proxy keeps at most one read per direction. The proxy's receive windows are
-  HTTP/3's (`Http3Options.streamReceiveWindow`, `connectionReceiveWindow`).
-- **Threads.** Each direction of each stream, and of datagrams, has a virtual thread of its own:
-  the interceptor must be thread-safe; within one direction of one stream, calls come in order.
-  The context names the client connection (`connectionId`, `clientAddress`, `flowContext`), the
-  server (`host`, `port`, `serverAddress`), `sni`, `alpn` and `masque()`.
+- **The interceptor must be thread-safe.** Each direction of each stream has a thread of its own.
+- **A read is not a message.** `streamData` gets whatever arrived, up to 16 KiB. To see whole messages, use [message
+  framing](#quic-message-framing).
+
+### Which connections
+
+| Client offers | Without an interceptor | With one |
+|---|---|---|
+| no `h3`, such as `doq` or `hq-interop` | passed on untouched | goes to the hooks |
+| `h3` | served as HTTP/3 | served as HTTP/3 |
+| anything, to a host named with `--quic-hosts` | intercepted stream by stream | goes to the hooks |
+
+The [ignore and allow rules](mitm.md#ignoring-and-allowing-hosts) come first.
+
+`--quic-hosts` (`withQuicHosts(...)`, `quic_hosts`) takes regular expressions, searched for in the server's host name
+and the SNI. **Filters and frame hooks do not see the HTTP/3 of these hosts.**
+
+### Pick a hook
+
+| Hook | When |
+|---|---|
+| `quicStart` | the connection is open on both sides |
+| `streamOpened` | a stream is open on both sides |
+| `streamData` | bytes arrived. Return those to pass on, or `null` to drop them. |
+| `streamMessage` | a [whole message](#quic-message-framing) arrived |
+| `datagram` | a datagram arrived. Return its payload, or `null` to drop it. |
+| `streamFinished` | a side finished sending on a stream |
+| `streamReset`, `streamStopped` | a side reset a stream, or asked the other to stop sending |
+| `quicEnd`, or `quicError` | the connection ended, or failed. Never both. |
+
+To add data, call `stream.send(fromClient, bytes)` or `ctx.sendDatagram(fromClient, bytes)`. It goes out as if that side
+had sent it, and does not pass through the hooks.
+
+<details markdown>
+<summary>What the contexts offer</summary>
+
+- `QuicContext`: `connectionId()`, `clientAddress()`, `flowContext()`, `host()`, `port()`, `serverAddress()`, `sni()`,
+  `alpn()`, and `masque()`, which is true inside CONNECT-UDP.
+- `QuicStreamContext` adds `streamId()` (the client's), `serverStreamId()`, `bidirectional()` and `clientInitiated()`.
+
+</details>
+
+<details markdown>
+<summary>How connections, streams and errors are passed on</summary>
+
+**Connections**
+
+- The proxy connects to the server first, from a UDP socket of its own, with the client's SNI and ALPN protocols. It
+  checks the server's certificate as for [HTTP/3 servers](http3.md#http3-to-servers).
+- Then it answers the client, with a certificate its CA issues for the SNI and the protocol the server chose. Datagrams
+  are taken only if the server takes them.
+- When one side closes, the other is closed with the same application error code and reason.
+- `quicError` means that a connection timed out, was reset, or failed with a transport error.
+
+**Streams**
+
+- A stream one side opens is opened on the other side, of the same kind and in order, once the peer's limit allows it.
+  The two ids are usually the same.
+- A FIN, and a reset with its code, are passed on.
+- For STOP_SENDING, the other side is asked the same, and the stream is reset towards the side that asked.
+- If your code throws, the bytes are passed on unchanged.
+- Bytes added inside a `streamData` call in the same direction follow the message.
+
+**Flow control** is end to end. A direction is read only as fast as the other side takes its bytes, and the proxy keeps
+at most one read. The windows are `Http3Options.streamReceiveWindow` and `connectionReceiveWindow`.
+
+</details>
 
 ## QUIC message framing
 
-A stream's bytes come to `streamData` in reads, without the protocol's message boundaries. Many
-protocols over QUIC frame their messages simply, and the proxy can cut their streams into whole
-messages for a hook: `QuicInterceptor.streamMessage(QuicMessage msg, QuicStreamContext stream)`
-(or a script's [`on_quic_message`](scripting.md#quic-hooks)) sees each message's payload, without its length
-prefix or delimiter, and returns the messages to send in its place. What it returns is framed
-again, so an edited payload gets a length prefix of its new length.
+Many protocols put a length or a line end around each message. The proxy can cut their streams into whole messages and
+give them to `streamMessage`, without the length. What you return gets a correct length again.
 
-`--quic-framing` (`quic_framing`, `withQuicFraming(QuicFraming)`) chooses a framer by ALPN or by
-host: comma-separated `key=framer` rules, where a key is an ALPN protocol (`doq`), a host name
-matched against the server's host and the SNI (`dns.example.com`, or `*.example.com` for it and
-the names below it), or `*` for any connection. A host rule wins over an ALPN rule, which wins
-over `*`. DNS over QUIC (`doq`) is framed with `u16` by default; `doq=none` turns that off.
-
-| Framer | Messages |
-|---|---|
-| `u16` | a two-byte big-endian length, then the payload: DNS over QUIC (RFC 9250), DNS over TCP |
-| `u32` | a four-byte big-endian length, then the payload |
-| `varint` | a QUIC variable-length integer (RFC 9000 section 16) as the length; written in its shortest form |
-| `lf` | a line ending with a line feed, which the payload leaves out (a carriage return before it stays) |
-| `crlf` | a line ending with a carriage return and a line feed |
-| `none` | not framed: `streamData` sees the reads |
-| `script` | a script's `quic_message_length(data)` (see [QUIC](scripting.md#quic-hooks)) |
-| a `MessageFramer` | from Java: `framing.withRule("myproto", framer)` or `withFramer(name, framer)` |
-
-```bash
-java -jar microproxy-starlark/target/microproxy-starlark-${MICROPROXY_VERSION}-all.jar --port 8080 \
-    --transparent --transparent-quic-port 8443 --mitm --script doq.star \
-    --quic-framing doq=u16,myproto=varint,*=none --quic-max-message-size 65537
-```
-
-- **Which streams.** Every stream of a connection whose framing rule names a framer, when the
-  interceptor overrides `streamMessage` (a script, when it defines `on_quic_message`). Framing
-  replaces the chunk hook there: `streamData` (`on_quic_stream_data`) is not called on those
-  streams, and is called as before on the streams of other connections. An interceptor that does
-  not override `streamMessage` is never framed, whatever the rules say: **without framing, or
-  without a message hook, nothing is kept**, and each read goes on as it came.
-- **What a hook returns.** `List.of(msg)` passes the message on (changed in place or not); other
-  messages replace it, in order; `null` or an empty list drops it. A message whose `fromClient()`
-  is the other direction's (`msg.withFromClient(false)`) goes to the side that sent `msg`, on the
-  same stream, as if the other side had answered. `QuicStreamContext.send` still writes bytes as
-  they are, not framed. A hook that throws, or returns a payload its framer cannot frame (more
-  than 65535 bytes for `u16`), has the message passed on unchanged.
-- **Limits.** A message larger than `--quic-max-message-size` (`quic_max_message_size`,
-  `QuicFraming.withMaxMessageSize`; 1 MiB, the prefix or delimiter included), known from a length
-  prefix as soon as it arrives or from a delimiter that does not come in time, and bytes a framer
-  cannot read (a custom framer that throws), **reset the stream** in both directions on both
-  connections, and ask both sides to stop sending, with `--quic-message-error-code`
-  (`quic_message_error_code`, `withErrorCode`; 2, DNS over QUIC's `DOQ_PROTOCOL_ERROR`), as a
-  WebSocket message too big closes its connection with 1009. The connection and its other
-  streams go on. Bytes left over when a side finishes its stream, not a whole message, are passed
-  on as they are, before the FIN.
-- **Flow control** stays end to end: a direction keeps at most one message's bytes and a read.
-- **Datagrams** are whole messages already: `datagram` (`on_quic_datagram`) sees them as before.
-- **Decoding.** `QuicMessage` has `data()`, `text()`, `fromClient()`, `streamId()`, `alpn()`,
-  `timestamp()`, the copies `withData`, `withText`, `withFromClient` and `withDns`, and decoders:
-  `dns()` reads the payload as a DNS message (`org.microproxy.dns.DnsMessage`: the header, the
-  questions, and records with typed data for A, AAAA, NS, CNAME, PTR, DNAME, MX, SRV, TXT and
-  SOA; it encodes back, names compressed); `protobuf()` and `protobuf(schema, type)` decode
-  protobuf as the [content views](content-views.md#content-views) do; `render()` renders the payload with the
-  best content view, as `dig` shows it for DNS over QUIC (the `dns` view), for logging.
-
-DNS over QUIC, logging each query and answering a blocked name with `0.0.0.0` by rewriting the
-server's answer:
+DNS over QUIC needs no settings. This answers blocked names with `0.0.0.0`:
 
 ```java
 Set<String> blocked = Set.of("ads.example", "tracker.example");
 bootstrap.withQuicInterceptor(new QuicInterceptor() {
     @Override
     public byte[] streamData(QuicStreamMessage msg, QuicStreamContext stream) {
-        return msg.data();                                  // streams that are not framed
+        return msg.data();                                   // streams without framing
     }
 
     @Override
     public List<QuicMessage> streamMessage(QuicMessage msg, QuicStreamContext stream) {
         DnsMessage dns = msg.dns();
-        DnsMessage.Question q = dns.questions().getFirst();
-        if (msg.fromClient()) {
-            log(stream.clientAddress() + " asks for " + q.name() + " " + q.typeName());
-            return List.of(msg);
-        }
-        if (!blocked.contains(q.name().toLowerCase(Locale.ROOT))) return List.of(msg);
+        String name = dns.questions().getFirst().name().toLowerCase(Locale.ROOT);
+        if (msg.fromClient() || !blocked.contains(name)) return List.of(msg);
         List<DnsMessage.ResourceRecord> answers = dns.answers().stream()
-                .map(r -> r.type() == DnsMessage.A ? r.withData(DnsMessage.Address.of("0.0.0.0")) : r)
+                .map(r -> r.type() == DnsMessage.A
+                        ? r.withData(DnsMessage.Address.of("0.0.0.0")) : r)
                 .toList();
-        return List.of(msg.withDns(dns.withAnswers(answers)));   // framed again, its length recomputed
+        return List.of(msg.withDns(dns.withAnswers(answers)));
     }
 });
 ```
+
+- Return `List.of(msg)` to pass the message on, other messages to replace it, or `null` or an empty list to drop it.
+- To answer a message yourself, return one with `msg.withFromClient(false)`. It goes to the side that sent `msg`.
+- Scripts use [`on_quic_message`](scripting.md#quic-hooks).
+
+### Choose a framer
+
+`--quic-framing` (`quic_framing`, `withQuicFraming(QuicFraming)`) takes `key=framer` rules. This needs the
+`microproxy-starlark` `-all` jar, for the script:
+
+```bash
+java -jar microproxy.jar --port 8080 \
+    --transparent --transparent-quic-port 8443 --mitm --script doq.star \
+    --quic-framing doq=u16,myproto=varint,*=none --quic-max-message-size 65537
+```
+
+A key is a host name (`dns.example.com`, or `*.example.com` with the names below it), an ALPN protocol, or `*`. A host
+wins over a protocol, and both over `*`. The default is `doq=u16`, and `doq=none` turns it off.
+
+| Framer | Each message is |
+|---|---|
+| `u16` | a two-byte length, then the payload: DNS over QUIC, DNS over TCP |
+| `u32` | a four-byte length, then the payload |
+| `varint` | a QUIC variable-length integer as the length, then the payload |
+| `lf` | a line that ends with a line feed. A carriage return before it stays in the payload. |
+| `crlf` | a line that ends with a carriage return and a line feed |
+| `none` | not framed: `streamData` sees the reads |
+| `script` | cut by a script's [`quic_message_length(data)`](scripting.md#quic-hooks) |
+| your own `MessageFramer` | cut by your Java code: `framing.withRule("myproto", framer)`, or `withFramer(name, framer)` |
+
+**On framed streams, `streamData` is not called.** A stream is framed if a rule gives it a framer and the interceptor
+overrides `streamMessage`, or the script defines `on_quic_message`. Other streams go to `streamData` as before.
+
+### Messages that are too large
+
+A message over the limit, or bytes a framer cannot read, reset the stream on both sides. The connection and its other
+streams go on.
+
+| | Default | Flag |
+|---|---|---|
+| Largest message | 1 MiB | `--quic-max-message-size` |
+| Error code of the reset | 2 | `--quic-message-error-code` |
+
+<details markdown>
+<summary>Reading and writing messages</summary>
+
+- `QuicMessage` has `data()`, `text()`, `fromClient()`, `streamId()`, `alpn()` and `timestamp()`. The copies are
+  `withData`, `withText`, `withFromClient` and `withDns`.
+- `dns()` reads the payload as an `org.microproxy.dns.DnsMessage`: header, questions and records. A, AAAA, NS, CNAME,
+  PTR, DNAME, MX, SRV, TXT and SOA records have typed data. It writes names compressed.
+- `protobuf()` and `protobuf(schema, type)` decode protobuf, as the [content views](content-views.md#content-views) do.
+- `render()` gives a text for logging, with the best content view. DNS looks as `dig` shows it (the `dns` view).
+
+</details>
+
+<details markdown>
+<summary>Edge cases of framing</summary>
+
+- A hook that throws, or returns a payload the framer cannot frame, has the message passed on unchanged. For `u16`, that
+  is more than 65535 bytes.
+- `u16` and `u32` lengths are big-endian. `varint` is written in its shortest form.
+- A message too large is noticed as soon as its length arrives, or when its line end does not come in time.
+- Bytes left when a side finishes its stream, not a whole message, are passed on before the FIN.
+- `QuicStreamContext.send` writes bytes as they are, not framed.
+- A direction keeps at most one message's bytes and one read. Without framing or a message hook, nothing is kept.
+- Datagrams are whole messages already, and go to `datagram` (`on_quic_datagram`).
+- The largest message includes its length or line end. In Java it is `QuicFraming.withMaxMessageSize`, and in a
+  properties file `quic_max_message_size`.
+- The error code is `withErrorCode`, or `quic_message_error_code`. The default is DNS over QUIC's `DOQ_PROTOCOL_ERROR`.
+
+</details>
+
+## Limitations
+
+- The hooks cannot open streams of their own, and do not see QUIC frames.
+- If the server cannot be reached, the connection is dropped, not passed on.
+- Sessions are not resumed, and there is no 0-RTT. The proxy cannot tell what in the streams is safe to replay.
+- All streams of a connection use the same framer.
+
+<details markdown>
+<summary>Slow servers, and what framers and hooks are not told</summary>
+
+- A slow server delays the client's handshake, and the client may send its first packets again.
+- If some streams start with a stream type or a header, write a framer of your own.
+- Framers keep nothing between calls. A script's framer gets all the bytes kept so far each time.
+- The hooks are not told when framing resets a stream.
+
+</details>

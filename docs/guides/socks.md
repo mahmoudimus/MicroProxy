@@ -1,31 +1,58 @@
 # SOCKS
 
-Serve SOCKS5, SOCKS4 and SOCKS4a clients, on a listener of their own or next to HTTP clients on the
-regular one; their connections go through the same filters, routing and interception as a
-`CONNECT`. Use this page for clients that speak SOCKS (curl, browsers, SSH); chaining to an
-upstream SOCKS proxy is in [Chained proxies](chained-proxies.md).
+Serve clients that speak SOCKS5, SOCKS4 or SOCKS4a, such as curl, browsers and SSH. Their traffic goes through the same
+filters, routing and HTTPS interception as everyone else's. To send traffic *to* a SOCKS proxy, see
+[Chained proxies](chained-proxies.md).
 
 ## SOCKS5 mode
 
-`--mode socks5` (`withSocksServer(true)`, `mode=socks5`) makes the listener a SOCKS server, as
-mitmproxy's `socks5` mode does: SOCKS5 ([RFC 1928](https://www.rfc-editor.org/rfc/rfc1928)), and
-SOCKS4 and 4a as well. `--socks` (`withSocksDetection(true)`, `socks=true`) serves SOCKS clients on
-the regular listener besides HTTP ones, told apart by their first byte: `0x05` for SOCKS5, `0x04`
-for SOCKS4 and 4a, which no HTTP request, TLS record or HTTP/2 preface starts with.
-
 ```bash
-java -jar microproxy.jar --port 1080 --mode socks5 --mitm
-curl --socks5-hostname 127.0.0.1:1080 http://example.com/              # the proxy resolves the name
-curl --proxy socks5h://127.0.0.1:1080 --cacert microproxy-ca.pem https://example.com/   # intercepted
-curl --socks5 127.0.0.1:1080 http://example.com/                       # curl resolves, sends an address
-curl --socks4a 127.0.0.1:1080 http://example.com/
+java -jar microproxy.jar --port 1080 --mode socks5 --mitm --connect-port 80
 
-java -jar microproxy.jar --port 8080 --socks --mitm   # HTTP and SOCKS clients on one port
-curl --proxy socks5h://127.0.0.1:8080 https://example.com/ --cacert microproxy-ca.pem
-curl --proxy http://127.0.0.1:8080 https://example.com/ --cacert microproxy-ca.pem
+curl --proxy socks5h://127.0.0.1:1080 http://example.com/
+curl --proxy socks5h://127.0.0.1:1080 --cacert microproxy-ca.pem https://example.com/
 ```
 
-With proxy authentication, SOCKS5 clients give a username and password:
+To serve SOCKS and HTTP clients on one port, use `--socks` instead:
+
+```bash
+java -jar microproxy.jar --port 8080 --socks --mitm --connect-port 80
+
+curl --proxy socks5h://127.0.0.1:8080 --cacert microproxy-ca.pem https://example.com/
+curl --proxy http://127.0.0.1:8080 --cacert microproxy-ca.pem https://example.com/
+```
+
+| Flag | Property | Java | The port serves |
+|---|---|---|---|
+| `--mode socks5` | `mode=socks5` | `withSocksServer(true)` | SOCKS clients only |
+| `--socks` | `socks=true` | `withSocksDetection(true)` | SOCKS and HTTP clients |
+
+### Open the ports and addresses you need
+
+As for any `CONNECT`, only port 443 is open at first, and destinations must be names. Anything else is refused:
+
+| To allow | Add |
+|---|---|
+| plain HTTP, or another port | `--connect-port 80` |
+| clients that look up names themselves and send an address | `--connect-ip-literals` |
+
+In Java, pass `DestinationPolicy.builder().connectPort(80).connectIpLiterals(true).build()` to `withDestinationPolicy`. See
+[Which servers clients can reach](../security.md#which-servers-clients-can-reach-ssrf).
+
+The client decides who looks up a name:
+
+| curl | Version | Who looks up the name |
+|---|---|---|
+| `--proxy socks5h://...` or `--socks5-hostname` | SOCKS5 | the proxy |
+| `--proxy socks5://...` or `--socks5` | SOCKS5 | curl |
+| `--socks4a` | SOCKS4a | the proxy |
+| `--socks4` | SOCKS4 | curl |
+
+**Only TCP connections go through.** UDP does not (`UDP ASSOCIATE`), so DNS queries and QUIC cannot use the SOCKS proxy.
+
+## Authentication
+
+With a [proxy authenticator](authentication.md), SOCKS5 clients must give a username and password:
 
 ```java
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -47,82 +74,64 @@ MicroProxy.bootstrap()
 ```
 
 ```bash
-curl --proxy socks5h://127.0.0.1:1080 --proxy-user "alice:${PROXY_PASSWORD}" http://example.com/
+curl --proxy socks5h://127.0.0.1:1080 --proxy-user "alice:${PROXY_PASSWORD}" \
+    https://example.com/
 ```
 
-Set `PROXY_PASSWORD` before starting this example. For stored passwords, use a password-hash
-verifier with a timing-safe verification API; see [Proxy authentication](authentication.md).
+- Set `PROXY_PASSWORD` before you start this example.
+- For stored passwords, use a password-hash verifier with a timing-safe check: see
+  [Proxy authentication](authentication.md).
+- **SOCKS4 has no passwords.** Its user id does not count as one. Such clients are refused, unless your authenticator accepts
+  requests without a password.
 
-| Flag | Property | Bootstrap | |
-|---|---|---|---|
-| `--mode socks5` | `mode=socks5` | `withSocksServer(true)` | the listener serves SOCKS clients only; others are closed |
-| `--socks` | `socks=true` | `withSocksDetection(true)` | the regular listener serves SOCKS clients too |
-| `--tls-handshake-timeout` | `tls_handshake_timeout` | `withTlsHandshakeTimeout` | also bounds the SOCKS handshake, up to the request |
+<details markdown>
+<summary>What the authenticator sees</summary>
 
-### One request, one `CONNECT`
+- The username and password arrive as `Proxy-Authorization: Basic` on a `CONNECT` to `0.0.0.0:0`, as the destination is not
+  known yet. Request-aware authenticators and a script's `authenticate` work.
+- With `authenticateEveryRequest()`, it is asked again with the real destination.
+- The accepted user is `ClientDetails.getUserName()`.
+- A SOCKS5 client without a password gets "no acceptable methods" (`0xFF`), and a SOCKS4 client a rejection.
+- Without an authenticator, SOCKS5 clients must offer "no authentication". GSSAPI is not supported.
 
-Only the `CONNECT` command is served; `BIND` and `UDP ASSOCIATE`
-are answered "command not supported". The destination (an IPv4 or IPv6 address, or a host name,
-which the proxy resolves) becomes a `CONNECT` the proxy makes up, which then goes exactly where an
-HTTP client's `CONNECT` goes:
+</details>
 
-- the filters see it (`clientToProxyRequest`, `proxyToServerRequest`, `proxyToServerAllowMitm`,
-  ...), and so do `ActivityTracker`s, the access and request logs, `FlowContext.timings()` and
-  scripts; its answer is the `200` the client would have got, or the failure;
-- routing: the `ChainedProxyManager`, chained HTTP and SOCKS proxies, `NO_PROXY` rules, backoff;
-- then the client's first bytes decide, as after a `CONNECT`
-  ([Deciding what to intercept](mitm.md#deciding-what-to-intercept-the-clienthello)): a ClientHello is
-  intercepted with the MITM manager unless the [host rules](mitm.md#ignoring-and-allowing-hosts), its SNI
-  and ALPN, the manager or a filter decline it; plain HTTP is served as HTTP, its requests going to
-  the destination through the filters; anything else is tunnelled;
-- the [TCP hooks](tcp-hooks.md#raw-tcp-streams) see its tunnels as they see a `CONNECT`'s, and an intercepted
-  TLS session that does not carry HTTP (or one with a [TCP host](tcp-hooks.md#raw-tcp-streams)) is relayed
-  decrypted through them.
+## What filters and logs see
 
-A SOCKS client has no other way to send plain HTTP through the proxy, so its first bytes are read
-even without `--mitm`: its HTTP requests are filtered and logged, and its TLS is tunnelled.
-`FlowContext.socksVersion()` (5, or 4 for SOCKS4 and 4a; empty for HTTP clients) and Starlark's
-`ctx.socks_version` tell SOCKS clients apart.
+<a id="one-request-one-connect"></a>
 
-### Connected, then answered
+A SOCKS connection looks like a `CONNECT` to its destination. Filters, scripts, access logs, activity trackers and
+[chained proxies](chained-proxies.md) treat it as one. What follows depends on what the client sends:
 
-As mitmproxy does, the proxy connects to the server (or through its
-chained proxy) before it answers the request, so the client learns why a connection failed. The
-ClientHello is read only after the answer, since a client sends it only then; this is the order of
-an HTTP `CONNECT`, whose `200` is written once the server is connected and whose server handshake
-waits for the ClientHello (ALPN mirroring included).
-
-| Failure | SOCKS5 reply |
+| The client sends | What happens |
 |---|---|
-| The host name does not resolve (`UnresolvedHost`) | `0x04` host unreachable |
-| The connection is refused | `0x05` connection refused |
-| No route to the host / the network | `0x04` host unreachable / `0x03` network unreachable |
-| The connect timeout passed | `0x06` TTL expired |
-| The authenticator (checking every request), a filter or the `ChainedProxyManager` refused it | `0x02` not allowed by ruleset |
-| Anything else (a chained proxy failed, the pool is exhausted, a filter answered with a `5xx`) | `0x01` general failure |
+| TLS | It is intercepted with `--mitm`, [if your rules allow](mitm.md#deciding-what-to-intercept-the-clienthello). Otherwise it is passed on. |
+| plain HTTP | Each request goes through the filters, also without `--mitm`. |
+| anything else | It is passed on, through the [TCP hooks](tcp-hooks.md#raw-tcp-streams). |
 
-SOCKS4 replies have only "granted" (90) and "rejected" (91).
+`FlowContext.socksVersion()` (`ctx.socks_version` in scripts) is 5 or 4, and empty for HTTP clients.
 
-### Authentication
+## When a connection fails
 
-Without a [proxy authenticator](authentication.md), SOCKS5 clients must
-offer "no authentication". With one, they authenticate with a username and password
-([RFC 1929](https://www.rfc-editor.org/rfc/rfc1929)), which the authenticator sees as
-`Proxy-Authorization: Basic` on a made-up `CONNECT` whose target is not known yet (`0.0.0.0:0`),
-so `authenticate(user, password)`, request-aware authenticators and a script's `authenticate` hook
-all work, and the accepted user is `ClientDetails.getUserName()`. A client that offers no
-credentials, SOCKS4's included (its user id is not a credential), is let in only if the
-authenticator accepts that request without them; otherwise SOCKS5 clients get "no acceptable
-methods" (`0xFF`) and SOCKS4 clients a rejection. With `authenticateEveryRequest()`, the request's
-own `CONNECT`, with its destination and the same credentials, is authenticated again.
+<a id="connected-then-answered"></a>
 
-### Hardening
+The proxy connects first and answers then, so the client learns why it failed:
 
-The handshake, from the first byte to the request, must finish within the TLS
-handshake timeout (`--tls-handshake-timeout`, 10 seconds by default; with `0`, each read within the
-idle timeout). SOCKS5 fields are bounded by their one-byte lengths, SOCKS4's user id and host name
-by 255 bytes; host names may hold only letters, digits, `.`, `-` and `_` (or an IP literal).
+| What happened | SOCKS5 reply |
+|---|---|
+| the name was not found, or there is no route to the host | `0x04` host unreachable |
+| the server refused | `0x05` connection refused |
+| there is no route to the network | `0x03` network unreachable |
+| the connect timeout passed | `0x06` TTL expired |
+| the authenticator, a filter or the `ChainedProxyManager` said no, or the address is [off limits](../security.md#which-servers-clients-can-reach-ssrf) | `0x02` not allowed by ruleset |
+| anything else, such as a failed chained proxy | `0x01` general failure |
+| the client asked for `BIND` or `UDP ASSOCIATE` | command not supported |
 
-Not supported: `BIND`, `UDP ASSOCIATE` (and so DNS or QUIC through SOCKS), GSSAPI authentication,
-SOCKS on a TLS listener or together with a reverse proxy, and mitmproxy's `@port` listen suffix
-(use `--port`).
+SOCKS4 knows only "granted" (90) and "rejected" (91).
+
+## Hardening
+
+- The client must finish its SOCKS handshake within `--tls-handshake-timeout` (`tls_handshake_timeout`,
+  `withTlsHandshakeTimeout`), 10 seconds by default. With `0`, each read has the idle timeout.
+- Host names may hold only letters, digits, `.`, `-` and `_`. SOCKS4 names and user ids are limited to 255 bytes.
+- SOCKS does not work on a TLS listener or together with a [reverse proxy](reverse-proxy.md).

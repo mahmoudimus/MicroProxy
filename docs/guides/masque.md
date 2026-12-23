@@ -1,157 +1,240 @@
 # CONNECT-UDP (MASQUE)
 
-Proxy UDP for MASQUE clients with CONNECT-UDP (RFC 9298) over HTTP/3, HTTP/2 and HTTP/1.1, see and
-rewrite each datagram with UDP hooks, and optionally intercept the QUIC carried inside the flows.
-Use this page to tunnel DNS, QUIC or any UDP through the proxy; the HTTP/3 listener itself is
-described in [An HTTP/3 forward-proxy listener](http3.md#an-http3-forward-proxy-listener).
+Send UDP, such as DNS or QUIC, through a forward proxy, and see or change each datagram. The client must support
+CONNECT-UDP, the part of MASQUE that proxies UDP.
 
-## CONNECT-UDP over HTTP/3, HTTP/2 and HTTP/1.1
+## Turn it on
 
-A forward proxy proxies UDP with CONNECT-UDP (RFC 9298) on its HTTP/3 listener (`--http3`) and,
-with `--http3` or `--masque` (`withConnectUdp(true)`, `masque=true`), on its TCP listener too:
+<a id="connect-udp-over-http3-http2-and-http11"></a>
 
-| Transport | Request | UDP payloads |
-|---|---|---|
-| HTTP/3 (`--http3`) | extended `CONNECT`, `:protocol connect-udp` (section 3.5) | QUIC DATAGRAM frames, or DATAGRAM capsules on the stream |
-| HTTP/2: `h2` on the TLS listener (on by default), or `h2c` (`--http2-cleartext`) | extended `CONNECT`, `:protocol connect-udp` (section 3.4); the proxy sends `SETTINGS_ENABLE_CONNECT_PROTOCOL` | DATAGRAM capsules in the stream's DATA |
-| HTTP/1.1, plain or on the TLS listener | `GET` with `Connection: Upgrade` and `Upgrade: connect-udp` (section 3.2), in origin-form or absolute-form; the answer is a `101` | DATAGRAM capsules on the connection, which closes with the flow |
+<div class="mp-tabs" markdown>
 
-`--masque` serves the TCP listener without an HTTP/3 listener (so no certificate or UDP port is
-needed, and h2c works), and needs the `quic` and `http3-codec` jars as `--http3` does; a reverse
-proxy fails to start with it. The request's path names the target by the URI template, by
-default the well-known `/.well-known/masque/udp/{target_host}/{target_port}/`
-(`--masque-udp-template`, `Http3Options.connectUdpTemplate`, `masque_udp_template`: a path with
-an optional query, or an absolute URI, whose authority is the proxy's own, with each variable
-once; values are percent-decoded, so an IPv6 address's colons may be encoded). Everything below
-is the same whichever transport carries the flow.
+**Command line**
 
-- **Policy.** The request is an exchange like any other: authentication applies (`407`), filters
-  see it as the HTTP/1.1 upgrade an HTTP/1.1 client would send (`GET` of the path with `Upgrade:
-  connect-udp`, version `HTTP/3.0`, `HTTP/2.0` or `HTTP/1.1`) and may answer it, the target is
-  routed as `CONNECT host:port` would be (chained proxies carry no UDP, so a route through them
-  only gets `502`), `proxyToServerRequest` may answer, and the target's name is resolved by the
-  proxy's resolver and the filters' resolution hooks (`502` when it does not resolve). A path
-  that does not match the template gets `400`. The acceptance is a `101` with `Upgrade:
-  connect-udp` for filters and trackers, and a `200` (HTTP/2, HTTP/3) or that `101` (HTTP/1.1)
-  with `capsule-protocol: ?1` for the client. CONNECT-UDP elsewhere (a reverse proxy, an
-  intercepted session, a proxy without `--masque` or `--http3`) gets `501` over HTTP/2 and
-  HTTP/3; over HTTP/1.1 such a request is passed on as any upgrade.
-- **HTTP Datagrams** (RFC 9297). UDP payloads travel as HTTP Datagrams with context ID 0: over
-  HTTP/3 in QUIC DATAGRAM frames, whose payload starts with the stream's quarter stream ID, or in
-  DATAGRAM capsules on the request stream (the capsule protocol, RFC 9297 section 3), which the
-  proxy reads whatever the client negotiated; HTTP/2 and HTTP/1.1 have no datagrams, so there
-  every payload is a capsule (section 3.5), both ways. Capsules of unknown types are skipped,
-  however large, and payloads with other context IDs dropped; a stream that ends inside a capsule,
-  or a DATAGRAM capsule larger than any UDP payload, resets the flow (HTTP/2 `CANCEL`). Towards
-  an HTTP/3 client the proxy uses DATAGRAM frames when the client's SETTINGS_H3_DATAGRAM and QUIC
-  transport parameters allow them and the payload fits, else capsules.
-- **Relaying.** Each flow has a UDP socket of its own, connected to the target; datagrams go both
-  ways, one for one, until the client ends or resets its stream (half-closes its connection, for
-  HTTP/1.1), or the flow is idle for `--masque-udp-idle-timeout` (60 s), after which the proxy
-  ends the stream.
-- **Bounds** (`Http3Options`). Flows at once, in total (4096) and per client connection (64;
-  `--masque-max-udp-flows`, `--masque-max-udp-flows-per-connection`; an HTTP/1.1 connection
-  carries one): a request past either gets `503`. Each direction of a flow queues at most 128
-  datagrams and 512 KiB (`connectUdpQueue`); past that datagrams are dropped, as a network drops
-  what it cannot carry, so a client that does not read its stream, or a slow target, holds up
-  nothing else.
-- **Room after an end.** A flow holds its places in the bounds until the proxy has seen it end,
-  and no longer: the proxy gives them back before it tells the client of an end of its own (a
-  refusal, the idle timeout), and as soon as it reads the client's (a reset, the end of its
-  stream, the close of its connection), before it reads anything after it. A request the client
-  sends right after ending a flow on the same connection finds room for it: over HTTP/2 in the
-  order of the frames, over HTTP/3 in the order QUIC received them. Across connections there is
-  no such order, and a client that ends a flow on one and opens one on another may have the new
-  request read first: a request that finds the proxy's bound full waits, for at most
-  `--masque-release-wait` (250 ms), while flows whose end the proxy has seen are still closing,
-  and is refused at once when none are. A client that has read the proxy's end of a flow (its
-  reset or its own end of the stream) always finds that flow's places free.
-- **Flow control.** A capsule to the client is stream data: over HTTP/2 it waits for the
-  stream's and the connection's send window (over HTTP/3 for QUIC's, over HTTP/1.1 for TCP's),
-  as any DATA does. While it waits, the target's later datagrams queue up to the bounds above
-  and those past them are dropped, counted in `masque.datagrams_dropped` and `.to_client` (the client's
-  datagrams that find the queue toward the target full, in `.to_target`): UDP is lossy, and stale
-  datagrams are worth less than the window they would take. A client that opens no window for the
-  idle timeout (`--idle-timeout`) has its flow reset, as a stalled tunnel would. The client's own
-  capsules are read as they come, crediting the windows back at once, whatever the target does.
-- **Hooks.** `withUdpInterceptor(UdpInterceptor)` sees every datagram, both ways: `udpStart`,
-  `udpMessage` (return the payload to send, changed or not, or `null` to drop it), `udpEnd`, and
-  `UdpContext.send` to add datagrams; scripts get [`on_udp_message`](scripting.md#udp-hooks). A flow whose
-  QUIC the proxy intercepts ([below](#quic-inside-connect-udp-flows)) shows the hooks no
-  datagrams: its QUIC ends at the proxy.
-- **QUIC.** With `--masque-intercept-quic`, the QUIC inside a flow is decided on as transparent
-  QUIC is ([QUIC inside CONNECT-UDP flows](#quic-inside-connect-udp-flows)); without it, it is
-  relayed like any UDP.
-
-```java
-bootstrap.withUdpInterceptor((msg, ctx) ->
-        msg.fromClient() && ctx.port() == 53 && msg.text().contains("blocked") ? null : msg.data());
+```bash
+java -jar microproxy.jar --port 8080 --masque --connect-udp-port 53
 ```
 
-A MASQUE client, such as aioquic's `H3Connection` (with HTTP/3 datagrams on), opens a flow and
-sends a DNS query through it:
-
-```python
-http = H3Connection(quic, enable_webtransport=True)   # sends SETTINGS_H3_DATAGRAM
-http.send_headers(stream_id, [(b":method", b"CONNECT"), (b":protocol", b"connect-udp"),
-                              (b":scheme", b"https"), (b":authority", b"proxy.example:8443"),
-                              (b":path", b"/.well-known/masque/udp/192.0.2.53/53/"),
-                              (b"capsule-protocol", b"?1")])
-# once the 200 arrives: context ID 0, then the UDP payload
-http.send_datagram(stream_id, b"\x00" + dns_query)
-```
-
-Over TCP the same query goes in a DATAGRAM capsule: its type (0), its length, then the context ID
-(0) and the payload, as stream DATA on HTTP/2, or on the connection once an HTTP/1.1 client has
-the `101`:
-
-```python
-# HTTP/1.1, to a proxy started with --masque (any HTTP/2 client sends the same capsule in DATA)
-sock.sendall(b"GET /.well-known/masque/udp/192.0.2.53/53/ HTTP/1.1\r\nHost: proxy.example:8080\r\n"
-             b"Connection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n")
-# once "HTTP/1.1 101 Switching Protocols" has arrived (a payload under 63 bytes keeps the length to one byte)
-sock.sendall(bytes([0x00, 1 + len(dns_query), 0x00]) + dns_query)
-```
-
-## QUIC inside CONNECT-UDP flows
-
-With `--masque-intercept-quic` (`Http3Options.Builder.connectUdpInterceptQuic(true)`,
-`masque_intercept_quic=true`), the QUIC that a [MASQUE client](#connect-udp-masque) sends through
-a CONNECT-UDP flow is decided on as [transparent QUIC](transparent-mode.md#transparent-quic) is, with the flow's
-target as the server, instead of being relayed as any UDP:
-
-- **Which flows.** Those to a UDP port of `--masque-quic-ports` (`connectUdpQuicPorts`,
-  `masque_quic_ports`; 443 by default, `any` for every port) whose first datagram from the client
-  is a QUIC Initial. Other flows, and flows whose first datagram is something else, are relayed as
-  before, through the [UDP hooks](scripting.md#udp-hooks).
-- **Deciding.** The proxy holds the flow's datagrams, reads the ClientHello from its Initials,
-  and runs the [same decision](transparent-mode.md#transparent-quic): a `CONNECT target` is made up for it, the
-  [ignore and allow rules](mitm.md#ignoring-and-allowing-hosts) apply to the target and the SNI, then
-  the ALPN, `shouldIntercept` and `on_client_hello`. The MASQUE client's CONNECT-UDP request was
-  authenticated already, so the inner flow is not asked again, and its client connection has the
-  MASQUE client's address and user.
-- **Intercepted.** HTTP/3 is served as HTTP/3, its requests going to the target (by the SNI's
-  name when the target is an IP address, so that the server's certificate is checked against it,
-  at the target's address): filters, scripts (`on_request`, `on_frame`, ...) and trackers see
-  them, with `FlowContext.isTransparentQuic()` true. Other QUIC goes through the
-  [QUIC stream hooks](quic-hooks.md), with `QuicContext.masque()` true. The proxy's
-  replies travel back in the flow, as HTTP Datagrams or capsules; over HTTP/2 and HTTP/1.1 (with
-  `--masque`, which needs no `--http3`), every packet of the inner QUIC is a capsule.
-- **Relayed.** An ignored or declined host, or QUIC that is not intercepted, goes to the target
-  from the flow's own socket, the held datagrams first, as without the option.
-- **How.** A virtual listener: the transparent listener's per-flow logic (`QuicFlows`) over a
-  QUIC server without a socket (`QuicServer.unbound`), fed the flows' datagrams under addresses
-  it makes up for each flow, and handing its replies back to the flows.
+**Java**
 
 ```java
 MicroProxy.bootstrap()
-        .withSslContextSource(new KeyStoreSslContextSource(Path.of("proxy.p12"), password))
-        .withHttp3(true)
-        .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))
-        .withHttp3Options(Http3Options.builder()
-                .connectUdpInterceptQuic(true)                           // --masque-intercept-quic
-                .connectUdpQuicPorts(443, 8443)                          // --masque-quic-ports 443,8443
-                .build())
-        .withIgnoreHosts("\\.bank\\.example:443$")                         // relayed untouched
+        .withPort(8080)
+        .withConnectUdp(true)
+        .withDestinationPolicy(DestinationPolicy.builder().connectUdpPort(53).build())
         .start();
 ```
+
+</div>
+
+- **Only UDP port 443 is open by default.** Open others with `--connect-udp-port`. Targets given as IP addresses need
+  `--connect-ip-literals` ([Security](../security.md#which-servers-clients-can-reach-ssrf)).
+- It needs the `quic` and `http3-codec` jars. The `microproxy-starlark` `-all` jar has them.
+- `--masque` needs no certificate. With an [HTTP/3 listener](http3.md#an-http3-forward-proxy-listener) (`--http3`),
+  CONNECT-UDP is on already, over TCP too.
+- A reverse proxy fails to start with `--masque`.
+
+Each client can use whichever transport it speaks:
+
+| Transport | Needs | Request | Datagrams travel in |
+|---|---|---|---|
+| HTTP/1.1, plain or TLS | `--masque` or `--http3` | `GET` with `Upgrade: connect-udp` | capsules on the connection |
+| HTTP/2, over TLS or `h2c` (`--http2-cleartext`) | the same | extended `CONNECT`, `:protocol connect-udp` | capsules in the stream's DATA |
+| HTTP/3 | `--http3` | the same as HTTP/2 | QUIC DATAGRAM frames, or capsules |
+
+## Send a datagram
+
+The request's path names the target: `/.well-known/masque/udp/{target_host}/{target_port}/`. A DNS query from Python:
+
+<div class="mp-tabs" markdown>
+
+**HTTP/1.1**
+
+```python
+sock.sendall(b"GET /.well-known/masque/udp/dns.example/53/ HTTP/1.1\r\n"
+             b"Host: proxy.example:8080\r\nConnection: Upgrade\r\n"
+             b"Upgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n")
+# once the 101 has arrived: type 0, length, context ID 0, then the UDP payload
+# (a payload under 63 bytes keeps the length to one byte)
+sock.sendall(bytes([0x00, 1 + len(dns_query), 0x00]) + dns_query)
+```
+
+**HTTP/3 (aioquic)**
+
+```python
+http = H3Connection(quic, enable_webtransport=True)   # sends SETTINGS_H3_DATAGRAM
+http.send_headers(stream_id, [
+    (b":method", b"CONNECT"), (b":protocol", b"connect-udp"), (b":scheme", b"https"),
+    (b":authority", b"proxy.example:8443"),
+    (b":path", b"/.well-known/masque/udp/dns.example/53/"), (b"capsule-protocol", b"?1")])
+# once the 200 has arrived: context ID 0, then the UDP payload
+http.send_datagram(stream_id, b"\x00" + dns_query)
+```
+
+</div>
+
+An HTTP/2 client sends the same capsule as HTTP/1.1, in DATA frames.
+
+Filters see the request as a `GET` with `Upgrade: connect-udp`, whatever the transport, and may answer it. Passwords
+apply (`407`).
+
+<details markdown>
+<summary>Answers, routing, and where it is not served</summary>
+
+| Case | Answer |
+|---|---|
+| accepted | `101` over HTTP/1.1, `200` over HTTP/2 and HTTP/3, with `capsule-protocol: ?1`. Filters and trackers see a `101`. |
+| the path does not match the template | `400` |
+| the target's name does not resolve, or its route goes only through chained proxies, which carry no UDP | `502` |
+| too many flows | `503` |
+| a reverse proxy, opened HTTPS, or a proxy without `--masque` or `--http3` | `501` over HTTP/2 and HTTP/3. Over HTTP/1.1 it is passed on like any upgrade. |
+
+- The target is routed as `CONNECT host:port` would be. `proxyToServerRequest` may answer, and the filters' resolution
+  hooks apply.
+- The request's version is `HTTP/1.1`, `HTTP/2.0` or `HTTP/3.0`. An HTTP/1.1 request may be in origin or absolute form.
+- Over HTTP/2, the proxy sends `SETTINGS_ENABLE_CONNECT_PROTOCOL`.
+
+**Your own path.** `--masque-udp-template` (`Http3Options.connectUdpTemplate`) is a path with an optional query, or an
+absolute URI whose authority is the proxy's. It names each variable once. Values are percent-decoded, so an IPv6
+address's colons may be encoded.
+
+</details>
+
+<details markdown>
+<summary>Capsules and datagrams on the wire</summary>
+
+- Payloads are HTTP Datagrams with context ID 0. Other context IDs are dropped, and capsules of unknown types are
+  skipped.
+- A QUIC DATAGRAM frame starts with the stream's quarter stream ID.
+- The proxy reads capsules over HTTP/3 whatever was negotiated. It sends DATAGRAM frames if the client's
+  SETTINGS_H3_DATAGRAM and transport parameters allow them and the payload fits, else capsules.
+- A stream that ends inside a capsule, or a DATAGRAM capsule larger than any UDP payload, resets the flow (HTTP/2
+  `CANCEL`).
+
+</details>
+
+## See or change datagrams
+
+Set one `UdpInterceptor` for the whole proxy:
+
+```java
+bootstrap.withUdpInterceptor((msg, ctx) ->
+        msg.fromClient() && ctx.port() == 53 && msg.text().contains("blocked")
+                ? null            // drop it
+                : msg.data());    // pass it on
+```
+
+| Hook | When |
+|---|---|
+| `udpStart(ctx)` | the flow is open |
+| `udpMessage(msg, ctx)` | for each datagram, both ways. Return the payload to send, or `null` to drop it. |
+| `udpEnd(ctx)` | the flow has ended |
+
+`ctx.send(fromClient, bytes)` adds a datagram, as if that side had sent it. Scripts use
+[`on_udp_message`](scripting.md#udp-hooks).
+
+## Limits
+
+| Limit | Default | Flag | `Http3Options` |
+|---|---|---|---|
+| Time without a datagram, after which a flow ends | 60 s | `--masque-udp-idle-timeout` | `connectUdpIdleTimeout` |
+| Flows at once | 4096 | `--masque-max-udp-flows` | `connectUdpMaxFlows` |
+| Flows of one client connection | 64 | `--masque-max-udp-flows-per-connection` | `connectUdpMaxFlows` |
+| Datagrams waiting, each way of a flow | 128, and 512 KiB | | `connectUdpQueue` |
+
+A request over a flow limit gets `503`. Datagrams over the queue limit are dropped, as a network would. So a client that
+does not read, or a slow target, holds up nothing else.
+
+<details markdown>
+<summary>Ending a flow and opening another, and slow clients</summary>
+
+**Each flow** has a UDP socket of its own. It ends when the client ends or resets its stream (over HTTP/1.1, closes its
+side of the connection), or when it is idle. An HTTP/1.1 connection carries one flow.
+
+**Room for the next flow**
+
+- On the same connection, a request sent right after ending a flow finds its place free.
+- So does a client that has read the proxy's end of a flow.
+- On another connection, the new request may be read first. If all places are taken while flows are closing, it waits up
+  to `--masque-release-wait` (250 ms, `connectUdpReleaseWait`). If none are closing, it is refused at once.
+
+**Slow clients**
+
+- A capsule to the client waits for flow control, as other data does. Later datagrams queue, then are dropped.
+- `masque.datagrams_dropped` counts them, with `.to_client` and `.to_target` for each direction.
+- A client that takes nothing for the idle timeout (`--idle-timeout`) has its flow reset.
+- The client's own capsules are always read as they come.
+
+</details>
+
+## QUIC inside CONNECT-UDP flows
+
+The QUIC in a flow is passed on unread, unless you turn on `--masque-intercept-quic`. Then filters see the HTTP/3
+requests inside it, as with [transparent QUIC](transparent-mode.md#transparent-quic):
+
+<div class="mp-tabs" markdown>
+
+**Command line**
+
+```bash
+java -jar microproxy.jar --port 8443 --http3 --mitm --masque-intercept-quic \
+    --listener-keystore proxy.p12 --listener-keystore-password secret \
+    --ignore-hosts '\.bank\.example:443$'       # passed on untouched
+```
+
+**Java**
+
+```java
+MicroProxy.bootstrap()
+        .withPort(8443)
+        .withSslContextSource(new KeyStoreSslContextSource(
+                Path.of("proxy.p12"), password))
+        .withHttp3(true)
+        .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))
+        .withHttp3Options(Http3Options.builder().connectUdpInterceptQuic(true).build())
+        .withIgnoreHosts("\\.bank\\.example:443$")          // passed on untouched
+        .start();
+```
+
+</div>
+
+| QUIC in the flow | What happens |
+|---|---|
+| HTTP/3 | Filters, scripts and trackers see its requests. `FlowContext.isTransparentQuic()` is true. |
+| another protocol, with a [QUIC interceptor](quic-hooks.md) | It goes through the QUIC stream hooks. `QuicContext.masque()` is true. |
+| an ignored or declined host, or another protocol without one | It is passed on untouched. |
+
+- **Only target port 443** is looked at. Name others with `--masque-quic-ports` (`any` for all), and open them with
+  `--connect-udp-port`.
+- **The UDP hooks see nothing** of a flow whose QUIC is intercepted.
+- It works with `--masque` alone too, without `--http3`.
+
+<details markdown>
+<summary>How the proxy decides, and which names and addresses it uses</summary>
+
+- A flow is looked at if its first datagram from the client is a QUIC Initial. The proxy holds its datagrams until it
+  has read the ClientHello.
+- The [ignore and allow rules](mitm.md#ignoring-and-allowing-hosts) apply to the target and the SNI. Then the ALPN,
+  `shouldIntercept` and `on_client_hello` decide.
+- The client is not asked for a password again. The inner connection has its address and user.
+- If the target is an IP address, the server's certificate is checked against the SNI.
+- Flows passed on go out from their own socket, the held datagrams first.
+- Replies travel back in the flow, over HTTP/1.1 and HTTP/2 always as capsules.
+- In Java, the ports are `connectUdpQuicPorts(443, 8443)`.
+
+</details>
+
+## Limitations
+
+- CONNECT-UDP cannot go on to another MASQUE proxy, and CONNECT-IP is not supported.
+- A flow whose first datagram is not a QUIC Initial is passed on as UDP throughout. Once one QUIC connection in a flow
+  is passed on, so is the rest of the flow.
+
+<details markdown>
+<summary>QUIC connections that move between flows</summary>
+
+- A client may move an intercepted connection to another flow to the same target. It goes on there, once the proxy has
+  validated the new path. It closes when the flow it is on ends, not one it left.
+- QUIC that is passed on is not followed between flows.
+
+</details>

@@ -1,0 +1,397 @@
+# Moves a Java project from LittleProxy to MicroProxy, as far as that is mechanical.
+# How to run it, and what it leaves to you: https://mahmoudimus.github.io/MicroProxy/migrating-from-littleproxy/
+#
+# It renames only what has a counterpart that behaves the same. Everything else is left as it is and no longer compiles,
+# so that somebody looks at it. It needs nothing but OpenRewrite's own Apache-licensed modules.
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.LittleProxyToMicroProxy
+displayName: Move from LittleProxy to MicroProxy
+description: Changes the dependency, the packages, the renamed types and methods, and Netty's HTTP types.
+recipeList:
+  - org.microproxy.migrate.Notes
+  - org.microproxy.migrate.ThreadPools
+  - org.microproxy.migrate.ProxyApi
+  - org.microproxy.migrate.NettyHttpMessagesInHelpers
+  - org.microproxy.migrate.NettyHttpMessagesInFilters
+  - org.microproxy.migrate.NettyContextInFilters
+  - org.microproxy.migrate.ProxyTypes
+  - org.microproxy.migrate.Dependency
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.Notes
+displayName: Notes where the compiler says nothing
+description: Methods that would compile without an @Override, or as they are, but do something else or nothing. Look for "MicroProxy migration" afterwards.
+preconditions:
+  - org.microproxy.migrate.search.UsesLittleProxy
+recipeList:
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* proxyToServerConnectionSucceeded(io.netty.channel.ChannelHandlerContext)'
+      comment: " MicroProxy migration: the parameter is a FullFlowContext now, or this is never called."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* proxyToServerConnectionQueued()'
+      comment: " MicroProxy migration: never called, there is no such event."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* connectionSaturated(org.littleshoot.proxy.FlowContext)'
+      comment: " MicroProxy migration: never called, there is no such event."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* connectionWritable(org.littleshoot.proxy.FlowContext)'
+      comment: " MicroProxy migration: never called, there is no such event."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* getTransportProtocol()'
+      comment: " MicroProxy migration: never called, delete it."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* newSslEngine(String, int)'
+      comment: " MicroProxy migration: never called, getSslContext() is."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* serverSslEngine()'
+      comment: " MicroProxy migration: never called, serverSslContext(String, int) is."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* filterRequest(io.netty.handler.codec.http.HttpRequest)'
+      comment: " MicroProxy migration: never called, override filterRequest(HttpRequest, FlowContext)."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* getMaximumResponseBufferSizeInBytes()'
+      comment: " MicroProxy migration: bodies are no longer decompressed first, read them with HttpBodies."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* getMaximumRequestBufferSizeInBytes()'
+      comment: " MicroProxy migration: bodies are no longer decompressed first, read them with HttpBodies."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* requestTimeout()'
+      comment: " MicroProxy migration: never called, maxStreamDuration() is the closest."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* shouldBufferRequest(io.netty.handler.codec.http.HttpRequest)'
+      comment: " MicroProxy migration: never called, HttpFilters.requestBufferSizeInBytes(request) is."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* authenticate(String, String, io.netty.handler.codec.http.HttpRequest)'
+      comment: " MicroProxy migration: never called, override authenticate(HttpRequest, FlowContext)."
+      isMultiline: false
+  - org.openrewrite.java.AddCommentToMethod:
+      methodPattern: '*..* clientMitmHandshakeFailed(..)'
+      comment: " MicroProxy migration: never called, tlsHandshakeFailed(FlowContext, boolean, Throwable) is."
+      isMultiline: false
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.ProxyApi
+displayName: LittleProxy's renamed methods
+description: Renames methods while the types still have their old names. The TLS ones then fail to compile on purpose, as they return an SSLContext now.
+recipeList:
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: org.littleshoot.proxy.HttpProxyServerBootstrap withSslEngineSource(..)
+      newMethodName: withSslContextSource
+      matchOverrides: true
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: org.littleshoot.proxy.SslEngineSource newSslEngine()
+      newMethodName: getSslContext
+      matchOverrides: true
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: org.littleshoot.proxy.MitmManager serverSslEngine(String, int)
+      newMethodName: serverSslContext
+      matchOverrides: true
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: org.littleshoot.proxy.MitmManager clientSslEngineFor(..)
+      newMethodName: clientSslContextFor
+      matchOverrides: true
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: org.littleshoot.proxy.impl.PoolMetrics getTotalConnections(), newMethodName: totalConnections}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: org.littleshoot.proxy.impl.PoolMetrics getActiveConnections(), newMethodName: activeConnections}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: org.littleshoot.proxy.impl.PoolMetrics getIdleConnections(), newMethodName: idleConnections}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: org.littleshoot.proxy.impl.PoolMetrics getBorrowCount(), newMethodName: borrowCount}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: org.littleshoot.proxy.impl.PoolMetrics getReturnCount(), newMethodName: returnCount}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: org.littleshoot.proxy.impl.PoolMetrics getEvictionCount(), newMethodName: evictionCount}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: org.littleshoot.proxy.impl.PoolMetrics getValidationFailureCount(), newMethodName: validationFailureCount}
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.ThreadPools
+displayName: Thread pools
+description: MicroProxy runs each connection on a virtual thread, so their sizes go, and the import with them.
+preconditions:
+  - org.openrewrite.java.search.FindTypes:
+      fullyQualifiedTypeName: org.littleshoot.proxy.impl.ThreadPoolConfiguration
+recipeList:
+  - org.openrewrite.java.RemoveMethodInvocations:
+      methodPattern: org.littleshoot.proxy.HttpProxyServerBootstrap withThreadPoolConfiguration(..)
+  - org.openrewrite.java.RemoveUnusedImports
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.ProxyTypes
+displayName: LittleProxy's types
+description: One by one, so that a type without a counterpart (Launcher, ProxyUtils, SelfSignedMitmManager...) keeps its name and is looked at.
+recipeList:
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.ActivityTracker, newFullyQualifiedTypeName: org.microproxy.ActivityTracker}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.ActivityTrackerAdapter, newFullyQualifiedTypeName: org.microproxy.ActivityTrackerAdapter}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.ChainedProxy, newFullyQualifiedTypeName: org.microproxy.ChainedProxy}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.ChainedProxyAdapter, newFullyQualifiedTypeName: org.microproxy.ChainedProxyAdapter}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.ChainedProxyManager, newFullyQualifiedTypeName: org.microproxy.ChainedProxyManager}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.ChainedProxyType, newFullyQualifiedTypeName: org.microproxy.ChainedProxyType}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.DefaultHostResolver, newFullyQualifiedTypeName: org.microproxy.DefaultHostResolver}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.FlowContext, newFullyQualifiedTypeName: org.microproxy.FlowContext}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.FullFlowContext, newFullyQualifiedTypeName: org.microproxy.FullFlowContext}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.HostResolver, newFullyQualifiedTypeName: org.microproxy.HostResolver}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.HttpFilters, newFullyQualifiedTypeName: org.microproxy.HttpFilters}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.HttpFiltersAdapter, newFullyQualifiedTypeName: org.microproxy.HttpFiltersAdapter}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.HttpFiltersSource, newFullyQualifiedTypeName: org.microproxy.HttpFiltersSource}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.HttpFiltersSourceAdapter, newFullyQualifiedTypeName: org.microproxy.HttpFiltersSourceAdapter}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.HttpProxyServer, newFullyQualifiedTypeName: org.microproxy.HttpProxyServer}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.HttpProxyServerBootstrap, newFullyQualifiedTypeName: org.microproxy.HttpProxyServerBootstrap}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.MitmManager, newFullyQualifiedTypeName: org.microproxy.MitmManager}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.ProxyAuthenticator, newFullyQualifiedTypeName: org.microproxy.ProxyAuthenticator}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.SslEngineSource, newFullyQualifiedTypeName: org.microproxy.SslContextSource}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.DnsSecServerResolver, newFullyQualifiedTypeName: org.microproxy.dns.DnssecHostResolver}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.impl.ClientDetails, newFullyQualifiedTypeName: org.microproxy.ClientDetails}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.impl.DefaultHttpProxyServer, newFullyQualifiedTypeName: org.microproxy.MicroProxy}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.impl.PoolMetrics, newFullyQualifiedTypeName: org.microproxy.PoolMetrics}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.extras.ActivityLogger, newFullyQualifiedTypeName: org.microproxy.extras.ActivityLogger}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: org.littleshoot.proxy.extras.LogFormat, newFullyQualifiedTypeName: org.microproxy.extras.LogFormat}
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.search.UsesLittleProxy
+displayName: Files that use LittleProxy
+description: Files that name a type of LittleProxy.
+recipeList:
+  - org.openrewrite.java.search.FindTypes:
+      fullyQualifiedTypeName: org.littleshoot.proxy..*
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.NettyHttpMessagesInFilters
+displayName: Netty's HTTP messages, where LittleProxy is used
+description: Files that name a type of LittleProxy.
+preconditions:
+  - org.microproxy.migrate.search.UsesLittleProxy
+recipeList:
+  - org.microproxy.migrate.NettyHttpMessages
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.NettyHttpMessagesInHelpers
+displayName: Netty's HTTP messages, in helpers
+description: Files that know Netty's HTTP messages but not its channels, in a module that uses LittleProxy. The project's own Netty servers and clients stay on Netty.
+preconditions:
+  - org.openrewrite.java.search.ModuleUsesType:
+      fullyQualifiedTypeName: org.littleshoot.proxy..*
+  - org.openrewrite.java.search.DoesNotUseType:
+      fullyQualifiedTypeName: io.netty.channel..*
+  - org.openrewrite.java.search.DoesNotUseType:
+      fullyQualifiedTypeName: io.netty.bootstrap..*
+recipeList:
+  - org.microproxy.migrate.NettyHttpMessages
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.NettyContextInFilters
+displayName: Netty's channel context in filters
+description: MicroProxy hands a filter a FlowContext. It has no channel(), so what a filter did with it stops compiling.
+preconditions:
+  - org.microproxy.migrate.search.UsesLittleProxy
+recipeList:
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: io.netty.channel.ChannelHandlerContext
+      newFullyQualifiedTypeName: org.microproxy.FlowContext
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.NettyHttpMessages
+displayName: Netty's HTTP messages
+description: The types and methods that org.microproxy.http has too. A body is a byte[] there, so what used its ByteBuf stops compiling.
+recipeList:
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: io.netty.handler.codec.http.HttpRequest getMethod(), newMethodName: method}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: io.netty.handler.codec.http.HttpRequest getUri(), newMethodName: uri}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: io.netty.handler.codec.http.HttpResponse getStatus(), newMethodName: status}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: io.netty.handler.codec.http.HttpMessage getProtocolVersion(), newMethodName: protocolVersion}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: 'io.netty.handler.codec.http.HttpHeaders setInt(..)', newMethodName: set}
+  - org.openrewrite.java.ChangeMethodName: {methodPattern: 'io.netty.handler.codec.http.HttpHeaders addInt(..)', newMethodName: add}
+  # (LastHttpContent.EMPTY_LAST_CONTENT is left alone: LastHttpContent.empty() makes a new one, so == would never hold.)
+  # Constants org.microproxy.http does not have, by value.
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCEPT, literalValue: '"accept"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCEPT_CHARSET, literalValue: '"accept-charset"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCEPT_LANGUAGE, literalValue: '"accept-language"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCEPT_RANGES, literalValue: '"accept-ranges"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCEPT_PATCH, literalValue: '"accept-patch"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCEPT_QUERY, literalValue: '"accept-query"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_ALLOW_CREDENTIALS, literalValue: '"access-control-allow-credentials"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_ALLOW_HEADERS, literalValue: '"access-control-allow-headers"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_ALLOW_METHODS, literalValue: '"access-control-allow-methods"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_ALLOW_ORIGIN, literalValue: '"access-control-allow-origin"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_ALLOW_PRIVATE_NETWORK, literalValue: '"access-control-allow-private-network"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_EXPOSE_HEADERS, literalValue: '"access-control-expose-headers"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_MAX_AGE, literalValue: '"access-control-max-age"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_REQUEST_HEADERS, literalValue: '"access-control-request-headers"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_REQUEST_METHOD, literalValue: '"access-control-request-method"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ACCESS_CONTROL_REQUEST_PRIVATE_NETWORK, literalValue: '"access-control-request-private-network"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: AGE, literalValue: '"age"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ALLOW, literalValue: '"allow"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: CACHE_CONTROL, literalValue: '"cache-control"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: CONTENT_BASE, literalValue: '"content-base"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: CONTENT_LANGUAGE, literalValue: '"content-language"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: CONTENT_LOCATION, literalValue: '"content-location"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: CONTENT_TRANSFER_ENCODING, literalValue: '"content-transfer-encoding"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: CONTENT_DISPOSITION, literalValue: '"content-disposition"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: CONTENT_MD5, literalValue: '"content-md5"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: CONTENT_RANGE, literalValue: '"content-range"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: CONTENT_SECURITY_POLICY, literalValue: '"content-security-policy"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: COOKIE, literalValue: '"cookie"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: DNT, literalValue: '"dnt"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ETAG, literalValue: '"etag"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: EXPIRES, literalValue: '"expires"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: FROM, literalValue: '"from"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: IF_MATCH, literalValue: '"if-match"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: IF_MODIFIED_SINCE, literalValue: '"if-modified-since"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: IF_NONE_MATCH, literalValue: '"if-none-match"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: IF_RANGE, literalValue: '"if-range"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: IF_UNMODIFIED_SINCE, literalValue: '"if-unmodified-since"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: LAST_MODIFIED, literalValue: '"last-modified"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ORIGIN, literalValue: '"origin"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: PRAGMA, literalValue: '"pragma"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: RANGE, literalValue: '"range"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: REFERER, literalValue: '"referer"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: RETRY_AFTER, literalValue: '"retry-after"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: SEC_WEBSOCKET_LOCATION, literalValue: '"sec-websocket-location"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: SEC_WEBSOCKET_ORIGIN, literalValue: '"sec-websocket-origin"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: SEC_WEBSOCKET_PROTOCOL, literalValue: '"sec-websocket-protocol"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: SEC_WEBSOCKET_VERSION, literalValue: '"sec-websocket-version"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: SEC_WEBSOCKET_ACCEPT, literalValue: '"sec-websocket-accept"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: SERVER, literalValue: '"server"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: SET_COOKIE, literalValue: '"set-cookie"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: UPGRADE_INSECURE_REQUESTS, literalValue: '"upgrade-insecure-requests"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: VARY, literalValue: '"vary"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: WARNING, literalValue: '"warning"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: X_FRAME_OPTIONS, literalValue: '"x-frame-options"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: X_REQUESTED_WITH, literalValue: '"x-requested-with"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderNames, constantName: ALT_SVC, literalValue: '"alt-svc"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_JSON, literalValue: '"application/json"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_MANIFEST_JSON, literalValue: '"application/manifest+json"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_OCTET_STREAM, literalValue: '"application/octet-stream"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_OGG, literalValue: '"application/ogg"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_PDF, literalValue: '"application/pdf"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_RTF, literalValue: '"application/rtf"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_WASM, literalValue: '"application/wasm"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_X_WWW_FORM_URLENCODED, literalValue: '"application/x-www-form-urlencoded"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_XHTML, literalValue: '"application/xhtml+xml"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_XML, literalValue: '"application/xml"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: APPLICATION_ZSTD, literalValue: '"application/zstd"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: ATTACHMENT, literalValue: '"attachment"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: BASE64, literalValue: '"base64"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: BINARY, literalValue: '"binary"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: BOUNDARY, literalValue: '"boundary"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: BYTES, literalValue: '"bytes"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: CHARSET, literalValue: '"charset"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: CHUNKED, literalValue: '"chunked"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: CLOSE, literalValue: '"close"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: COMPRESS, literalValue: '"compress"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: CONTINUE, literalValue: '"100-continue"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: DEFLATE, literalValue: '"deflate"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: X_DEFLATE, literalValue: '"x-deflate"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: FILE, literalValue: '"file"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: FILENAME, literalValue: '"filename"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: FORM_DATA, literalValue: '"form-data"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: GZIP, literalValue: '"gzip"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: BR, literalValue: '"br"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: SNAPPY, literalValue: '"snappy"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: ZSTD, literalValue: '"zstd"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: GZIP_DEFLATE, literalValue: '"gzip,deflate"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: X_GZIP, literalValue: '"x-gzip"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: IDENTITY, literalValue: '"identity"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: KEEP_ALIVE, literalValue: '"keep-alive"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: MAX_AGE, literalValue: '"max-age"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: MAX_STALE, literalValue: '"max-stale"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: MIN_FRESH, literalValue: '"min-fresh"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: MULTIPART_FORM_DATA, literalValue: '"multipart/form-data"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: MULTIPART_MIXED, literalValue: '"multipart/mixed"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: MUST_REVALIDATE, literalValue: '"must-revalidate"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: NAME, literalValue: '"name"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: NO_CACHE, literalValue: '"no-cache"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: NO_STORE, literalValue: '"no-store"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: NO_TRANSFORM, literalValue: '"no-transform"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: NONE, literalValue: '"none"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: ZERO, literalValue: '"0"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: ONLY_IF_CACHED, literalValue: '"only-if-cached"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: PRIVATE, literalValue: '"private"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: PROXY_REVALIDATE, literalValue: '"proxy-revalidate"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: PUBLIC, literalValue: '"public"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: QUOTED_PRINTABLE, literalValue: '"quoted-printable"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: S_MAXAGE, literalValue: '"s-maxage"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: TEXT_CSS, literalValue: '"text/css"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: TEXT_CSV, literalValue: '"text/csv"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: TEXT_HTML, literalValue: '"text/html"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: TEXT_JAVASCRIPT, literalValue: '"text/javascript"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: TEXT_MARKDOWN, literalValue: '"text/markdown"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: TEXT_EVENT_STREAM, literalValue: '"text/event-stream"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: TEXT_PLAIN, literalValue: '"text/plain"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: TRAILERS, literalValue: '"trailers"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: UPGRADE, literalValue: '"upgrade"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: WEBSOCKET, literalValue: '"websocket"'}
+  - org.openrewrite.java.ReplaceConstant: {owningType: io.netty.handler.codec.http.HttpHeaderValues, constantName: XML_HTTP_REQUEST, literalValue: '"XMLHttpRequest"'}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpObject, newFullyQualifiedTypeName: org.microproxy.http.HttpObject}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpMessage, newFullyQualifiedTypeName: org.microproxy.http.HttpMessage}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpRequest, newFullyQualifiedTypeName: org.microproxy.http.HttpRequest}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpResponse, newFullyQualifiedTypeName: org.microproxy.http.HttpResponse}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpContent, newFullyQualifiedTypeName: org.microproxy.http.HttpContent}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.LastHttpContent, newFullyQualifiedTypeName: org.microproxy.http.LastHttpContent}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.FullHttpMessage, newFullyQualifiedTypeName: org.microproxy.http.FullHttpMessage}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.FullHttpRequest, newFullyQualifiedTypeName: org.microproxy.http.FullHttpRequest}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.FullHttpResponse, newFullyQualifiedTypeName: org.microproxy.http.FullHttpResponse}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.DefaultHttpRequest, newFullyQualifiedTypeName: org.microproxy.http.DefaultHttpRequest}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.DefaultHttpResponse, newFullyQualifiedTypeName: org.microproxy.http.DefaultHttpResponse}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.DefaultHttpContent, newFullyQualifiedTypeName: org.microproxy.http.DefaultHttpContent}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.DefaultLastHttpContent, newFullyQualifiedTypeName: org.microproxy.http.DefaultLastHttpContent}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.DefaultFullHttpRequest, newFullyQualifiedTypeName: org.microproxy.http.DefaultFullHttpRequest}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.DefaultFullHttpResponse, newFullyQualifiedTypeName: org.microproxy.http.DefaultFullHttpResponse}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpHeaders, newFullyQualifiedTypeName: org.microproxy.http.HttpHeaders}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpHeaderNames, newFullyQualifiedTypeName: org.microproxy.http.HttpHeaderNames}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpMethod, newFullyQualifiedTypeName: org.microproxy.http.HttpMethod}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpResponseStatus, newFullyQualifiedTypeName: org.microproxy.http.HttpResponseStatus}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpUtil, newFullyQualifiedTypeName: org.microproxy.http.HttpUtil}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.HttpVersion, newFullyQualifiedTypeName: org.microproxy.http.HttpVersion}
+  - org.openrewrite.java.ChangeType: {oldFullyQualifiedTypeName: io.netty.handler.codec.http.DefaultHttpHeaders, newFullyQualifiedTypeName: org.microproxy.http.HttpHeaders}
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: org.microproxy.migrate.Dependency
+displayName: The dependency
+description: In Maven and Gradle builds. LittleProxy has had three group ids.
+recipeList:
+  - org.openrewrite.maven.RenamePropertyKey:
+      oldKey: littleproxy.version
+      newKey: microproxy.version
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      oldGroupId: io.github.littleproxy
+      oldArtifactId: littleproxy
+      newGroupId: io.github.mahmoudimus
+      newArtifactId: microproxy
+      newVersion: latest.release
+  - org.openrewrite.gradle.ChangeDependency:
+      oldGroupId: io.github.littleproxy
+      oldArtifactId: littleproxy
+      newGroupId: io.github.mahmoudimus
+      newArtifactId: microproxy
+      newVersion: latest.release
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      oldGroupId: xyz.rogfam
+      oldArtifactId: littleproxy
+      newGroupId: io.github.mahmoudimus
+      newArtifactId: microproxy
+      newVersion: latest.release
+  - org.openrewrite.gradle.ChangeDependency:
+      oldGroupId: xyz.rogfam
+      oldArtifactId: littleproxy
+      newGroupId: io.github.mahmoudimus
+      newArtifactId: microproxy
+      newVersion: latest.release
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      oldGroupId: org.littleshoot
+      oldArtifactId: littleproxy
+      newGroupId: io.github.mahmoudimus
+      newArtifactId: microproxy
+      newVersion: latest.release
+  - org.openrewrite.gradle.ChangeDependency:
+      oldGroupId: org.littleshoot
+      oldArtifactId: littleproxy
+      newGroupId: io.github.mahmoudimus
+      newArtifactId: microproxy
+      newVersion: latest.release

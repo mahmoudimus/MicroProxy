@@ -1,123 +1,192 @@
 # Activity tracking and timings
 
-Follow connections, exchanges, tunnels and flows from Java with `ActivityTracker` callbacks: where
-each response came from, per-exchange timings, failures, TLS handshakes and one record per exchange
-or flow. Use this page to build your own logging or metrics; the [access log](access-logs.md),
-[metrics](metrics.md) and [OpenTelemetry](opentelemetry.md) are built on the same data.
+Follow connections, requests, tunnels and bytes from Java, to build your own logging or metrics. The
+[access log](access-logs.md), [metrics](metrics.md) and [OpenTelemetry](opentelemetry.md) may already have what you need.
 
 <a id="observability"></a>
 
 ## `ActivityTracker` callbacks
 
-`ActivityTracker` callbacks run on the connection's virtual thread. Besides LittleProxy's events:
+Extend `ActivityTrackerAdapter`, override what you need, and add it with `plusActivityTracker`:
 
-- **Where a response came from:** `responseSentToClient(ctx, response, source)` receives a
-  `ResponseSource`: `SERVER` (relayed, maybe with headers or body edited in place), `PROXY` (the
-  proxy's error answers, `407`, the `CONNECT` `200`), `FILTER` (a short-circuit, a failure answer
-  from a filter, or a server or proxy response a filter replaced or gave another status), `CACHE`
-  or `REPLAY` (a recorded response from `ServerReplay`).
-  `ctx.upstreamStatus()` is the status the server sent, so a `500` a filter turned into a `200`
-  still shows. The two-argument callback keeps working.
-- **Timings:** `ctx.timings()` returns a `FlowTimings` snapshot for the exchange in progress:
-  `dnsLookup()`, `connect()`, `tlsHandshake()` (towards the server or a TLS chained proxy),
-  `clientTlsHandshake()`, `timeToFirstByte()` and `total()`, plus the raw offsets from the first
-  byte of the request. A request on a reused connection has no lookup or connect; when intercepting,
-  the server handshake belongs to the `CONNECT` exchange. Take the snapshot in
-  `responseCompleted(ctx, response)`, which follows the last byte of the response. Recording costs
-  a few `System.nanoTime()` calls and no allocation per request.
-- **Server-side failures:** `serverConnectionExceptionCaught(serverContext, cause)` reports each
-  failed connection attempt, server timeout or bad response once, with the server (or chained
-  proxy) it concerned. Client-side errors still go to `connectionExceptionCaught`.
-- **TLS handshakes:** `tlsHandshakeFailed(ctx, clientSide, cause)` reports each failed or timed-out
-  handshake: with a client (TLS listener or interception) or with a server or TLS chained proxy
-  (then `ctx` is a `FullFlowContext` naming it), including one the server (or a chained proxy in
-  front of it) ended by closing or resetting the connection, each attempt at a route once.
-- **Server TLS session:** `FullFlowContext.getServerSslSession()` is the session with the origin
-  server of the connection a request is sent on, already established in `requestSentToServer`;
-  `null` without TLS with the server ([details](../guides/filters.md#the-servers-tls-session)).
-- **Correlation:** `ctx.getConnectionId()` and `ctx.acceptedAt()` identify the client connection,
-  and the proxy's log lines about it start with `[conn <id>]`.
-- **HTTP/2 streams:** `ctx.getStreamId()` names the stream (0 for HTTP/1), and log lines about it
-  start with `[conn <id> stream <id>]`. Each stream has its own context, with its own timings and
-  upstream status; contexts are equal only for the same connection and stream, and
-  `ctx.getConnectionContext()` is the connection's. Callbacks for one connection's streams run
-  concurrently, on the streams' threads. A stream that ends without a complete response (the
-  client reset it, or the connection closed) is reported with `connectionExceptionCaught(streamCtx,
-  cause)`. The request's `protocolVersion()` is `HTTP/2.0`; access logs say `HTTP/2`, as Envoy does.
-- **Bytes over HTTP/2 and HTTP/3:** `bytesReceivedFromClient` and `bytesSentToClient` report a
-  stream's bytes against the stream's context, with its own user, and the rest against the
-  connection's. A stream's are its HEADERS (with their CONTINUATIONs) and DATA frames, and the
-  client's RST_STREAM for it; over HTTP/3, every byte of its request stream. The connection's are
-  the preface, SETTINGS, PING, GOAWAY, WINDOW_UPDATE, PRIORITY and extension frames (those a frame
-  interceptor adds included), the RST_STREAM the proxy sends, bytes that are no frame, and frames of
-  a stream whose exchange has ended. A
-  stream's bytes that arrive before it is authenticated are reported once its user is known, and all
-  of a stream's are reported before its `flowEnded`, so a tracker that totals per user there has
-  them. A stream that carries a tunnel or an intercepted session (a `CONNECT`) reports its bytes,
-  with its user, until it ends: after the `CONNECT`'s `flowEnded`. Together they add up to the bytes
-  the connection read and wrote; a byte sent counts when the frame writer accepts it. When each
-  stream authenticates on its own, the connection's context has no user: its bytes are no stream's
-  user's. On a relay with per-backend authentication, a stream's user is known once its backend's
-  access rule decided it. An HTTP/2 connection to a server reports its bytes the same way: each
-  exchange's frames against its server context, the connection's own (a frame cut short or that
-  failed to decode included) against a context of the connection's, with its server and no client
-  or user, so that none is reported on an exchange's context after its `flowEnded`.
-  The callbacks run on a thread of the connection, never with a connection or stream I/O or state
-  lock held: the connection's reader for what it read (before it acts on the frame) and for the
-  frames it writes itself, a stream's thread for what it wrote, and the thread that ends or settles
-  a stream for counts held until then (until its user is known, say). Counts are reported in the order they were
-  made, a frame received before the reply it caused (a PING before its ACK); those of a flow and
-  direction made one after another add up, so one call may carry several frames' bytes. One
-  stream's bytes are reported one call at a time: bytes of a stream whose report is in progress on
-  another thread are handed to that thread, which reports them next, so the reader is not held up
-  by a tracker that blocks on a stream's thread. A stream's end waits for a report of its own bytes
-  in progress, never for another flow's. A `CONNECT` tunnel's or session's stream is the exception:
-  its bytes are its own until the stream ends, after its `CONNECT`'s `flowEnded`, which does not
-  wait for them. A tracker must therefore not block for long on the
-  reader's reports, and must never wait in a byte callback for an event of the same flow (its
-  `flowEnded`) or of another flow of the connection. A relay that writes through a stream under an output lock of its own (a
-  WebSocket's or a TCP session's) may still hold that one when the callback runs. Bytes a writer
-  still holds as the connection closes (a write in progress then) may be reported after
-  `clientDisconnected` or `serverDisconnected`.
-- **Transparent QUIC:** each flow of the [transparent QUIC](../guides/transparent-mode.md#transparent-quic) listener is a
-  client connection of its own (`clientConnected` ... `clientDisconnected`, with
-  `ctx.isTransparentQuic()` true), whose made-up `CONNECT` is reported as a request.
-  `transparentQuicFlowDecided(ctx, clientHello, intercepted, reason)` says whether it is
-  intercepted or relayed, and why; a relayed flow then reports `serverConnected`, the bytes both
-  ways and `serverDisconnected`. The logger `org.microproxy.impl.TransparentQuicListener` writes
-  each decision, and why a new client was dropped, at DEBUG.
-- **Why an exchange ended as it did:** `ctx.failure()` (the `ProxyFailure` the proxy answered, set
-  before filters see it), `ctx.responseFlags()` (Envoy's flags: `UF`, `DC`, `UT`, ...) and
-  `ctx.responseCodeDetails()` (`via_upstream`, `proxy_failure:connect_failed`, ...); see
-  [Response flags and details](../reference/response-flags.md#response-flags-and-details). Filters may add their own with
-  `ctx.addResponseFlag(flag)` and `ctx.setResponseCodeDetails(details)`.
-- **One record per exchange or flow:** `flowEnded(record)` comes once per HTTP exchange, when it
-  has ended however it ended, and once per tunnel (`CONNECT`, SOCKS, WebSocket, TCP hooks),
-  CONNECT-UDP flow and relayed or stream-intercepted QUIC flow when it closes. The `FlowRecord`
-  has the request and response heads, the bytes each way (to the client and on the server's
-  wire), the upstream and local addresses and TLS sessions, the duration, the flags and details,
-  what kind of flow it was, and, for an intercepted `CONNECT` and the requests inside its session,
-  the server handshake mode it used (`serverHandshake()`: `DEFERRED` or `EAGER`, see [Server TLS
-  failures](../guides/mitm.md#server-tls-failures)); the [access log](access-logs.md#access-logs-envoy-compatible) is made of them.
-- **In filters:** `HttpFilters.proxyToClientResponseSent(response, source)` is called once a
-  response has been written in full, whoever made it, with the head as sent and its
-  `ResponseSource`; `ctx.timings()` covers the whole exchange by then.
-  `HttpFilters.exchangeEnded(completed)` follows exactly once however the exchange ended (also
-  when the client left half-way, the server failed or a filter aborted; for tunnels when they
-  close), so filters can release what they hold per exchange.
+```java
+MicroProxy.bootstrap()
+        .withPort(8080)
+        .plusActivityTracker(new ActivityTrackerAdapter() {
+            @Override
+            public void flowEnded(FlowRecord record) {
+                System.out.println(record);
+            }
+        })
+        .start();
+```
+
+Callbacks run on the connection's own thread, so a slow one slows that connection. LittleProxy's callbacks are all here;
+these are the ones MicroProxy adds:
+
+| To learn | Use | Good to know |
+|---|---|---|
+| everything about a finished request or tunnel | `flowEnded(record)` | Comes once, however it ended. [What it holds](#one-record-per-exchange) |
+| where a response came from | `responseSentToClient(ctx, response, source)` | `SERVER`, `PROXY`, `FILTER`, `CACHE` or `REPLAY`. [What each means](#where-a-response-came-from) |
+| what status the server really sent | `ctx.upstreamStatus()` | Still `500` when a filter made it a `200` |
+| how long each step took | `ctx.timings()` | Read it in `responseCompleted`. [The steps](#timings) |
+| that a server failed | `serverConnectionExceptionCaught(serverContext, cause)` | Once per failed attempt, timeout or bad response. Client errors go to `connectionExceptionCaught` |
+| that a TLS handshake failed | `tlsHandshakeFailed(ctx, clientSide, cause)` | Once per attempt. For servers, `ctx` is a `FullFlowContext` that names the server |
+| the TLS session with the server | `FullFlowContext.getServerSslSession()` | Set by `requestSentToServer`; `null` without TLS ([details](../guides/filters.md#the-servers-tls-session)) |
+| why an exchange ended as it did | `ctx.failure()`, `ctx.responseFlags()`, `ctx.responseCodeDetails()` | [Response flags](../reference/response-flags.md#response-flags-and-details). A filter can add its own with `ctx.addResponseFlag(flag)` and `ctx.setResponseCodeDetails(details)` |
+| which connection this is | `ctx.getConnectionId()`, `ctx.acceptedAt()` | The proxy's log lines start with `[conn <id>]` |
+| which HTTP/2 stream this is | `ctx.getStreamId()` | 0 for HTTP/1. [Streams](#http2-streams) |
+| how many bytes went each way | `bytesReceivedFromClient`, `bytesSentToClient` | [Whose bytes are whose](#bytes-over-http2-and-http3) |
+
+### Where a response came from
+
+| `ResponseSource` | The response |
+|---|---|
+| `SERVER` | came from the server, perhaps with its headers or body edited on the way |
+| `PROXY` | is the proxy's own: an error, a `407`, the `200` of a `CONNECT` |
+| `FILTER` | was made by a filter, or a filter replaced it or changed its status |
+| `CACHE` | came from the cache |
+| `REPLAY` | is a recorded one, from `ServerReplay` |
+
+The callback with two arguments still works.
+
+### Timings
+
+`ctx.timings()` is a `FlowTimings` snapshot:
+
+| Step | Measures |
+|---|---|
+| `dnsLookup()` | finding the server's address |
+| `connect()` | opening the connection |
+| `tlsHandshake()` | TLS with the server, or with a TLS chained proxy |
+| `clientTlsHandshake()` | TLS with the client |
+| `timeToFirstByte()` | the wait for the response's first byte |
+| `total()` | all of it |
+
+It also has the raw offsets from the request's first byte. A request on a connection that was open already has no lookup
+and no connect. With interception, the server's handshake belongs to the `CONNECT`, not to the requests inside. Recording
+costs a few `System.nanoTime()` calls per request and allocates nothing.
+
+### One record per exchange
+
+`flowEnded(record)` comes once for each HTTP exchange, and once when a tunnel, a CONNECT-UDP flow or a QUIC flow closes.
+(Tunnels are `CONNECT`, SOCKS, WebSocket and TCP hooks; QUIC flows are the relayed ones and those whose streams are
+intercepted.) The `FlowRecord` holds:
+
+- the request's and the response's head;
+- the bytes each way, to the client and on the server's wire;
+- the addresses and TLS sessions;
+- the duration, flags and details, and the kind of flow;
+- for an intercepted `CONNECT` and the requests in it, `serverHandshake()`: `DEFERRED` or `EAGER`
+  ([what that means](../guides/mitm.md#server-tls-failures)).
+
+The [access log](access-logs.md#access-logs-envoy-compatible) is made from these records.
+
+### In filters
+
+A filter can learn the same without a tracker:
+
+- `HttpFilters.proxyToClientResponseSent(response, source)` comes once a response has been written in full, whoever made
+  it. `ctx.timings()` covers the whole exchange by then.
+- `HttpFilters.exchangeEnded(completed)` comes exactly once, also when the client left, the server failed or a filter
+  aborted. For a tunnel, it comes when the tunnel closes. Release what you hold for the exchange here.
+
+## HTTP/2 streams
+
+Each stream has a context of its own, with its own timings and upstream status. `ctx.getConnectionContext()` is the
+connection's.
+
+- Streams of one connection run at the same time, so their callbacks do too, each on its stream's thread.
+- Two contexts are equal only for the same connection and stream.
+- A stream that ends without a complete response is reported with `connectionExceptionCaught(streamCtx, cause)`.
+- Log lines start with `[conn <id> stream <id>]`.
+- The request's `protocolVersion()` is `HTTP/2.0`. Access logs say `HTTP/2`, as Envoy does.
+
+## Bytes over HTTP/2 and HTTP/3
+
+One connection carries many requests, so each byte is reported either for a stream or for the connection. Together they
+add up to all the bytes read and written.
+
+| Bytes | Reported for |
+|---|---|
+| HEADERS (with CONTINUATION) and DATA | the stream |
+| the client's RST_STREAM | the stream |
+| everything on an HTTP/3 request stream | the stream |
+| preface, SETTINGS, PING, GOAWAY, WINDOW_UPDATE, PRIORITY, extension frames, and those a frame interceptor adds | the connection |
+| the proxy's own RST_STREAM | the connection |
+| frames of a stream whose exchange has ended, and bytes that are no frame | the connection |
+
+**Add up a user's bytes in `flowEnded`.** All of a stream's bytes are reported before it, with the stream's user. Bytes
+that arrive before the user is known wait until it is.
+
+**The exception is a `CONNECT`.** Its stream goes on after its `flowEnded`, and reports its bytes, with its user, until the
+tunnel or the intercepted session ends.
+
+**Never wait in a byte callback** for another event of the same connection, such as its `flowEnded`. A tracker that blocks
+there for long holds up the connection.
+
+<details markdown>
+<summary>The exact rules: threads, order and server connections</summary>
+
+**Threads**
+
+- Callbacks run on a thread of the connection: its reader for what it read (before it acts on the frame) and for frames it
+  writes itself, a stream's thread for what that wrote, and the thread that ends or settles a stream for counts held until
+  then.
+- No connection, stream I/O or state lock is held. A relay that writes through a stream under an output lock of its own
+  (a WebSocket's or a TCP session's) may still hold that one.
+- One stream's bytes are reported one call at a time. If another thread is reporting that stream, it is handed the new
+  bytes and reports them next, so the reader is not held up.
+- A stream's end waits for a report of its own bytes that is in progress, never for another flow's. A `CONNECT`'s
+  `flowEnded` does not wait.
+
+**Order and counts**
+
+- Counts come in the order they were made: a PING before its ACK.
+- Counts of one flow and direction made one after another add up, so one call may cover several frames.
+- A sent byte counts when the frame writer accepts it.
+- Bytes that a write in progress still holds as the connection closes may come after `clientDisconnected` or
+  `serverDisconnected`.
+
+**Users**
+
+- When each stream authenticates on its own, the connection's context has no user.
+- On a relay with authentication per backend, a stream's user is known once the backend's access rule has decided.
+
+**Connections to servers**
+
+- An HTTP/2 connection to a server reports the same way: each exchange's frames for its server context.
+- The connection's own bytes, with frames cut short or that failed to decode, go to a context of the connection's, which
+  has a server but no client or user. So nothing is reported on an exchange's context after its `flowEnded`.
+
+</details>
+
+## Transparent QUIC
+
+Each flow of the [transparent QUIC](../guides/transparent-mode.md#transparent-quic) listener counts as a client connection
+of its own, from `clientConnected` to `clientDisconnected`. `ctx.isTransparentQuic()` is true, and its made-up `CONNECT` is
+reported as a request.
+
+`transparentQuicFlowDecided(ctx, clientHello, intercepted, reason)` says whether the flow is intercepted or relayed, and
+why. A relayed flow then reports `serverConnected`, the bytes both ways and `serverDisconnected`. The logger
+`org.microproxy.impl.TransparentQuicListener` writes each decision at DEBUG, and why a new client was dropped.
 
 ## TLS handshake log lines
 
 The logger `org.microproxy.impl.Tls` writes one line per handshake event, without stack traces:
 
-| event | level | contents |
+| Event | Level | Contents |
 |---|---|---|
-| started | DEBUG | peer address, host, the proxy's TLS role (`mode=client` / `server`), whether a client certificate is required |
-| succeeded | DEBUG | the same, the duration, negotiated protocol and cipher suite, the ALPN protocol (`alpn=h2`) when one was negotiated, and the SNI name a client asked for |
-| failed with a client | DEBUG | the error and its root cause (`certificate_unknown`, `no cipher suites in common`, `TLS handshake not finished within 10000 ms`, ...), and a certificate summary: the proxy's own certificate, then the peer's chain (subject, issuer, `notAfter`, SANs) |
-| failed with a server or chained proxy | WARNING for certificate problems (untrusted, expired, wrong name, client certificate refused), DEBUG when the server does not speak TLS (it answered with bytes that are not TLS; the `CONNECT` is tunnelled instead), INFO otherwise (timeouts, protocol mismatches, a connection closed or reset during the handshake) | the same |
+| started | DEBUG | the peer's address, the host, the proxy's role (`mode=client` or `server`), and whether a client certificate is required |
+| succeeded | DEBUG | the same, with the duration, protocol, cipher suite, ALPN (`alpn=h2`) and the name a client asked for |
+| failed with a client | DEBUG | the error and its cause, the proxy's own certificate, then the peer's chain (subject, issuer, `notAfter`, SANs) |
+| failed with a server or chained proxy: its certificate, or it refused ours | WARNING | the same |
+| failed with a server or chained proxy: it does not speak TLS | DEBUG | the same; the `CONNECT` is tunnelled instead |
+| failed with a server or chained proxy: timeout, versions, connection lost | INFO | the same |
 
-Client handshakes fail routinely (clients giving up, scanners, clients that do not trust the
-interception CA), hence DEBUG. The JDK discards a peer chain it rejected for an unknown issuer, so
-for that failure the summary has no peer chain. Turn the lines on with, for example,
-`-Djava.util.logging.config.file=...` setting `org.microproxy.impl.Tls.level = FINE`.
+Typical causes are `certificate_unknown`, `no cipher suites in common` and `TLS handshake not finished within 10000 ms`.
+
+Clients fail handshakes all the time (they give up, they scan, they do not trust the interception CA), so those lines are
+at DEBUG. When the JDK rejects a peer's unknown issuer it discards the chain, and the line has none.
+
+To see the lines, set `org.microproxy.impl.Tls.level = FINE` in the file that `-Djava.util.logging.config.file=...` names.

@@ -1,0 +1,23 @@
+// Runs the recipe, littleproxy.yml in the same folder as this file, on a Gradle project. Nothing is added to its build:
+//   ./gradlew --init-script <folder>/littleproxy.init.gradle rewriteRun
+initscript {
+    repositories {
+        maven { url = 'https://plugins.gradle.org/m2' }
+    }
+    dependencies {
+        classpath 'org.openrewrite:plugin:7.39.0'
+    }
+}
+
+def recipe = new File(initscript.sourceFile.parentFile, 'littleproxy.yml')
+
+rootProject {
+    plugins.apply(org.openrewrite.gradle.RewritePlugin)
+    dependencies {
+        rewrite 'org.openrewrite:rewrite-java'
+    }
+    rewrite {
+        configFile = recipe
+        activeRecipe 'org.microproxy.migrate.LittleProxyToMicroProxy'
+    }
+}

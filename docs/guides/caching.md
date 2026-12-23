@@ -1,70 +1,82 @@
 # HTTP cache
 
-Cache responses in memory or on disk as an RFC 9111 shared cache, with revalidation, `Vary`, stale
-answers when servers are unreachable and an offline mode. Use this page to speed up repeated
-fetches or to browse recorded pages without a network.
+Keep responses in memory or on disk, to answer repeated requests faster or to browse without a network. The cache follows the
+HTTP caching standard, RFC 9111.
 
-`org.microproxy.cache.HttpCache` is a shared cache following RFC 9111. Put it on disk to keep
-cached pages across restarts and to browse them offline:
+## Turn it on
+
+<div class="mp-tabs" markdown>
+
+**Command line**
 
 ```bash
-java -jar microproxy.jar --cache-dir ~/.microproxy-cache --cache-size 2048
-java -jar microproxy.jar --cache-dir ~/.microproxy-cache --offline   # never contact servers
+java -jar microproxy.jar --cache-dir ~/.microproxy-cache --cache-size 2048    # in MB
+java -jar microproxy.jar --cache-dir ~/.microproxy-cache --offline            # no servers
 ```
+
+**Java**
 
 ```java
 HttpCache cache = HttpCache.builder()
-        .store(new DiskCacheStore(Path.of("cache"), 2L << 30))   // or new MemoryCacheStore(bytes)
+        .store(new DiskCacheStore(Path.of("cache"), 2L << 30))   // or MemoryCacheStore
         .build();
 MicroProxy.bootstrap().withHttpCache(cache).start();
 ```
 
-What it does:
+</div>
 
-- **Storing:** complete `GET` responses up to 8 MiB that a shared cache may store. That excludes
-  `no-store`, `private`, `Vary: *`, responses to requests with `Authorization` (unless
-  `public`, `s-maxage` or `must-revalidate`), responses setting cookies (unless `public`), and
-  everything fetched by an exchange with a
-  [destination allowance](../security.md#which-servers-clients-can-reach-ssrf), which other
-  exchanges may not be allowed to reach.
-- **Freshness:** from `s-maxage`, `max-age`, `Expires`, or 10% of the time since
-  `Last-Modified` (at most a day). Ages follow the RFC, including `Age` and the response delay.
-  The request directives `max-age`, `min-fresh`, `max-stale`, `no-cache` (and `Pragma: no-cache`),
-  `no-store` and `only-if-cached` are honoured. A request with `only-if-cached` that the cache
-  never answers (one with `Range`, or of another method than `GET` and `HEAD`) gets `504` and does
-  not reach the server.
-- **Revalidation:** a stale entry with an `ETag` or `Last-Modified` is checked with a conditional
-  request. A `304` refreshes the entry, and the client still gets the full response. An entry whose
-  `ETag` is weak keeps it weak, whatever the `304` says, and takes no `Digest`, `Content-MD5` or
-  `Accept-Ranges` from it: the proxy may have compressed the entry, and the server's `304` is about
-  its own bytes.
-- **Per-route compression:** an exchange given compression settings of its own (a script's
-  `filter_config` turning `compression` off or changing it) neither looks up nor stores, and its
-  response says `Cache-Status: MicroProxy; fwd=bypass; detail=route-compression`. Entries are made
-  only under the compressor's own settings, which its handling of a `304` relies on.
-- **Variants:** `Vary` is matched on normalized request values, and a URL may have several
-  variants. `HEAD` is answered from a stored `GET`.
-- **Invalidation:** a successful `POST`, `PUT`, `DELETE`, etc. removes the URL, and same-origin
-  `Location` / `Content-Location`.
-- **When servers are unreachable:** a stale entry is served instead of the proxy's `502`/`504`,
-  unless it is marked `must-revalidate`, `proxy-revalidate`, `no-cache` or `s-maxage`. A server's
-  `5xx` is replaced only within `stale-if-error`.
-  - With `--mitm`, intercepted HTTPS keeps working: a `CONNECT` to a dead server is still
-    intercepted, through the `proxyToServerAllowOfflineMitm` filter hook, and the cache answers
-    inside the session.
-- **Offline mode:** everything is answered from the cache, whatever its age; anything else gets
-  `504`.
-- **Reporting:** responses carry `Cache-Status` (RFC 9211), e.g. `MicroProxy; hit; ttl=42` or
-  `MicroProxy; fwd=stale; fwd-status=304`. `HttpCache.stats()` counts hits, misses, stores,
-  revalidations and stale responses served.
+`--cache-memory <MB>` keeps it in memory instead. Add `--mitm` to cache HTTPS too. In a
+[properties file](../reference/properties.md), use `cache_dir`, `cache_max_mb`, `cache_memory_mb` and `offline`.
 
-The cache always runs after the other filters (`withFiltersSource`, `plusFiltersSource`, scripts).
-So filters and scripts see a request before the cache can answer it, and the cache stores
-responses after they have been rewritten.
+The response header `Cache-Status` tells what happened: `MicroProxy; hit; ttl=42`, or `MicroProxy; fwd=stale; fwd-status=304`.
 
-A [relay](reverse-tunnels.md#routing) with a header route takes no cache: the header picks a backend
-that the cache's key, the URL, does not name.
+## What is stored
 
-Not implemented: `stale-while-revalidate`, `Range` requests (they bypass the cache, or get `504`
-with `only-if-cached`) and caching
-`POST` responses.
+Complete `GET` responses up to 8 MiB that a cache for several users may keep. These are not stored:
+
+- `no-store`, `private` and `Vary: *`;
+- answers to requests with `Authorization`, unless marked `public`, `s-maxage` or `must-revalidate`;
+- responses that set cookies, unless `public`;
+- what was fetched with a [destination allowance](../security.md#which-servers-clients-can-reach-ssrf), because others may not be
+  allowed to reach that server.
+
+## How long it is used
+
+For `s-maxage`, `max-age` or until `Expires`. Without these, for 10% of the time since `Last-Modified`, a day at most. After that
+the proxy asks the server whether it changed. On `304` the client gets the stored response.
+
+| When | The client gets |
+|---|---|
+| the server cannot be reached | the old response, unless it says `must-revalidate`, `proxy-revalidate`, `no-cache` or `s-maxage` |
+| the server answers `5xx` | the old response, only within `stale-if-error` |
+| `--offline` is on | whatever is stored, however old, else `504` |
+| after a `POST`, `PUT` or `DELETE` that worked | a new response: the stored one is removed |
+
+With `--mitm`, HTTPS sites work from the cache too when their server is down.
+
+<details markdown>
+<summary>Request directives, variants, weak ETags and invalidation</summary>
+
+- The 8 MiB limit is `cache_max_entry_mb`, or `maxEntrySize(bytes)` in Java.
+- A request can say `max-age`, `min-fresh`, `max-stale`, `no-cache` (or `Pragma: no-cache`), `no-store` and `only-if-cached`.
+- `only-if-cached` gets `504` when the cache has no answer, also for `Range` and for methods other than `GET` and `HEAD`.
+- A URL can have several responses, by `Vary`. `HEAD` is answered from a stored `GET`.
+- `Age` and the time the response took count toward its age.
+- `POST` and the like also remove the URLs in `Location` and `Content-Location` on the same site.
+- An entry with a weak `ETag` keeps it after a `304`, and takes no `Digest`, `Content-MD5` or `Accept-Ranges` from it. The proxy may
+  have compressed the entry.
+- `proxyToServerAllowOfflineMitm` is the filter hook that opens HTTPS to a dead server.
+
+</details>
+
+## With filters, compression and relays
+
+The cache runs after all filters and scripts. They see each request first, and the cache stores what they made of the response.
+
+- A request with [compression settings of its own](scripting.md#per-route-filter-config) bypasses the cache. `Cache-Status` says
+  `MicroProxy; fwd=bypass; detail=route-compression`.
+- A [relay](reverse-tunnels.md#routing) whose routes look at a header cannot have a cache: responses are stored by URL, which does
+  not name the backend.
+- `HttpCache.stats()` counts hits, misses, stores, revalidations and old responses served.
+
+Not included: `stale-while-revalidate`, and caching of `Range` requests and `POST` responses.

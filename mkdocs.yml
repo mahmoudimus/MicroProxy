@@ -14,19 +14,44 @@ copyright: Apache License 2.0
 docs_dir: docs
 exclude_docs: |
   scripts/
+  overrides/
   requirements.txt
 
 theme:
-  # mkdocs-terminal (https://github.com/ntno/mkdocs-terminal): its light palette, and its dark one
-  # when the reader's system prefers dark (docs/assets/theme/terminal.css).
-  name: terminal
-  palette: default
+  # Material for MkDocs (https://github.com/squidfunk/mkdocs-material). Its fonts and colors come from
+  # docs/assets/ui/ui.css: nothing is loaded from other hosts.
+  name: material
+  custom_dir: docs/overrides
+  font: false
+  icon:
+    logo: material/arrow-left-right
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-night, name: Switch to dark}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-sunny, name: Switch to light}
   features:
-    - footer.prev_next
-    - navigation.side.indexes
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.indexes
+    - navigation.footer
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - search.share
+    - content.code.copy
+    - content.action.edit
 
 markdown_extensions:
   - admonition
+  - pymdownx.details
   - attr_list
   - md_in_html
   - tables
@@ -43,14 +68,17 @@ markdown_extensions:
 plugins:
   - search
 
-# The theme's dark palette and page width, then the performance page's interactive charts
+# The site's look, its searchable tables, tabs and command builder, then the performance page's interactive charts
 # (docs/project/performance.md) and the architecture page's animated diagrams
 # (docs/architecture.md), each of which acts only on its own elements.
 extra_css:
-  - assets/theme/terminal.css
+  - assets/ui/vendor/tabulator.min.css
+  - assets/ui/ui.css
   - assets/perf/perf.css
   - assets/arch/arch.css
 extra_javascript:
+  - assets/ui/vendor/tabulator.min.js
+  - assets/ui/ui.js
   - assets/perf/perf.js
   - assets/arch/arch.js
 
@@ -66,73 +94,95 @@ validation:
   anchors: warn
 
 nav:
+  # By what the reader is doing: get started, set it up, run it for others, keep it safe, look things up. A page's place
+  # here does not change its address.
   - Home: index.md
-  - GitHub: https://github.com/mahmoudimus/MicroProxy
-  - Getting started:
+  - Get started:
       - Install: getting-started/install.md
       - Quick start: getting-started/quick-start.md
       - Your first filter: getting-started/first-filter.md
-      - Your first Starlark script: getting-started/first-script.md
+      - Your first script: getting-started/first-script.md
+      - Move from LittleProxy: migrating-from-littleproxy.md
   - Guides:
-      - Forward proxy: guides/forward-proxy.md
-      - Filters and failure responses: guides/filters.md
-      - Protocol policies: guides/protocol-policies.md
-      - MITM, certificates and TLS: guides/mitm.md
-      - Browser fingerprints: guides/browser-fingerprints.md
-      - Proxy authentication: guides/authentication.md
-      - Concurrency limiting: guides/concurrency-limiting.md
-      - Rate limiting: guides/rate-limiting.md
-      - Upstream resilience: guides/upstream-resilience.md
-      - Fault injection: guides/fault-injection.md
-      - Response compression: guides/compression.md
-      - Request decompression: guides/request-decompression.md
-      - External authorization: guides/external-authorization.md
-      - Chained proxies: guides/chained-proxies.md
-      - Transparent mode: guides/transparent-mode.md
-      - Reverse proxy: guides/reverse-proxy.md
-      - Reverse tunnels: guides/reverse-tunnels.md
-      - SOCKS: guides/socks.md
-      - HTTP/2: guides/http2.md
-      - HTTP/3 and QUIC: guides/http3.md
-      - CONNECT-UDP (MASQUE): guides/masque.md
-      - QUIC stream hooks: guides/quic-hooks.md
-      - Frame interception: guides/frame-interception.md
-      - WebSockets: guides/websockets.md
-      - Raw TCP and TLS hooks: guides/tcp-hooks.md
-      - Rewriting bodies: guides/rewriting-bodies.md
-      - Addons, HAR and replay: guides/addons.md
-      - Request mirroring: guides/mirroring.md
-      - HTTP cache: guides/caching.md
-      - WARC recording: guides/warc.md
-      - Content views, gRPC and protobuf: guides/content-views.md
-      - Scripting with Starlark: guides/scripting.md
+      - guides/index.md
+      - Ways to run it:
+          - Forward proxy: guides/forward-proxy.md
+          - Reverse proxy: guides/reverse-proxy.md
+          - Transparent mode: guides/transparent-mode.md
+          - SOCKS: guides/socks.md
+          - Chained proxies: guides/chained-proxies.md
+          - Reverse tunnels: guides/reverse-tunnels.md
+      - HTTPS:
+          - Open HTTPS (MITM): guides/mitm.md
+          - Browser fingerprints: guides/browser-fingerprints.md
+      - Change traffic:
+          - Filters: guides/filters.md
+          - Scripts: guides/scripting.md
+          - Ready-made rules: guides/addons.md
+          - Edit bodies: guides/rewriting-bodies.md
+          - Read bodies: guides/content-views.md
+          - Compress responses: guides/compression.md
+          - Decompress requests: guides/request-decompression.md
+          - Mirror requests: guides/mirroring.md
+          - Cache: guides/caching.md
+          - WARC archives: guides/warc.md
+      - Protocols:
+          - HTTP/2: guides/http2.md
+          - HTTP/3 and QUIC: guides/http3.md
+          - WebSockets: guides/websockets.md
+          - UDP (MASQUE): guides/masque.md
+          - Protocol policies: guides/protocol-policies.md
+      - Below HTTP:
+          - Frames: guides/frame-interception.md
+          - QUIC streams: guides/quic-hooks.md
+          - TCP and TLS bytes: guides/tcp-hooks.md
+  - Operate:
+      - operate/index.md
+      - Watch it:
+          - Access logs: observability/access-logs.md
+          - Metrics: observability/metrics.md
+          - Admin interface: observability/admin.md
+          - OpenTelemetry: observability/opentelemetry.md
+          - Whole messages: observability/request-logging.md
+          - Activity tracking: observability/activity-tracking.md
+          - QUIC logs (qlog): observability/qlog.md
+      - Keep it up:
+          - When servers fail: guides/upstream-resilience.md
+          - Rate limits: guides/rate-limiting.md
+          - Concurrency limits: guides/concurrency-limiting.md
+          - Overload manager: guides/overload-manager.md
+          - Fault injection: guides/fault-injection.md
+      - Make it fast:
+          - Performance options: guides/performance.md
+          - Load testing: project/load-testing.md
+          - Other proxies compared: project/performance.md
+          - LittleProxy compared: project/benchmarks.md
+  - Security:
+      - Overview: security.md
+      - Who may use it:
+          - Proxy authentication: guides/authentication.md
+          - External authorization: guides/external-authorization.md
       - DNSSEC: guides/dnssec.md
-      - Performance options: guides/performance.md
-      - Overload manager: guides/overload-manager.md
-  - Observability:
-      - Access logs: observability/access-logs.md
-      - Metrics, Prometheus and statsd: observability/metrics.md
-      - Admin, readiness and draining: observability/admin.md
-      - OpenTelemetry: observability/opentelemetry.md
-      - Request/response logging: observability/request-logging.md
-      - Activity tracking and timings: observability/activity-tracking.md
-      - qlog: observability/qlog.md
+      - Cryptography:
+          - What is proven: formal-security.md
+          - Timing review: security-timing-audit.md
   - Reference:
       - Command-line flags: reference/cli.md
-      - Configuration properties: reference/properties.md
-      - Stats and metrics names: reference/stats.md
+      - Properties: reference/properties.md
+      - Stats: reference/stats.md
       - Access-log format: reference/access-log-format.md
       - Response flags: reference/response-flags.md
       - Admin endpoints: reference/admin-api.md
       - Starlark API: reference/starlark-api.md
+      - Starlark examples: reference/starlark-examples.md
+      - Java API (Javadoc): java-api.md
       - QUIC feature matrix: reference/quic-feature-matrix.md
-  - Security: security.md
-  - Security assurance: formal-security.md
-  - Timing review: security-timing-audit.md
-  - Migrating from LittleProxy: migrating-from-littleproxy.md
-  - Architecture: architecture.md
-  - Java API (Javadoc): java-api.md
   - Project:
+      - Architecture: architecture.md
+      - Building and testing: project/building-and-testing.md
+      - Writing documentation: CONTRIBUTING-DOCS.md
+      - Publishing to Maven Central: PUBLISHING.md
+      - Acknowledgements and license: project/acknowledgements.md
       - QUIC and crypto roadmap:
           - Executable Dafny assurance: project/2026-11-03-dafny-source-assurance.md
           - Source assurance execution: project/2026-11-03-dafny-source-assurance-plan.md
@@ -148,10 +198,3 @@ nav:
           - Packet trace verification: project/2026-10-29-quic-packet-traces.md
           - SHAKE and ML-KEM foundations: project/2026-10-29-shake-mlkem-dafny-foundations.md
           - Complete crypto proof goal: project/2026-10-29-dafny-crypto-completion.md
-      - Building and testing: project/building-and-testing.md
-      - Benchmarks against LittleProxy: project/benchmarks.md
-      - Load and capacity testing: project/load-testing.md
-      - Performance against other proxies: project/performance.md
-      - Writing documentation: CONTRIBUTING-DOCS.md
-      - Publishing to Maven Central: PUBLISHING.md
-      - Acknowledgements and license: project/acknowledgements.md

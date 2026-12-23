@@ -1,44 +1,61 @@
 # WARC recording
 
-Record the traffic between the proxy and servers as WARC 1.1 files, the format web archives use,
-and read them back for replay. Use this page to archive what passes through the proxy; for HAR
-files see [Addons, HAR and replay](addons.md#har-files).
+Record the traffic with servers as WARC files, the format web archives use, and replay it later. For browser tools, a
+[HAR file](addons.md#har-files) is the better choice.
 
-`org.microproxy.warc.WarcRecorder` records what passes between the proxy and servers as WARC 1.1
-files (ISO 28500), the format web archives use. Replay or inspect them with tools such as
-[pywb](https://github.com/webrecorder/pywb) and [warcio](https://github.com/webrecorder/warcio).
+## Record
+
+<div class="mp-tabs" markdown>
+
+**Command line**
 
 ```bash
-java -jar microproxy.jar --mitm --warc-dir warcs      # browse; HTTPS is recorded too
-warcio index warcs/*.warc.gz
+java -jar microproxy.jar --mitm --warc-dir warcs
 ```
+
+**Java**
 
 ```java
-WarcRecorder recorder = WarcRecorder.builder(Path.of("warcs")).maxFileSize(1L << 30).build();
+WarcRecorder recorder = WarcRecorder.builder(Path.of("warcs"))
+        .maxFileSize(1L << 30)
+        .build();
 MicroProxy.bootstrap().withFiltersSource(recorder).start();
-// ... recorder.close() finishes the current file.
+// recorder.close() finishes the current file
 ```
 
-What gets written:
+</div>
 
-- **Records:** each exchange becomes a `response` record and a `request` record, linked by
-  `WARC-Concurrent-To`, with block and payload digests (`sha1:` base32), the target URI
-  (`https://` inside intercepted sessions) and the server's IP address. Every file starts with a
-  `warcinfo` record.
-- **Files:** each record is its own gzip member, so readers can seek to any record. Files are
-  named `microproxy-<timestamp>-<serial>.warc.gz`, carry an `.open` suffix while being written,
-  and roll over at 1 GiB by default.
-- **Bodies:** captured as they stream past, without buffering the exchange (large ones spill to a
-  temporary file), up to 512 MiB per body. Beyond that the record says `WARC-Truncated: length`.
-  Chunked transfer coding is removed and `Content-Length` gives the recorded length; content
-  codings such as gzip are kept as received.
-- **Not recorded:** responses from the cache or produced by filters, and `CONNECT` tunnels that
-  are not intercepted.
-- **Ordering:** put the recorder first among the filters, as `--warc-dir` does, to record
-  messages before other filters change them.
+Browse through the proxy, then stop it. In Java, put the recorder first among the filters, to record messages before others
+change them.
 
-The output is checked with `warcio check` (all digests pass) and indexed by `warcio index`.
+**The files hold cookies, passwords and tokens** as they were sent. Keep them as safe as those.
 
-`org.microproxy.warc.WarcReader` reads WARC files back, record by record (plain or gzip, one member
-per record or one for the file), and `--server-replay warcs` answers requests from the responses
-in a directory of them (see [Replaying traffic](addons.md#replaying-traffic)).
+## Read and replay
+
+```bash
+java -jar microproxy.jar --mitm --server-replay warcs     # answer from the recording
+warcio index warcs/*.warc.gz                              # list what is in it
+```
+
+- [Replaying traffic](addons.md#replaying-traffic) has the options.
+- [warcio](https://github.com/webrecorder/warcio) and [pywb](https://github.com/webrecorder/pywb) read the files too.
+- In Java, `WarcReader.open(path)` reads one record by record, plain or gzip.
+
+## What is recorded
+
+Each exchange is a `response` and a `request` record, with digests, the URL and the server's address. Not recorded: answers from the
+cache or from filters, and tunnels the proxy does not open.
+
+Files are named `microproxy-<timestamp>-<serial>.warc.gz`. A new one starts at 1 GiB. The one being written ends in `.open`.
+
+<details markdown>
+<summary>Large bodies, encodings and record details</summary>
+
+- Bodies are recorded as they pass, up to 512 MiB each. Longer ones are cut and marked `WARC-Truncated: length`. Large ones wait in
+  a temporary file.
+- Chunked framing is removed and `Content-Length` is the recorded length. Compression stays as received.
+- The files are WARC 1.1 (ISO 28500). Each starts with a `warcinfo` record, and each record is a gzip member of its own, so readers
+  can jump to one.
+- `WARC-Concurrent-To` links the two records. Digests are `sha1:` in base32. The tests check the files with `warcio check`.
+
+</details>

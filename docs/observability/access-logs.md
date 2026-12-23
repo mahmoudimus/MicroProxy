@@ -1,67 +1,87 @@
 # Access logs
 
-Write one access-log line per exchange, tunnel or flow, in Envoy's format strings or JSON,
-filtered, to a file, standard output or the `System.Logger`. Use this page to turn access logs on;
-the operators, filters and presets are in the [access-log format
-reference](../reference/access-log-format.md), and the flags in [response
-flags](../reference/response-flags.md).
+Write one line for each request the proxy handles: what was asked, what was answered, how long it took and why it failed.
+The format is Envoy's, so tools that read Envoy's logs read these.
 
-## Access logs (Envoy-compatible)
+<a id="access-logs-envoy-compatible"></a>
 
-`ActivityLogger` writes one access-log line per finished exchange or flow. Its format strings are
-compatible with Envoy's access-log command operators, so `%START_TIME%`, `%REQ(:PATH)%`,
-`%RESPONSE_FLAGS%` and the rest mean what they mean in Envoy, and tools that read Envoy's logs
-read these. Formats are parsed once, into an array of pieces that each render one literal or one
-operator: rendering a line uses no regular expressions and allocates a few small strings.
+```sh
+java -jar microproxy.jar --port 8080 --access-log access.log
+```
+
+```text
+[2026-10-08T12:34:56.789Z] "GET / HTTP/1.1" 200 - 0 512 42 - "-" "curl/8.7.1" "-" "10.0.0.8" "10.0.0.8:80"
+[2026-10-08T12:34:57.102Z] "GET / HTTP/1.1" 502 UF 0 11 173 - "-" "curl/8.7.1" "-" "10.0.0.9" "-"
+```
+
+After the status comes the [response flag](../reference/response-flags.md), which says why a request failed. `UF` is a
+server that could not be reached. `--access-log -` writes to standard output.
+
+## Choose what a line says
+
+<div class="mp-tabs" markdown>
+
+**Text**
+
+```sh
+java -jar microproxy.jar --access-log - --access-log-format \
+    '%START_TIME% %REQ(:METHOD)% %MP_URL% %RESPONSE_CODE% %RESPONSE_CODE_DETAILS%'
+```
+
+**JSON**
+
+```sh
+java -jar microproxy.jar --access-log access.jsonl --access-log-json \
+    '{"start":"%START_TIME%","status":"%RESPONSE_CODE%","ms":"%DURATION%"}'
+# {"start":"2026-10-08T12:34:56.789Z","status":504,"ms":10003}
+```
+
+**Java**
 
 ```java
 MicroProxy.bootstrap()
         .plusActivityTracker(ActivityLogger.builder()
-                .format(LogFormat.envoy("[%START_TIME%] %REQ(:METHOD)% %REQ(:AUTHORITY)%%REQ(:PATH)%"
-                        + " %RESPONSE_CODE% %RESPONSE_FLAGS% %DURATION%ms %UPSTREAM_HOST%"))
+                .format(LogFormat.envoy("%START_TIME% %RESPONSE_CODE% %DURATION%ms"))
                 .filter(AccessLogFilter.parse("status>=500 || response_flag"))
-                .sink(AccessLogWriter.open(Path.of("access.log")))   // default: the System.Logger
+                .sink(AccessLogWriter.open(Path.of("access.log")))
                 .build())
         .start();
 ```
 
-From the command line, `--access-log <path|->` writes to a file (appended, a line flushed at a
-time) or to standard output, in Envoy's default format unless `--access-log-format` (a format
-string, or a preset's name) or `--access-log-json` (a JSON object of keys and format strings) says
-otherwise; `--access-log-filter` (repeatable, all must pass) leaves lines out. Without
-`--access-log`, the lines go to the `System.Logger` named `org.microproxy.extras.ActivityLogger`.
-The properties file takes `access_log`, `access_log_format`, `access_log_json` and
-`access_log_filter`.
+</div>
+
+`--access-log-format` also takes a preset's name, such as `clf` or `json`. The [format
+reference](../reference/access-log-format.md) lists every operator and preset.
+
+## Log only some requests
 
 ```sh
-java -jar microproxy.jar --port 8080 --access-log - \
-    --access-log-format '[%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%" %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS%'
-# [2026-10-08T12:34:56.789Z] "GET /api HTTP/1.1" 502 UF proxy_failure:connect_failed
-
-java -jar microproxy.jar --port 8080 --access-log access.jsonl \
-    --access-log-json '{"start":"%START_TIME%","status":"%RESPONSE_CODE%","flags":"%RESPONSE_FLAGS%","ms":"%DURATION%","flow":"%MP_FLOW%"}' \
+java -jar microproxy.jar --access-log access.log \
     --access-log-filter 'not_health_check && (status>=400 || duration>=1s)'
-# {"start":"2026-10-08T12:34:56.789Z","status":504,"flags":"UT","ms":10003,"flow":"h2"}
 ```
 
-### When lines are written
+Repeat the flag to add conditions: a line must pass them all. See the [filter
+syntax](../reference/access-log-format.md#filters).
 
-Once per HTTP exchange, when its response has been written or it was
-abandoned (then with the flag that says why); once per `CONNECT` tunnel (over HTTP/1, HTTP/2 or
-HTTP/3), SOCKS client, WebSocket session, TCP-hook tunnel, CONNECT-UDP flow, QUIC flow
-intercepted stream by stream and relayed transparent QUIC flow, when it closes, with its bytes,
-duration and flags. A `CONNECT` the proxy intercepts is a line of its own, which ends when the
-session inside starts; the requests inside are lines of their own. Trackers get the same records
-from `ActivityTracker.flowEnded(FlowRecord)`.
+<details markdown>
+<summary>When a line is written, properties, and the default sink</summary>
+
+- **Requests:** a line once the response is written, or the request was given up, with the flag that says why.
+- **Tunnels and flows:** a line when it closes, with its bytes and duration. That covers `CONNECT`, SOCKS, WebSocket,
+  TCP-hook tunnels, CONNECT-UDP and transparent QUIC.
+- **Opened HTTPS:** a line for the `CONNECT`, which ends when the session inside starts, and one for each request inside.
+- **Properties:** `access_log`, `access_log_format`, `access_log_json` and `access_log_filter`.
+- The file is appended to, and each line is flushed.
+- From Java without a sink, lines go to the `System.Logger` named `org.microproxy.extras.ActivityLogger`.
+- Your own tracker gets the same records from `ActivityTracker.flowEnded(FlowRecord)`
+  ([activity tracking](activity-tracking.md)).
+
+</details>
 
 ## Choosing a record of traffic
 
-Three ways to keep a record of traffic:
-
-- **`ActivityLogger`:** one line per exchange or flow, in an access-log format. Cheap enough to
-  leave on.
-- **`HttpLogger`:** whole messages, with their headers, what the proxy and filters changed, and
-  optionally bodies, as readable blocks or JSON lines. For debugging and audits (see
-  [Request/response logging](request-logging.md)).
-- **`WarcRecorder`:** an archive of the exchanges with servers as binary WARC records, complete and
-  unredacted, for replay tools (see [WARC recording](../guides/warc.md)).
+| You want | Use |
+|---|---|
+| one line per request, cheap enough to leave on | access logs |
+| whole messages, and what the proxy changed, for debugging | [request logging](request-logging.md) (`HttpLogger`) |
+| a complete archive to replay, with nothing redacted | [WARC recording](../guides/warc.md) (`WarcRecorder`) |

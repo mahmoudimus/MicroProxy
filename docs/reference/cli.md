@@ -1,21 +1,9 @@
 # Command-line flags
 
-Every option of the `org.microproxy.Launcher` command line (`java -jar microproxy.jar`, or the
-`-all` jar), grouped by topic, with the [configuration property](properties.md) that sets the same
-thing in a `--config` file and a link to the guide that explains it. `--help` prints the same list;
-a test fails when a flag the launcher accepts is missing from this page.
+Every flag of `java -jar microproxy.jar`, with the [property](properties.md) that sets the same thing in a `--config`
+file. `--help` prints the same list.
 
-```bash
-java -jar microproxy.jar --help
-java -jar microproxy.jar --config proxy.properties --port 9090   # flags override the file
-```
-
-- Flags that take a value take it as the next argument (`--port 8080`, not `--port=8080`).
-- Flags marked *repeatable* may be given more than once; the others keep their last value.
-- Boolean flags take no value. Their properties take `true`, `on` or `1`.
-- The *Scripting* and *OpenTelemetry* options exist only when the `microproxy-starlark` or
-  `microproxy-otel` jar is on the class path (the `-all` jar has both).
-- The addon, HAR and replay options are command-line flags only.
+<div class="mp-explorer-source" markdown data-pick="flags" data-search="Search flags, such as timeout, cache or http2">
 
 ## General and listener
 
@@ -92,19 +80,16 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 
 ## Reverse tunnels
 
-A relay (`--mode relay`) takes tunnels from agents and sends its users' requests down them; an
-agent (`--mode agent:https://relay.example.com`) runs next to a backend that accepts no inbound
-connections, dials out to one or more relays (comma-separated) and serves the requests that come
-down its tunnels to `--tunnel-to`, as a reverse proxy would. Both modes are being built in [issue
-#94](https://github.com/mahmoudimus/MicroProxy/issues/94). A `--tunnel-*` flag needs the mode it
-belongs to, given here or in the `--config` file, and replaces that file's setting of the same
-name; the file's other tunnel settings are kept. The file and the flags are checked together, so
-a shared file can leave a required setting, such as `--tunnel-tokens` or `--tunnel-backend`, to
-each host's command line. A token flag replaces the file's token, however the file gives it. A
-`--mode` replaces the file's mode; one of the other role, or a mode that is not a tunnel mode,
-drops the file's tunnel settings too. Agents connect on a relay's tunnel port (`--tunnel-port`),
-on its TLS listener with `--tunnel-same-listener`, or both, and their relay URIs name that port; a
-relay with neither does not start.
+A relay (`--mode relay`) serves users and takes tunnels from agents. An agent (`--mode agent:https://relay.example.com`)
+runs next to a service and dials out to one or more relays. See
+[Reverse tunnels](../guides/reverse-tunnels.md).
+
+- A `--tunnel-*` flag needs the mode it belongs to, given here or in the `--config` file.
+- A flag replaces the file's setting of the same name. A token flag replaces the file's token, however that is given.
+- Giving another mode than the file's drops the file's tunnel settings.
+- The file and the flags are checked together, so a shared file may leave `--tunnel-tokens` or `--tunnel-backend` to each
+  machine.
+- A relay needs `--tunnel-port`, `--tunnel-same-listener` or both.
 
 ```bash
 # The relay: users on its TLS listener, agents on its tunnel port at /.well-known/microproxy-tunnel.
@@ -172,7 +157,7 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--chained-proxy-backoff` | <initial>[:<max>]  millis to wait between failed chained proxy attempts, doubling up to max (default 8 x initial; 0 = no waiting, the default), with full jitter | `chained_proxy_backoff_initial_ms`, `chained_proxy_backoff_max_ms` |
 | `--chained-proxy-backoff-deterministic` | <initial>[:<max>]  the same, without jitter: exactly initial, 2 x initial, 4 x initial, ... up to max | `chained_proxy_backoff_initial_ms`, `chained_proxy_backoff_max_ms`, `chained_proxy_backoff_jitter=false` |
 | `--allow-internal <cidr\|host>` | allow connections to a destination that is [denied by default](../security.md#which-servers-clients-can-reach-ssrf) (repeatable): an address or CIDR block (`10.0.0.0/8`, `fd00::/8`) or a host name (`api.internal`, `*.corp.example`; a name never opens instance metadata addresses, only a CIDR does) | `allow_internal` (comma-separated) |
-| `--allow-all-destinations` | do not judge destinations at all: the proxy may reach loopback, private networks, instance metadata and its own listeners' addresses again (not recommended) | `allow_all_destinations` |
+| `--allow-all-destinations` | do not judge destinations at all: the proxy may reach loopback, private networks and instance metadata, but never its own ports or what `--deny-destination` names (not recommended) | `allow_all_destinations` |
 | `--deny-destination <cidr\|host>` | never connect to the platform's own hosts (repeatable): an address or CIDR block (`198.51.100.0/24`), a host name (`auth.example.com`) or a suffix (`*.api.example.com` or `.api.example.com`, the domain and everything under it). Names are judged before they are resolved, addresses after; the list beats every allowance, `--allow-all-destinations` too, except a destination the operator configured as such ([security](../security.md#which-servers-clients-can-reach-ssrf)) | `deny_destination` (comma-separated) |
 | `--connect-port <port\|range>` | allow `CONNECT` (and SOCKS `CONNECT`) to this port or range (`8443`, `8000-8100`) besides `443`, which is the only port by default (repeatable) | `connect_port` (comma-separated) |
 | `--connect-any-port` | allow `CONNECT` to every port | `connect_any_port` |
@@ -227,7 +212,7 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 
 ## Interception
 
-See [MITM, certificates and TLS](../guides/mitm.md), [TCP hosts](../guides/tcp-hooks.md#tcp-hosts), [Alt-Svc](../guides/http3.md#alt-svc-which-clients-may-move-to-http3).
+See [Open HTTPS](../guides/mitm.md), [TCP hosts](../guides/tcp-hooks.md#tcp-hosts), [Alt-Svc](../guides/http3.md#alt-svc-which-clients-may-move-to-http3).
 
 | Flag | Meaning | Property |
 |---|---|---|
@@ -414,3 +399,14 @@ See [OpenTelemetry](../observability/opentelemetry.md).
 | `--otel-ignore-incoming` | start a new trace per request, ignoring the clients' context |  |
 | `--otel-metric-interval <ms>` | how often metrics are exported (60000) |  |
 | `--otel-log-format <format>` | the body of exported access-log records: a preset or an Envoy format string (Envoy's default) |  |
+
+</div>
+
+## How flags work
+
+- A value is the next argument: `--port 8080`, not `--port=8080`.
+- A flag marked *repeatable* may be given more than once. Of any other, the last one counts.
+- Flags win over the `--config` file.
+- A flag without a value is a switch. Its property takes `true`, `on` or `1`.
+- *Scripting* and *OpenTelemetry* flags need the `microproxy-starlark` or `microproxy-otel` jar. The `-all` jar has both.
+- The addon, HAR and replay flags have no properties.

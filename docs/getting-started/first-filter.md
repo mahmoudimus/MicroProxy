@@ -1,95 +1,88 @@
 # Your first filter
 
-Write a Java filter that answers some requests itself and lets the rest through, then the same
-filter with lambdas. Use this page to learn the filter API; [Filters and failure
-responses](../guides/filters.md) covers every hook.
+Write a Java filter that answers some requests itself and lets the rest through. You need
+[`microproxy.jar`](install.md#download-the-jar), and no build.
 
-## A filter class
+## Write it
 
-Filters keep LittleProxy's shape: an `HttpFiltersSource` makes an `HttpFilters` per request, and
-the `HttpFilters` overrides the hooks it needs. Returning a response from
-`clientToProxyRequest` answers the request without contacting the server; returning `null` lets
-it through.
+Save this as `BlockingProxy.java`:
 
 ```java
-import org.microproxy.FlowContext;
 import org.microproxy.HttpFilters;
-import org.microproxy.HttpFiltersAdapter;
-import org.microproxy.HttpFiltersSourceAdapter;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.MicroProxy;
 import org.microproxy.http.DefaultFullHttpResponse;
-import org.microproxy.http.HttpObject;
-import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
 
 public class BlockingProxy {
+    static HttpResponse blocked() {
+        return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
+                HttpResponseStatus.FORBIDDEN, "blocked by proxy\n");
+    }
+
     public static void main(String[] args) {
         HttpProxyServer proxy = MicroProxy.bootstrap()
                 .withPort(8080)
-                .withFiltersSource(new HttpFiltersSourceAdapter() {
-                    @Override
-                    public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext ctx) {
-                        return new HttpFiltersAdapter(originalRequest, ctx) {
-                            @Override
-                            public HttpResponse clientToProxyRequest(HttpObject httpObject) {
-                                if (httpObject instanceof HttpRequest r && r.uri().contains("/blocked")) {
-                                    return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
-                                            HttpResponseStatus.FORBIDDEN, "blocked by proxy");
-                                }
-                                return null; // continue proxying
-                            }
-                        };
-                    }
-                })
+                .withFiltersSource(HttpFilters.builder()
+                        .onRequest(req ->
+                                req.uri().contains("/blocked") ? blocked() : null)
+                        .build())
                 .start();
         System.out.println("listening on " + proxy.getListenAddress());
     }
 }
 ```
 
-Run it with the `microproxy` jar on the class path, and try it:
+`onRequest` runs for every request. Return a response, and the client gets it without the server being asked. Return `null`,
+and the request goes on.
 
-<!-- x-release-please-start-version -->
+## Run it
+
 ```bash
-MICROPROXY_VERSION=0.12.1-SNAPSHOT
-java -cp microproxy/target/microproxy-${MICROPROXY_VERSION}.jar BlockingProxy.java
+java -cp microproxy.jar BlockingProxy.java
 ```
-<!-- x-release-please-end -->
 
 ```console
-$ curl -s -i -x http://127.0.0.1:8080 http://example.com/blocked
+$ curl -i -x http://127.0.0.1:8080 http://example.com/blocked
 HTTP/1.1 403 Forbidden
 ...
 
 blocked by proxy
 ```
 
-Any other URL is fetched from the server as usual.
+Any other URL comes from the server as usual.
 
-## The same filter with lambdas
+## The same as a class
 
-For small filters, `HttpFilters.builder()` takes one lambda per hook, and `HttpFiltersSource` is a
-functional interface. The built filters are also a filters source that returns them for every
-request (`org.microproxy.HttpFiltersBuilder`):
+Lambdas suit small filters. For more, such as state kept for one request, implement `HttpFilters`. Its source makes a new
+one for each request:
 
 ```java
-HttpFiltersBuilder.Built filters = HttpFilters.builder()
-        .onRequest(req -> req.uri().contains("/blocked")
-                ? new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.FORBIDDEN, "blocked by proxy")
-                : null)
-        .build();
-MicroProxy.bootstrap().withPort(8080).withFiltersSource(filters).start();
+MicroProxy.bootstrap()
+        .withPort(8080)
+        .withFiltersSource((request, ctx) -> new HttpFilters() {
+            @Override
+            public HttpResponse clientToProxyRequest(HttpObject part) {
+                if (part instanceof HttpRequest r && r.uri().contains("/blocked")) {
+                    return blocked();
+                }
+                return null;   // go on
+            }
+        })
+        .start();
 ```
 
-See [Filters from lambdas](../guides/filters.md#filters-from-lambdas) for every builder hook.
+`HttpObject` and `HttpRequest` are in `org.microproxy.http` too. The `instanceof` is there because a hook also gets the pieces
+of the body.
 
-## Next steps
+Filters written for LittleProxy extend `HttpFiltersSourceAdapter` and `HttpFiltersAdapter`. Those still work: see
+[Migrating from LittleProxy](../migrating-from-littleproxy.md).
 
-- [Filters and failure responses](../guides/filters.md): every hook, buffering, failure answers.
-- [Rewriting bodies](../guides/rewriting-bodies.md): decode, edit and re-encode bodies.
-- [Addons, HAR and replay](../guides/addons.md): ready-made filters (`MapRemote`, `BlockList`, ...).
-- [MITM, certificates and TLS](../guides/mitm.md): see inside HTTPS.
-- [Migrating from LittleProxy](../migrating-from-littleproxy.md), if you have LittleProxy filters.
+## Next
+
+- [Filters](../guides/filters.md): every hook, failure pages and time limits.
+- [Rewriting bodies](../guides/rewriting-bodies.md): change what is in a response.
+- [Addons](../guides/addons.md): ready-made filters, such as `MapRemote` and `BlockList`.
+- [Open HTTPS](../guides/mitm.md): filter inside HTTPS.
