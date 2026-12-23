@@ -48,6 +48,13 @@ for the server side and gRPC-style streaming, and, when installed, `curl --http2
 content codings (Brotli against streams from the reference encoder, and malformed streams that it
 rejects) and the scripting hooks, sandbox limits and reloading.
 
+A test or lifecycle method (such as `@AfterEach`) that hangs fails after five minutes, by name and
+with the stack it hangs in. Each runs on a thread of its own, so nothing a test needs may be tied to
+the thread that ran `@BeforeEach`. `-Dtest.method.timeout="20 m"` changes the limit for a run, and
+`@Timeout` for a method, or for all test methods of a class but not its lifecycle methods. If a
+module's test run takes more than 90 minutes, its JVM is killed; `-Dsurefire.timeout=<seconds>`
+changes that.
+
 DNSSEC is tested in three ways, all offline:
 
 - **Real responses:** responses recorded from real signed, unsigned and deliberately broken zones

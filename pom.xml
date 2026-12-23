@@ -65,6 +65,11 @@
         <jsr305.version>3.0.2</jsr305.version>
         <errorprone.version>2.36.0</errorprone.version>
         <pinned.threads.recording/>
+        <!-- What a test or lifecycle method may take; see the surefire configuration below. -->
+        <test.method.timeout>5 m</test.method.timeout>
+        <!-- Seconds a module's test run may take before surefire kills its JVM, for a hang outside the methods JUnit
+             times (a static initializer, an extension). It names no test; the log's last "Running" line does. -->
+        <surefire.timeout>5400</surefire.timeout>
     </properties>
 
     <dependencyManagement>
@@ -129,10 +134,23 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.5.2</version>
+                    <!-- surefire.timeout does nothing in 3.5.2 and 3.5.3. -->
+                    <version>3.5.6</version>
                     <configuration>
                         <!-- pinned.threads.recording: see the profile of that name. -->
                         <argLine>-Dmicroproxy.testHooks=true ${pinned.threads.recording} -Djava.util.logging.config.file=${maven.multiModuleProjectDirectory}/microproxy/src/test/resources/logging.properties</argLine>
+                        <!-- A test or lifecycle method (@AfterEach and so on) that hangs fails after five minutes, by name
+                             and with the stack it hangs in. An interrupt does not end a socket read on a platform thread,
+                             so each method runs on a thread of its own, which the run leaves behind; this holds for
+                             @Timeout too, which on a class covers its test methods only. These limits are off while a
+                             debugger is attached. -->
+                        <properties>
+                            <configurationParameters>
+                                junit.jupiter.execution.timeout.default = ${test.method.timeout}
+                                junit.jupiter.execution.timeout.thread.mode.default = SEPARATE_THREAD
+                                junit.jupiter.execution.timeout.mode = disabled_on_debug
+                            </configurationParameters>
+                        </properties>
                     </configuration>
                 </plugin>
                 <plugin>
