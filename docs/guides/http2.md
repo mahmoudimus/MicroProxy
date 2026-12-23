@@ -160,6 +160,9 @@ keeps HTTP/1.1. An intercepted client that offered only `http/1.1` never gets HT
 - A stream the server refuses (`REFUSED_STREAM`), or did not process before its `GOAWAY`, is sent again on another
   connection, up to three times. The request must have no body, or a buffered one.
 - A `GOAWAY` lets the streams in progress finish, and starts no new ones.
+- **Many cancelled requests:** servers close a connection for too many resets. So after 50 streams of a connection were reset
+  within 30 seconds, new requests take another one, or a new one: at most two more, within the limits. If none can be made,
+  they share those there are.
 - Any other reset is a `ProxyFailure.BadServerResponse`: `proxyToServerFailure` is asked, and the client gets a `502`.
 - Once the response has started, the client's stream is reset instead (HTTP/2), or its connection closed (HTTP/1).
 - A connection error fails every stream on it. `PUSH_PROMISE` is refused, as push is off.

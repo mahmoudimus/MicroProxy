@@ -4634,6 +4634,7 @@ final class ClientConnection implements Runnable {
                 }
             }
             Http2Origins.Key http2Key = null;
+            Existing existing = null;
             if (conn == null && ex.tunnelBackend != null) {
                 // The backend is the upstream its circuit breakers count: max_pending_requests while
                 // the request waits for a stream, max_requests while it is in progress (503 UO).
@@ -4700,10 +4701,12 @@ final class ClientConnection implements Runnable {
                     try {
                         Http2Coalescing.Request coalescing =
                                 coalesce ? coalescing(ex, mode, hostAndPort, route.getFirst()) : null;
+                        // (Tired ones too through a hop: they are this client's alone.)
                         conn = server.http2Origins.stream(http2Key, coalescing,
                                 via != null ? null : chained(route.getFirst()), ex.flow, hostAndPort, ex.log,
                                 ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)), eligible,
-                                retireRefused);
+                                retireRefused, via != null);
+                        existing = new Existing(http2Key, coalescing, route.getFirst(), eligible, retireRefused);
                         // (Found by the first route's key: the route it is taken for.)
                         matchedRoute(ex, route.getFirst(), conn);
                     } catch (IOException e) {
@@ -4725,9 +4728,9 @@ final class ClientConnection implements Runnable {
                         // tunnel through an HTTP chained proxy, which would take it for its own.)
                         // (So does HTTP/2 with prior knowledge, which a chained HTTP proxy would
                         // take for requests of its own.)
-                        conn = pooled ? lease(hostAndPort, ex, route, mode, priorKnowledge)
+                        conn = pooled ? lease(hostAndPort, ex, route, mode, priorKnowledge, existing)
                                 : connect(hostAndPort, ex, route, throughTunnel || priorKnowledge
-                                        ? Mode.TUNNEL : mode);
+                                        ? Mode.TUNNEL : mode, via, 0, null, existing);
                     } catch (SharedConnectionPool.PoolExhaustedException e) {
                         LOG.log(Level.DEBUG, ex.log + e.getMessage());
                         clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
@@ -4759,7 +4762,9 @@ final class ClientConnection implements Runnable {
                         conn.http2 = true;
                         conn.priorKnowledge = true;
                     }
-                    if (conn.http2) {
+                    if (conn instanceof Http2UpstreamStream stream && !stream.toProxy()) {
+                        // (An existing connection's: none was made, which is reported below.)
+                    } else if (conn.http2) {
                         // The server chose HTTP/2 (or is known to speak it): the connection is
                         // shared from now on, and this exchange takes its first stream.
                         reported = true;
@@ -4770,7 +4775,12 @@ final class ClientConnection implements Runnable {
                             if (ex.routeMatchedOn == carrier) ex.routeMatchedOn = conn;
                         } catch (IOException e) {
                             LOG.log(Level.DEBUG, ex.log + "HTTP/2 with " + hostAndPort + " failed: " + e.getMessage());
-                            return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, e), false);
+                            conn = ex.durationUp() ? null : stream(existing, ex, hostAndPort,
+                                    carrier.chainedProxy != null ? carrier.chainedProxy
+                                            : ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                            if (conn == null) {
+                                return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, e), false);
+                            }
                         }
                     } else {
                         if (http2Key != null) server.http2Origins.negotiatedHttp1(http2Key);
@@ -8029,7 +8039,7 @@ final class ClientConnection implements Runnable {
         ServerConnection fresh;
         try {
             fresh = usesPool(Mode.TLS) ? lease(hostAndPort, ex, routes, Mode.TLS, priorFailures, prior, reserved)
-                    : connect(hostAndPort, ex, routes, Mode.TLS, via, priorFailures, prior);
+                    : connect(hostAndPort, ex, routes, Mode.TLS, via, priorFailures, prior, null);
         } finally {
             ex.deferServerTls = defer;
         }
@@ -8512,10 +8522,11 @@ final class ClientConnection implements Runnable {
                 eligible = goesThrough(route);
                 retireRefused = false;
             }
-            // (A proxy's connections are its own: never coalesced with another's.)
+            // (A proxy's connections are its own: never coalesced with another's; this client's, so tired
+            // ones too.)
             ServerConnection stream = server.http2Origins.stream(http2Key, null,
                     hop.parent != null ? null : chained(route.getFirst()), ex.flow, hop.proxy, ex.log, false,
-                    Math.max(1000, connectTimeoutMillis(ex)), eligible, retireRefused);
+                    Math.max(1000, connectTimeoutMillis(ex)), eligible, retireRefused, true);
             if (stream != null) return hop.parent == null ? matchedRoute(ex, route.getFirst(), stream) : stream;
         }
         boolean offerHttp2 = ex.offerHttp2;
@@ -9406,22 +9417,24 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
             int priorFailures, IOException prior, boolean reserved) throws IOException {
-        return lease(hostAndPort, ex, route, mode, priorFailures, prior, reserved, false);
+        return lease(hostAndPort, ex, route, mode, priorFailures, prior, reserved, false, null);
     }
 
     /**
      * Leases as {@link #lease(String, Exchange, List, Mode)} does, or, with {@code priorKnowledge}
      * (a reverse proxy's {@code h2c://} upstream, {@code mode} plain), a connection for HTTP/2 with
      * prior knowledge: made as a tunnel (through an HTTP chained proxy, a {@code CONNECT}), and
-     * pooled apart from HTTP/1.1 connections, though the per-host limit counts them all.
+     * pooled apart from HTTP/1.1 connections, though the per-host limit counts them all. If the pool
+     * has no place, a stream of {@code existing}'s, if any.
      */
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
-            boolean priorKnowledge) throws IOException {
-        return lease(hostAndPort, ex, route, mode, 0, null, false, priorKnowledge);
+            boolean priorKnowledge, Existing existing) throws IOException {
+        return lease(hostAndPort, ex, route, mode, 0, null, false, priorKnowledge, existing);
     }
 
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
-            int priorFailures, IOException prior, boolean reserved, boolean priorKnowledge) throws IOException {
+            int priorFailures, IOException prior, boolean reserved, boolean priorKnowledge, Existing existing)
+            throws IOException {
         String hostKey = mode + "|" + hostAndPort;
         String managerKey;
         String routeKey = null;
@@ -9452,15 +9465,28 @@ final class ClientConnection implements Runnable {
             if (reserved) server.pool.cancel(hostKey);
             throw t;
         }
-        ServerConnection conn = reserved ? null : server.pool.acquire(
-                hostKey + "|" + routeKey + managerKey, hostKey, Math.max(1000, server.getConnectTimeout()), this);
+        String poolKey = hostKey + "|" + routeKey + managerKey;
+        int wait = Math.max(1000, server.getConnectTimeout());
+        ServerConnection conn = null;
+        // (With a tired connection to take a stream on instead, it does not wait for a place.)
+        boolean tired = !reserved && existing != null && server.http2Origins.tired(existing.key);
+        while (!reserved) {
+            try {
+                conn = server.pool.acquire(poolKey, hostKey, tired ? 0 : wait, this);
+                break;
+            } catch (SharedConnectionPool.PoolExhaustedException e) {
+                ServerConnection stream = stream(existing, ex, hostAndPort, route.getFirst());
+                if (stream != null) return stream;
+                if (!tired) throw e;
+                tired = false;
+            }
+        }
         while (conn != null && ownEjected(conn)) {
             // (Made through another spelling of the proxy, one outlier detection ejected: the pool
             // key, by the numeric address, does not tell them apart. It goes, its place in the pool
             // with it, and the lease is a miss, or another of the pool's.)
             ServerConnection.forEachOnItsOwn(List.of(conn), ServerConnection::close);
-            conn = server.pool.acquire(hostKey + "|" + routeKey + managerKey, hostKey,
-                    Math.max(1000, server.getConnectTimeout()), this);
+            conn = server.pool.acquire(poolKey, hostKey, wait, this);
         }
         if (conn != null) {
             if (LOG.isLoggable(Level.DEBUG)) {
@@ -9481,7 +9507,7 @@ final class ClientConnection implements Runnable {
             boolean made = false;
             try {
                 conn = connect(hostAndPort, ex, route, priorKnowledge ? Mode.TUNNEL : mode, via, priorFailures,
-                        prior);
+                        prior, existing);
                 made = true;
             } finally {
                 // (Errors too: the reservation is never left.)
@@ -10091,16 +10117,40 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection connect(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode, Hop via)
             throws IOException {
-        return connect(hostAndPort, ex, route, mode, via, 0, null);
+        return connect(hostAndPort, ex, route, mode, via, 0, null, null);
+    }
+
+    /**
+     * The HTTP/2 connections there are for {@code key}, by {@code first}, the first candidate of the
+     * route: none gave the exchange a stream before it went to make a connection of its own.
+     */
+    private record Existing(Http2Origins.Key key, Http2Coalescing.Request coalescing, ChainedProxy first,
+            java.util.function.Predicate<Http2UpstreamConnection> eligible, boolean retireRefused) {}
+
+    /**
+     * A stream on one of {@code existing} after all, a tired one too, as no connection could be made
+     * by {@code candidate}; null for none, or if they do not go that way.
+     */
+    private ServerConnection stream(Existing existing, Exchange ex, String hostAndPort, ChainedProxy candidate)
+            throws IOException {
+        if (existing == null || candidate != existing.first) return null;
+        ServerConnection stream = server.http2Origins.stream(existing.key, existing.coalescing,
+                via != null ? null : chained(candidate), ex.flow, hostAndPort, ex.log, ProxyUtils.isHEAD(ex.request), 0,
+                existing.eligible, existing.retireRefused, true);
+        // (As connected does.)
+        if (stream != null) ex.flow.clearTransportFailure();
+        return matchedRoute(ex, candidate, stream);
     }
 
     /**
      * Connects as {@link #connect(String, Exchange, List, Mode, Hop)} does, after {@code
      * priorFailures} attempts at the routes before {@code route} failed, the last with {@code
      * prior}: the first of {@code route} is then a retry, after the backoff wait, and counts them.
+     * If a connection by its first cannot be made, a stream of {@code existing}'s, if any, comes
+     * before the next.
      */
     private ServerConnection connect(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode, Hop via,
-            int priorFailures, IOException prior) throws IOException {
+            int priorFailures, IOException prior, Existing existing) throws IOException {
         if (via != null) {
             try {
                 return connectThrough(via, hostAndPort, ex, mode);
@@ -10164,6 +10214,8 @@ final class ClientConnection implements Runnable {
                     server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.CONNECTIONS, proxy, hostAndPort,
                             routedCluster(ex), byCluster);
             if (connectionSlot == null) {
+                ServerConnection stream = stream(existing, ex, hostAndPort, candidate);
+                if (stream != null) return stream;
                 last = connectionOverflow(ex, proxy, hostAndPort);
                 if (byCluster[0]) break;
                 continue;
@@ -10225,9 +10277,21 @@ final class ClientConnection implements Runnable {
             } catch (NotTlsServer e) {
                 // The route works; the server just is not a TLS server. The caller retries as a tunnel.
                 traceAttemptEnded(ex, "not_tls_server");
+                ServerConnection stream = ex.durationUp() ? null : stream(existing, ex, hostAndPort, candidate);
+                if (stream != null) return stream;
                 throw e;
             } catch (IOException e) {
                 IOException cause = unwrap(e);
+                if (existing != null && !(e instanceof ClientFailure) && !ex.durationUp()) {
+                    // (The trace first: a tracer that throws would leave the stream. Else reported to nobody
+                    // if an existing connection serves instead.)
+                    traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
+                    ServerConnection stream = stream(existing, ex, hostAndPort, candidate);
+                    if (stream != null) {
+                        LOG.log(Level.DEBUG, ex.log + "no other connection to " + hostAndPort + ": " + cause);
+                        return stream;
+                    }
+                }
                 if (LOG.isLoggable(Level.DEBUG)) {
                     // Expected failures: the cause's message is enough (TLS failures have their own line).
                     LOG.log(Level.DEBUG, ex.log + "connection to " + hostAndPort
@@ -11360,6 +11424,12 @@ final class ClientConnection implements Runnable {
                     LOG.log(Level.DEBUG, ex.log + "HTTP/2 to chained proxy " + proxyKey.authority());
                     stream = server.http2Proxies.adopt(conn, proxyKey, proxyKey, null, ex.flow, hostAndPort, ex.log,
                             headRequest);
+                } catch (IOException e) {
+                    // (On a tired connection, then, if there is one with room.)
+                    if (e instanceof ClientFailure || ex.durationUp()) throw e;
+                    stream = server.http2Proxies.stream(proxyKey, null, proxy, ex.flow, hostAndPort, ex.log,
+                            headRequest, 0, null, false, true);
+                    if (stream == null) throw e;
                 } finally {
                     if (!reported) server.http2Proxies.connectFailed(proxyKey);
                 }
