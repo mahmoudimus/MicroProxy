@@ -8,10 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.SequenceInputStream;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -31,6 +29,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.SubmissionPublisher;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -258,11 +257,23 @@ class InvertingProxyTest {
         InputStream request = agent.fetch(id).body();
         String head = TestSupport.readUntil(request, "\r\n\r\n");
         assertTrue(head.toLowerCase(java.util.Locale.ROOT).contains("content-length: 3000000\r\n"), head);
-        // The echo: what is left of the fetch is the answer's body.
-        InputStream echo = new SequenceInputStream(new ByteArrayInputStream(
-                "HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\n\r\n".getBytes(ISO_8859_1)), request);
-        assertEquals(200, agent.answering(id, HttpRequest.BodyPublishers.ofInputStream(() -> echo))
-                .get(60, TimeUnit.SECONDS).statusCode());
+        // The echo: what is left of the fetch is the answer's body. (Read by a thread of its own: a client
+        // given the stream may read it on the thread that takes in what the HTTP/2 connection receives,
+        // which would then wait for itself.)
+        SubmissionPublisher<ByteBuffer> echo = new SubmissionPublisher<>(ForkJoinPool.commonPool(), 4);
+        CompletableFuture<HttpResponse<String>> answering = agent.answering(id,
+                HttpRequest.BodyPublishers.fromPublisher(echo));
+        Thread.ofPlatform().daemon().start(() -> {
+            try {
+                send(echo, "HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\n\r\n");
+                byte[] piece = new byte[16_384];
+                for (int n; (n = request.read(piece)) >= 0; ) echo.submit(ByteBuffer.wrap(Arrays.copyOf(piece, n)));
+                echo.close();
+            } catch (Throwable e) {
+                echo.closeExceptionally(e);
+            }
+        });
+        assertEquals(200, answering.get(60, TimeUnit.SECONDS).statusCode());
         assertArrayEquals(sent, user.get(30, TimeUnit.SECONDS));
     }
 
