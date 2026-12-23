@@ -450,6 +450,15 @@ class GrpcHealthTest {
     void atMostSoManyBytesOfFramesAreRead() throws Exception {
         AtomicLong sent = new AtomicLong();
         TestSupport.RawServer s = server((out, hpack) -> {
+            // (The check's answers to the PINGs are read, or each side would wait for the other to read.)
+            FrameReader in = serverIn.get();
+            Thread.ofVirtual().start(() -> {
+                try {
+                    while (in.readFrame() != null) { }
+                } catch (IOException e) {
+                    // the check went away
+                }
+            });
             try {
                 while (true) {
                     out.writePing(false, 7);
