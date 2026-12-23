@@ -53,9 +53,11 @@ public interface ActivityTracker {
     /**
      * Called when a TLS handshake failed or timed out, before the failure is handled.
      *
-     * @param flowContext the client's context for a handshake with the client (the TLS listener or
-     *     an intercepted session); for one with a server or a TLS chained proxy, a {@link
-     *     FullFlowContext} naming it
+     * @param flowContext the client's context for a handshake with the client of the TLS listener;
+     *     for one with the client of an intercepted session, a {@link FullFlowContext} of it that
+     *     names the server the {@code CONNECT} asked for ({@link
+     *     FullFlowContext#getServerHostAndPort()}); for one with a server or a TLS chained proxy, a
+     *     {@link FullFlowContext} naming it
      * @param clientSide whether the handshake was with the client
      * @param cause the handshake's error, e.g. an {@link javax.net.ssl.SSLHandshakeException} or a
      *     {@link java.net.SocketTimeoutException}

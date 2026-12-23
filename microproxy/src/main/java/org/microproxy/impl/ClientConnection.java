@@ -2044,7 +2044,7 @@ final class ClientConnection implements Runnable {
                         server.authenticateSslClients, s -> {
                             server.sslContextSource.configure(s, false);
                             if (server.http2) offerHttp2(s);
-                        }, null);
+                        }, null, flowContext);
                 preCxDone();
                 if (server.http2 && "h2".equals(tls.getApplicationProtocol())) {
                     serveHttp2(tls, new byte[0], null);
@@ -2144,9 +2144,10 @@ final class ClientConnection implements Runnable {
      * Runs the TLS handshake with the client (the TLS listener's, or an intercepted session's).
      *
      * @param host the intercepted host, or null for the TLS listener
+     * @param failedFlow what {@link ActivityTracker#tlsHandshakeFailed} is told of a failure with
      */
     private SSLSocket handshakeWithClient(SSLContext context, boolean needClientAuth,
-            Consumer<SSLSocket> configurer, String host) throws IOException {
+            Consumer<SSLSocket> configurer, String host, FlowContext failedFlow) throws IOException {
         server.trackers.fire(t -> t.clientSSLHandshakeStarted(flowContext));
         flowContext.clientTlsStarted();
         SSLSocket tls;
@@ -2154,7 +2155,7 @@ final class ClientConnection implements Runnable {
             tls = http1.startTls(context, needClientAuth, configurer, new TlsLog.Peer(logPrefix, "client", host));
         } catch (IOException e) {
             server.stats.listener().sslConnectionError.inc();
-            server.trackers.fire(t -> t.tlsHandshakeFailed(flowContext, true, e));
+            server.trackers.fire(t -> t.tlsHandshakeFailed(failedFlow, true, e));
             throw e;
         }
         server.stats.listener().sslHandshake.inc();
@@ -8804,7 +8805,17 @@ final class ClientConnection implements Runnable {
         SSLSocket tls;
         try {
             SSLContext clientContext = connectionMitm.clientSslContextFor(ex.request, serverSession, flowContext);
-            tls = handshakeWithClient(clientContext, false, s -> mirrorAlpn(s, serverAlpn, http2), target.host());
+            // (Named by the CONNECT: a client that sends no SNI, to an address say, names it nowhere else.)
+            FullFlowContext tunnel = new FullFlowContext(flowContext, hostAndPort,
+                    conn == null ? null : conn.chainedProxy, conn == null ? null : conn.remoteAddress,
+                    () -> serverSession);
+            try {
+                tls = handshakeWithClient(clientContext, false, s -> mirrorAlpn(s, serverAlpn, http2), target.host(),
+                        tunnel);
+            } catch (IOException e) {
+                ex.flow.clientTlsFailed(new ProxyFailure.TlsFailed(hostAndPort, e));
+                throw e;
+            }
         } catch (IOException | RuntimeException | Error e) {
             // The client's handshake failed: a connection to the server established for it and
             // never used goes back to its pool at once, as good as it was leased.

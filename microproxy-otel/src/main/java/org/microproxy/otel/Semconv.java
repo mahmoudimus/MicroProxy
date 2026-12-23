@@ -268,17 +268,27 @@ final class Semconv {
     /**
      * {@code error.type} of an exchange or flow: the status for a 5xx (HTTP), the failure's kind
      * ({@code connect_failed}, ...), or the details of an exchange that got no response for a
-     * reason of the proxy's or the server's.
+     * reason of the proxy's or the server's, and of a tunnel whose client did not complete its TLS
+     * handshake ({@link #clientTlsFailed}).
      */
     static String errorType(FlowRecord r) {
         int status = r.responseCode();
         if (r.kind().isHttp() && status >= 500) return Integer.toString(status);
+        if (clientTlsFailed(r)) return r.responseCodeDetails();
         if (r.failure().isPresent()) return failureKind(r.failure().get());
         if (isError(r)) {
             return r.responseCodeDetails() != null ? r.responseCodeDetails()
                     : ResponseFlag.render(r.responseFlags(), false);
         }
         return null;
+    }
+
+    /**
+     * Whether {@code r}'s failure is that of the client's TLS handshake in an intercepted {@code
+     * CONNECT}: its failure is a {@link ProxyFailure.TlsFailed} as a server's is, told apart by the details.
+     */
+    static boolean clientTlsFailed(FlowRecord r) {
+        return "downstream_tls_failed".equals(r.responseCodeDetails());
     }
 
     /** Whether the span of {@code r} has status ERROR: a 5xx, a failure, or a flag of the proxy's or the server's failing. */

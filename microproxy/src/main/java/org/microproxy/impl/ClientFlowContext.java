@@ -671,6 +671,24 @@ final class ClientFlowContext extends FlowContext {
         }
     }
 
+    /**
+     * Records that the client of an intercepted {@code CONNECT}, answered already, did not complete
+     * its TLS handshake: {@code SI} when it stopped in it until a timeout (the handshake's, or the idle
+     * one), else {@code DC}, as for a client that leaves otherwise. No flag of the server's, nor its
+     * {@code %UPSTREAM_TRANSPORT_FAILURE_REASON%}; a failure of the server's before it stays the exchange's.
+     * The failure is never without the details, which alone tell it from the server's.
+     */
+    void clientTlsFailed(ProxyFailure.TlsFailed failure) {
+        // (As above: a reset stream, or the proxy's drain_timeout, says why.)
+        if (hasResponseFlag(ResponseFlag.DOWNSTREAM_REMOTE_RESET) || hasResponseFlag(ResponseFlag.DURATION_TIMEOUT)) return;
+        if (this.failure == null) {
+            this.failure = failure;
+            details = "downstream_tls_failed";
+        }
+        addResponseFlag(failure.cause() instanceof java.net.SocketTimeoutException ? ResponseFlag.STREAM_IDLE_TIMEOUT
+                : ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION);
+    }
+
     /** The snake_case name of a failure's kind, as the details and scripts show it. */
     static String failureKind(ProxyFailure failure) {
         return switch (failure) {

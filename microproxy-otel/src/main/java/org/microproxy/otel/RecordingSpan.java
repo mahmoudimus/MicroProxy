@@ -259,7 +259,10 @@ final class RecordingSpan extends PropagatedTrace {
         // An attempt still open when the exchange ended carried it to the end: a tunnel's connection.
         int status = open ? record.responseCode() : attempt.status;
         String errorType = attempt.errorType;
-        if (open && errorType == null && Semconv.isError(record)) errorType = Semconv.errorType(record);
+        // (A client that failed the TLS handshake with the proxy says nothing of the server's connection.)
+        if (open && errorType == null && Semconv.isError(record) && !Semconv.clientTlsFailed(record)) {
+            errorType = Semconv.errorType(record);
+        }
         Attrs a = new Attrs(limits.maxAttributes(), limits.maxAttributeValueLength());
         a.put("http.request.method", Semconv.method(request.method()));
         if (attempt.tunnelBackend == null) {

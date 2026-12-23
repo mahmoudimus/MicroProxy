@@ -304,7 +304,11 @@ public final class FlowRecord {
         return java.util.Collections.unmodifiableSet(responseFlags);
     }
 
-    /** {@return why the proxy had to answer itself (see {@link FlowContext#failure()}), or empty} */
+    /**
+     * {@return why the proxy had to answer itself, or the client of an intercepted tunnel failed its TLS
+     * handshake, with the {@linkplain #responseCodeDetails() details} {@code downstream_tls_failed}
+     * (see {@link FlowContext#failure()}); or empty}
+     */
     public Optional<ProxyFailure> failure() {
         return Optional.ofNullable(failure);
     }

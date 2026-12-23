@@ -116,6 +116,12 @@ public sealed interface ProxyFailure {
      * request's {@link HttpFilters#proxyToServerTlsHandshakeTimeout()}), e.g. because its
      * certificate is not trusted. Default {@code 502}.
      *
+     * <p>Also the failure of an intercepted {@code CONNECT} whose client did not complete the TLS
+     * handshake with the proxy, because it does not trust the proxy's certificate say: the
+     * {@code CONNECT} was answered already, so no filter or {@link FailureResponder} is asked, and only
+     * the exchange's {@link FlowRecord} shows it, with the details {@code downstream_tls_failed}
+     * and without the flag {@link ResponseFlag#UPSTREAM_CONNECTION_FAILURE}.
+     *
      * <p>{@code cause} is the handshake's own exception, as the JDK threw it, with its whole cause
      * chain: an {@link javax.net.ssl.SSLHandshakeException} whose causes say, for example, that the
      * certificate was revoked (a {@link java.security.cert.CertPathValidatorException} with reason
