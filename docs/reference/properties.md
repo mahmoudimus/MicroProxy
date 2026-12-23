@@ -27,6 +27,8 @@ Boolean keys take `true`, `on` or `1`; anything else is false. Lists are comma-s
 addon, HAR and replay options are command-line flags only (see [Addons, HAR and
 replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 
+<div class="mp-explorer-source" markdown data-search="Search keys, such as timeout or cache">
+
 ## Keys
 
 | key | meaning | default |
@@ -265,3 +267,5 @@ behave in more than one way. `policy.<field>` sets a field for every client prot
 | largest request head in KiB, `1` to `8192` | `policy.max_request_headers_kb` | `policy.http1.max_request_headers_kb` | `policy.http2.max_request_headers_kb` | `policy.http3.max_request_headers_kb` | each protocol's own limit |
 | request headers whose names contain an underscore: `allow`, `drop_header` or `reject_request` | `policy.headers_with_underscores_action` | `policy.http1.headers_with_underscores_action` | `policy.http2.headers_with_underscores_action` | `policy.http3.headers_with_underscores_action` | `allow` |
 | accept requests with both `Transfer-Encoding` and `Content-Length` (HTTP/1 only) | | `policy.http1.allow_chunked_length` | | | `allow_chunked_length` |
+
+</div>

@@ -1,31 +1,89 @@
 # Admin, readiness and draining
 
-Serve Envoy's admin API on a listener of its own (stats, readiness, configuration, log levels,
-draining), and stop the proxy gracefully with server states, drains and a drain time. Use this page
-to run MicroProxy behind a load balancer or on Kubernetes; every path and flag is listed in the
-[admin endpoints reference](../reference/admin-api.md).
+Run the proxy behind a load balancer or on Kubernetes: check that it is ready, read its stats and configuration, change log
+levels, and take it out of service without cutting requests. The paths are those of Envoy's admin API.
 
-## Admin interface
-
-The admin listener serves Envoy's admin API (the same paths and semantics, reimplemented) on a
-listener of its own, apart from the proxy's: metrics for Prometheus, readiness for load balancers
-and orchestrators, the configuration in effect, log levels, and draining. It runs on the JDK's
-built-in HTTP server (`com.sun.net.httpserver`, module `jdk.httpserver`), so it adds no dependency;
-a `jlink`ed runtime needs `--add-modules jdk.httpserver`. It turns [metrics](metrics.md#metrics-envoy-compatible-stats) on.
+<a id="admin-interface"></a>
 
 ```sh
-java -jar microproxy.jar --port 8080 --admin-port 9901            # admin on 127.0.0.1:9901
-
-curl -s localhost:9901/ready                                       # LIVE
-curl -s 'localhost:9901/stats?filter=^cluster\.&usedonly'
-curl -s localhost:9901/stats/prometheus
-curl -s -X POST 'localhost:9901/logging?org.microproxy.impl.Tls=debug'
-curl -s -X POST 'localhost:9901/drain_listeners?graceful'         # drain for --drain-time
+java -jar microproxy.jar --port 8080 --admin-port 9901      # on 127.0.0.1 only
 ```
 
+| To | Run |
+|---|---|
+| ask whether it is ready | `curl -s localhost:9901/ready` prints `LIVE` |
+| read the stats | `curl -s 'localhost:9901/stats?filter=downstream_rq&usedonly'` |
+| feed Prometheus | `curl -s localhost:9901/stats/prometheus` |
+| see the configuration in effect | `curl -s localhost:9901/config_dump` |
+| log more | `curl -s -X POST 'localhost:9901/logging?org.microproxy.impl.Tls=debug'` |
+| take it out of service | `curl -s -X POST 'localhost:9901/drain_listeners?graceful'` |
+| stop it | `curl -s -X POST localhost:9901/quitquitquit` |
+
+The [admin reference](../reference/admin-api.md) lists every path and flag. The listener turns [metrics](metrics.md) on.
+
+## Security
+
+The admin API can drain and stop the proxy, so it listens on `127.0.0.1` unless you say otherwise.
+
+- **Another address needs a token.** Without one the proxy refuses to start. `--admin-insecure` allows it all the same, and
+  logs a warning.
+- **Give the token** with `--admin-token-file`, which keeps it out of the process list, or `--admin-token`. Every path but
+  `/ready` then asks for `Authorization: Bearer <token>`.
+- **It speaks plain HTTP.** To reach it from elsewhere, bind it to a private address with a token. Or tunnel to it, with
+  `kubectl port-forward` or SSH.
+- **For Prometheus and probes,** use the read-only [stats listener](../reference/admin-api.md#stats-listener)
+  (`--stats-port 9902`). It cannot change the proxy.
+- **Secrets are redacted** in `/config_dump` and `/server_info`.
+
+<details markdown>
+<summary>What is redacted, and how web pages are kept out</summary>
+
+- Redacted: key store passwords, the admin token, proxy credentials, those in chained proxy URLs, the interception CA's
+  private key and password, and `--script-var` values. So is any option named for a password, token, secret or credential.
+- On a loopback address it answers only requests whose `Host` is `localhost` or a loopback address, which stops DNS
+  rebinding. It refuses every `POST` with an `Origin`, as a browser would send.
+- An address counts as loopback only if it is one. A wildcard such as `0.0.0.0`, or a name that resolves elsewhere, does not.
+- The token also works as the password of basic authentication, with any user name. A token with a colon is the whole
+  `user:password`. It is compared in constant time.
+
+</details>
+
+## Lifecycle, draining and shutdown
+
+Take the proxy out of service in two steps:
+
+1. **Drain.** `/ready` fails at once, so the load balancer stops sending. Clients that still come are served and told to
+   reconnect elsewhere. After the drain time, what is still open is closed.
+2. **Stop.** `SIGTERM`, Ctrl-C or `/quitquitquit`. Nothing new is accepted, and requests in progress get up to
+   `--drain-time`, 10 seconds by default, to finish.
+
+| To | Admin API | Java |
+|---|---|---|
+| drain | `POST /drain_listeners?graceful` | `drain(time)` |
+| stop | `POST /quitquitquit` | `stop()` |
+| close everything at once | | `abort()` |
+| stop accepting, and leave open connections alone | `POST /drain_listeners` | `stopListeners()` |
+| fail the health check, and undo it | `POST /healthcheck/fail`, `/healthcheck/ok` | `setHealthCheckFailed` |
+
+`/ready` answers `200 LIVE`, or `503` and why:
+
+| State | When |
+|---|---|
+| `INITIALIZING` | it is starting |
+| `DRAINING` | it is draining or stopping |
+| `HEALTH_CHECK_FAILED` | after `/healthcheck/fail` |
+| `OVERLOADED` | the [overload manager](../guides/overload-manager.md#readiness) refuses requests, with `--overload-fail-readiness` |
+
+**A health check on the proxy's own port:** `--health-check-path /healthz` answers `200` there, or `503` while it drains or
+the health check fails. It needs no login. With `--health-check-pass-through` a healthy check goes on to the server.
+
+<details markdown>
+<summary>From Java</summary>
+
 ```java
+var loopback = InetAddress.getLoopbackAddress();
 HttpProxyServer proxy = MicroProxy.bootstrap()
-        .withAdmin(new InetSocketAddress(InetAddress.getLoopbackAddress(), 9901))
+        .withAdmin(new InetSocketAddress(loopback, 9901))
         .withAdminToken(System.getenv("MICROPROXY_ADMIN_TOKEN"))   // optional
         .withDrainTime(Duration.ofSeconds(20))
         .start();
@@ -34,90 +92,33 @@ proxy.drain(Duration.ofSeconds(20));    // returns when the drain is over
 proxy.stop();                           // STOPPED
 ```
 
-### Security
+`withAdminInsecure(true)` is `--admin-insecure`, and `withHealthCheckPath("/healthz", passThrough)` the health check.
 
-The admin API can drain and stop the proxy, so it listens on `127.0.0.1` unless told
-otherwise. It fails closed: an address that is not loopback (a wildcard such as `0.0.0.0`, an
-interface address, or a name that resolves to one) with no token refuses to start, naming the
-address, unless `--admin-insecure` (`withAdminInsecure(true)`) allows it and logs a warning. A
-token (`withAdminToken`, `--admin-token`) is required on every path but
-`/ready`: as `Authorization: Bearer <token>`, or as the password of basic authentication with
-any user name (or as `user:password` itself, when the token has a colon); it is compared in
-constant time. Bound to a loopback address, the listener also answers only requests whose `Host`
-is `localhost` or a loopback address, so a web page cannot reach it through DNS rebinding, and it
-refuses every `POST` that carries an `Origin`, as a browser's would. It speaks plain HTTP: to reach
-it from elsewhere, bind it to a private address with a token, or tunnel to it (`kubectl
-port-forward`, SSH). `/config_dump` and `/server_info` redact the secrets they would show: key
-store passwords, the admin token, proxy authentication credentials and those in chained proxy
-URLs, the interception CA's private key and its key store password, `--script-var` values, and any
-option named for a password, token, secret or credential.
+</details>
 
-### Threads
+<details markdown>
+<summary>How clients are told to leave, and what is counted</summary>
 
-The JDK's server reads requests and writes responses inside `synchronized` methods
-(`sun.net.httpserver.Request.ReadStream.read` and `WriteStream.write`). On JDK 21 a virtual thread
-blocked in one pins its carrier, so a client sending its request or reading the answer slowly
-would hold one of the few carriers every virtual thread of the proxy shares. The admin listener
-therefore runs on four platform threads of its own (idle keep-alive connections hold none: they
-wait in the server's selector). `HttpsServer` pins the same way, and more, which is why the admin
-listener has no TLS. JDK 24 (JEP 491) no longer pins on monitors.
+- An HTTP/1 response gets `Connection: close`. An HTTP/2 or HTTP/3 connection gets GOAWAY, and its last request is served.
+- `--drain-strategy gradual`, the default, tells more and more clients as the drain goes on. `immediate` tells every
+  connection at once, and closes idle ones.
+- With `gradual` it is a matter of chance for each request. An HTTP/1 client that sends few may stay until the end.
+- After a drain the proxy stays `DRAINING`, with the admin listener up, until it is stopped. The admin listener closes last,
+  after what was added with `closeOnStop`.
+- A failed health check also makes every new request drain its connection.
+- The health-check answer comes before authentication and filters. A `503` carries
+  `x-envoy-immediate-health-check-fail: true`.
+- Stopping the listeners closes the TCP one. The UDP ones (HTTP/3, transparent QUIC) refuse new connections.
+- Counted: `http.<name>.downstream_cx_drain_close`, `listener_manager.listener_stopped`,
+  `listener_manager.total_listeners_active` and `total_listeners_draining`.
+- `server.live` is 1 only while `LIVE`. `server.state` is 0 live, 1 draining, 2 pre-initializing, 3 initializing, and 4
+  stopped, which Envoy does not have.
 
-### Logging levels
-
-The proxy logs through `System.Logger`, which the JDK backs with
-`java.util.logging` unless another backend is on the class path (SLF4J's
-`slf4j-jdk-platform-logging`, Log4j's `log4j-jpl`). With `java.util.logging`, `/logging` lists the
-loggers under `org.microproxy` and `io.github.mahmoudimus` with their effective levels, and sets
-them with Envoy's names (`trace`, `debug`, `info`, `warning`, `error`, `critical`, `off`) or
-`java.util.logging`'s (`FINE`, `ALL`, ...); a root handler that would drop the records of a lower
-level is lowered to it. With another backend, `/logging` says which one, and levels are set there:
-the JDK gives no portable way to change them.
-
-## Lifecycle, draining and shutdown
-
-A proxy is `INITIALIZING` while it starts (the admin listener first, then the proxy's own),
-`LIVE` once it serves, `DRAINING` once it drains, stops accepting or stops, and `STOPPED` at the
-end: `HttpProxyServer.state()`, the admin's `/ready`, and the `server.state` gauge with Envoy's
-numbers (0 live, 1 draining, 2 pre-initializing, 3 initializing; 4 stopped, which Envoy has not).
-
-- **Drain** (`drain(time)`, `POST /drain_listeners?graceful`): `/ready` fails at once, and the
-  listeners keep accepting, so that clients a load balancer still sends are served. Each new
-  request is told to go elsewhere: an HTTP/1 response gets `Connection: close` and its connection
-  closes after it; an HTTP/2 or HTTP/3 connection is sent GOAWAY (the request is served, and named
-  the last one). With the `gradual` strategy (Envoy's default) the chance that a request does so
-  grows from 0 at the start of the drain to 1 at its end, so clients move away gradually; with
-  `immediate`, every connection is told at once (idle ones close now). Exchanges in progress get
-  until the drain time is over; then the listeners close and so does every connection still open.
-  The proxy stays `DRAINING`, its admin listener up, until it is stopped.
-- **Stop accepting** (`stopListeners()`, `POST /drain_listeners`): the TCP listener closes, the UDP
-  ones (HTTP/3, transparent QUIC) refuse new QUIC connections, and open connections are left
-  alone.
-- **Stop** (`stop()`, `POST /quitquitquit`, and the launcher's SIGTERM or Ctrl-C): the listeners
-  close, idle connections close, HTTP/2 and HTTP/3 ones get GOAWAY, HTTP/1 ones close after their
-  exchange in progress; exchanges get up to the drain time to finish (`withDrainTime`,
-  `--drain-time`, 10 seconds by default), then everything is closed, resources added with
-  `closeOnStop` are closed, and last the admin listener. `abort()` closes everything at once.
-- **Health check** (`setHealthCheckFailed`, `POST /healthcheck/fail` and `/healthcheck/ok`): while
-  it fails, `/ready` answers `503 HEALTH_CHECK_FAILED`, and every new request drains its
-  connection, as Envoy does. `withHealthCheckPath("/healthz", passThrough)` (`--health-check-path`)
-  answers health checks on the proxy's own listener, before authentication and the filters, as
-  Envoy's health check filter: an origin-form request for the path gets `200`, or `503` with
-  `x-envoy-immediate-health-check-fail: true` while the health check fails or the proxy is not
-  `LIVE`. With pass-through, a healthy check goes on to the server (in reverse mode, the
-  upstream's own health) and only failures are answered by the proxy.
-- **Overload** ([overload manager](../guides/overload-manager.md)): with
-  `--overload-fail-readiness`, `/ready` answers `503 OVERLOADED` while `stop_accepting_requests`
-  is saturated; `GET /overload` shows the resource pressures and the actions in effect.
-
-The drain counts `http.<name>.downstream_cx_drain_close` (connections told to go away),
-`listener_manager.listener_stopped`, and the gauges `listener_manager.total_listeners_active` and
-`total_listeners_draining`; `server.live` is 1 only while `LIVE`.
+</details>
 
 ### Kubernetes
 
-Readiness follows `/ready`; on deletion, a `preStop` hook drains while the
-endpoints controller and the load balancers forget the pod, then the kubelet's SIGTERM stops the
-proxy, which finishes the exchanges still in progress:
+A `preStop` hook drains while the load balancers forget the pod. The kubelet's `SIGTERM` then stops the proxy.
 
 ```yaml
 spec:
@@ -138,7 +139,8 @@ spec:
               - sh
               - -c
               - |
-                curl -sf -X POST -H "Authorization: Bearer $(cat /etc/microproxy/admin-token)" \
+                TOKEN="$(cat /etc/microproxy/admin-token)"
+                curl -sf -X POST -H "Authorization: Bearer $TOKEN" \
                   'http://127.0.0.1:9901/drain_listeners?graceful&inboundonly'
                 sleep 15
       volumeMounts: [{name: admin-token, mountPath: /etc/microproxy, readOnly: true}]
@@ -147,22 +149,53 @@ spec:
       secret: {secretName: microproxy-admin-token}
 ```
 
-The kubelet probes the pod's address, so this binds the admin listener to every interface, with a
-token. To keep it on loopback instead, add the read-only
-[stats listener](../reference/admin-api.md#stats-listener) (`--stats-port 9902`) and point the
-probes (`/ready`, `/live`) and Prometheus (`/stats/prometheus`) at it; or probe with `exec` (`curl -sf localhost:9901/ready`), or
-give the proxy `--health-check-path /healthz` and probe `httpGet: {path: /healthz, port: 8080}`,
-which also fails while draining. Without a `preStop` hook (an image without `curl` or `sh`),
-SIGTERM alone stops accepting at once and lets the exchanges in progress finish for up to
-`--drain-time`; a `preStop` of `sleep 5` covers most of the time endpoints take to update.
+The kubelet probes the pod's address, which is why the admin listener is on every interface here, with a token.
 
-### Limitations
+<details markdown>
+<summary>Keeping the admin listener on loopback, and images without curl</summary>
 
-`/clusters` lists the clusters that have stats so far, so a chained proxy shows
-once it has been used; every cluster is reported `healthy`, as the proxy runs no active health
-checks. `?usedonly` keeps what is not zero, where Envoy keeps what was ever written (a gauge back
-at zero shows there). A gradual drain is a matter of chance per request, so an HTTP/1 client that
-sends few requests may keep its connection until the drain ends. Envoy's `?inboundonly` and
-`traffic_direction` distinction has nothing to choose from here, and the admin listener itself is
-never drained. Scripts do not see the state: they run per request, and a draining proxy's own
-answers (`Connection: close`, GOAWAY) need nothing from them.
+To keep it on loopback, probe something else:
+
+- the stats listener (`--stats-port 9902`), with `/ready`, `/live` and `/stats/prometheus`;
+- `exec` with `curl -sf localhost:9901/ready`;
+- `--health-check-path /healthz` and `httpGet: {path: /healthz, port: 8080}`, which also fails while draining.
+
+Without a `preStop` hook, `SIGTERM` alone stops accepting at once and lets requests finish for up to `--drain-time`. A
+`preStop` of `sleep 5` covers most of the time endpoints take to update.
+
+</details>
+
+## Logging levels
+
+`GET /logging` lists the proxy's loggers, and a `POST` changes them until the next start. Levels are `trace`, `debug`,
+`info`, `warning`, `error`, `critical` and `off`. `POST /logging?level=debug` sets them all.
+
+<details markdown>
+<summary>With SLF4J or Log4j, and what is changed</summary>
+
+- This works with the JDK's own `java.util.logging`, whose level names (`FINE`, `ALL`) are taken too.
+- The proxy logs through `System.Logger`. With another backend on the class path (`slf4j-jdk-platform-logging`,
+  `log4j-jpl`), set levels there: `/logging` only says which one it is.
+- The loggers are those under `org.microproxy` and `io.github.mahmoudimus`. A root handler that would drop the records is
+  lowered too.
+
+</details>
+
+## Limitations
+
+- `/clusters` lists a chained proxy once it has been used. Every cluster reads `healthy`, as there are no active health
+  checks.
+- A filter with characters such as `^`, `\` or `|` must be URL-encoded:
+  `curl -sG localhost:9901/stats --data-urlencode 'filter=^cluster\.'`.
+
+<details markdown>
+<summary>Differences from Envoy, the JDK module and threads</summary>
+
+- `?usedonly` keeps what is not zero. Envoy keeps what was ever written.
+- `?inboundonly` changes nothing, as every listener is inbound. The admin listener is never drained.
+- Scripts do not see the server's state.
+- It runs on the JDK's HTTP server. A `jlink`ed runtime needs `--add-modules jdk.httpserver`.
+- It has four platform threads of its own. On JDK 21 a slow client of that server would otherwise hold threads the proxy
+  shares. For the same reason it has no TLS. JDK 24 lifts that limit.
+
+</details>

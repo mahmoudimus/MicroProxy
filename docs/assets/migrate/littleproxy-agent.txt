@@ -1,0 +1,303 @@
+# Move a project from LittleProxy to MicroProxy: instructions for a coding agent
+
+You are changing a Java project that uses LittleProxy (`org.littleshoot.proxy`) so that it uses MicroProxy
+(`org.microproxy`). A recipe does the mechanical part. You do the rest, and the user makes the decisions.
+
+Rules:
+
+- Work through the steps in order. Each ends with a check. Do not go on until it passes.
+- Change only what the move needs. No reformatting, no other upgrades, no clean-up.
+- Do not weaken, skip or delete a test to make it pass. A test may change only in three ways: where it names LittleProxy's own
+  types, loggers or files; to pass the destination policy it needs (question 1, 5); and to pass the test's own CA or
+  certificate (question 3).
+- Never turn a protection off without asking: `DestinationPolicy.permitAll()`, `--allow-all-destinations`,
+  `SslContexts.trustAll()`, `--mitm-trust-all`, `--admin-insecure`, `--server`, `withAllowLocalOnly(false)`,
+  `--connect-any-port`, `--connect-ip-literals`, `--allow-chunked-length`, `--allow-trace`,
+  `--proxy-protocol-mode optional`, and a limit or timeout of 0, or their counterparts in Java and in properties files.
+- Do not guess a method. Look it up in the version the recipe put into the build file, for example in its sources:
+
+  ```bash
+  V=0.11.2   # the version in the build file
+  curl -fsS -o /tmp/microproxy-$V-sources.jar https://repo1.maven.org/maven2/io/github/mahmoudimus/microproxy/$V/microproxy-$V-sources.jar
+  unzip -p /tmp/microproxy-$V-sources.jar org/microproxy/HttpFilters.java
+  ```
+
+  The same Javadoc is at `https://javadoc.io/doc/io.github.mahmoudimus/microproxy/<version>`, if that site has the version. The
+  one at https://mahmoudimus.github.io/MicroProxy/api/ is for the next release, and may name methods yours does not have.
+- Background for the user: https://mahmoudimus.github.io/MicroProxy/migrating-from-littleproxy/
+
+## 1. Look first
+
+1. `git status` must be clean. If it is not, stop and ask. Create a branch. If Git has no `user.name` or `user.email`, ask the
+   user for them, or leave the commits to the user. Do not invent an identity.
+2. Check that Java 21 or newer runs the build (`java -version`, and the build's toolchain). If the project must run on an
+   older Java, stop and tell the user: MicroProxy needs 21.
+3. Run the project's tests. Write down how many ran and how many failed. If `git status` now shows build output (`target/`,
+   `build/`, `.gradle/`), the project does not ignore it. Do not commit it, and do not change `.gitignore`: add files to each
+   commit by name, and add those folders to `.git/info/exclude`.
+4. List every use, also outside Java, and keep the list:
+
+   ```bash
+   git grep -nEi 'littleproxy|littleshoot|io\.netty'
+   ```
+
+**Check:** you have the test counts and the list. If tests failed already, tell the user before you go on.
+
+## 2. Run the recipe
+
+Maven, in the project's top folder:
+
+```bash
+mvn org.openrewrite.maven:rewrite-maven-plugin:6.46.1:run -Drewrite.configLocation=https://mahmoudimus.github.io/MicroProxy/assets/migrate/littleproxy.yml -Drewrite.activeRecipes=org.microproxy.migrate.LittleProxyToMicroProxy
+```
+
+Gradle: put both files in one folder outside the project, then run the task.
+
+```bash
+RECIPE=$(mktemp -d)
+curl -fsS -o "$RECIPE/littleproxy.yml" https://mahmoudimus.github.io/MicroProxy/assets/migrate/littleproxy.yml
+curl -fsS -o "$RECIPE/littleproxy.init.gradle" https://mahmoudimus.github.io/MicroProxy/assets/migrate/littleproxy.init.gradle
+./gradlew --init-script "$RECIPE/littleproxy.init.gradle" rewriteRun
+```
+
+The recipe needs the project to compile with LittleProxy, so run it before you change anything. It does not stop at what it
+cannot do: that no longer compiles, or has a comment that starts with `MicroProxy migration:`.
+
+**Check:** `git diff --stat` shows the build file and the Java files that used LittleProxy. The build file names
+`io.github.mahmoudimus:microproxy`. Commit.
+
+## 3. Make it compile
+
+Some lines here depend on answers you get only in step 6: the CA, the trusted certificates, the allowed addresses. Write a
+draft that keeps every protection on, note the place, and revise it after the answers. Do not ask twice.
+
+1. Set the project's Java level to 21 if it is lower (`maven.compiler.release`, `sourceCompatibility`, a toolchain, CI). The
+   compiler says "wrong version 65.0" until then.
+2. LittleProxy brought Netty with it. If a file still uses `io.netty` for the project's own server or client, add the Netty
+   modules it needs (`io.netty:netty-codec-http`, ...) as direct dependencies, in the version it had, with the scope it needs.
+   Files that use Netty only to talk to the proxy lose it.
+3. LittleProxy also brought `slf4j-api`, Guava and `commons-lang3`. If the project's own code uses one, add it.
+4. Compile main and test code. Fix each error with the tables below. Compile again until there are none.
+
+### HTTP messages and bodies
+
+| LittleProxy and Netty | MicroProxy |
+|---|---|
+| `content().toString(UTF_8)` | `HttpBodies.text(message)`; `message.contentAsString(UTF_8)` only if it cannot be compressed |
+| `content().readableBytes()` | `contentLength()` |
+| `content().clear().writeBytes(bytes)`, `replace(buf)` | `HttpBodies.setText(message, text)` or `HttpBodies.setDecoded(message, bytes)`; `setContent(bytes)` only if it is not compressed |
+| `Unpooled.copiedBuffer(text, UTF_8)`, `Unpooled.wrappedBuffer(bytes)` | the `String` or the `byte[]` |
+| `new DefaultFullHttpResponse(version, status, buf)` | the same with a `byte[]` or a `String` |
+| `retain()`, `release()`, `ReferenceCountUtil`, `duplicate()` | delete |
+| `CharsetUtil` | `java.nio.charset.StandardCharsets` |
+| `HttpResponseStatus.CONFLICT` and others not there | `HttpResponseStatus.valueOf(409, "Conflict")` |
+| `message == LastHttpContent.EMPTY_LAST_CONTENT` | `message instanceof LastHttpContent last && !(message instanceof FullHttpMessage) && last.content().length == 0 && last.trailingHeaders().isEmpty()`: a full message is a `LastHttpContent` too |
+| `headers().contains(name, value, true)` | `headers().getAll(name).stream().anyMatch(value::equalsIgnoreCase)`: `get` returns the first field only |
+| `headers().getInt(name)` | parse `headers().get(name)` |
+| `headers().remove(name).set(...)`, chained | two statements: `remove` returns a `boolean` |
+| a helper of the project that takes Netty's messages | change its types like the recipe did elsewhere |
+
+**Compressed bodies.** LittleProxy decompressed a body before a buffering filter saw it. MicroProxy hands it over as it was
+sent. `HttpBodies.text`, `decoded`, `setText` and `setDecoded` handle both, and compress again. They throw `IOException`.
+Where a body may use a coding they do not know, test `HttpBodies.canDecode(message)` first and leave the others alone.
+`Content-Length` is set for you.
+
+### Filters and trackers
+
+| LittleProxy | MicroProxy |
+|---|---|
+| `this.ctx` in an `HttpFiltersAdapter` | `this.flowContext` |
+| `ctx.channel().remoteAddress()` | `flowContext.getDirectClientAddress()`, the TCP peer. `getClientAddress()` also honors a trusted proxy in front |
+| `ctx.channel().localAddress()` | `flowContext.getLocalAddress()` |
+| `ctx.channel().attr(KEY)`, state per connection | your own map by `flowContext.getConnectionId()`, emptied in `ActivityTracker.clientDisconnected` |
+| `ctx.pipeline()...` | nothing. Say in your report what it did |
+| `proxyToServerConnectionSucceeded(ChannelHandlerContext)` | `proxyToServerConnectionSucceeded(FullFlowContext)` |
+| `filterRequest(HttpRequest)` of `HttpFiltersSourceAdapter` | `filterRequest(HttpRequest, FlowContext)` |
+| `proxyToServerConnectionQueued`, `connectionSaturated`, `connectionWritable` | delete: there are no such events. If the project uses what they counted, tell the user |
+| `getTimingData("dns_resolution_...")`, `getTimings()` | `FlowContext.timings()`. The old methods compile, but the proxy puts nothing in |
+| `requestTimeout()` | `maxStreamDuration()` |
+| `shouldBufferRequest(request)` | `HttpFilters.requestBufferSizeInBytes(request)`, 0 to stream |
+| `ProxyUtils` | write the few lines yourself, or use `HttpUtil` |
+
+### The server, TLS and interception
+
+| LittleProxy | MicroProxy |
+|---|---|
+| `withThreadPoolConfiguration`, `withServerGroup` | delete: each connection has a virtual thread |
+| `bootstrapFromFile("file")` | `MicroProxy.bootstrapFromFile(Path.of("file"))`, which throws `IOException` |
+| `int getIdleConnectionTimeout()`, `setIdleConnectionTimeout(int)` | the same with a `Duration` |
+| `Launcher.main(...)` | `org.microproxy.Launcher.main(...)`, with the flags of step 5 |
+| `TransportProtocol`, `getTransportProtocol()` | delete |
+| a method that returned an `SSLEngine` (`getSslContext`, `serverSslContext`, `clientSslContextFor`) | return the `SSLContext` you made the engine from |
+| settings on the `SSLEngine` (protocols, ciphers, client certificates) | `configure(SSLSocket, clientMode)` of an `SslContextSource`, `configureServerSocket(SSLSocket)` of a `MitmManager` |
+| `serverSslEngine()` without arguments | delete |
+| `SelfSignedSslEngineSource`, for a TLS listener or an encrypted chained proxy | `org.microproxy.tls.SelfSignedSslContextSource`, with the arguments below |
+| `new SelfSignedMitmManager(...)`, or a manager of LittleProxy-mitm (`org.littleshoot.proxy.mitm`) | `CertificateAuthorityMitmManager`, below |
+
+`SelfSignedSslContextSource` makes a new certificate in memory on each run. Its arguments are
+`(trustAllServers, sendCerts, names...)`:
+
+| `new SelfSignedSslEngineSource(...)` | `new SelfSignedSslContextSource(...)` |
+|---|---|
+| `()`, `(path)` | `()`, which is `(false, true)` |
+| `(trustAll)` | `(trustAll)` |
+| `(trustAll, sendCerts)`, `(path, trustAll, sendCerts)` | `(trustAll, sendCerts)` |
+| `(path, trustAll, sendCerts, alias, password)` | `(trustAll, sendCerts)`, or your key store, below |
+
+- The certificate covers `localhost`, `127.0.0.1` and `::1`. For other hosts, pass their names or addresses after `sendCerts`. They
+  replace those three.
+  Without `trustAll`, the name is checked now. LittleProxy did not check it.
+- Both ends must share one instance, as it trusts only its own certificate.
+- If the key store file exists and clients trust or pin its certificate, keep it for the listener:
+  `new org.microproxy.tls.KeyStoreSslContextSource(Path.of(file), password)`, with the password as a `char[]`. LittleProxy's default password was
+  `Be Your Own Lantern`. It trusts the JDK's CAs, not its own certificate.
+
+For interception, start from this draft:
+
+```java
+CertificateAuthority ca = CertificateAuthority.loadOrCreate(
+        Path.of("microproxy-ca.p12"), password, "MicroProxy CA");
+ca.writeCertificatePem(Path.of("microproxy-ca.pem"));        // what clients must trust
+bootstrap.withManInTheMiddle(new CertificateAuthorityMitmManager(ca));
+```
+
+These classes are in `org.microproxy.tls`. The draft checks servers' certificates, which `SelfSignedMitmManager(path)` did not:
+question 3 of step 6. Questions 3 and 4 may change it. Keep `microproxy-ca.p12` out of Git.
+
+To trust a private CA as well, pass `SslContexts.systemDefaultPlus(certificate)` as the second argument. **Call it only with at
+least one certificate.** Without any, it makes a context that fails for every site. If the list can be empty, use the
+constructor without a second argument, or `SslContexts.systemDefault()`.
+
+**Check:** main and test code compile, and this prints nothing:
+
+```bash
+git grep -nE 'org\.littleshoot' -- '*.java' '*.kt' '*.groovy' '*.scala'
+```
+
+## 4. Find what compiles but does nothing
+
+The compiler says nothing about a method that is no longer called and has no `@Override`. Go through every line this prints:
+
+```bash
+git grep -nE 'MicroProxy migration:|proxyToServerConnectionQueued|proxyToServerConnectionSucceeded|connectionSaturated|connectionWritable|newSslEngine|getTransportProtocol|getTimingData|getTimings|requestTimeout\(\)|shouldBufferRequest|clientMitmHandshakeFailed' -- '*.java' '*.kt' '*.groovy' '*.scala'
+git grep -nE '(content|decoded)\(\)' -- '*.java' '*.kt' '*.groovy' '*.scala'
+```
+
+Do what each `MicroProxy migration:` comment says, then delete the comment, and the blank line after it if there is one. Add `@Override` to each filter, tracker and TLS
+method you touched. In the second list, look for a body that is read or changed without `HttpBodies`.
+
+**Check:** no `MicroProxy migration:` is left, and it still compiles.
+
+## 5. Command lines, properties files and logging
+
+Use the list of step 1: scripts, Dockerfiles, service units, Kubernetes files, READMEs, CI.
+
+LittleProxy is started with `./run.bash` or the class `org.littleshoot.proxy.Launcher`, MicroProxy with
+`java -jar microproxy.jar` or `org.microproxy.Launcher`. Its flags have dashes, and switches take no value.
+
+| LittleProxy | MicroProxy |
+|---|---|
+| `--config`, `--port`, `--address`, `--name`, `--mitm` | the same |
+| `--server` | **delete it.** It kept LittleProxy running. MicroProxy always does, and there `--server` listens on every network interface |
+| `--allow_local_only true` | nothing, it is the default |
+| `--allow_local_only false` | `--server`: ask, question 2 |
+| `--proxy_alias x` | `--proxy-alias x` |
+| `--dnssec true`, `--transparent true` | `--dnssec`, `--transparent` |
+| `--allow_requests_to_origin_server true` | `--allow-requests-to-origin-server` |
+| `--allow_proxy_protocol true` | `--accept-proxy-protocol` |
+| `--send_proxy_protocol true` | `--send-proxy-protocol` |
+| `--throttle_read_bytes_per_second r`, `--throttle_write_bytes_per_second w` | `--throttle r w` |
+| `--activity_log_format f` | `--activity-log-format f` |
+| `--nic a` | no flag: `nic = a` in the properties file |
+| `--log_config f` | `-Djava.util.logging.config.file=f`, in that format, before `-jar` |
+| `--client_to_proxy_worker_threads`, `--proxy_to_server_worker_threads`, `--acceptor_threads` | delete |
+| `--authenticate_ssl_clients`, `--ssl_clients_...` | `--listener-keystore file --listener-keystore-password pw` for the TLS listener. Client certificates need Java. Ask |
+| a switch with `false` | delete |
+
+`--config` reads the same properties file, with the same keys, except:
+
+| Key | Do |
+|---|---|
+| `client_to_proxy_worker_threads`, `proxy_to_server_worker_threads`, `acceptor_threads` | delete, they are not read |
+| `authenticate_ssl_clients`, `ssl_clients_...` | not read: `listener_keystore`, `listener_keystore_password`. Ask |
+| `port`, `address`, in a file that LittleProxy's launcher read | that launcher ignored both, and took `--port` or 8080 on loopback, unless `--address` was given. MicroProxy obeys them. Ask which is meant |
+
+**Logging.** MicroProxy logs to `System.Logger`, which writes to `java.util.logging`. If the project uses SLF4J, add
+`org.slf4j:slf4j-jdk-platform-logging` in its SLF4J version (2.0 or newer). For Log4j add
+`org.apache.logging.log4j:log4j-jpl`. In logging configuration and in tests, change logger names from
+`org.littleshoot.proxy` to `org.microproxy`.
+
+**Check:** `git grep -nEi 'littleproxy|littleshoot'` prints only names the user chose, such as a file name or a sentence, and
+MicroProxy's own `withLittleProxyCompatibility`, `--littleproxy-compat`, `littleproxy_compatibility` and
+`ProtocolPolicy.littleProxy()`. Start
+each changed command line once, see that it starts, and stop it.
+
+## 6. Ask the user
+
+Find out which of these apply, from the code, the tests and the configuration. Ask about each that does, in one message, with
+what you found and what you suggest. Wait for the answer. Skip the others, and say in the report that you did.
+
+**If the project is a library,** or nothing in it starts the proxy in production, there is no place for the production answers.
+Make each a parameter of the method that builds the proxy, whose default is MicroProxy's own. Set it in the tests to what
+they need. List the parameters in the report, for whoever calls the library. Never invent an address, a port, a path or a
+password as a constant.
+
+1. **Internal addresses are refused.** MicroProxy answers `403` for loopback, private networks, cloud metadata and names
+   like `localhost`, and `502` for a name that resolves to one. This also covers a chained proxy that a `ChainedProxyManager`
+   returns. *Applies if* the proxy, or a test, reaches a server or a chained proxy at such an address. *Ask:* "Which internal
+   addresses may this proxy reach?" *Suggest* only what you saw:
+   `withDestinationPolicy(DestinationPolicy.builder().allow("10.20.0.7/32").build())` or `--allow-internal 10.20.0.7/32`.
+
+   **What you allow is open to every client.** A range allowed for a chained proxy also lets clients send requests to any
+   address in it, on any port. They can also `CONNECT` to it by IP address, on the allowed ports. Say so when you ask. For a chained
+   proxy, suggest one of these, the first if it fits:
+
+   - No allowance: `new UpstreamProxyManager("http://user:password@10.20.0.7:3128", null, NoProxyRules.none())`, or
+     `--upstream-proxy`. MicroProxy may connect to exactly that proxy, and clients still cannot. It fits one fixed proxy for
+     HTTP and one for HTTPS. `withFallbackToDirect(true)` goes direct, past the proxy, if that is down: ask first. A TLS proxy (`https://`) needs a
+     certificate the JDK trusts. It must be the manager you pass to `withChainProxyManager`: a manager of your own that wraps
+     it, or uses `UpstreamProxyManager.proxy(url)`, does not count.
+   - The proxy's exact address, with `/32` (`/128` for IPv6), never its network.
+
+   In production code, never add `127.0.0.0/8` because a test needs it: make the policy a parameter that the test sets.
+   **Never switch this off without a clear yes to exactly that.**
+2. **Who can connect.** Both proxies listen on loopback only until told otherwise. *Applies if* the project has
+   `withAllowLocalOnly(false)`, `allow_local_only=false`, an `--address` that is not loopback, or runs in a container. *Ask:*
+   "Should other machines be able to use this proxy, and what protects it: a password, or a firewall?" Keep what the code says
+   until there is an answer.
+3. **Servers' certificates are checked.** *Applies if* the project used `SelfSignedMitmManager`, `--mitm`, or
+   `trustAllServers`. They accepted any certificate. *Ask:* "May I keep the check on, and which private CA should it trust?"
+   *Suggest* yes. A trust manager of the project's own stays, but the certificate must now also match the host name.
+4. **Clients must trust a new CA.** *Applies if* HTTPS is opened with `SelfSignedMitmManager` or LittleProxy-mitm. *Ask:* "Where
+   should the CA's key be kept, with which password, and who installs `microproxy-ca.pem` on the clients?"
+5. **`CONNECT` goes to port 443 only, and not to IP addresses.** Others get `403`. *Applies if* clients or tests open HTTPS or a
+   tunnel on another port, or by IP address. *Ask:* "Which ports?" *Suggest* `connectPort(8443)` on the destination policy's
+   builder, or `--connect-port 8443`. An address needs `connectIpLiterals(true)` or a range of question 1.
+6. **HTTP/2.** With `io.github.mahmoudimus:http2-codec` on the class path, or the `-all` jar, HTTP/2 is on for intercepted and
+   TLS connections. Filters then see `HTTP/2.0`, and the requests of one connection run at the same time. The recipe adds only
+   `microproxy`, so an embedded proxy stays on HTTP/1.1. *Applies if* HTTPS is opened or the listener has TLS. *Ask:* "Do you want
+   HTTP/2?" If not, set `withHttp2(false).withHttp2Upstream(false)` or `--no-http2 --no-http2-upstream`. If so, check that
+   filters keep no unguarded state per connection.
+7. **Order of hooks.** *Applies if* a filter relies on the name being resolved before `proxyToServerRequest`, must not see the
+   `200` of a `CONNECT`, or clients count on a `502` to the `CONNECT` when the server's TLS fails. *Ask:* "Keep LittleProxy's order?" That is
+   `withLittleProxyCompatibility()` or `--littleproxy-compat`. It changes none of the other points here. Even so, a server that answers with bytes
+   that are not TLS gets the `CONNECT` a `200` and a plain tunnel, not a `502`. LittleProxy 2.9.1 does the same. If the
+   server closes the connection during the handshake, both answer `502`.
+8. **The admin interface** is new and off. Do not turn it on. *Applies if* the user asks for it: it listens on loopback, and
+   needs a token on any other address.
+
+**Check:** every question that applies has an answer from the user, and the code does what was answered.
+
+## 7. Test and report
+
+Run the project's tests. Compare with the counts of step 1: the same number must run. For a failure, look for the cause in
+this order: a `403` or `502` from the proxy (questions 1 and 5), a compressed body (step 3), a certificate that is refused
+(question 3), a log line that goes elsewhere (step 5). If none fits, tell the user instead of changing the test. The rules
+at the top say what a test may change.
+
+**Check:** `git diff` shows nothing unrelated. Then report:
+
+- tests before and after,
+- what the recipe changed, and what you changed by hand,
+- each question, the answer, and what you set,
+- what you deleted without a replacement, and what still needs a person.

@@ -10,6 +10,8 @@ labels, and how clusters are chosen.
 cardinality](../observability/metrics.md#clusters-and-cardinality)), and `<backend>` a reverse
 tunnel's backend, bounded as clusters are (`--stats-max-clusters`; past it, `other`).
 
+<div class="mp-explorer-source" markdown data-search="Search stats, such as overflow or p99">
+
 ## HTTP, listener, cluster and server stats
 
 | stat | type | meaning |
@@ -76,6 +78,18 @@ tunnel's backend, bounded as clusters are (`--stats-max-clusters`; past it, `oth
 | `cluster.<cluster>.failover` | counter | connection attempts through the cluster that failed and moved on to the route's next choice |
 | `cluster.<cluster>.backoff_engaged` | counter | waits ([retries and backoff](../guides/chained-proxies.md#retries-and-backoff)) before trying the cluster after earlier choices failed |
 | `cluster.<cluster>.backoff_active` | gauge | requests waiting to try the cluster now: a lighter kind of outlier detection |
+| `cluster.<cluster>.health_check.attempt`, `.success`, `.failure` | counter | [health checks](../guides/reverse-proxy.md#check-that-servers-are-up) made, passed, failed |
+| `cluster.<cluster>.health_check.network_failure` | counter | health checks without a connection or an answer in time |
+| `cluster.<cluster>.health_check.skipped` | counter | health checks that were not made |
+| `cluster.<cluster>.health_check.healthy` | gauge | healthy servers now |
+| `cluster.<cluster>.membership_total`, `membership_healthy` | gauge | the cluster's servers, and the healthy ones |
+| `cluster.<cluster>.update_attempt`, `update_success`, `update_failure` | counter | [DNS lookups](../guides/reverse-proxy.md#find-servers-by-dns) of the cluster's names: made, answered, failed |
+| `cluster.<cluster>.update_no_rebuild` | counter | lookups that changed nothing |
+| `cluster.<cluster>.ring_hash_lb.size` | gauge | points on the ring of a cluster [balanced by hash](../guides/reverse-proxy.md#balancing-by-hash) |
+| `cluster.<cluster>.ring_hash_lb.min_hashes_per_host`, `.max_hashes_per_host` | gauge | the fewest and the most points a server has on it |
+| `cluster.<cluster>.maglev_lb.min_entries_per_host`, `.max_entries_per_host` | gauge | the fewest and the most entries a server has in a Maglev table |
+| `cluster.<cluster>.lb_hash_random` | counter | requests balanced by hash that had no value to hash, and went to any server |
+| `cluster.<cluster>.lb_hash_walked` | counter | requests balanced by hash that went to another server than their own |
 | `proxy_proto.v1.found`, `v2.found` / `v1.error`, `v2.error` | counter | [PROXY protocol](../guides/forward-proxy.md#proxy-protocol) headers read / malformed, or not complete in time |
 | `proxy_proto.not_found_allowed`, `not_found_disallowed` | counter | connections without a PROXY header: served (optional mode) / closed (required mode, or a signature begun and not finished) |
 | `proxy_proto.untrusted_source` | counter | MicroProxy's: connections closed because a PROXY header (or, when one is required, the connection) came from a peer outside `--proxy-protocol-trusted-sources` |
@@ -231,3 +245,5 @@ script's stats for a hook are made on its first call.
 The clock is read only with metrics on (a script call also reads it for its deadline and its
 exchange's totals). A hook that changes what it was given in place, rather than returning
 something else, counts as neither a drop nor a rewrite.
+
+</div>

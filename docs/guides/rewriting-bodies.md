@@ -1,39 +1,11 @@
 # Rewriting bodies
 
-Decode, edit and re-encode message bodies safely (compression, charsets, lengths), buffer one
-message at a time from a filter, and rewrite headers and text bodies declaratively with
-`RewriteRules`. Use this page before writing a filter that changes bodies.
+Change what is in a request or response: with rules, or in a filter of your own. MicroProxy handles compression, charset and
+length for you.
 
-`org.microproxy.http.HttpBodies` handles the parts of body editing that are easy to get wrong:
+## With rules
 
-- **Decoding:** gzip, x-gzip, deflate (zlib-wrapped or raw), `br` (Brotli, through a vendored
-  copy of the pure-Java codec [jaybrotli](https://github.com/mahmoudimus/jaybrotli)) and, when
-  `zstd-decoder` is on the class path, `zstd`. Decoding is capped at 64 MiB by default to defuse
-  compression bombs; the Brotli decoder stops before writing past the cap. A `br` body must be
-  exactly one Brotli stream: as in the reference decoder, a command that runs past the end of its
-  meta-block, or any byte after the end of the stream, is an `IOException` ("corrupt brotli
-  data"), so the proxy and the client never disagree about where a body ends. `canDecode` reports
-  codings that can't be decoded, such as the dictionary codings `dcb` and `dcz`.
-- **Negotiation:** `restrictAcceptEncoding(request)` trims a request's `Accept-Encoding` to the
-  codings above (keeping q-values), so the server never picks one the proxy can't read.
-  `RewriteRules` and scripts that define `on_response` do this automatically.
-- **Charset:** taken from the *response's* `Content-Type`, defaulting to UTF-8.
-- **Rewriting:** the original coding is re-applied, Brotli included, except that zstd is
-  re-encoded as gzip, which every client takes. Brotli is written at quality 5
-  (`HttpBodies.BROTLI_QUALITY`) with jaybrotli's default strategies, in the smallest window that
-  spans the body (see [Brotli speed and size](#brotli-speed-and-size)). `ETag`/`Content-MD5` are
-  dropped because they no longer match. `Content-Length` is fixed when the message is written.
-
-Filters can also ask to buffer one message at a time, after seeing its head:
-
-- `HttpFilters.responseBufferSizeInBytes(response)`: a body larger than requested simply streams
-  through.
-- `HttpFilters.requestBufferSizeInBytes(request)`: a body larger than requested is answered with
-  `413`, since part of it has already been read.
-
-`org.microproxy.extras.RewriteRules` builds on both. It is a filters source with an ordered list
-of rules. Each rule matches a URL regex (absolute form, `https://` inside intercepted sessions)
-and edits request headers, response headers and textual response bodies:
+`RewriteRules` replaces text and headers in responses whose URL matches:
 
 ```java
 bootstrap.withFiltersSource(RewriteRules.builder()
@@ -43,47 +15,105 @@ bootstrap.withFiltersSource(RewriteRules.builder()
         .build());
 ```
 
-Only matching text responses are buffered; everything else streams.
+Rules can also change request headers. Only text responses that match are read whole; everything else streams through. On the
+command line, use [`--modify-body`](addons.md).
+
+## In a filter
+
+Ask for the whole body, then read and set it as text:
+
+```java
+HttpFilters filters = HttpFilters.builder()
+        .bufferResponses(10 << 20)                       // bodies up to 10 MiB
+        .beforeSending(req -> {
+            HttpBodies.restrictAcceptEncoding(req);      // only what we can read
+            return null;
+        })
+        .onResponse(res -> {
+            if (!(res instanceof FullHttpResponse full)) return res;   // too large
+            if (!HttpBodies.isText(full) || !HttpBodies.canDecode(full)) return res;
+            try {
+                HttpBodies.setText(full, HttpBodies.text(full).replace("cat", "dog"));
+            } catch (IOException e) {
+                // not valid in its coding: send it as it came
+            }
+            return full;
+        })
+        .build();
+```
+
+| `HttpBodies` | |
+|---|---|
+| `text`, `setText` | the body as text, in the charset of its `Content-Type`, else UTF-8 |
+| `decoded`, `setDecoded` | the same as bytes |
+| `canDecode` | whether the proxy can read this compression |
+| `restrictAcceptEncoding` | keeps the server from using one it cannot read. Rules and scripts with `on_response` do this by themselves |
+
+It reads `gzip`, `deflate`, `br` and, with the `zstd-decoder` module, `zstd`.
+
+**A body too large for the buffer** streams through unchanged if it is a response. A request gets `413`, because part of it has
+already been read. To decide for each message, override `responseBufferSizeInBytes(response)` or
+`requestBufferSizeInBytes(request)`.
+
+<details markdown>
+<summary>What changes in a rewritten message, limits, and broken bodies</summary>
+
+- The body is compressed again as it was. `zstd` becomes `gzip`, which every client takes.
+- `ETag` and `Content-MD5` are removed, since they no longer match. `Content-Length` is corrected.
+- Decoding stops at 64 MiB, against compression bombs.
+- `gzip` includes `x-gzip`. `deflate` may be raw or in the zlib format. The dictionary codings `dcb` and `dcz` cannot be read.
+- A `br` body must be one complete stream with nothing after it. Otherwise decoding throws an `IOException` ("corrupt brotli
+  data").
+- `Accept-Encoding` keeps its q-values when it is restricted.
+- `br` is written at quality 5 (`HttpBodies.BROTLI_QUALITY`), in the smallest window that holds the body.
+
+</details>
 
 ## Brotli speed and size
 
-`br` is decoded and encoded by jaybrotli, a pure-Java codec vendored in the core. Its decoder runs
-at a median 1.1 times the speed of Google's Java decoder, which MicroProxy used before (0.9 to 1.2
-times in the table below). Rewritten bodies use quality 5 with jaybrotli's default strategies: the
-setting that stays at about 10 MB/s or more on large HTML and JSON while coming out smaller than
-gzip's default level on all but one of the bodies below. Qualities 4 and 6 are within 1% of it in
-size, at the same speed. jaybrotli's hash-chain finder with lazy parsing is 4 to 5% smaller on
-bodies of 500 KB to 1 MB but drops to about 6 MB/s on 1 MB of HTML; with greedy parsing (the setting
-before jaybrotli's default strategies became fast) it is faster on small bodies but up to 20% larger
-there, and about as fast on large ones.
+`br` comes from [jaybrotli](https://github.com/mahmoudimus/jaybrotli), in pure Java. For six of seven test bodies its
+output was 1 to 13% smaller than `gzip`'s; for one it was 2% larger. `gzip` was 2.4 to 5 times as fast.
 
-Measured through `HttpBodies.decode` (the build before and after the switch, each in its own class
-loader) and `HttpBodies.encode` (against `GZIPOutputStream`), in one JVM, interleaved round by
-round: the median MB/s of 9 rounds of 0.4 s (decoding, MB/s of
-output) or 7 rounds of 1 s (encoding, MB/s of input), with the minimum and maximum in brackets.
-Host: a shared 4-vCPU Xeon at 2.1 GHz, OpenJDK 21, `nice -n 19`; compare within a row. The
-bodies are javadoc and documentation pages (HTML), ISO code tables and an npm lock file (JSON);
-the decoded streams come from the reference `brotli` encoder.
+<details markdown>
+<summary>Measurements</summary>
 
-| Decoding | Google's decoder | jaybrotli |
+Median MB/s, with the minimum and maximum in brackets. Measured on a shared 4-vCPU Xeon at 2.1 GHz with OpenJDK 21, in one JVM.
+Compare within a row. The bodies are documentation pages, ISO code tables and an npm lock file.
+
+Decoding, through `HttpBodies.decode`, of streams from the reference encoder:
+
+| Body, at quality 5 / 11 | Google's Java decoder | jaybrotli |
 |---|---:|---:|
-| HTML 11 KB, q5 / q11 | 153 (110–172) / 156 (138–168) | 175 (145–194) / 172 (154–189) |
-| HTML 170 KB, q5 / q11 | 435 (368–497) / 379 (119–394) | 431 (393–504) / 425 (363–480) |
-| HTML 293 KB, q5 / q11 | 155 (141–182) / 154 (128–165) | 185 (144–206) / 157 (137–193) |
-| HTML 1 MB, q5 / q11 | 153 (139–166) / 172 (131–175) | 172 (155–186) / 177 (155–204) |
-| JSON 17 KB, q5 / q11 | 240 (197–264) / 176 (171–192) | 273 (231–295) / 215 (160–226) |
-| JSON 498 KB, q5 / q11 | 340 (279–397) / 322 (247–360) | 319 (255–368) / 294 (228–344) |
-| JSON 558 KB, q5 / q11 | 318 (265–341) / 255 (227–269) | 359 (287–376) / 289 (272–308) |
+| HTML 11 KB | 153 (110–172) / 156 (138–168) | 175 (145–194) / 172 (154–189) |
+| HTML 170 KB | 435 (368–497) / 379 (119–394) | 431 (393–504) / 425 (363–480) |
+| HTML 293 KB | 155 (141–182) / 154 (128–165) | 185 (144–206) / 157 (137–193) |
+| HTML 1 MB | 153 (139–166) / 172 (131–175) | 172 (155–186) / 177 (155–204) |
+| JSON 17 KB | 240 (197–264) / 176 (171–192) | 273 (231–295) / 215 (160–226) |
+| JSON 498 KB | 340 (279–397) / 322 (247–360) | 319 (255–368) / 294 (228–344) |
+| JSON 558 KB | 318 (265–341) / 255 (227–269) | 359 (287–376) / 289 (272–308) |
 
-| Encoding | gzip -6 size | `br` size | gzip -6 MB/s | `br` MB/s |
-|---|---:|---:|---:|---:|
-| HTML 11 KB | 3,280 | 2,842 (−13%) | 51 (35–54) | 12 (11–12) |
-| HTML 170 KB | 14,343 | 13,093 (−9%) | 87 (75–92) | 35 (33–40) |
-| HTML 293 KB | 79,369 | 77,515 (−2%) | 23 (21–25) | 9.5 (8.8–10.8) |
-| HTML 1 MB | 264,641 | 260,475 (−2%) | 29 (27–30) | 11 (10–11) |
-| JSON 17 KB | 2,956 | 2,918 (−1%) | 120 (100–136) | 24 (23–27) |
-| JSON 498 KB | 60,190 | 61,098 (+2%) | 76 (64–79) | 22 (22–25) |
-| JSON 558 KB | 102,506 | 92,590 (−10%) | 63 (59–67) | 18 (17–20) |
+Size in bytes after encoding, with `GZIPOutputStream` and `HttpBodies.encode`:
 
-gzip stays the faster encoder, by 2.4 to 5 times; Brotli is kept because the client asked for it,
-and at this setting encoding costs at most about a millisecond per 10 KB of body.
+| Body | `gzip` | `br` |
+|---|---:|---:|
+| HTML 11 KB | 3,280 | 2,842 (−13%) |
+| HTML 170 KB | 14,343 | 13,093 (−9%) |
+| HTML 293 KB | 79,369 | 77,515 (−2%) |
+| HTML 1 MB | 264,641 | 260,475 (−2%) |
+| JSON 17 KB | 2,956 | 2,918 (−1%) |
+| JSON 498 KB | 60,190 | 61,098 (+2%) |
+| JSON 558 KB | 102,506 | 92,590 (−10%) |
+
+Encoding speed:
+
+| Body | `gzip` MB/s | `br` MB/s |
+|---|---:|---:|
+| HTML 11 KB | 51 (35–54) | 12 (11–12) |
+| HTML 170 KB | 87 (75–92) | 35 (33–40) |
+| HTML 293 KB | 23 (21–25) | 9.5 (8.8–10.8) |
+| HTML 1 MB | 29 (27–30) | 11 (10–11) |
+| JSON 17 KB | 120 (100–136) | 24 (23–27) |
+| JSON 498 KB | 76 (64–79) | 22 (22–25) |
+| JSON 558 KB | 63 (59–67) | 18 (17–20) |
+
+</details>

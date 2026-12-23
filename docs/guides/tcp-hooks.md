@@ -1,86 +1,111 @@
 # Raw TCP and TLS hooks
 
-See, rewrite, drop and add the bytes of raw TCP tunnels, including TLS sessions the proxy decrypts
-that do not carry HTTP (SMTPS, IMAPS, MQTT over TLS), with mitmproxy's TCP hooks. Use this page for
-non-HTTP protocols; UDP flows and QUIC streams have hooks of their own ([CONNECT-UDP](masque.md),
-[QUIC stream hooks](quic-hooks.md)).
+See, change, drop or add the bytes of protocols that are not HTTP, such as mail or MQTT, also inside TLS that the proxy
+opens. For HTTP, use [filters](filters.md). [UDP](masque.md) and [QUIC](quic-hooks.md) have hooks of their own.
 
 ## Raw TCP streams
 
-`withTcpInterceptor(TcpInterceptor)` shows the bytes of every raw TCP tunnel to one interceptor,
-with mitmproxy's TCP hooks: `tcpStart(ctx)`; `tcpMessage(msg, ctx)` for the bytes of each read,
-which returns the bytes to pass on (`msg.data()` as it is or changed in place, others, or `null`
-or an empty array to drop them); `tcpHalfClose(ctx, fromClient)` when one side finishes sending,
-before the end is passed on; then `tcpEnd(ctx)`, or `tcpError(ctx, error)` when a read or write
-failed, never both. `ctx.send(fromClient, bytes)` adds bytes as if that side had sent them, at any
-time while that direction is open; sent from a `tcpMessage` call in the same direction, they
-follow the message. `TcpContext` also gives the client connection's id and address, the target's
-host and port, whether the proxy decrypted the client's TLS (`tlsIntercepted()`), the SNI and the
-negotiated ALPN protocol.
+Set one `TcpInterceptor` for the whole proxy. This one changes a mail server's greeting:
 
 ```java
 MicroProxy.bootstrap()
-        .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))
-        .withTcpHosts("^mail\\.example\\.com$")                      // --tcp-hosts, tcp_hosts
+        .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))      // opens the TLS
+        .withDestinationPolicy(DestinationPolicy.builder().connectPort(465).build())
         .withTcpInterceptor((msg, ctx) -> {
-            if (!msg.fromClient() && msg.text().startsWith("220 ")) {
-                return msg.text().replace("ESMTP", "ESMTP (via MicroProxy)").getBytes(UTF_8);
-            }
-            return msg.data();
+            if (msg.fromClient() || !msg.text().startsWith("220 ")) return msg.data();
+            return msg.text().replace("ESMTP", "ESMTP (via MicroProxy)").getBytes(UTF_8);
         })
         .start();
 ```
 
-- **Which tunnels.** A `CONNECT` that is not intercepted (no MITM manager, an ignored host, a
-  declined ClientHello, a protocol that is neither TLS nor HTTP, a server that speaks first), on
-  an HTTP/1 connection or as a stream of an HTTP/2 one; whether the server is reached directly,
-  through a chained proxy, on a stream of an HTTP/2 connection, or through the HTTP or HTTPS proxy
-  of a session ([In front of an HTTP or HTTPS proxy](chained-proxies.md#in-front-of-an-http-or-https-proxy));
-  `reverse:tcp://` connections; and a [SOCKS client](socks.md#socks5-mode)'s connection that is not
-  intercepted or served as HTTP, which goes the way of a `CONNECT`. Upgraded WebSockets are not
-  tunnels: their frames and messages go to the
-  [WebSocket hooks](websockets.md#websocket-frames-and-messages).
-- **Messages.** TCP has no message boundaries. A `TcpMessage` is whatever one read returned (up
-  to a buffer, 16 KiB by default), with `fromClient()` and a timestamp; a peer's write may show
-  up in pieces, or joined with the next one. Hooks that look for lines or commands keep the start
-  of one until its end arrives.
-- **Threads.** Each direction is read by a thread of its own, so a tunnel's hooks are called
-  from two threads at once: the interceptor must be thread-safe. Within a direction calls come in
-  order, and the direction waits for each.
-- **Half-close.** The end of one direction is reported, then passed on; the other direction goes
-  on, as without hooks. (Intercepted TLS closes the whole connection there instead, as before:
-  TLS peers differ in their support for half-close.)
-- **The fast path.** Without an interceptor, tunnels copy bytes through pooled buffers without
-  copying them again, as before; with one, each message gets an array of its own.
+- **`CONNECT` reaches only port 443 by default.** Open others with `connectPort`, or `--connect-port` on the command
+  line ([Security](../security.md#which-servers-clients-can-reach-ssrf)).
+- **A read is not a message.** You get whatever one read returned, up to 16 KiB by default. If you look for lines, keep
+  the start of one until its end arrives.
+- **The interceptor must be thread-safe.** Each direction of a tunnel has a thread of its own.
+
+Scripts use [`on_tcp_message`](scripting.md#tcp-hooks).
+
+### Pick a hook
+
+| Hook | When |
+|---|---|
+| `tcpStart(ctx)` | both sides are connected |
+| `tcpMessage(msg, ctx)` | bytes arrived. Return those to pass on, or `null` or an empty array to drop them. |
+| `tcpHalfClose(ctx, fromClient)` | one side finished sending. This is before the end is passed on. |
+| `tcpEnd(ctx)`, or `tcpError(ctx, error)` | the tunnel ended, or a read or write failed. Never both. |
+
+`ctx.send(fromClient, bytes)` adds bytes as if that side had sent them. They do not pass through `tcpMessage`.
+
+### Which tunnels
+
+- a `CONNECT` that is not intercepted: no MITM manager, an ignored host, or a protocol that is neither TLS nor HTTP;
+- intercepted TLS that [does not carry HTTP](#tls-that-does-not-carry-http), and hosts named with
+  [`--tcp-hosts`](#tcp-hosts);
+- connections of a `reverse:tcp://` proxy, and [SOCKS](socks.md#socks5-mode) connections that are not HTTP or
+  intercepted.
+
+WebSockets go to the [WebSocket hooks](websockets.md#websocket-frames-and-messages) instead.
+
+<details markdown>
+<summary>What the context offers, and details of tunnels and closing</summary>
+
+- `TcpContext` has the client connection's `connectionId()` and `clientAddress()`, the target's `host()` and `port()`,
+  `sni()`, `alpn()` and `flowContext()`. `tlsIntercepted()` says whether the proxy opened the client's TLS.
+- A `TcpMessage` has a `timestamp()`. You may change `msg.data()` in place and return it.
+- `ctx.send` works at any time while that direction is open. If your code throws, the message is passed on unchanged.
+- Bytes sent from a `tcpMessage` call in the same direction follow the message.
+- Within a direction, calls come in order, and the direction waits for each.
+- A declined ClientHello, or a server that speaks first, also makes a `CONNECT` a tunnel.
+- A `CONNECT` may be an HTTP/1 connection or a stream of an HTTP/2 or [HTTP/3](http3.md#connect-over-http3) one. The
+  server may be reached directly, through a chained proxy, or through [a session's own HTTP or HTTPS
+  proxy](chained-proxies.md#in-front-of-an-http-or-https-proxy).
+- After one side finishes, the other goes on. Intercepted TLS closes the whole connection instead.
+- Without an interceptor, tunnels copy bytes through pooled buffers. With one, each message gets an array of its own.
+
+</details>
 
 ## TLS that does not carry HTTP
 
-Once the client's TLS is intercepted, the proxy decides what
-the session is, as mitmproxy's next layer does inside TLS: an `h2` client is served as HTTP/2;
-the [TCP hosts](#raw-tcp-streams) are raw TCP; an ALPN protocol of HTTP/1 is HTTP and any other
-(`imap`, `mqtt`, ...) raw TCP; without ALPN, a server that speaks first (an SMTP banner) makes the
-session raw at once, while the proxy waits for the client's first bytes, and otherwise those bytes
-decide: a request line is HTTP, anything else raw TCP. A raw session is relayed between the
-decrypted streams through the TCP hooks, whose context says `tlsIntercepted()`, with the SNI and
-ALPN. With an interceptor, a client whose ALPN offers no HTTP protocol (an MQTT client offering
-`mqtt`, say) is intercepted rather than tunnelled: the server is offered the client's protocols
-and the client gets the server's choice. `acme-tls/1` (the ACME TLS-ALPN challenge) is never
-intercepted, since no certificate the proxy makes could answer it. Without an interceptor such
-clients are tunnelled untouched, as before.
+Once the proxy has opened a client's TLS, it decides what is inside: by the protocol the client and server agreed on
+(ALPN), or else by the first bytes. What is not HTTP goes through the TCP hooks, decrypted.
+
+**Clients whose ALPN offers no HTTP** are intercepted only if there is an interceptor. Otherwise their TLS is passed on
+untouched. When intercepted, the server is offered the client's protocols, and the client gets the server's choice.
+
+`acme-tls/1`, a certificate authority's check of a server, is never intercepted. No certificate of the proxy's could
+answer it.
+
+<details markdown>
+<summary>How the proxy decides, step by step</summary>
+
+The first row that fits wins:
+
+| The session | Is handled as |
+|---|---|
+| the client negotiated `h2` | HTTP/2 |
+| a [TCP host](#tcp-hosts) | raw TCP |
+| ALPN names HTTP/1 | HTTP |
+| ALPN names something else (`imap`, `mqtt`, ...) | raw TCP |
+| no ALPN, and the server speaks first, as mail servers do | raw TCP |
+| no ALPN, and the client's first bytes are a request line | HTTP |
+| anything else | raw TCP |
+
+</details>
 
 ## TCP hosts
 
-`withTcpHosts(...)` (`--tcp-hosts`, `tcp_hosts`) is mitmproxy's `tcp_hosts`: each
-pattern is a regular expression searched for, ignoring case, in the target's host name and the
-client's SNI (without ports). Their connections are raw TCP even when they speak HTTP: plain
-bytes after a `CONNECT` are tunnelled rather than served as HTTP, and an intercepted TLS session
-is relayed decrypted. TLS is still intercepted, unlike with `--ignore-hosts`.
+`--tcp-hosts` (`tcp_hosts`, `withTcpHosts(...)`) names hosts whose connections are raw TCP even when they speak HTTP:
+
+```bash
+java -jar microproxy.jar --port 8080 --mitm --tcp-hosts '^mail\.example\.com$'
+```
+
+- Each is a regular expression, searched for in the target's host name and the client's SNI. Case and ports are ignored.
+- **TLS is still opened**, unlike with `--ignore-hosts`, and the hooks see the decrypted bytes. Filters do not see their
+  requests.
 
 ## Limitations
 
-A session can be relayed as raw TCP only over a server connection of its own:
-one shared as an HTTP/2 connection, a pooled one or none at all (offline interception) leaves it
-served as HTTP. Bytes added with `send` do not pass through `tcpMessage`, unlike mitmproxy's
-injected messages. UDP flows ([CONNECT-UDP](masque.md)) have hooks of their own,
-`withUdpInterceptor`, and so do the streams of intercepted QUIC, `withQuicInterceptor`
-([QUIC stream hooks](quic-hooks.md)).
+A session can be raw TCP only over a server connection of its own. If it uses a shared HTTP/2 connection, a pooled one
+or none (offline interception), it is served as HTTP.

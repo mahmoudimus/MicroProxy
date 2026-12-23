@@ -1,459 +1,538 @@
 # HTTP/2
 
-Speak HTTP/2 to clients (inside intercepted TLS, on the proxy's TLS listener, and with prior
-knowledge on the plain listener) and to servers, with connection sharing and coalescing, trailers
-and gRPC, CONNECT and WebSockets over HTTP/2, and hardened limits. Use this page to configure
-HTTP/2 (on by default over TLS) and to understand how streams map to exchanges; frame-level hooks
-are in [Frame interception](frame-interception.md).
+MicroProxy speaks HTTP/2 to clients and to servers. It is on by default over TLS, and you can turn either side off.
 
-MicroProxy can speak HTTP/2 to clients inside intercepted TLS sessions and, with prior knowledge
-(`h2c`), on its plain listener, and to origin servers that negotiate it. Each HTTP/2 stream is an
-exchange like any HTTP/1 request: it gets its own `HttpFilters`, cache lookup, failure answers,
-trackers and log lines. The client side and the server side are independent: an HTTP/1 client
-can reach an HTTP/2 server and the other way round.
+| | |
+|---|---|
+| **Is it on?** | Yes, for clients and servers that offer it over TLS. Others keep HTTP/1.1. |
+| **Which jar?** | `http2-codec` next to `microproxy` ([Install](../getting-started/install.md#modules-and-artifacts)). The `microproxy-starlark` `-all` jar has it. |
+| **How do I turn it off?** | `--no-http2` for clients, `--no-http2-upstream` for servers. |
+| **What changes for filters?** | Little: each stream is a request of its own. [Several may run at once](#what-changes-for-filters). |
+
+## Turn it on or off
+
+<div class="mp-tabs" markdown>
+
+**Command line**
+
+```bash
+java -jar microproxy.jar --port 8080 --mitm                              # on, both ways
+java -jar microproxy.jar --port 8080 --mitm --no-http2 --no-http2-upstream # HTTP/1.1 only
+java -jar microproxy.jar --port 8080 --http2-cleartext                   # without TLS too
+```
+
+**Java**
 
 ```java
 MicroProxy.bootstrap()
         .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))
-        // HTTP/2 to clients and to servers is on by default:
-        // .withHttp2(false)                              // to clients: --no-http2, http2=false
-        // .withHttp2Upstream(false)                      // to servers: --no-http2-upstream, http2_upstream=false
-        .withHttp2Cleartext(true)                         // h2c (opt-in): --http2-cleartext, http2_cleartext=true
-        .withHttp2Options(Http2Options.builder().maxConcurrentStreams(200).build())   // optional
+        .withHttp2(false)              // to clients
+        .withHttp2Upstream(false)      // to servers
         .start();
 ```
 
-```bash
-java -jar microproxy-starlark-all.jar --port 8080 --mitm                  # h2 to clients and servers that offer it
-java -jar microproxy-starlark-all.jar --port 8080 --mitm --no-http2 --no-http2-upstream   # HTTP/1.1 only
-java -jar microproxy-starlark-all.jar --port 8080 --http2-cleartext       # h2c on the plain listener too
-```
+</div>
 
-HTTP/2 to clients (`withHttp2`, `--http2`, `http2`) and to servers (`withHttp2Upstream`,
-`--http2-upstream`, `http2_upstream`) is **on by default**: a client that offers `h2` on
-intercepted TLS or the proxy's TLS listener gets it, and so does a server that the proxy offers
-`h2` and that picks it. Peers that offer only HTTP/1.1, or no ALPN, keep HTTP/1.1, so the default
-changes nothing for them. Turn either off with `false` (`--no-http2`, `--no-http2-upstream`,
-`http2=false`, `http2_upstream=false`). HTTP/2 with prior knowledge on the plain listener (`h2c`,
-`withHttp2Cleartext`) stays opt-in, as does an [h2c-only listener](#h2c-only-listener).
+| HTTP/2 | By default | Flags | Property |
+|---|---|---|---|
+| to clients, over TLS | on | `--http2`, `--no-http2` | `http2` |
+| to servers, over TLS | on | `--http2-upstream`, `--no-http2-upstream` | `http2_upstream` |
+| to clients, [without TLS](#h2c-with-prior-knowledge) | off | `--http2-cleartext` | `http2_cleartext` |
+| [nothing but HTTP/2](#h2c-only-listener), without TLS | off | `--http2-cleartext-only` | `http2_cleartext_only` |
 
-HTTP/2 needs the optional `http2-codec` module on the class path (see
-[Install](../getting-started/install.md#modules-and-artifacts); the `microproxy-starlark` `-all`
-jar bundles it). Without it:
+The two sides are independent: an HTTP/1 client can reach an HTTP/2 server, and the other way round.
 
-- left at their defaults, HTTP/2 to clients and to servers falls back to HTTP/1.1, which the proxy
-  logs once at `INFO` (`org.microproxy.impl.Http2Support`), and nothing loads the module;
-- enabled explicitly (`withHttp2(true)`, `withHttp2Upstream(true)`, `withHttp2Cleartext(true)`,
-  their flags or properties), the proxy fails at startup with an `IllegalStateException` that says
-  so, since it cannot do what it was asked.
+**Without the jar**, the defaults fall back to HTTP/1.1, which the proxy logs once at `INFO`
+(`org.microproxy.impl.Http2Support`). If you asked for HTTP/2 explicitly, the proxy fails to start with an
+`IllegalStateException`.
+
+## What changes for filters
+
+<a id="what-a-stream-looks-like-to-filters"></a>
+<a id="concurrency"></a>
+<a id="compatibility"></a>
+
+- Each stream has its own filters, `FlowContext`, cache lookup, error answers and log lines, like an HTTP/1 request.
+- **Streams run at the same time.** Filters and `ActivityTracker` callbacks for one client connection may run
+  concurrently, on different threads.
+- The request's version is `HTTP/2.0`, and so is the response's when the server speaks HTTP/2.
+- `FlowContext.getStreamId()` is the stream's id, and 0 for HTTP/1.
+- To keep something per client connection, use `ctx.getConnectionContext()` as the key.
+
+To see or change the frames themselves, use [frame interception](frame-interception.md).
+
+<details markdown>
+<summary>How requests and responses are translated</summary>
+
+**Requests from an HTTP/2 client**
+
+- The URI is a path inside opened HTTPS. It is absolute (`http://host/path`) on the plain and TLS listeners, which are
+  forward proxies.
+- `:authority` becomes `Host`, and split `cookie` fields are joined. Trailers arrive in the `LastHttpContent`.
+- An HTTP/1.1 server gets an HTTP/1.1 request line and `Via: 2 <alias>`. A body without `Content-Length` goes chunked,
+  with its trailers.
+
+**Responses to an HTTP/2 client**
+
+- `Connection`, `Keep-Alive`, `Transfer-Encoding`, `Upgrade` and other connection fields are removed. `Content-Length`
+  stays.
+- Chunked trailers become a trailing HEADERS frame.
+- A response with `Content-Length: 0` is one HEADERS frame.
+- `100 Continue` goes only to a client that asked for it. Other 1xx responses, such as `103 Early Hints`, are passed on.
+
+**Requests to an HTTP/2 server**
+
+- The request line and `Host` become `:method`, `:scheme`, `:authority` and `:path`.
+- `Connection` and what it names, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding` and `Upgrade` are removed.
+- `cookie` is split. `te` is sent only as `te: trailers`, if the client sent that.
+
+**Responses from an HTTP/2 server**
+
+- Filters see an `HTTP/2.0` response. Without a `content-length`, its body is chunked (`Transfer-Encoding: chunked`).
+- HTTP/1 clients get an `HTTP/1.1` status line, `Via: 2 <alias>` and the trailers.
+
+**In the API**
+
+- `FlowContext.equals` and `hashCode` compare the stream id too, so trackers keyed by it keep one entry per stream.
+- The HTTP/2 methods of `HttpProxyServerBootstrap`, `getHttp2Options` among them, are default methods. Your own
+  implementation of it still compiles.
+
+</details>
 
 ## HTTP/2 to clients
 
-### Negotiation
+<a id="negotiation"></a>
 
-With HTTP/2 on (the default), both intercepted TLS and the proxy's own TLS listener
-(`withSslContextSource`) offer `h2` and
-`http/1.1` through ALPN. A client that offers `h2` gets it, unless an intercepted server that was
-offered `h2` chose `http/1.1` (see [ALPN mirroring](mitm.md#alpn-mirroring)). Any other client keeps HTTP/1.1 as
-before: one that offers only `http/1.1`, one that offers protocols the proxy does not know, and
-one that sends no ALPN at all (the handshake never fails over ALPN). The TLS log line for the
-handshake shows the result (`alpn=h2`). The TLS listener retains its configured certificate,
-client authentication and socket settings. Its HTTP/2 streams are forward-proxy requests, like
-`h2c`, and authenticate separately when proxy authentication is configured.
+A client that offers `h2` in its TLS handshake gets HTTP/2, in HTTPS the proxy opens and on the proxy's own [TLS
+listener](forward-proxy.md#tls-listener). A client that offers something else, or nothing, gets HTTP/1.1. The handshake
+never fails over this.
 
-### What a stream looks like to filters
+In opened HTTPS, a server that chose HTTP/1.1 decides for the client too ([ALPN mirroring](mitm.md#alpn-mirroring)).
 
-- The request is an `HttpRequest` with version `HTTP/2.0` and an origin-form URI (absolute-form
-  on an `h2c` connection or the proxy TLS listener, which are forward proxies). `:authority` becomes `Host`, split `cookie`
-  fields are joined, and trailers arrive in the `LastHttpContent`. `FlowContext.getStreamId()` is
-  the stream's id (0 for HTTP/1), and each stream has its own `FlowContext` and timings.
-- Towards an HTTP/1.1 server the request becomes HTTP/1.1: the request line says `HTTP/1.1`, `Via`
-  says `2 <alias>`, and a body without a `Content-Length` is sent chunked, with its trailers.
-- Responses lose HTTP/1's connection-specific fields (`Connection`, `Keep-Alive`,
-  `Transfer-Encoding`, `Upgrade`, ...). `Content-Length` is kept, and chunked trailers become a
-  trailing HEADERS frame; a response with `Content-Length: 0` is a single HEADERS frame that ends
-  the stream. A `100 Continue` is sent only to a client that asked for one; other 1xx responses
-  (such as `103 Early Hints`) are forwarded as interim responses.
-- Proxy authentication happens once, on the `CONNECT` that started the session. Its streams
-  inherit it, as HTTP/1 requests inside an intercepted session do. On `h2c` or the proxy TLS listener, each
-  stream authenticates on its own (`Proxy-Authorization` per request).
+**Passwords.** In opened HTTPS, the `CONNECT` is authenticated, and its streams inherit that. On the plain and TLS
+listeners, each stream needs its own `Proxy-Authorization`.
 
-### Concurrency
+<details markdown>
+<summary>Threads, server connections and logs</summary>
 
-The connection's thread reads frames; each stream runs on a virtual thread of its
-own, so a slow stream never holds up the others. Towards HTTP/1.1 servers, which cannot multiplex,
-each stream takes a server connection of its own; idle ones are reused by later streams of the
-same client connection, and the `CONNECT`'s server connection serves the first stream. Because
-streams run at the same time, `ActivityTracker` callbacks and filters for one client connection
-may run concurrently, on the streams' threads.
+- One thread reads the connection's frames, and each stream runs on a virtual thread of its own. A slow stream does not
+  hold up the others.
+- With an HTTP/1.1 server, each stream takes a server connection of its own. Idle ones are reused by later streams of
+  the same client connection. The `CONNECT`'s own server connection serves the first stream.
+- The TLS log line shows what was chosen (`alpn=h2`).
+- The TLS listener keeps its certificate, client authentication and socket settings.
+
+</details>
 
 ## HTTP/2 to servers
 
-With HTTP/2 to servers on (the default; `withHttp2Upstream(false)`, `--no-http2-upstream` or
-`http2_upstream=false` turns it off), the proxy's TLS connections to servers, for intercepted
-HTTPS and the `https://` and secure WebSocket requests it
-[originates TLS](forward-proxy.md#tls-origination-https-uris-without-connect) for, offer `h2` and `http/1.1`
-through
-ALPN (before `MitmManager.configureServerSocket`, which may change that). An intercepted client
-that sent ALPN has its own offer mirrored instead: one that offered only `http/1.1` never gets
-HTTP/2 upstream (see [ALPN mirroring](mitm.md#alpn-mirroring)). A server that picks `h2`
-is spoken to in HTTP/2; any other keeps HTTP/1.1, so turning it on is safe for servers without
-HTTP/2. WebSockets use extended `CONNECT` when the origin advertises
-`SETTINGS_ENABLE_CONNECT_PROTOCOL`; otherwise they use a separate HTTP/1.1 connection.
-Plain-HTTP requests (`http://`
-through the proxy, and plain HTTP chained proxies) stay HTTP/1.1, unless they go to a chained
-proxy spoken to in HTTP/2 ([HTTP/2 to chained proxies](chained-proxies.md#http2-to-chained-proxies));
-HTTP/2 inside the tunnel of an HTTP `CONNECT` chained proxy (or through SOCKS) works like a direct
-connection.
+The proxy offers `h2` on its TLS connections to servers. A server that picks it is spoken to in HTTP/2, and any other
+keeps HTTP/1.1. An intercepted client that offered only `http/1.1` never gets HTTP/2 to the server.
 
-- **Multiplexing.** An HTTP/2 connection to a server carries many exchanges at once, one stream
-  each: the streams of an HTTP/2 client, the requests of an intercepted HTTP/1 session, and, with
-  the shared pool (`withSharedServerConnectionPool` and `withPoolSharedMitmConnections`), the
-  exchanges of every client connection. A burst of exchanges waits for the connection one of them
-  is making instead of making their own, and an intercepted `CONNECT` whose requests will use an
-  existing connection makes none (like a reused pooled connection, it fires no connection hooks).
-- **Stream limits.** The proxy reads the server's SETTINGS before the first stream and never opens
-  more streams than its `SETTINGS_MAX_CONCURRENT_STREAMS`; when every connection to the server is
-  full, another one is made (counted against the shared pool's limits).
-- **Isolation.** Connections are shared only between exchanges with the same target, route
-  (direct, or which chained proxy) and MITM manager, and between client connections only where a
-  pooled connection would be: with the shared pool on, and nothing about the connection particular
-  to one client. A connection that carries a PROXY protocol header, or whose TLS a MITM manager set
-  up for one client (one that overrides `serverSslContext` or `configureServerSocket` with a
-  `FlowContext`), serves only its own client connection. Private connections close with their
-  client; shared ones after the idle timeout without streams. With
-  [connection coalescing](#connection-coalescing) on, exchanges for other targets may share a
-  connection too, but never across the rest.
-- **Translation.** The request line and `Host` become `:method`, `:scheme https`, `:authority`
-  and `:path`; connection-specific fields (`Connection` and what it names, `Keep-Alive`,
-  `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`) are dropped, `cookie` is split into crumbs,
-  and `te` is sent only as `te: trailers`, when the client sent it. Responses reach filters as
-  `HTTP/2.0` responses; without a `content-length`, their body is chunked (`Transfer-Encoding:
-  chunked`), so HTTP/1 clients get trailers too, and they reach HTTP/1 clients with an `HTTP/1.1`
-  status line and `Via: 2 <alias>`.
-- **Failures.** A stream the server refuses (`REFUSED_STREAM`) or did not process before its
-  `GOAWAY` (an id above the last one it names) is retried on another connection when the request
-  can be sent again (no body, or a buffered one), up to three times. A `GOAWAY` lets the streams
-  in progress finish and starts no new ones. Any other reset fails the exchange like a broken
-  server connection: `proxyToServerFailure` with `ProxyFailure.BadServerResponse` and a `502`, or,
-  once the response has started, a reset client stream (HTTP/2) or a closed connection (HTTP/1).
-  Connection errors fail every stream of the connection. `PUSH_PROMISE` is refused (push is off).
-- **Flow control.** A stream's response data is buffered up to its window (`initialWindowSize`,
-  256 KiB), which is credited back only as the exchange passes the data on to the client: a slow
-  client stops its server stream instead of growing the proxy's buffers. The connection's window
-  (`connectionWindowSize`) is credited back as data arrives, so one slow client does not hold up
-  the other streams. Request bodies wait for the server's windows.
-- **Hooks.** Filters, `proxyToServerConnection*` hooks, timings, `upstreamStatus`, `ActivityTracker`
-  callbacks, `HttpLogger` and the WARC recorder work per exchange as with HTTP/1.1. A new
-  connection fires the connection hooks for the exchange that made it; exchanges that take a stream
-  on an existing one look like exchanges on a reused pooled connection. Bytes sent and received are
-  counted per stream (each frame to its stream's exchange), and the connection's own frames to the
-  connection ([details](../observability/activity-tracking.md)).
+- **One connection, many requests.** Requests to the same server share a connection, up to the server's stream limit.
+  Then another is made.
+- **Sharing between clients** needs the shared pool: `withSharedServerConnectionPool` and
+  `withPoolSharedMitmConnections`.
+- **Plain `http://` stays HTTP/1.1**, except to an [`h2c://` upstream](#h2c-to-a-reverse-proxys-upstream) or a [chained
+  proxy that speaks HTTP/2](chained-proxies.md#http2-to-chained-proxies).
+- **Slow clients** slow down only their own stream. The proxy does not buffer more than the stream's window for them.
+
+<details markdown>
+<summary>Which requests share a connection</summary>
+
+- Requests share one only with the same target, the same route (direct, or which chained proxy) and the same MITM
+  manager.
+- A connection particular to one client serves only that client. That is one with a PROXY protocol header, or one whose
+  TLS was set up by a `serverSslContext` or `configureServerSocket` override that takes a `FlowContext`.
+- Private connections close with their client. Shared ones close after the idle timeout without streams.
+- A burst of requests waits for the connection that one of them is making.
+- An intercepted `CONNECT` that will use an existing connection makes none, and fires no connection hooks.
+- When the server's `SETTINGS_MAX_CONCURRENT_STREAMS` is reached, the new connection counts against the shared pool's
+  limits.
+- `MitmManager.configureServerSocket` runs after `h2` is offered, and may change that.
+- Through an HTTP `CONNECT` chained proxy or SOCKS, HTTP/2 works as on a direct connection.
+
+</details>
+
+<details markdown>
+<summary>When a stream or connection fails</summary>
+
+- A stream the server refuses (`REFUSED_STREAM`), or did not process before its `GOAWAY`, is sent again on another
+  connection, up to three times. The request must have no body, or a buffered one.
+- A `GOAWAY` lets the streams in progress finish, and starts no new ones.
+- Any other reset is a `ProxyFailure.BadServerResponse`: `proxyToServerFailure` is asked, and the client gets a `502`.
+- Once the response has started, the client's stream is reset instead (HTTP/2), or its connection closed (HTTP/1).
+- A connection error fails every stream on it. `PUSH_PROMISE` is refused, as push is off.
+
+</details>
+
+<details markdown>
+<summary>Buffers, hooks and byte counts</summary>
+
+- A stream buffers response data up to `initialWindowSize` (256 KiB). It gets more only as the client takes what is
+  there.
+- The connection's window (`connectionWindowSize`) is given back as data arrives, so one slow client does not hold up
+  others.
+- Connection hooks, timings, `upstreamStatus`, `HttpLogger` and the WARC recorder work per request, as with HTTP/1.1.
+- A new connection fires its hooks for the request that made it. Later requests look like ones on a pooled connection.
+- Bytes are counted per stream, and the connection's own frames for the connection ([activity
+  tracking](../observability/activity-tracking.md)).
+
+</details>
 
 ## Connection coalescing
 
-A connection made for `a.example.com` normally carries only `a.example.com`'s exchanges. With
-coalescing on, an exchange for `b.example.com` that finds no connection of its own with room may
-take a stream on it instead, as RFC 9113 section 9.1.1 allows, when:
+One server often answers for several names. With coalescing on, a request for `b.example.com` may use a connection made
+for `a.example.com`. It is off by default:
 
-- the certificate the server presented on it is valid for `b.example.com`: a DNS subject
-  alternative name matches it, as the JDK's HTTPS hostname verification matches them (one
-  wildcard, in the left-most label only; no fallback to the common name); and
-- `b.example.com` resolves, with the proxy's own resolver (`withServerResolver`, DNSSEC, and the
-  `proxyToServerResolution*` filter hooks, as for connecting), to the address the connection went
-  to; or the server named `https://b.example.com` in an ORIGIN frame (RFC 8336). Once a server has
-  sent an ORIGIN frame, its origin set (its own name and those it named) says which names the
-  connection serves, and DNS is no longer asked. Through a chained proxy, which resolves names
-  itself, only an ORIGIN frame lets a connection serve another name.
-
-| Flag | Property | Bootstrap |
+| Flag | Property | Java |
 |---|---|---|
-| `--http2-coalesce` | `http2_coalesce=true` | `withHttp2Options(Http2Options.builder().coalesceConnections(true).build())` |
+| `--http2-coalesce` | `http2_coalesce=true` | `Http2Options.builder().coalesceConnections(true)` |
 
-It is off by default, and needs HTTP/2 to servers (on unless `--no-http2-upstream`). It applies
-to intercepted `CONNECT`s too: a `CONNECT` for a name an existing connection serves makes no connection of its
-own, and the certificate the client gets is made from that server's. What the client sees does
-not change.
+Both must hold:
 
-- **Never across isolation.** Connections are coalesced only among those that could be shared
-  anyway (same route, MITM manager, and client connection for private ones), and only when TLS
-  would be set up the same way: the MITM manager gives both names the same `SSLContext` (trust,
-  client certificate, pinned versions and ciphers), the connection sent its own name as SNI (as a
-  connection for the other name would send that one), the proxy presented no client certificate
-  on it (an identity given to one name), and the manager does not configure server sockets itself
-  (`configureServerSocket`, whose settings may differ by name). An IP address target is never
-  coalesced, nor is a request whose filters chose a TLS identity of its own
-  ([`proxyToServerTlsIdentity`](mitm.md#server-name-and-verification-host)): it goes only on
-  connections made with that identity.
-- **Resolving once.** The address check resolves the name the way connecting would, and a request
-  that goes on to make its own connection connects to that address, without resolving it again.
-  Names a connection was found to serve are remembered for its lifetime, so later requests take a
-  stream at once. With coalescing off, nothing more is resolved than before.
-- **`421 Misdirected Request`.** A server that answers `421` to a request on a coalesced
-  connection is not sent that name on that connection again. The request goes again on a
-  connection of its own when it can be: no body, a buffered one, or one the server refused before
-  it was read (`Expect: 100-continue`). A request whose body was already streamed gets the `421`,
-  as a client would from the server. A `421` on a connection made for the request's own name is
-  relayed as always.
-- **Stats.** `http2.upstream.coalesced_streams` counts the streams opened on a connection made for
-  another name, and `http2.upstream.misdirected_421_retry` the requests sent again after a `421`
-  (also counted in their cluster's `upstream_rq_retry`). A coalesced stream's requests count in
-  its own name's cluster (with `--stats-per-host`), its connection in the other's.
+1. The server's certificate on that connection is valid for `b.example.com`.
+2. `b.example.com` resolves to the same address, or the server named it in an ORIGIN frame.
+
+A connection is never shared where the client certificate, the trust or other TLS settings would differ. What the client
+sees does not change.
+
+<details markdown>
+<summary>Exact rules for names, addresses and TLS</summary>
+
+**Names and addresses**
+
+- The certificate needs a matching DNS subject alternative name. One wildcard may stand for the left-most label. The
+  common name is not used.
+- The name is resolved as for connecting: `withServerResolver`, DNSSEC and the `proxyToServerResolution*` hooks apply. A
+  request that then needs its own connection does not resolve it again.
+- Once a server has sent an ORIGIN frame, only the names in it count, and DNS is not asked. Its own name is always one.
+- Through a chained proxy, only an ORIGIN frame allows another name.
+- Names found to be served are remembered as long as the connection lives.
+
+**Never coalesced**
+
+- Requests that could not share a connection anyway: another route, MITM manager, or client of a private connection.
+- Names for which the MITM manager gives another `SSLContext`.
+- Connections that did not send their own name as SNI, or on which the proxy presented a client certificate.
+- Managers that override `configureServerSocket`.
+- Targets that are IP addresses.
+- Requests whose filters chose a [TLS identity](mitm.md#server-name-and-verification-host) (`proxyToServerTlsIdentity`).
+  They use only connections made with it.
+
+**An intercepted `CONNECT`** for a name that a connection serves makes no connection. The client's certificate is made
+from that server's.
+
+**`421 Misdirected Request`** on a coalesced connection: that name is not sent there again. The request goes on a
+connection of its own if it has no body, a buffered one, or one the server refused before reading (`Expect:
+100-continue`). Otherwise the client gets the `421`.
+
+**Stats.** `http2.upstream.coalesced_streams` counts streams on another name's connection.
+`http2.upstream.misdirected_421_retry` counts requests sent again, also in their cluster's `upstream_rq_retry`. With
+`--stats-per-host`, a request counts for its own name, and the connection for the name it was made for.
+
+</details>
 
 ## Trailers and gRPC
 
-Trailers go end to end: request trailers from HTTP/2 clients (and from HTTP/1 clients' chunked
-bodies) reach HTTP/2 servers as a trailing HEADERS frame, and response trailers such as
-`grpc-status` and `grpc-message` come back to HTTP/2 clients the same way, and to HTTP/1 clients
-in the chunked body. Whenever no filter looks at the request body's pieces (and the request is not an `Upgrade`),
-the request body is relayed on a thread of its own while the response comes back, across
-HTTP/1.1, HTTP/2 and HTTP/3 in any pairing, so bidirectional streaming and early mid-upload
-responses work. When a filter inspects request body pieces, the request body is sent whole
-before the response is read so filters are never called from two threads at once. So gRPC (`application/grpc`, `te:
-trailers`, length-prefixed messages, unary and streaming calls, Trailers-Only error responses)
-works through the intercepting proxy with `--mitm` (HTTP/2 being on by default both ways). To
-read the calls, log them with [content views](content-views.md#content-views) (`--log-http-view auto`), which decode each
-message and the status trailers; scripts can decode and rewrite messages with the
-[`protobuf` and `grpc` modules](scripting.md).
+gRPC works through `--mitm` with no further settings: unary and streaming calls, and error responses that are only
+trailers. Trailers go end to end, also to and from HTTP/1 clients, in the chunked body.
 
-## gRPC interop (grpcio)
+**A filter that reads the pieces of request bodies stops two-way streaming.** The whole request is then sent before the
+response is read, so that filters are never called from two threads at once. Without one, both directions flow at the
+same time, between HTTP/1.1, HTTP/2 and HTTP/3 in any pairing. An `Upgrade` request is the exception.
 
-`GrpcInteropTest` runs real gRPC peers on either side of the proxy: grpcio's client and server
-(the scripts in `microproxy/src/test/resources/interop/`, with generic handlers on raw bytes, so
-no generated code). The client reaches the server through the proxy as a forward proxy, with
-`CONNECT` (grpcio's `grpc.http_proxy`), and trusts the proxy's MITM CA; the proxy speaks HTTP/2 on
-both sides, as with `--mitm` and the HTTP/2 defaults, and trusts the server's CA. The calls:
-
-- unary, with text and binary metadata both ways;
-- server, client and bidirectional streaming, each bidirectional message answered while the
-  request stream stays open;
-- an error: `INVALID_ARGUMENT` with its message and a `google.rpc.Status` in
-  `grpc-status-details-bin`, decoded on arrival;
-- a deadline: `grpc-timeout` reaches the server, which sees it and ends the call;
-- a cancellation: the client's `RST_STREAM` `CANCEL` reaches the server, whose handler sees the
-  call end;
-- large messages, far across the flow-control windows of both hops: 8 MiB each way, 4 x 2 MiB
-  streamed from the server, and 6 MiB and 1 MiB streamed to it.
-
-They run as they are, through a Java `FrameInterceptor` that passes every frame on unchanged
-(and checks that the deadline, the cancellations and the trailers crossed both hops), and, in
-`microproxy-starlark`'s `ScriptedGrpcInteropTest`, through an `on_frame` script that does the
-same. CI runs them on every push and pull request (the `test` job of
-[`.github/workflows/ci.yml`](https://github.com/mahmoudimus/MicroProxy/blob/main/.github/workflows/ci.yml), on JDK 21 and 25, with `grpcio==1.84.0`
-and `-Dgrpc.interop.required=true`, so a missing grpcio fails the build). Elsewhere they
-are skipped unless Python has grpcio:
-
-```bash
-python3 -m pip install grpcio==1.84.0
-mvn -pl microproxy,microproxy-starlark -am verify -Dtest=GrpcInteropTest,ScriptedGrpcInteropTest \
-    -Dsurefire.failIfNoSpecifiedTests=false -Dgrpc.interop.python=python3
-```
+To read calls, log them with [content views](content-views.md#content-views) (`--log-http-view auto`). Scripts can
+rewrite messages with the [`protobuf` and `grpc` modules](scripting.md).
 
 ## h2c with prior knowledge
 
-With `withHttp2Cleartext(true)` (`--http2-cleartext`, `http2_cleartext=true`), a connection to the
-plain listener whose first bytes are the HTTP/2 connection preface (`PRI * HTTP/2.0`, RFC 9113
-section 3.4) is served as HTTP/2. The first bytes are compared without consuming anything, and an
-HTTP/1 request is told apart by its first byte or two, so HTTP/1 clients are unaffected. Its
-streams are proxy requests: `:scheme` and `:authority` name the target, so any authority is valid
-(the `421` check applies only to intercepted sessions), and they reach servers as HTTP/1.1 (HTTP/2
-to servers needs TLS, or a reverse proxy's `h2c://` upstream, below). A `:scheme https` stream, a
-secure WebSocket's extended `CONNECT` included, is fetched over TLS the proxy opens to the server ([TLS
-origination](forward-proxy.md#tls-origination-https-uris-without-connect)), and may use HTTP/2 or HTTP/3 there.
-`Upgrade: h2c` (deprecated by RFC 9113) is ignored, as
-before: the request is answered in HTTP/1.1. The same limits as for intercepted HTTP/2 apply.
+`--http2-cleartext` (`withHttp2Cleartext(true)`) serves HTTP/2 without TLS, known as `h2c`, on the plain listener. The
+client must start with HTTP/2 directly. HTTP/1 clients on the same port are unaffected.
+
+<details markdown>
+<summary>Targets, protocols to servers, and Upgrade: h2c</summary>
+
+- The proxy tells the two apart by the connection's first bytes, the HTTP/2 preface `PRI * HTTP/2.0`.
+- Streams are proxy requests: `:scheme` and `:authority` name the target, and any target is valid.
+- `http` requests reach servers as HTTP/1.1, or as HTTP/2 to an `h2c://` upstream.
+- For `:scheme https`, secure WebSockets included, the [proxy opens TLS
+  itself](forward-proxy.md#tls-origination-https-uris-without-connect), and may use HTTP/2 or HTTP/3 there.
+- `Upgrade: h2c`, which is deprecated, is ignored: the request is answered in HTTP/1.1.
+
+</details>
 
 ### h2c-only listener
 
-With `withHttp2CleartextOnly(true)` (`--http2-cleartext-only`, `http2_cleartext_only=true`), the
-plain listener serves `h2c` with prior knowledge and nothing else, for a listener only HTTP/2
-clients use, such as a reverse proxy in front of gRPC servers. A connection whose first bytes are
-not the preface is a connection error of type `PROTOCOL_ERROR` (RFC 9113 section 3.4): the proxy
-sends its `SETTINGS` and a `GOAWAY` with `PROTOCOL_ERROR`, and closes it, where a shared listener
-would serve it as HTTP/1. It implies `withHttp2Cleartext`, and a proxy with it fails to start with
-a TLS listener, SOCKS, transparent mode or a `tcp://` reverse proxy, which all take connections
-that are not HTTP/2. The admin API's `/listeners` shows the listener as `h2c` alone.
+If only HTTP/2 clients use the listener, such as in front of gRPC servers, `--http2-cleartext-only` refuses everything
+else:
 
 ```bash
-java -jar microproxy-starlark-all.jar --port 8080 --mode reverse:https://grpc.example.com --http2-cleartext-only
+java -jar microproxy.jar --port 8080 --mode reverse:https://grpc.example.com \
+    --http2-cleartext-only
 ```
+
+- It turns on `--http2-cleartext` (in Java, `withHttp2CleartextOnly(true)`).
+- Any other connection gets a `GOAWAY` with `PROTOCOL_ERROR` and is closed.
+- The proxy fails to start if it also has a TLS listener, SOCKS, transparent mode or a `tcp://` reverse proxy.
+- The admin API's `/listeners` shows the listener as `h2c` alone.
 
 ### h2c to a reverse proxy's upstream
 
-A reverse proxy's `h2c://` upstream (`--mode reverse:h2c://host[:port]`, port 80 by default) is
-spoken to in HTTP/2 with prior knowledge over plain TCP: the proxy sends the preface on a new
-connection, shares it between exchanges up to the upstream's `SETTINGS_MAX_CONCURRENT_STREAMS`,
-and sends `:scheme http`. With the shared pool on, its connections count against
-`withMaxConnectionsPerHost` and `withMaxConnections` as an `http://` upstream's do: when every
-allowed connection is full, a request waits for a place, then gets `503`. Traces and OpenTelemetry
-CLIENT spans report the attempt as not TLS (`url.full` is `http://`). There is no fallback to
-HTTP/1.1: an upstream that does not answer with HTTP/2 fails the request with `502`, and a
-WebSocket needs the upstream's extended `CONNECT`. With the h2c-only listener, cleartext gRPC goes
-through end to end:
+An `h2c://` upstream is spoken to in HTTP/2 without TLS. With both, cleartext gRPC goes through end to end:
 
 ```bash
-java -jar microproxy-starlark-all.jar --port 8080 --mode reverse:h2c://127.0.0.1:50051 --http2-cleartext-only
+java -jar microproxy.jar --port 8080 --mode reverse:h2c://127.0.0.1:50051 \
+    --http2-cleartext-only
 ```
 
-`ReverseProxyH2cTest` runs grpcio's client and server (above) this way when Python has grpcio.
-See [Reverse proxy mode](reverse-proxy.md#reverse-proxy-mode).
+There is no fallback: an upstream that does not answer in HTTP/2 fails the request with `502`. See [Reverse proxy
+mode](reverse-proxy.md#reverse-proxy-mode).
+
+<details markdown>
+<summary>Port, connection limits, WebSockets and traces</summary>
+
+- The port is 80 if you name none (`--mode reverse:h2c://host[:port]`). The proxy sends `:scheme http`.
+- Requests share a connection up to the upstream's `SETTINGS_MAX_CONCURRENT_STREAMS`.
+- With the shared pool, `withMaxConnectionsPerHost` and `withMaxConnections` apply as to an `http://` upstream. When all
+  are full, a request waits for a place, then gets `503`.
+- The proxy fails to start if HTTP/2 to servers is off (`--no-http2-upstream`).
+- A WebSocket needs the upstream's extended `CONNECT`.
+- Traces and OpenTelemetry CLIENT spans report the attempt as not TLS (`url.full` is `http://`).
+
+</details>
 
 ## CONNECT and WebSockets
 
-A normal HTTP/2 `CONNECT` (`:method CONNECT`, `:authority host:port`, no `:scheme` or `:path`)
-opens a byte tunnel on that stream. The successful `200` HEADERS leave it open; DATA carry tunnel
-bytes, and END_STREAM half-closes one direction. RST_STREAM closes the tunnel's origin connection
-and wakes its waits, without closing the client HTTP/2 connection or other streams. A reset that
-ends an open tunnel is not counted as a rapid reset. A `CONNECT` stream to a chained HTTP proxy
-reaches it as an HTTP/1.1 `CONNECT`.
+`CONNECT` and WebSockets work over HTTP/2 as they do over HTTP/1, each on a stream of its own. Closing one does not
+close the connection or its other streams.
 
-With a MITM manager, a `CONNECT` stream on `h2c` or the proxy TLS listener is intercepted as an
-HTTP/1 `CONNECT` is: the client's TLS session runs over the stream's DATA frames, and its decrypted
-requests (HTTP/1.1, or HTTP/2 inside the stream when the client negotiates `h2`) are exchanges of a
-client connection of their own, with the same filters, hooks and server connections; the
-`CONNECT`'s credentials cover them. The stream's first bytes decide as an HTTP/1 connection's do:
-its ClientHello goes through the host rules and the ClientHello hooks, ALPN is mirrored, and plain
-HTTP or another protocol is served or tunnelled
-([Deciding what to intercept](mitm.md#deciding-what-to-intercept-the-clienthello)). A server that does not speak
-TLS gets a plain tunnel instead. A
-`CONNECT` inside an intercepted session, for any authority, goes to the intercepted server, which
-the client takes for its HTTPS proxy ([In front of an HTTP or HTTPS proxy](chained-proxies.md#in-front-of-an-http-or-https-proxy)).
+- **`CONNECT`** on the plain and TLS listeners is intercepted by the same rules as an HTTP/1 `CONNECT` ([Deciding what
+  to intercept](mitm.md#deciding-what-to-intercept-the-clienthello)).
+- **WebSockets** may use HTTP/1 on one side and HTTP/2 on the other. A server that does not take them over HTTP/2 gets a
+  separate HTTP/1.1 connection.
+- **Filters see a WebSocket as in HTTP/1:** a `GET` with `Upgrade: websocket`, and a `101` as its answer. The [WebSocket
+  hooks](websockets.md#websocket-frames-and-messages) and limits are the same.
 
-The proxy advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`. A WebSocket client can open a stream
-with `:method CONNECT`, `:protocol websocket`, `:scheme http` (ws) or `https` (wss), `:authority`
-and `:path`. A successful response is `200`, without END_STREAM; WebSocket frames travel in DATA,
-independently of DATA frame boundaries. HTTP/1 `Connection` and `Upgrade` fields remain forbidden
-on the HTTP/2 wire. On a forward proxy that serves CONNECT-UDP (`--masque`, or `--http3`),
-`:protocol connect-udp` opens a UDP flow whose datagrams travel in capsules in the stream's DATA
-([CONNECT-UDP](masque.md)); elsewhere it gets `501`, and so do other extended protocols.
+<a id="remaining-limits"></a>
 
-WebSockets can use HTTP/1 or HTTP/2 independently on either side. With HTTP/2 to origins on (the
-default), a TLS origin that advertises extended CONNECT gets a WebSocket stream on the existing shared
-HTTP/2 connection. An origin that does not advertise it gets a separate HTTP/1.1 upgrade connection.
-The proxy translates `101` and `200` handshakes, and generates the HTTP/1 nonce/accept fields where
-needed. For secure extended CONNECT on a forward-proxy connection, origin TLS uses the configured
-MITM manager's server TLS settings, or the default JVM trust context when there is no manager, as
-for any `https://` request the proxy [originates TLS](forward-proxy.md#tls-origination-https-uris-without-connect)
-for.
+Inside opened HTTPS, a request for a host other than the intercepted one gets `421 Misdirected Request`. The client then
+retries on a connection of its own.
 
-Request filters see an extended WebSocket CONNECT as a GET upgrade request, with version
-`HTTP/2.0`, its resource URI and generated HTTP/1 upgrade headers. Response filters and trackers
-see the handshake's answer as a `101` with `Upgrade: websocket` and `Connection: Upgrade`, as for an
-HTTP/1.1 client, whichever protocol the origin speaks; the proxy sends it to an HTTP/2 client as
-`200`, and `upstreamStatus` retains the origin's actual status.
-`webSocketFrameReceived`, `filterWebSocketFrame` and `filterWebSocketMessage` use the same parser
-and relay as HTTP/1, including masking, rewriting, dropping, fragmentation, message joining,
-permessage-deflate and the buffer and message limits (see [WebSocket frames and
-messages](websockets.md#websocket-frames-and-messages)).
-A filter that rejects the handshake finishes the exchange without starting the relay.
+<details markdown>
+<summary>How CONNECT streams work</summary>
 
-### Remaining limits
+- A `CONNECT` stream has `:method CONNECT` and `:authority host:port`, and no `:scheme` or `:path`.
+- Its `200` leaves the stream open, and DATA frames carry the bytes. END_STREAM closes one direction.
+- RST_STREAM closes the tunnel's server connection. It does not count as a rapid reset.
+- An intercepted stream carries the client's TLS session. Its requests, HTTP/1.1 or HTTP/2, belong to a client
+  connection of their own, covered by the `CONNECT`'s credentials.
+- The first bytes decide, as in HTTP/1: host rules, ClientHello hooks, ALPN mirroring, plain HTTP, or another protocol.
+- A server that does not speak TLS gets a plain tunnel.
+- To a chained HTTP proxy, the stream goes as an HTTP/1.1 `CONNECT`, or [over
+  HTTP/2](chained-proxies.md#http2-to-chained-proxies).
+- Inside opened HTTPS, a plain `CONNECT` and a `:scheme http` request go to the intercepted server. The client takes it
+  for its HTTPS proxy ([In front of an HTTP or HTTPS proxy](chained-proxies.md#in-front-of-an-http-or-https-proxy)).
 
-A request for an authority other than the intercepted one gets `421
-Misdirected Request`, which makes the client retry on a connection of its own; so does an extended
-`CONNECT` (`:protocol websocket`) for another authority. A plain `CONNECT`, and a `:scheme http`
-request, are proxy requests, forwarded instead ([In front of an HTTP or HTTPS proxy](chained-proxies.md#in-front-of-an-http-or-https-proxy)). On a
-forward-proxy HTTP/2 connection (`h2c`, or the proxy's TLS listener), a `:scheme https` request is
-fetched over TLS the proxy opens itself ([TLS origination](forward-proxy.md#tls-origination-https-uris-without-connect)),
-as an absolute `https://` URI sent in plain HTTP is. Towards a chained proxy, the proxy may speak
-HTTP/2 too ([HTTP/2 to chained proxies](chained-proxies.md#http2-to-chained-proxies)).
+</details>
+
+<details markdown>
+<summary>How WebSocket streams work</summary>
+
+- The proxy advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`.
+- The client sends `:method CONNECT`, `:protocol websocket`, `:authority`, `:path`, and `:scheme` `http` (ws) or `https`
+  (wss). The answer is a `200` that leaves the stream open.
+- WebSocket frames travel in DATA frames, whose boundaries mean nothing. `Connection` and `Upgrade` are not allowed as
+  HTTP/2 fields.
+- A TLS server that advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL` gets the WebSocket on the shared HTTP/2 connection.
+- Filters see a request with version `HTTP/2.0` and generated upgrade headers. `upstreamStatus` keeps the server's real
+  status.
+- A filter that rejects the handshake ends the exchange, and nothing is relayed.
+- For `wss` on the plain and TLS listeners, the proxy opens TLS with the MITM manager's settings. Without a manager, it
+  uses the JVM's trust store.
+- `:protocol connect-udp` opens a UDP flow on a forward proxy with `--masque` or `--http3` ([CONNECT-UDP](masque.md)).
+  Elsewhere it gets `501`, as do other protocols.
+
+</details>
 
 ## Limits
 
-Input is untrusted; every limit has a default, and the configurable ones are set with
-`Http2Options` (or the `http2_*` properties and `--http2-max-streams`). Rate limits count frames
-per window of 10 seconds (`rateWindow`). The window sizes apply to both sides: what the proxy
-buffers of a client's request bodies, and of a server's responses.
+Every limit has a default that suits browsers and API clients, and protects the proxy from hostile ones. These are the
+ones you may want to change:
 
 | Limit | Default | When exceeded | Setting |
 |---|---|---|---|
-| Open streams per connection | 100 | the stream is refused (`REFUSED_STREAM`); clients retry | `maxConcurrentStreams` |
-| Request bytes buffered per stream | 256 KiB (its flow-control window) | stream reset `FLOW_CONTROL_ERROR` | `initialWindowSize` |
-| Request bytes buffered per connection | 1 MiB (the connection window) | `GOAWAY FLOW_CONTROL_ERROR` | `connectionWindowSize` |
-| Request header list (names and values plus 32 per field) | `max_request_headers_kb` if set, else `max_header_size` + `max_initial_line_length` (24 KiB) | `431` on the stream (the connection goes on) | `maxHeaderListSize` |
-| Request header fields, pseudo-header fields not counted | 100 (`max_headers_count`) | `431` on the stream (the connection goes on) | [`max_headers_count`](protocol-policies.md#header-limits) |
-| Encoded header block (with CONTINUATION frames) | 64 KiB, or the header list limit plus 4 KiB if larger | `GOAWAY ENHANCE_YOUR_CALM` | |
-| CONTINUATION frames per header block | 128 | `GOAWAY ENHANCE_YOUR_CALM` | |
-| HPACK dynamic table / frame size | 4096 / 16384 bytes | `GOAWAY COMPRESSION_ERROR` / `FRAME_SIZE_ERROR` | |
-| Streams reset by the client before their response completed, or refused (Rapid Reset, CVE-2023-44487); not those reset once the proxy writes the frame that ends the response, nor open tunnels | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxRapidResets` |
-| PING frames, beyond one for each DATA frame sent ([details](#frames-that-answer-a-download)) | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxPings` |
-| SETTINGS frames | 100 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxSettings` |
-| Answers the peer leaves unread (PING and SETTINGS acknowledgements, WINDOW_UPDATE, RST_STREAM) | 1000 | `GOAWAY ENHANCE_YOUR_CALM` | fixed; towards servers too |
-| RST_STREAM and PRIORITY frames, beyond one RST_STREAM and 10 PRIORITY for each stream opened ([details](#frames-that-come-with-requests)) | 1000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxResets` |
-| WINDOW_UPDATE frames, beyond 20 for each DATA frame sent ([details](#frames-that-answer-a-download)) | 10000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxWindowUpdates` |
-| Empty DATA frames (no data, no END_STREAM) | 1000 per window | `GOAWAY ENHANCE_YOUR_CALM` | `maxEmptyFrames` |
+| Open streams per connection | 100 | The stream is refused, and clients retry. | `maxConcurrentStreams`, `--http2-max-streams` |
+| Request bytes buffered per stream | 256 KiB | The stream is reset. | `initialWindowSize` |
+| Request bytes buffered per connection | 1 MiB | The connection is closed. | `connectionWindowSize` |
+| Size of a request's headers | 24 KiB, or `max_request_headers_kb` | `431`, and the connection goes on. | `maxHeaderListSize` |
+
+```java
+MicroProxy.bootstrap()
+        .withHttp2Options(Http2Options.builder().maxConcurrentStreams(200).build())
+        .start();
+```
+
+The first three are [properties](../reference/properties.md) too: `http2_max_concurrent_streams`,
+`http2_initial_window_size` and `http2_connection_window_size`.
+
+<details markdown>
+<summary>Every limit, and what happens when it is exceeded</summary>
+
+A window is 10 seconds (`rateWindow`). "Calm" stands for `GOAWAY ENHANCE_YOUR_CALM`, which closes the connection.
+
+| Limit | Default | When exceeded | Setting |
+|---|---|---|---|
+| Open streams per connection | 100 | `REFUSED_STREAM` | `maxConcurrentStreams` |
+| Request bytes buffered per stream | 256 KiB, its flow-control window | stream reset `FLOW_CONTROL_ERROR` | `initialWindowSize` |
+| Request bytes buffered per connection | 1 MiB, the connection window | `GOAWAY FLOW_CONTROL_ERROR` | `connectionWindowSize` |
+| Request header list: names and values, plus 32 per field | `max_request_headers_kb` if set. Else `max_header_size` + `max_initial_line_length` (24 KiB) | `431` on the stream | `maxHeaderListSize` |
+| Request header fields, without pseudo-headers | 100 | `431` on the stream | [`max_headers_count`](protocol-policies.md#header-limits) |
+| Encoded header block, with CONTINUATION frames | 64 KiB, or the header list limit plus 4 KiB if larger | Calm | |
+| CONTINUATION frames per header block | 128 | Calm | |
+| HPACK dynamic table | 4096 bytes | `GOAWAY COMPRESSION_ERROR` | |
+| Frame size | 16384 bytes | `GOAWAY FRAME_SIZE_ERROR` | |
+| Streams reset by the client before their response completed, or refused (Rapid Reset, CVE-2023-44487). [What does not count](#frames-that-come-with-requests) | 100 per window | Calm | `maxRapidResets` |
+| PING frames, beyond [one for each DATA frame sent](#frames-that-answer-a-download) | 100 per window | Calm | `maxPings` |
+| SETTINGS frames | 100 per window | Calm | `maxSettings` |
+| Answers the peer leaves unread: PING and SETTINGS acknowledgements, WINDOW_UPDATE, RST_STREAM. Holds for servers too | 1000 | Calm | |
+| RST_STREAM and PRIORITY frames, beyond [one RST_STREAM and 10 PRIORITY for each stream opened](#frames-that-come-with-requests) | 1000 per window | Calm | `maxResets` |
+| WINDOW_UPDATE frames, beyond [20 for each DATA frame sent](#frames-that-answer-a-download) | 10000 per window | Calm | `maxWindowUpdates` |
+| Empty DATA frames, without END_STREAM | 1000 per window | Calm | `maxEmptyFrames` |
 | Acknowledging the proxy's SETTINGS | 10 seconds | `GOAWAY SETTINGS_TIMEOUT` | `settingsAckTimeout` |
 | A connection with no open streams | `idle_connection_timeout` (70 s) | `GOAWAY NO_ERROR`, then closed | `withIdleConnectionTimeout` |
-| A stream waiting for request data | `stream_idle_timeout`, unset: `idle_connection_timeout` | `408` (`SI`) before the response, else the stream is reset | `withStreamIdleTimeout`, [`stream_idle_timeout`](protocol-policies.md#request-and-stream-timeouts) |
-| A whole request (head and body) | `request_timeout`, off by default | `408` before the response, else the stream is reset | `withRequestTimeout`, [`request_timeout`](protocol-policies.md#request-and-stream-timeouts) |
-| A stream waiting for flow-control window, a write the client does not read | `idle_connection_timeout` | the stream is reset / the connection closed | `withIdleConnectionTimeout` |
-| Response bytes buffered per server stream | 256 KiB (its window) | the server waits for window | `initialWindowSize` |
-| A connection to a server with no streams, a server that sends nothing for a stream, a write it does not read | `idle_connection_timeout` | `GOAWAY NO_ERROR` and closed / `504` / the connection closed | `withIdleConnectionTimeout` |
+| A stream waiting for request data | `stream_idle_timeout`. Unset: `idle_connection_timeout` | `408` (`SI`) before the response, else the stream is reset | `withStreamIdleTimeout`, [`stream_idle_timeout`](protocol-policies.md#request-and-stream-timeouts) |
+| A whole request, head and body | `request_timeout`, off by default | `408` before the response, else the stream is reset | `withRequestTimeout`, [`request_timeout`](protocol-policies.md#request-and-stream-timeouts) |
+| A stream waiting for flow-control window | `idle_connection_timeout` | the stream is reset | `withIdleConnectionTimeout` |
+| A write the client does not read | `idle_connection_timeout` | the connection is closed | `withIdleConnectionTimeout` |
+
+Towards servers:
+
+| Limit | Default | When exceeded | Setting |
+|---|---|---|---|
+| Response bytes buffered per stream | 256 KiB, its window | the server waits | `initialWindowSize` |
+| A connection with no streams | `idle_connection_timeout` | `GOAWAY NO_ERROR`, then closed | `withIdleConnectionTimeout` |
+| A server that sends nothing for a stream | `idle_connection_timeout` | `504` | `withIdleConnectionTimeout` |
+| A write the server does not read | `idle_connection_timeout` | the connection is closed | `withIdleConnectionTimeout` |
+
+A client connection holds at most its connection window of request data, two 16 KiB I/O buffers and its HPACK tables.
+
+</details>
+
+<details markdown>
+<summary>Protocol violations and malformed messages</summary>
+
+These close the connection, with `GOAWAY` and the error the HTTP/2 standard names:
+
+- a bad preface, or a first frame other than SETTINGS;
+- even or decreasing stream ids (`PROTOCOL_ERROR`, `STREAM_CLOSED`), or frames on idle streams;
+- `PUSH_PROMISE` from a client.
+
+These only reset their stream:
+
+- missing or repeated pseudo-headers, and upper-case or connection-specific fields;
+- a `content-length` that the DATA does not match;
+- a stream that depends on itself;
+- frames a client sends on a stream after resetting it (`STREAM_CLOSED`).
+
+A malformed response from a server resets its stream, and the client gets a `502`.
+
+</details>
 
 ### Frames that answer a download
 
-A client sends WINDOW_UPDATE frames, and a gRPC client PING frames, at the rate the proxy sends it
-data. So each DATA frame the proxy sends accounts for 20 WINDOW_UPDATE frames and one PING, and
-`maxWindowUpdates` and `maxPings` apply only to those beyond that: while a download runs, a client may
-send more of them than the limits say. What is accounted for and has not come is kept for later, up to
-the limit. Two kinds of DATA frame account for nothing: an empty one, and one that the client's window
-cut to less than 1 KiB with data left to send, since a client could otherwise ask for its data byte by
-byte and send as many frames as it liked. Without DATA, the limits are what they say.
+A client sends WINDOW_UPDATE frames, and a gRPC client PING frames, as fast as the proxy sends it data. So each DATA
+frame the proxy sends allows 20 WINDOW_UPDATE frames and one PING. `maxWindowUpdates` and `maxPings` count only those
+beyond that.
+
+<details markdown>
+<summary>What is kept for later, and DATA that allows nothing</summary>
+
+- Allowed frames that have not come are kept for later, up to the limit.
+- An empty DATA frame allows none.
+- Nor does one that the client's window cut to less than 1 KiB with data left to send. A client could otherwise ask for
+  its data byte by byte, and send as many frames as it liked.
+- Without DATA, the limits are what they say.
+
+</details>
 
 ### Frames that come with requests
 
-A client may reset each stream whose response came before its request had ended, and a browser sends
-PRIORITY frames when a request's priority changes. So each stream the client opens accounts for one
-RST_STREAM and 10 PRIORITY frames, and `maxResets` applies only to those beyond that. What is accounted
-for and has not come is kept for later, up to the limit, for each of the two kinds. Without new
-streams, the limit is what it says.
+A client may reset a stream whose response came before its request had ended. A browser sends PRIORITY frames when a
+request's priority changes. So each stream the client opens allows one RST_STREAM and 10 PRIORITY frames. `maxResets`
+counts only those beyond that.
 
-`maxRapidResets` still counts a stream reset before its response completed. A client may reset a stream
-as soon as it reads the end of the response, so a reset that comes once the proxy writes the frame that
-ends it does not count; one that comes while that frame waits for others to be written does.
+`maxRapidResets` still counts each stream reset before its response completed. A reset that ends an open tunnel does not
+count.
 
-Protocol violations end the connection with `GOAWAY` and the error RFC 9113 names: a bad preface,
-frames other than SETTINGS first, even or decreasing stream ids (`PROTOCOL_ERROR` /
-`STREAM_CLOSED`), frames on idle streams, `PUSH_PROMISE` from a client. Malformed requests
-(missing or repeated pseudo-headers, upper-case or connection-specific fields, a `content-length`
-the DATA does not match, a stream that depends on itself) only reset their stream, as do frames a
-client sends on a stream after resetting it (`STREAM_CLOSED`). Request bodies are buffered only
-within the flow-control windows the proxy granted, so a connection holds at most its connection
-window of request data, plus two 16 KiB I/O buffers and its HPACK tables. Malformed responses
-from servers reset their stream and fail its exchange with a `502`.
+<details markdown>
+<summary>What is kept for later, and resets at the end of a response</summary>
+
+- Allowed frames that have not come are kept for later, up to the limit, for each of the two kinds. Without new streams,
+  the limit is what it says.
+- A client may reset a stream as soon as it reads the end of the response. So a reset does not count as rapid once the
+  proxy writes the frame that ends the response.
+- It does count while that frame waits for others to be written.
+
+</details>
 
 ## Shutting down
 
-A graceful stop (`stop()`) sends `GOAWAY` to HTTP/2 clients, finishes the
-streams already open (for up to the graceful stop timeout), and refuses new ones. An idle
-connection is sent `GOAWAY` and closed. Connections to servers are sent `GOAWAY` and closed once
-the client connections are done.
-
-## Compatibility
-
-With HTTP/2 off (`--no-http2 --no-http2-upstream`, or without the codec), nothing changes from
-HTTP/1-only behaviour, with two small exceptions in the API: `FlowContext.equals` (and
-`hashCode`) now also compare the stream id, which is 0 for every HTTP/1 context, so HTTP/1 behaviour is the same; and `HttpProxyServerBootstrap` gains
-`withHttp2`, `withHttp2Upstream`, `withHttp2Cleartext`, `withHttp2CleartextOnly`,
-`withHttp2Options` and `getHttp2Options` as default methods, so other implementations still compile. Trackers and filters keyed by
-`FlowContext` keep one entry per stream; state meant per client connection can be keyed by
-`ctx.getConnectionContext()`.
+`stop()` sends `GOAWAY` to HTTP/2 clients, refuses new streams and lets the open ones finish, for up to the graceful
+stop timeout. Then the connections to servers get `GOAWAY` and are closed.
 
 ## Conformance (h2spec)
 
-CI runs [h2spec](https://github.com/summerwind/h2spec) v2.6.0 in strict mode against the `h2c`
-listener twice (`.github/scripts/h2spec.sh`, with `org.microproxy.H2specTarget` from the test
-sources: the proxy with `h2c` on and a filter that answers every request with `200`):
+CI runs [h2spec](https://github.com/summerwind/h2spec) in strict mode against the `h2c` listener. All 147 cases pass on
+the [h2c-only listener](#h2c-only-listener), and all but one on a listener shared with HTTP/1.
 
-- **The [h2c-only listener](#h2c-only-listener)** (`-Dh2spec.cleartextOnly=true`): all 147 cases
-  pass.
-- **The listener shared with HTTP/1** (`--http2-cleartext`): all 147 cases pass except one, which
-  this run leaves out. `http2/3.5/2` (*Sends invalid connection preface*) expects `GOAWAY` or a
-  closed connection, but on a shared listener a connection that does not start with the preface
-  is an HTTP/1 connection, and gets an HTTP/1 error response before it is closed.
+<details markdown>
+<summary>The case left out, and how to run it</summary>
 
-To run it locally, build the classes (`mvn -DskipTests test-compile -pl microproxy -am`) and run
-`.github/scripts/h2spec.sh --strict` (it downloads h2spec, or uses `$H2SPEC`), with
-`H2SPEC_TARGET_OPTS=-Dh2spec.cleartextOnly=true` for the h2c-only listener.
+The run on a shared listener leaves out `http2/3.5/2` (*Sends invalid connection preface*), which expects `GOAWAY` or a
+closed connection. On a shared listener, a connection without the preface is HTTP/1. It gets an HTTP/1 error response
+before it is closed.
 
-HTTP/3 has its own section: [HTTP/3 and QUIC](http3.md).
+```bash
+mvn -DskipTests test-compile -pl microproxy -am
+# a listener shared with HTTP/1 (--http2-cleartext)
+.github/scripts/h2spec.sh --strict
+# the h2c-only listener
+H2SPEC_TARGET_OPTS=-Dh2spec.cleartextOnly=true .github/scripts/h2spec.sh --strict
+```
+
+The script downloads h2spec v2.6.0, or uses `$H2SPEC`. Its target is `org.microproxy.H2specTarget` from the test
+sources: a proxy with a filter that answers every request with `200`.
+
+</details>
+
+## gRPC interop (grpcio)
+
+CI also runs real gRPC clients and servers (grpcio) through the proxy, on every push and pull request.
+
+<details markdown>
+<summary>What is covered, and how to run it</summary>
+
+The client goes through the proxy with `CONNECT` (grpcio's `grpc.http_proxy`) and trusts its CA. The proxy speaks HTTP/2
+on both sides. The calls:
+
+- unary, with text and binary metadata both ways;
+- server, client and bidirectional streaming, each message answered while the request stays open;
+- an error, `INVALID_ARGUMENT`, with a `google.rpc.Status` in `grpc-status-details-bin`;
+- a deadline (`grpc-timeout`), which the server sees and which ends the call;
+- a cancellation, whose `RST_STREAM` `CANCEL` reaches the server;
+- large messages: 8 MiB each way, 4 x 2 MiB from the server, and 6 MiB and 1 MiB to it.
+
+`GrpcInteropTest` runs them directly and through a `FrameInterceptor`. `ScriptedGrpcInteropTest` does so through an
+`on_frame` script, and `ReverseProxyH2cTest` over `h2c`. Without grpcio they are skipped, except in
+[CI](https://github.com/mahmoudimus/MicroProxy/blob/main/.github/workflows/ci.yml), which sets
+`-Dgrpc.interop.required=true`.
+
+```bash
+python3 -m pip install grpcio==1.84.0
+mvn -pl microproxy,microproxy-starlark -am verify \
+    -Dtest=GrpcInteropTest,ScriptedGrpcInteropTest \
+    -Dsurefire.failIfNoSpecifiedTests=false -Dgrpc.interop.python=python3
+```
+
+</details>

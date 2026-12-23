@@ -1,241 +1,186 @@
-# Filters and failure responses
+# Filters
 
-Filters are Java hooks that see, change, answer or drop each exchange as it passes the proxy, with
-LittleProxy's API. This page lists the hooks, shows the lambda builder and the per-request
-connection settings (connect timeout, TLS handshake timeout, retry backoff), and explains how the
-proxy answers when it cannot reach the server. Start with [Your first
-filter](../getting-started/first-filter.md) for a runnable example.
+Filters are Java hooks that see, change, answer or drop each request and response. They keep LittleProxy's API. New to
+them? Start with [Your first filter](../getting-started/first-filter.md).
 
-## The filter API
+## Write one
 
-An `HttpFiltersSource` returns an `HttpFilters` for each request (or `null` to proxy it
-unfiltered). The `HttpFilters` overrides the hooks it needs; every method has a default, so the
-`*Adapter` classes are only conveniences. Install a source with `withFiltersSource(...)`, and add
-more with `plusFiltersSource(...)`: several sources run in order as an `HttpFiltersChain`
-(`HttpFiltersChain.of(a, b, c)` builds one by hand).
+<a id="filters-from-lambdas"></a>
+<a id="the-filter-api"></a>
 
-| Hook | When it runs | What it may do |
-|---|---|---|
-| `clientToProxyRequest(HttpObject)` | for the request head and each body piece from the client | return a response for the head to answer without contacting the server (a short-circuit), or `null` to go on |
-| `proxyToServerRequest(HttpObject)` | after the proxy has rewritten the headers, before the server is resolved and connected (after it is resolved with the [protocol policy](protocol-policies.md) field `resolve_before_proxy_to_server_request`, as in the LittleProxy preset) | the same |
-| `serverToProxyResponse(HttpObject)` | for the response head and each body piece from the server | return it (changed or replaced), or `null` to abort and disconnect the client |
-| `proxyToClientResponse(HttpObject)` | before each piece is written to the client, also for the proxy's own responses (a `CONNECT`'s `200` passes `serverToProxyResponse` first; with the [protocol policy](protocol-policies.md) field `filter_connect_answer` off, as in the LittleProxy preset, neither hook sees it) | the same |
-| `proxyToServerFailure(ProxyFailure)` | when the proxy has to answer itself ([below](#failure-responses)) | return the answer, or `null` for the default |
-| `proxyToServerAllowMitm()`, `proxyToServerAllowMitm(ClientHello)` | for a `CONNECT`, and once its ClientHello is read | decline interception ([MITM](mitm.md#deciding-what-to-intercept-the-clienthello)) |
-| `proxyToServerMitmHandshake()` | for a `CONNECT` the proxy intercepts, after authentication and `clientToProxyRequest` | run the server's TLS handshake before answering it (`EAGER`) or after the ClientHello (`DEFERRED`), over the [protocol policy](protocol-policies.md); `builder().mitmServerHandshake(...)` ([MITM](mitm.md#server-tls-failures)) |
-| `proxyToServerTlsIdentity(hostAndPort)` | before a request that reaches its server over TLS chooses a connection | return the server name (SNI) and verification host for it; `builder().tlsIdentity(...)` ([MITM](mitm.md#server-name-and-verification-host)) |
-| `proxyToServerResolutionStarted(hostAndPort)` | before the server's name is resolved | return an address to use instead |
-| `destinationAllowance()` | once per exchange, before routing and name resolution | return a `DestinationPolicy.Allowance` of extra CIDR blocks for this exchange only (supplied by application code, never parsed from the request); `builder().destinationAllowance(...)` ([Security](../security.md#which-servers-clients-can-reach-ssrf)) |
-| `proxyToServerConnectTimeout()` | when a new server connection is needed | change the connect timeout ([below](#per-request-connect-timeout)) |
-| `proxyToServerTlsHandshakeTimeout()` | when a new server connection is needed | change the upstream TLS handshake timeout ([below](#per-request-tls-handshake-timeout)) |
-| `chainedProxyRetryBackoff()` | when an attempt failed and another route remains | change the wait before the next chained proxy ([below](#per-request-retry-backoff)) |
-| `requestBufferSizeInBytes(request)`, `responseBufferSizeInBytes(response)` | after a message's head | buffer that message whole ([Rewriting bodies](rewriting-bodies.md)) |
-| `webSocketFrameReceived`, `filterWebSocketFrame`, `filterWebSocketMessage(s)` | after a WebSocket upgrade | watch, rewrite or drop frames and messages ([WebSockets](websockets.md)) |
-| `proxyToClientResponseSent(response, source)`, `exchangeEnded(completed)` | once the response is written / once the exchange ends however it ended | release what the filter holds per exchange ([Activity tracking](../observability/activity-tracking.md)) |
+<div class="mp-tabs" markdown>
 
-The notification hooks (`proxyToServerRequestSending`, `proxyToServerRequestSent`,
-`serverToProxyResponseReceiving`, `serverToProxyResponseReceived`,
-`serverToProxyResponseTimedOut`, `proxyToServerResolutionSucceeded` / `Failed`,
-`proxyToServerConnectionStarted` / `SSLHandshakeStarted` / `Failed` / `Succeeded`) report
-progress and return nothing. The Javadoc of [`HttpFilters`](https://mahmoudimus.github.io/MicroProxy/api/org/microproxy/HttpFilters.html) describes each one.
-
-A source can ask for whole messages with `getMaximumRequestBufferSizeInBytes()` /
-`getMaximumResponseBufferSizeInBytes()`, as in LittleProxy; otherwise bodies stream through in
-pieces. Bodies that no filter inspects skip the message objects entirely (see
-[Architecture](../architecture.md#why-virtual-threads-instead-of-netty)).
-
-### Addresses of a flow
-
-The `FlowContext` a source and its filters get names four addresses of the client connection,
-for logging, or for a filter that answers or resolves a request by the address the client came
-in on:
-
-| Method | The address |
-|---|---|
-| `getClientAddress()` | the client: for each request, the address a trusted hop's `X-Forwarded-For` or `Forwarded` (the one it writes) names ([`--trusted-proxies`](../security.md#who-the-client-is)), else the PROXY protocol header's source when one was accepted, else the TCP peer. Scripts' `ctx.client_ip` and `ctx.client_port`, and external authorization, see the same |
-| `getDirectClientAddress()` | the TCP peer: the load balancer that sent the PROXY header, or the client |
-| `getLocalAddress()` | the proxy's own address that the client connected to: the TCP socket's local address on every TCP listener (plain, TLS, h2c, SOCKS, transparent, reverse), the UDP address for HTTP/3 and transparent QUIC, the outer connection's inside an intercepted `CONNECT` stream |
-| `getProxyProtocolDestinationAddress()` | the PROXY header's destination, the address the client reached at the load balancer; `null` without a header |
-
-`getHttpVersion()` says which protocol the client speaks to the proxy (HTTP/1.1 for HTTP/1.x,
-HTTP/2 or HTTP/3), the one whose [protocol policy](protocol-policies.md) applies, so a filter can
-branch on it too.
-
-A `FullFlowContext` has the same, plus the server side (`getRemoteAddress()`, the server or
-chained proxy connected to). In LittleProxy the local address came from the
-`ChannelHandlerContext` (`ctx.channel().localAddress()`) and the PROXY header's destination from
-`ClientToProxyConnection.getHaProxyMessage()`.
-
-### The server's TLS session
-
-`FullFlowContext.getServerSslSession()` is the TLS session with the origin server that the flow's
-requests go to, for a tracker or filter that has to know which session carries a request (to log
-the upstream protocol and cipher suite, say):
+**Lambdas**
 
 ```java
-public void requestSentToServer(FullFlowContext ctx, HttpRequest request) {
-    SSLSession session = ctx.getServerSslSession();
-    if (session != null) {
-        log.info("{} {} via {} {}", request.method(), request.uri(), session.getProtocol(), session.getCipherSuite());
-    }
-}
-```
-
-- It is the session with the server end to end: through a TLS chained proxy, the session with the
-  server inside the tunnel, not the one with the chained proxy.
-- It is the session of the connection the request is sent on: a reused pooled or keep-alive
-  connection reports its session, a retry without SNI the session of the new connection, and an
-  HTTP/2 stream the one of its connection.
-- It is `null` for plain HTTP, for a tunnel the proxy does not intercept, before the handshake
-  with the server has completed, and for HTTP/3 (QUIC), which has no `SSLSession`.
-
-The session is already established in `requestSentToServer`. The same session ends up in
-[`FlowRecord.upstreamSslSession()`](../observability/activity-tracking.md), but only once the
-exchange has ended.
-
-## Filters from lambdas
-
-`HttpFilters` keeps LittleProxy's shape: a class that overrides the hooks it needs. For small
-filters, `HttpFilters.builder()` takes one lambda per hook instead, and `HttpFiltersSource` is a
-functional interface:
-
-```java
-HttpFilters filters = HttpFilters.builder()
-        .onRequest(req -> req.uri().contains("/admin") ? forbidden() : null)   // short-circuit
+var filters = HttpFilters.builder()
+        .onRequest(req -> req.uri().contains("/admin") ? forbidden() : null)   // answer it here
         .beforeSending(req -> { req.headers().set("X-Trace", traceId()); return null; })
         .onResponse(res -> { res.headers().remove("Server"); return res; })
-        .onWebSocketFrame((frame, fromClient) -> frame.isPing() ? null : frame)
         .build();
-MicroProxy.bootstrap().withFiltersSource((request, ctx) -> filters).start();
+
+MicroProxy.bootstrap().withFiltersSource(filters).start();
 ```
 
-Other hooks: `onRequestBody`, `onResponseBody`, `beforeResponding`, `onFailure`, `onWebSocketMessage`,
-`resolveWith`, `destinationAllowance`, `allowMitm`, `connectTimeout`, `tlsHandshakeTimeout`, `retryBackoff`, `bufferRequests` and
-`bufferResponses`. Registering a hook twice runs both in order.
-`log(httpLogger)` logs each exchange around the lambdas (see [Request/response
-logging](../observability/request-logging.md)), whether a lambda source returns the built filters, as above,
-or they are the source themselves: they are also an `HttpFiltersSource` that returns them for every
-request, so `withFiltersSource(filters)` works as well.
+**A class**
 
-### Per-request connect timeout
+```java
+MicroProxy.bootstrap()
+        .withFiltersSource((request, ctx) -> new HttpFilters() {
+            @Override
+            public HttpResponse clientToProxyRequest(HttpObject part) {
+                return request.uri().contains("/admin") ? forbidden() : null;   // answer it here
+            }
 
-`HttpFilters.proxyToServerConnectTimeout()` (or `connectTimeout(Duration)`
-in the builder) bounds the TCP connect of the request's new connections, direct or to each chained
-proxy tried, instead of the server's `withConnectTimeout`. `null` (the default) or a non-positive
-duration keeps the server's; in a chain the shortest timeout wins. It is asked only when a new
-connection is needed, and does not cover name resolution or TLS handshakes:
+            @Override
+            public HttpObject serverToProxyResponse(HttpObject part) {
+                if (part instanceof HttpResponse response) response.headers().remove("Server");
+                return part;
+            }
+        })
+        .start();
+```
+
+</div>
+
+- The source runs once per request. Return `null` to leave a request alone.
+- Every hook has a default, so override only what you need.
+- Add more sources with `plusFiltersSource(...)`. They run in order, as an `HttpFiltersChain`.
+
+## Pick a hook
+
+| To | Hook | In the builder |
+|---|---|---|
+| answer a request yourself, or change it as it arrives | `clientToProxyRequest` | `onRequest`, `onRequestBody` |
+| change what the server gets | `proxyToServerRequest` | `beforeSending` |
+| change or drop the server's response | `serverToProxyResponse` | `onResponse`, `onResponseBody` |
+| change anything the client gets, the proxy's own answers included | `proxyToClientResponse` | `beforeResponding` |
+| write your own error pages | [`proxyToServerFailure`](#failure-responses) | `onFailure` |
+| read a whole body at once | `requestBufferSizeInBytes`, `responseBufferSizeInBytes` ([bodies](rewriting-bodies.md)) | `bufferRequests`, `bufferResponses` |
+| change WebSocket messages | `filterWebSocketFrame`, `filterWebSocketMessage` ([WebSockets](websockets.md)) | `onWebSocketFrame`, `onWebSocketMessage` |
+| leave a site's HTTPS closed | `proxyToServerAllowMitm` ([MITM](mitm.md#deciding-what-to-intercept-the-clienthello)) | `allowMitm` |
+| send a request to another address | `proxyToServerResolutionStarted` | `resolveWith` |
+| reach an internal address for one request | `destinationAllowance` ([why it is needed](../security.md#which-servers-clients-can-reach-ssrf)) | `destinationAllowance` |
+| free what you hold for a request | `exchangeEnded` | |
+
+**What to return.** The two request hooks return a response to answer with, or `null` to go on. The two response hooks
+return the message, changed or not, or `null` to hang up on the client.
+
+**Bodies come in pieces.** A hook runs for the head, then for each piece. If no filter looks at bodies, they skip the hooks
+and stay fast.
+
+The [Javadoc of `HttpFilters`](https://mahmoudimus.github.io/MicroProxy/api/org/microproxy/HttpFilters.html) has them all.
+
+<details markdown>
+<summary>Less common hooks, and exact timing</summary>
+
+| Hook | When it runs |
+|---|---|
+| `proxyToServerMitmHandshake()` | For a `CONNECT` the proxy opens: choose whether the server's TLS handshake comes before the answer (`EAGER`) or after the ClientHello (`DEFERRED`). Builder: `mitmServerHandshake` ([MITM](mitm.md#server-tls-failures)) |
+| `proxyToServerTlsIdentity(hostAndPort)` | Before a TLS connection is chosen: return the SNI name and the host to check the certificate for. Builder: `tlsIdentity` ([MITM](mitm.md#server-name-and-verification-host)) |
+| `webSocketFrameReceived` | For each WebSocket frame, to watch it |
+| `proxyToClientResponseSent(response, source)` | Once the response is written ([activity tracking](../observability/activity-tracking.md#in-filters)) |
+
+These report progress and return nothing: `proxyToServerRequestSending`, `proxyToServerRequestSent`,
+`serverToProxyResponseReceiving`, `serverToProxyResponseReceived`, `serverToProxyResponseTimedOut`,
+`proxyToServerResolutionSucceeded`, `proxyToServerResolutionFailed`, `proxyToServerConnectionStarted`,
+`proxyToServerConnectionSSLHandshakeStarted`, `proxyToServerConnectionFailed`, `proxyToServerConnectionSucceeded`.
+
+- `proxyToServerRequest` runs before the server's name is looked up. The [policy](protocol-policies.md) field
+  `resolve_before_proxy_to_server_request` turns that round, as LittleProxy does.
+- The `200` that opens a `CONNECT` passes both response hooks, unless the policy field `filter_connect_answer` is off.
+- A hook registered twice in the builder runs both, in order.
+- A class that overrides a request or response hook only for heads can implement `SelectiveFilters`. The proxy then asks its
+  `sees(Body)`, and bodies stay fast.
+- `getMaximumRequestBufferSizeInBytes()` and `getMaximumResponseBufferSizeInBytes()` on the source buffer every message, as
+  in LittleProxy.
+- `log(httpLogger)` in the builder [logs each exchange](../observability/request-logging.md) around your lambdas.
+
+</details>
+
+## Time limits for one request
+
+<a id="per-request-connect-timeout"></a>
+<a id="per-request-tls-handshake-timeout"></a>
+<a id="per-request-retry-backoff"></a>
 
 ```java
 HttpFilters.builder()
-        .connectTimeout(Duration.ofMillis(500))   // fail fast, e.g. to fall back to the next upstream
+        .connectTimeout(Duration.ofMillis(500))        // then try the next upstream
+        .tlsHandshakeTimeout(Duration.ofMillis(200))
+        .retryBackoff(RetryBackoff.exponential(Duration.ofMillis(100), Duration.ofSeconds(1)))
         .build();
 ```
 
-### Per-request TLS handshake timeout
+| Builder | Hook | Limits | Otherwise |
+|---|---|---|---|
+| `connectTimeout` | `proxyToServerConnectTimeout()` | each TCP connect, to the server or a chained proxy | `withConnectTimeout` |
+| `tlsHandshakeTimeout` | `proxyToServerTlsHandshakeTimeout()` | each TLS handshake with them | `withTlsHandshakeTimeout`, 10 seconds |
+| `retryBackoff` | `chainedProxyRetryBackoff()` | the wait before the next chained proxy | [`withChainedProxyRetryBackoff`](chained-proxies.md#retries-and-backoff) |
 
-`HttpFilters.proxyToServerTlsHandshakeTimeout()` (or `tlsHandshakeTimeout(Duration)` in the
-builder) bounds each upstream TLS handshake of the request's new connections instead of the server's
-`withTlsHandshakeTimeout` (10 s by default): with the server when the proxy speaks TLS to it (an
-intercepted `CONNECT`, an absolute `https://` URL, HTTP/2 to the server), and with each TLS chained
-proxy tried (`https://` and `h2://` ones), including the server's handshake through a tunnel. `null`
-(the default) or a non-positive duration keeps the server's, so a request cannot turn the limit
-off; in a chain the shortest timeout wins. A handshake that runs out of time is a
-`ProxyFailure.TlsFailed` whose cause is a `SocketTimeoutException` (response flag `UF`), and the
-next chained proxy, if any, is tried:
+They apply only when the request needs a new connection. `null` keeps the server's setting.
 
-```java
-HttpFilters.builder()
-        .tlsHandshakeTimeout(Duration.ofMillis(200))   // a server that accepts but never handshakes fails fast
-        .build();
-```
+<details markdown>
+<summary>When several filters set one, and what is not covered</summary>
 
-Upstream HTTP/3 (QUIC) handshakes keep `Http3Options.upstreamHandshakeTimeout()`: those
-connections are shared by every client, and one that is not made in time sends the request over
-TCP rather than failing it, where this timeout bounds the TLS handshake.
+- In a chain, the shortest timeout wins, and the first filter that names a backoff.
+- A duration of zero or less keeps the server's timeout, so a filter cannot turn a limit off.
+- The connect timeout covers neither the name lookup nor TLS.
+- A TLS handshake that runs out of time is a `ProxyFailure.TlsFailed` with a `SocketTimeoutException` as its cause (flag
+  `UF`). The next chained proxy is tried, if there is one.
+- HTTP/3 to servers keeps `Http3Options.upstreamHandshakeTimeout()`, as its connections are shared. When it runs out, the
+  request goes over TCP.
+- `RetryBackoff` can also be `exponentialWithJitter`, `fixed` or `none()`. All of a request's waits together are bounded by the
+  connect timeout, 30 seconds at most. `.withBudget(Duration)` changes that, `.unbudgeted()` lifts it.
 
-### Per-request retry backoff
-
-`HttpFilters.chainedProxyRetryBackoff()` (or `retryBackoff(RetryBackoff)` in the builder) chooses
-the wait between the request's attempts at its chained proxies instead of the server's
-[`withChainedProxyRetryBackoff`](chained-proxies.md#retries-and-backoff): `RetryBackoff.exponential`
-for exact doubling waits, `exponentialWithJitter`, `fixed`, or `none()` to try the next route at
-once. `null` (the default) keeps the server's; in a chain the first filter that names a backoff
-wins. It is asked only after an attempt failed, so requests that connect at once never ask:
-
-```java
-HttpFilters.builder()
-        .retryBackoff(RetryBackoff.exponential(Duration.ofMillis(100), Duration.ofSeconds(1)))   // 100, 200, 400, 800, 1000 ms
-        .build();
-```
-
-The policy carries the budget for all of the request's waits too: by default the connect timeout,
-at most 30 seconds; `.withBudget(Duration)` sets another, and `.unbudgeted()` waits every time the
-policy names (see [Retries and backoff](chained-proxies.md#retries-and-backoff)).
-
-Bodies and frames are only split into pieces when a body or frame hook is registered; otherwise they
-take the fast path, as they do for a filters class that doesn't override those hooks. A filters
-class that overrides `clientToProxyRequest` or `serverToProxyResponse` only to read heads can say so
-by implementing `SelectiveFilters`: the proxy then asks its `sees(Body)` instead of guessing from the
-class.
+</details>
 
 ## Failure responses
 
-When the proxy has to answer a request itself, it sends a short plain-text body (`Bad Gateway`,
-`Gateway Timeout`, ...) that never echoes the request. The cause is a sealed `ProxyFailure`:
-
-| `ProxyFailure` | when | default |
-|---|---|---|
-| `UnresolvedHost` | the server's name did not resolve | `502` |
-| `ConnectFailed` | connection refused, unreachable or timed out; a chained proxy refused, or its own name did not resolve ([how a chained proxy failed the `CONNECT`](chained-proxies.md#when-a-chained-proxy-refuses-the-connect)) | `502` |
-| `TlsFailed` | the TLS handshake with the server (MITM, or [TLS origination](forward-proxy.md#tls-origination-https-uris-without-connect)) or a TLS chained proxy failed or timed out | `502` |
-| `ServerTimeout` | no response within the idle timeout, or the server read nothing of the request for that long | `504` |
-| `BadServerResponse` | malformed response, or the server closed or failed before the head was complete | `502` |
-| `NoRoute` | the request names no host, or the chained proxy manager offered no route | `502` |
-| `NoConnectionAvailable` | the shared connection pool had no connection to spare | `503` |
-| `NoTunnelAgent` | a relay's backend has no tunnel agent connected (`RelayOptions`) | `503` |
-| `NoHealthyUpstream` | [outlier detection](upstream-resilience.md#outlier-detection) has ejected every route of the request | `503` |
-| `UnknownBackend` | a relay's route named a backend the relay does not know ([Routing](reverse-tunnels.md#routing)) | `404` |
-| `BadRequest` | an origin-form request (unless allowed), a client's `https://` request with TLS origination off, or an invalid `CONNECT` target | `400` |
-| `RequestTooLarge` | the body exceeds what the filters asked to buffer | `413` |
-| `DestinationDenied` | the [destination policy](../security.md#which-servers-clients-can-reach-ssrf) refuses the destination (an internal address, a reserved name, user information in the authority, the proxy itself); `verdict()` has the reason; nothing was connected to | `403` |
-
-Filters can answer first (`HttpFilters.proxyToServerFailure`, or `onFailure` in the builder; in a
-chain the first answer wins), then a `FailureResponder`; returning `null` keeps the default:
+When a request cannot be served, the proxy answers with a short plain text that never repeats the request. To send your
+own page, switch on the cause:
 
 ```java
 MicroProxy.bootstrap()
         .withFailureResponder((request, failure) -> switch (failure) {
             case ProxyFailure.TlsFailed f -> errorPage(502, "The site's certificate is not trusted");
             case ProxyFailure.ServerTimeout f -> errorPage(504, "The site took too long to answer");
-            default -> null;
+            default -> null;   // keep the proxy's answer
         })
         .start();
 ```
 
-Starlark scripts answer through `on_failure` (see [Scripting with Starlark](scripting.md)).
-The proxy frames whatever is returned (`Content-Length`, keep-alive, no body for `HEAD`), and it
-passes `proxyToClientResponse` like the default answers. A responder that throws is logged and the
-default is sent. Requests the proxy cannot parse at all are answered with a plain `4xx` without
-asking anyone. `HttpCache` uses the filter hook to serve stale entries when servers are
-unreachable.
+| `ProxyFailure` | What happened | Answer |
+|---|---|---|
+| `UnresolvedHost` | the server's name was not found | `502` |
+| `ConnectFailed` | the server, or a [chained proxy](chained-proxies.md#when-a-chained-proxy-refuses-the-connect), refused or could not be reached | `502` |
+| `TlsFailed` | TLS with the server or a chained proxy failed | `502` |
+| `BadServerResponse` | the response was malformed or cut short | `502` |
+| `NoRoute` | the request names no host, or no proxy may take it | `502` |
+| `ServerTimeout` | the server did not answer, or stopped reading, for the idle timeout | `504` |
+| `NoConnectionAvailable` | the connection pool is full | `503` |
+| `NoHealthyUpstream` | every route is [ejected](upstream-resilience.md#outlier-detection) | `503` |
+| `NoTunnelAgent` | no agent is connected for the backend | `503` |
+| `UnknownBackend` | a [tunnel route](reverse-tunnels.md#routing) names an unknown backend | `404` |
+| `BadRequest` | the request is not one the proxy may take | `400` |
+| `RequestTooLarge` | the body is larger than a filter may buffer | `413` |
+| `DestinationDenied` | the address is [off limits](../security.md#which-servers-clients-can-reach-ssrf); `verdict()` says why | `403` |
 
-Customising the proxy's own error pages belongs here, in `proxyToServerFailure` or a
-`FailureResponder`, which get the failure itself, rather than in `proxyToClientResponse`.
+- A filter's `proxyToServerFailure` is asked first, then the `FailureResponder`. The first answer wins.
+- Scripts use [`on_failure`](scripting.md).
+- The proxy sets the length and handles `HEAD`. If your code throws, the default is sent.
+- A request too broken to parse gets a plain `4xx`, and nobody is asked.
 
 ### The proxy's responses in proxyToClientResponse
 
-`proxyToClientResponse` sees the server's responses, and also the responses the proxy answers with
-itself: its failure answers above (a `FailureResponder`'s included) and the short-circuit
-responses filters returned from `clientToProxyRequest` or `proxyToServerRequest` (the
-`HttpCache`'s answers too). No filter sees the `407` authentication challenge, which is sent
-before the request's filters are made. What the hook may do with the proxy's responses is the
-[protocol policy](protocol-policies.md) field `generated_responses`:
+`proxyToClientResponse` also sees answers that never came from a server: failures, and what other filters answered. A
+filter that marks every response wants that. One written for servers' responses may not:
 
-| `GeneratedResponses` | `proxyToClientResponse` | For |
-|---|---|---|
-| `REPLACEABLE` (the default; LittleProxy 2.x) | sees them, may return another response or `null` (close without an answer) | filters that brand every response: their own error pages, `503` with `Retry-After` in place of `502`, CORS or request-id headers on every response |
-| `IN_PLACE` (LittleProxy 1.x and its forks) | sees them, may change them in place or return `null`; another response it returns is ignored | filters written for the server's responses, which must not turn the proxy's own errors into something else (a filter that answers some responses `400` would otherwise turn an unreachable server's `502` into `400`) |
-| `SKIP` | never sees them; trackers and `proxyToClientResponseSent` still do | filters that must only ever see the server's responses |
+| `generatedResponses` | The hook |
+|---|---|
+| `REPLACEABLE`, the default | sees them and may replace them |
+| `IN_PLACE`, for filters from LittleProxy 1.x | sees them and may change them, but not swap them for another |
+| `SKIP` | never sees them |
 
 ```java
 MicroProxy.bootstrap()
@@ -243,8 +188,45 @@ MicroProxy.bootstrap()
         .start();
 ```
 
-Inside the hooks, `FlowContext.responseSource()` says where the response at hand came from:
-`SERVER`, `PROXY` (the proxy's answers, and the `200` that opens a `CONNECT` tunnel), `FILTER`
-(a short-circuit response, or one a filter replaced or restatused in `serverToProxyResponse`),
-`CACHE` or `REPLAY`; once the response is sent, where the response the client got came from, as
-`proxyToClientResponseSent` is told.
+`FlowContext.responseSource()` tells them apart: `SERVER`, `PROXY`, `FILTER`, `CACHE` or `REPLAY`. No filter sees the `407`
+that asks for a password, which is sent before filters are made.
+
+## What a filter knows about the connection
+
+### Addresses of a flow
+
+| `FlowContext` | The address |
+|---|---|
+| `getClientAddress()` | the client, as named by a [trusted proxy](../security.md#who-the-client-is) in front, if there is one |
+| `getDirectClientAddress()` | whoever connected: the client, or your load balancer |
+| `getLocalAddress()` | the proxy's own address that was connected to |
+| `getProxyProtocolDestinationAddress()` | the address the client reached at the load balancer; `null` without a PROXY header |
+
+`FullFlowContext` adds `getRemoteAddress()`, the server or chained proxy. `getHttpVersion()` is what the client speaks:
+HTTP/1.1, HTTP/2 or HTTP/3.
+
+<details markdown>
+<summary>Where each address comes from</summary>
+
+- `getClientAddress()` takes, in order: `X-Forwarded-For` or `Forwarded` from a [trusted hop](../security.md#who-the-client-is)
+  (`--trusted-proxies`), the PROXY header's source, the TCP peer. Scripts (`ctx.client_ip`, `ctx.client_port`) and external
+  authorization see the same.
+- `getLocalAddress()` is the TCP socket's address on every TCP listener, the UDP address for HTTP/3 and transparent QUIC, and
+  the outer connection's inside an opened `CONNECT` stream.
+
+</details>
+
+### The server's TLS session
+
+`FullFlowContext.getServerSslSession()` is the TLS session a request goes out on:
+
+```java
+public void requestSentToServer(FullFlowContext ctx, HttpRequest request) {
+    SSLSession session = ctx.getServerSslSession();
+    if (session != null) log.info("{} over {}", request.uri(), session.getProtocol());
+}
+```
+
+It is always the session with the server itself, also through a TLS chained proxy. It is `null` for plain HTTP, for tunnels
+the proxy does not open, before the handshake is done, and for HTTP/3. After the exchange, find it in
+[`FlowRecord.upstreamSslSession()`](../observability/activity-tracking.md#one-record-per-exchange).

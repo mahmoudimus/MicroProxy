@@ -1,92 +1,132 @@
 # WebSockets
 
-Watch, rewrite, drop and add WebSocket frames and whole messages in both directions, over HTTP/1
-upgrades and HTTP/2 and HTTP/3 extended `CONNECT`, inside intercepted TLS and through
-permessage-deflate. Use this page to write WebSocket filters in Java; scripts use
-[`on_websocket_frame` and `on_websocket_message`](scripting.md#websocket-examples).
+Watch, change, drop or add WebSocket messages in both directions, also inside HTTPS that the proxy opens. Scripts do the
+same with [`on_websocket_frame` and `on_websocket_message`](scripting.md#websocket-examples).
 
 ## WebSocket frames and messages
 
-After a `101` upgrade or HTTP/2 WebSocket extended CONNECT, filters can watch and rewrite every
-frame, or every whole message, in both directions and inside intercepted TLS:
+<div class="mp-tabs" markdown>
 
-- **Watching:** `webSocketFrameReceived(WebSocketFrame frame, boolean fromClient)` sees the
-  opcode, FIN, masking and the unmasked payload. LittleProxy's
-  `webSocketFrameReceived(Supplier<byte[]>, boolean)` still works and receives each frame's raw
-  bytes (LittleProxy delivered raw TCP reads rather than frames).
-- **Rewriting frames:** `filterWebSocketFrame(WebSocketFrame frame, boolean fromClient)` returns
-  the frame to forward: `frame` itself, a replacement (`frame.withText(...)`,
-  `WebSocketFrame.text(...)`, `binary(...)`, `close(code, reason)`), or `null` to drop it. The
-  proxy masks frames it sends towards the server, as RFC 6455 requires. Messages split into
-  continuation frames are seen one frame at a time.
-- **Rewriting messages:** `filterWebSocketMessage(WebSocketMessage message, boolean fromClient)`
-  sees a whole text or binary message, its frames joined. `WebSocketMessage` is a record (`type`
-  `TEXT` or `BINARY`, `payload`, `fromClient`) with `text()`, `withText(...)`,
-  `withPayload(...)`, `withFromClient(...)` and the factories `WebSocketMessage.text(...)` and
-  `binary(...)`. Return the message, a replacement, or `null` to drop it. Override
-  `filterWebSocketMessages` instead to return a list: each message goes towards the server when
-  its `fromClient()` is true and towards the client otherwise, so a filter can answer a message
-  itself or add messages in either direction. `HttpFilters.builder().onWebSocketMessage(...)`
-  takes a lambda.
-- **Order:** with both hooks, each frame goes through `filterWebSocketFrame` first, and
-  `filterWebSocketMessage` sees the message joined from what it returned (a dropped frame adds
-  nothing). Control frames (ping, pong, close) that arrive between a message's frames reach the
-  frame hook and are forwarded at once; they never wait for the message.
-- **Fragmentation:** a message returned unchanged goes out split as it arrived; an edited one
-  goes out as a single frame.
-- **Limits:** frames larger than `withMaxWebSocketFrameBufferSize` (default 1 MiB) arrive at the
-  frame hook truncated, without a payload: returning them streams them through, `null` discards
-  them. Frames of a message being joined, and compressed frames, are buffered whole instead, up
-  to `withMaxWebSocketMessageSize` (default 16 MiB). A message larger than that, joined or
-  inflated (a decompression bomb), fails the connection: both peers get a close frame with status
-  1009 (message too big), as mitmproxy does. Frames out of order (a continuation outside a
-  message, a new message before the last one ended) and invalid compressed data fail it with
-  1002.
-- **No listener:** if no filter overrides any of these methods, the connection is relayed as raw
-  bytes. Frames are only joined into messages for filters that override a message hook, so frame
-  filters keep relaying frame by frame, and filters that only watch frames leave compressed
-  frames as they are (RSV1 set).
+**Lambda**
 
 ```java
-@Override
-public WebSocketFrame filterWebSocketFrame(WebSocketFrame frame, boolean fromClient) {
-    if (!frame.isText()) return frame;
-    String text = frame.payloadAsText();
-    if (fromClient && text.contains("\"password\"")) return null;        // drop it
-    return frame.withText(text.replace("staging.example", "prod.example")); // or rewrite it
-}
+var filters = HttpFilters.builder()
+        .onWebSocketMessage((message, fromClient) -> {
+            if (!message.isText()) return message;                          // pass it on
+            String text = message.text();
+            if (fromClient && text.contains("\"password\"")) return null;   // drop it
+            return message.withText(text.replace("staging.example", "prod.example"));
+        })
+        .build();
 
-@Override
-public WebSocketMessage filterWebSocketMessage(WebSocketMessage message, boolean fromClient) {
-    if (message.isBinary() && message.length() > 1 << 20) return null;    // drop big uploads
-    return message.isText() ? message.withText(message.text().strip()) : message;
+MicroProxy.bootstrap()
+        .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))        // for wss://
+        .withFiltersSource(filters)
+        .start();
+```
+
+**A class**
+
+```java
+public class Rewrite implements HttpFilters {
+    @Override
+    public WebSocketMessage filterWebSocketMessage(
+            WebSocketMessage message, boolean fromClient) {
+        if (!message.isText()) return message;                          // pass it on
+        String text = message.text();
+        if (fromClient && text.contains("\"password\"")) return null;   // drop it
+        return message.withText(text.replace("staging.example", "prod.example"));
+    }
 }
 ```
 
+</div>
+
+It works the same whether each side uses HTTP/1.1, HTTP/2 or HTTP/3. Compressed messages arrive as plain text.
+
+### Pick a hook
+
+A message may be split into several frames. Unless you care about frames, use the message hooks.
+
+| To | Hook | In the builder |
+|---|---|---|
+| change or drop whole messages | `filterWebSocketMessage` | `onWebSocketMessage` |
+| answer a message, or send more than one | `filterWebSocketMessages` | |
+| change or drop single frames, pings and closes included | `filterWebSocketFrame` | `onWebSocketFrame` |
+| only watch frames | `webSocketFrameReceived` | |
+
+- Return the message or frame, a changed copy, or `null` to drop it.
+- Each direction has a thread of its own, so a hook may be called for both at once.
+- If no filter overrides any of these, the proxy passes the bytes on unread.
+
+### Answer a message, or add one
+
+`filterWebSocketMessages` returns a list. Each message goes to the server if its `fromClient()` is true, and to the
+client otherwise:
+
+```java
+@Override
+public List<WebSocketMessage> filterWebSocketMessages(
+        WebSocketMessage message, boolean fromClient) {
+    if (fromClient && message.isText() && message.text().equals("ping")) {
+        return List.of(WebSocketMessage.text("pong", false));     // answer it here
+    }
+    return List.of(message);
+}
+```
+
+<details markdown>
+<summary>What messages and frames offer</summary>
+
+| | Read | Change or create |
+|---|---|---|
+| `WebSocketMessage` | `type()` (`TEXT` or `BINARY`), `payload()`, `text()`, `length()`, `fromClient()` | `withText`, `withPayload`, `withFromClient`, `WebSocketMessage.text(...)`, `binary(...)` |
+| `WebSocketFrame` | `opcode()`, `isFinal()`, `isMasked()`, `payload()`, `payloadAsText()` | `withText`, `withPayload`, `WebSocketFrame.text(...)`, `binary(...)`, `close(code, reason)` |
+
+LittleProxy's `webSocketFrameReceived(Supplier<byte[]>, boolean)` still works. It gets each frame's raw bytes, where
+LittleProxy gave raw TCP reads.
+
+</details>
+
+<details markdown>
+<summary>Order of the hooks, control frames and splitting</summary>
+
+- With both kinds of hook, each frame goes through `filterWebSocketFrame` first. The message is joined from what that
+  returned, and a dropped frame adds nothing.
+- Pings, pongs and closes between a message's frames reach the frame hook, and are passed on at once.
+- A message returned unchanged goes out split as it arrived. A changed one goes out as one frame.
+- The proxy masks the frames it sends to the server, as the standard requires.
+- Frames are joined only for filters with a message hook. Filters that only watch see compressed frames as they are,
+  with RSV1 set.
+
+</details>
+
+### Limits
+
+| Setting | Default | What happens above it |
+|---|---|---|
+| `withMaxWebSocketFrameBufferSize` | 1 MiB | The frame hook gets the frame without its payload. Return it to let it through, or `null` to drop it. |
+| `withMaxWebSocketMessageSize` | 16 MiB | The connection is closed with status 1009, message too big. |
+
+The second limit covers messages being joined and compressed frames, and stops decompression bombs. Frames out of order
+and broken compressed data close the connection with 1002.
+
 ### permessage-deflate (RFC 7692)
 
-Filters that rewrite frames or messages read compressed
-traffic as plain text: the proxy inflates what each peer sends and compresses what it forwards
-again. Each direction has two compression contexts, one per hop (client to proxy, proxy to
-server), because a hook may change payloads, so the proxy cannot pass compressed bytes on and keep
-the receiver's history in step with the sender's. The proxy keeps only the permessage-deflate
-offers in the upgrade request's `Sec-WebSocket-Extensions` (it could not read frames of other
-extensions) and otherwise leaves the negotiation to the client and server; it then applies what
-the server's answer says to the server's hop and what the client received to the client's hop.
+Compression needs no setting. If a filter may change frames or messages, the proxy decompresses what arrives and
+compresses what it sends. Other WebSocket extensions are removed from the client's offer, as the proxy could not read
+their frames.
 
-- `client_no_context_takeover` and `server_no_context_takeover` are honoured per direction: the
-  proxy resets its compressor after each message when it is the sender that agreed to it, and its
-  decompressor when the peer is.
-- `server_max_window_bits` and `client_max_window_bits`: the JDK's `Inflater` always uses a 32
-  KiB window, which reads anything a peer sends whatever window it agreed to. The JDK's `Deflater`
-  cannot use a smaller window, and a peer that agreed to a smaller one may keep only that much
-  history, so a back-reference further back would corrupt what it reads. Resetting the compressor
-  after each message would not help, since one message longer than the window can refer back
-  across it. Towards a peer whose window is under 15 bits the proxy therefore compresses with
-  Huffman coding only (`Deflater.HUFFMAN_ONLY`): no back-references at all, which any window
-  decodes. The parameters stay as the peers agreed them; only the proxy's own output compresses
-  less.
-- A message goes out compressed when its sender compressed it and the hop agreed to compression;
-  a message a filter sends back to a peer is compressed whenever that hop agreed to it.
-- `java.net.http.WebSocket` never offers extensions, so the tests use peers built on `Deflater`
-  and `Inflater`.
+<details markdown>
+<summary>How compression is negotiated and applied</summary>
+
+- The client and server negotiate as usual, and the proxy follows what they agreed on, separately on each side.
+- A message goes out compressed if its sender compressed it and the receiving side agreed to compression. One that a
+  filter sends back is compressed whenever that side agreed.
+- `client_no_context_takeover` and `server_no_context_takeover` are honoured in each direction.
+- `server_max_window_bits` and `client_max_window_bits`: the proxy reads any window. To a peer with a window under 15
+  bits, it sends Huffman coding only (`Deflater.HUFFMAN_ONLY`), which every window can decode but which compresses less.
+  The JDK's compressor cannot use a smaller window.
+- The offers are read from `Sec-WebSocket-Extensions`.
+
+</details>

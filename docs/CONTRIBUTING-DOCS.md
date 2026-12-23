@@ -17,7 +17,7 @@ build error).
 | a stat | a row in [reference/stats.md](reference/stats.md), in the table of its family |
 | an access-log operator or response flag | [reference/access-log-format.md](reference/access-log-format.md) or [reference/response-flags.md](reference/response-flags.md) |
 | an admin path | [reference/admin-api.md](reference/admin-api.md) |
-| a Starlark hook, object field, built-in or module | [reference/starlark-api.md](reference/starlark-api.md), with a worked example in [guides/scripting.md](guides/scripting.md) |
+| a Starlark hook, object field, built-in or module | [reference/starlark-api.md](reference/starlark-api.md), and for a hook a script in `examples/starlark/` with a section in [reference/starlark-examples.md](reference/starlark-examples.md) (a test fails without them) |
 | a feature of an existing area | that area's guide under `guides/`, and a row (or a change) in the feature table of [index.md](index.md) |
 | a new area | a new page under `guides/` (or `observability/`), added to `mkdocs.yml`'s nav and linked from [index.md](index.md) |
 | a security-relevant default or limit | its guide, plus a line in [security.md](security.md) |
@@ -48,7 +48,36 @@ These make the pages predictable for readers and for AI coding agents:
   `extra-files`, so releases update them.
 - **Tested examples.** Several Starlark examples are run by the tests exactly as the docs show
   them (`ScriptedReadmeTest.inDocs`): editing such an example means editing its test too.
-- Plain Markdown only: no MkDocs-only syntax that would render badly on GitHub.
+- **Plain Markdown**, which also reads well on GitHub. The few `<div>`s below only group plain Markdown, and the page
+  works without them.
+
+## Writing style
+
+A reader comes with a job, scans, and leaves. [Filters](guides/filters.md) is the model page.
+
+- **Order:** what it is in one or two sentences, a working example, a table to choose from, then the details.
+- **Short:** one idea a sentence, sentences under 25 words, paragraphs under 60. No paragraph lists more than three
+  names: that is a table or a list.
+- **Say what the reader does or gets**, not how the code does it. Class internals, other projects' source and RFC section
+  numbers are left out, or go in the fine print.
+- **Everyday words.** "Open HTTPS", not "perform TLS interception". Explain a term once, where it is first used.
+- **Headings are jobs or questions:** "Pick a hook", "When a server fails".
+- **Fine print is folded**, not deleted: `<details markdown><summary>What it holds</summary>`, with a summary that says
+  what is inside. Exact limits, edge cases and rare options go there. Nothing a first-time user needs, and no security
+  warning, is ever folded.
+- **Tables:** at most four columns, and a cell of one or two short sentences.
+- **Code:** the shortest example that works. Lines of at most 90 characters.
+- **Commands** use `java -jar microproxy.jar`. Only [Install](getting-started/install.md) names a version.
+
+| To get | Write |
+|---|---|
+| tabs, for the same thing in two forms | `<div class="mp-tabs" markdown>`, then `**Command line**`, a block, `**Java**`, a block |
+| a searchable table over several sections | `<div class="mp-explorer-source" markdown>` around the headings and tables; any table of 15 rows or more is searchable anyway |
+| a map of pages | `<div class="mp-map" markdown>` around headings and lists of links |
+| the client's or the server's color | `<span class="mp-client">`, `<span class="mp-server">` |
+
+When you rewrite a page, no fact may get lost: `python3 docs/scripts/lost_names.py <revision> <page>` lists the flags,
+classes and values the old version named and no page names now. Keep every heading's anchor that something links to.
 
 ## Building and checking
 

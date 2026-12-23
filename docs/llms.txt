@@ -8,82 +8,117 @@ Markdown file, and the Java API (Javadoc) is at https://mahmoudimus.github.io/Mi
 
 ## Overview
 
-- [Home](https://mahmoudimus.github.io/MicroProxy/): MicroProxy is a Java 21 proxy for HTTP/1, HTTP/2, HTTP/3 over QUIC, SOCKS and TLS interception (MITM), built on virtual threads and blocking I/O.
+- [Home](https://mahmoudimus.github.io/MicroProxy/): A Java 21 proxy for HTTP/1, HTTP/2, HTTP/3 and SOCKS that can look inside TLS.
 
-## Getting started
+## Get started
 
-- [Install](https://mahmoudimus.github.io/MicroProxy/getting-started/install/): How to get MicroProxy: the Maven and Gradle coordinates of each module, the self-contained `-all` jar with every optional feature built in, and how to build the launcher from source.
-- [Quick start](https://mahmoudimus.github.io/MicroProxy/getting-started/quick-start/): Run MicroProxy from the command line in a minute, then embed it in a Java program.
-- [Your first filter](https://mahmoudimus.github.io/MicroProxy/getting-started/first-filter/): Write a Java filter that answers some requests itself and lets the rest through, then the same filter with lambdas.
-- [Your first Starlark script](https://mahmoudimus.github.io/MicroProxy/getting-started/first-script/): Drive the proxy from a Starlark script (a sandboxed Python dialect) instead of Java: answer a request, add headers, and watch the script reload when you edit it.
+- [Install](https://mahmoudimus.github.io/MicroProxy/getting-started/install/): Get MicroProxy as one jar to run, or as a Maven or Gradle dependency.
+- [Quick start](https://mahmoudimus.github.io/MicroProxy/getting-started/quick-start/): Run a proxy, send a request through it, open HTTPS and start one from Java.
+- [Your first filter](https://mahmoudimus.github.io/MicroProxy/getting-started/first-filter/): Write a Java filter that answers some requests itself and lets the rest through.
+- [Your first script](https://mahmoudimus.github.io/MicroProxy/getting-started/first-script/): Change traffic with a script instead of Java: answer a request, add headers, and edit the script while the proxy runs.
+- [Move from LittleProxy](https://mahmoudimus.github.io/MicroProxy/migrating-from-littleproxy/): MicroProxy keeps LittleProxy's API under a new package name, and replaces Netty with virtual threads.
 
 ## Guides
 
-- [Forward proxy](https://mahmoudimus.github.io/MicroProxy/guides/forward-proxy/): The default mode: clients are configured to use MicroProxy as their HTTP proxy and send it absolute-form requests and `CONNECT`s.
-- [Filters and failure responses](https://mahmoudimus.github.io/MicroProxy/guides/filters/): Filters are Java hooks that see, change, answer or drop each exchange as it passes the proxy, with LittleProxy's API.
-- [Protocol policies](https://mahmoudimus.github.io/MicroProxy/guides/protocol-policies/): Where MicroProxy can behave in more than one way (the order of the filter hooks, how the answer to a `CONNECT` is written, how the proxy talks TLS to servers), a protocol policy chooses, separately for HTTP/1.x, HTTP/2 and HTTP/3 clients.
-- [MITM, certificates and TLS](https://mahmoudimus.github.io/MicroProxy/guides/mitm/): Intercept HTTPS: the proxy terminates the client's TLS with a certificate its own CA issues, and opens its own TLS connection to the server, so filters, scripts and logs see the decrypted requests.
-- [Browser fingerprints](https://mahmoudimus.github.io/MicroProxy/guides/browser-fingerprints/): Make the proxy's connections to servers look like a browser's: its TLS ClientHello (JA3, JA4), its HTTP/2 connection preface (the Akamai fingerprint), its QUIC and HTTP/3 connections, and its request headers.
-- [Proxy authentication](https://mahmoudimus.github.io/MicroProxy/guides/authentication/): Make clients authenticate to the proxy with Basic credentials, Bearer tokens or any scheme of your own, per connection or per request.
-- [Concurrency limiting](https://mahmoudimus.github.io/MicroProxy/guides/concurrency-limiting/): Cap how many exchanges run at once per client, user, target host or any key, with a bounded wait queue, `429` answers, a shadow mode and metrics.
-- [Rate limiting](https://mahmoudimus.github.io/MicroProxy/guides/rate-limiting/): Limit how many requests each client, user, host or any key may send over time, with a token bucket per key, `429` answers, optional `x-ratelimit-*` headers, a shadow mode and Envoy's stats.
-- [Upstream resilience](https://mahmoudimus.github.io/MicroProxy/guides/upstream-resilience/): Protect servers and chained proxies from more traffic than they can take, and keep one slow upstream from tying up the proxy.
-- [Fault injection](https://mahmoudimus.github.io/MicroProxy/guides/fault-injection/): Delay a percentage of requests by a fixed time, or answer a percentage with an error status, as Envoy's fault filter does, with Envoy's `DI` and `FI` response flags and stats.
-- [Response compression](https://mahmoudimus.github.io/MicroProxy/guides/compression/): Compress text responses that servers send uncompressed, with Brotli, gzip, deflate or Zstandard, as the body streams through the proxy.
-- [Request decompression](https://mahmoudimus.github.io/MicroProxy/guides/request-decompression/): Decompress request bodies that clients send with a `Content-Encoding`, so that filters, mirrors and the server get them plain, as Envoy's decompressor filter does for requests.
-- [External authorization](https://mahmoudimus.github.io/MicroProxy/guides/external-authorization/): Ask an authorization service, over HTTP or Envoy's gRPC protocol, whether each request may proceed, as Envoy's `ext_authz` filter does: a `200` (or an `OK`) lets the request through and can add headers to it, and any other answer is what the client gets.
-- [Chained proxies](https://mahmoudimus.github.io/MicroProxy/guides/chained-proxies/): How MicroProxy forwards traffic through other proxies: upstream HTTP, HTTPS and SOCKS proxies chosen from URLs, `NO_PROXY` rules or the environment, failover and backoff between them, and what happens when a client's own proxy sits behind an intercepting MicroProxy.
-- [Transparent mode](https://mahmoudimus.github.io/MicroProxy/guides/transparent-mode/): Proxy traffic that a firewall or gateway redirects to MicroProxy instead of sending it there: TLS routed by its SNI, plain HTTP by its `Host`, and QUIC on a UDP port of its own, intercepted or relayed.
-- [Reverse proxy](https://mahmoudimus.github.io/MicroProxy/guides/reverse-proxy/): Serve one upstream server, over HTTP, HTTPS, HTTP/2, HTTP/3 or raw TCP, so that clients talk to MicroProxy as if it were that server.
-- [Reverse tunnels](https://mahmoudimus.github.io/MicroProxy/guides/reverse-tunnels/): Serve a backend that accepts no inbound connections through a public MicroProxy relay: an agent next to the backend dials out to the relay, and the relay sends user requests back down that connection as HTTP/2 streams. Status: Phases 1 through 4 (tunnel core, routing, multi-agent draining, authentication, user identity, per-backend access, observability, and TCP) are built on `main` (delivered under issue #94), and so is Phase 6 (inverting-proxy compatibility).
-- [SOCKS](https://mahmoudimus.github.io/MicroProxy/guides/socks/): Serve SOCKS5, SOCKS4 and SOCKS4a clients, on a listener of their own or next to HTTP clients on the regular one; their connections go through the same filters, routing and interception as a `CONNECT`.
-- [HTTP/2](https://mahmoudimus.github.io/MicroProxy/guides/http2/): Speak HTTP/2 to clients (inside intercepted TLS, on the proxy's TLS listener, and with prior knowledge on the plain listener) and to servers, with connection sharing and coalescing, trailers and gRPC, CONNECT and WebSockets over HTTP/2, and hardened limits.
-- [HTTP/3 and QUIC](https://mahmoudimus.github.io/MicroProxy/guides/http3/): Serve HTTP/3 over the proxy's own QUIC transport to the clients of a reverse proxy and of a forward proxy's TLS listener, and speak HTTP/3 to servers that offer it, with session resumption, 0-RTT, `Alt-Svc` handling and hardened limits.
-- [CONNECT-UDP (MASQUE)](https://mahmoudimus.github.io/MicroProxy/guides/masque/): Proxy UDP for MASQUE clients with CONNECT-UDP (RFC 9298) over HTTP/3, HTTP/2 and HTTP/1.1, see and rewrite each datagram with UDP hooks, and optionally intercept the QUIC carried inside the flows.
-- [QUIC stream hooks](https://mahmoudimus.github.io/MicroProxy/guides/quic-hooks/): Intercept QUIC that does not carry HTTP/3 (DNS over QUIC, `hq-interop`, protocols of your own) and see, rewrite, drop and add its stream bytes, whole framed messages and datagrams.
-- [Frame interception](https://mahmoudimus.github.io/MicroProxy/guides/frame-interception/): See, edit, drop and add HTTP/2 and HTTP/3 frames on live connections, on both sides of the proxy, while the proxy keeps every connection protocol-correct.
-- [WebSockets](https://mahmoudimus.github.io/MicroProxy/guides/websockets/): Watch, rewrite, drop and add WebSocket frames and whole messages in both directions, over HTTP/1 upgrades and HTTP/2 and HTTP/3 extended `CONNECT`, inside intercepted TLS and through permessage-deflate.
-- [Raw TCP and TLS hooks](https://mahmoudimus.github.io/MicroProxy/guides/tcp-hooks/): See, rewrite, drop and add the bytes of raw TCP tunnels, including TLS sessions the proxy decrypts that do not carry HTTP (SMTPS, IMAPS, MQTT over TLS), with mitmproxy's TCP hooks.
-- [Rewriting bodies](https://mahmoudimus.github.io/MicroProxy/guides/rewriting-bodies/): Decode, edit and re-encode message bodies safely (compression, charsets, lengths), buffer one message at a time from a filter, and rewrite headers and text bodies declaratively with `RewriteRules`.
-- [Addons, HAR and replay](https://mahmoudimus.github.io/MicroProxy/guides/addons/): Ready-made filters ported from mitmproxy (map local and remote, modify bodies and headers, block lists, anti-cache, sticky cookies) with mitmproxy's option syntax and flow filter expressions, plus HAR recording and server and client replay.
-- [Request mirroring](https://mahmoudimus.github.io/MicroProxy/guides/mirroring/): Copy a share of requests to a second server and throw its replies away, as Envoy's `request_mirror_policies`.
-- [HTTP cache](https://mahmoudimus.github.io/MicroProxy/guides/caching/): Cache responses in memory or on disk as an RFC 9111 shared cache, with revalidation, `Vary`, stale answers when servers are unreachable and an offline mode.
-- [WARC recording](https://mahmoudimus.github.io/MicroProxy/guides/warc/): Record the traffic between the proxy and servers as WARC 1.1 files, the format web archives use, and read them back for replay.
-- [Content views, gRPC and protobuf](https://mahmoudimus.github.io/MicroProxy/guides/content-views/): Render message bodies readably: protobuf without a schema, gRPC message by message with its status details, JSON, GraphQL, msgpack, forms, Socket.IO and DNS, with field names from a `protoc` descriptor set.
-- [Scripting with Starlark](https://mahmoudimus.github.io/MicroProxy/guides/scripting/): Drive the proxy from a sandboxed Starlark script: answer, rewrite and route requests, decide what to intercept, authenticate clients, and see WebSocket, HTTP/2 and HTTP/3 frames, raw TCP, UDP and QUIC traffic.
-- [DNSSEC](https://mahmoudimus.github.io/MicroProxy/guides/dnssec/): Resolve server names with a validating DNSSEC resolver written for this project, over UDP/TCP or DNS over HTTPS, with no dependencies.
-- [Performance options](https://mahmoudimus.github.io/MicroProxy/guides/performance/): Which JDK to run on, and two optional JVM-level switches: SIMD byte loops through the JDK's incubating Vector API, and an experimental build with Project Valhalla value classes.
-- [Overload manager](https://mahmoudimus.github.io/MicroProxy/guides/overload-manager/): Watch the proxy's resources (heap, client connections, requests in progress) and, as one nears its limit, shed load in steps rather than run out of memory: Envoy's overload manager.
+- [Guides](https://mahmoudimus.github.io/MicroProxy/guides/): Each guide does one job, from setting it up to the fine print.
 
-## Observability
+## Ways to run it
 
-- [Access logs](https://mahmoudimus.github.io/MicroProxy/observability/access-logs/): Write one access-log line per exchange, tunnel or flow, in Envoy's format strings or JSON, filtered, to a file, standard output or the `System.Logger`.
-- [Metrics, Prometheus and statsd](https://mahmoudimus.github.io/MicroProxy/observability/metrics/): Keep counters, gauges and histograms under Envoy's stat names and tags, and read them as Prometheus text, Envoy's `/stats` dump or JSON, or push them to statsd and DogStatsD.
-- [Admin, readiness and draining](https://mahmoudimus.github.io/MicroProxy/observability/admin/): Serve Envoy's admin API on a listener of its own (stats, readiness, configuration, log levels, draining), and stop the proxy gracefully with server states, drains and a drain time.
-- [OpenTelemetry](https://mahmoudimus.github.io/MicroProxy/observability/opentelemetry/): Trace the proxy with OpenTelemetry and export traces, metrics and access logs over OTLP/HTTP to a collector, with W3C Trace Context, B3 or Jaeger propagation, using only the JDK.
-- [Request/response logging](https://mahmoudimus.github.io/MicroProxy/observability/request-logging/): Log whole requests and responses (heads, what the proxy and filters changed, and optionally bodies) as readable blocks or JSON lines, with redaction and content views.
-- [Activity tracking and timings](https://mahmoudimus.github.io/MicroProxy/observability/activity-tracking/): Follow connections, exchanges, tunnels and flows from Java with `ActivityTracker` callbacks: where each response came from, per-exchange timings, failures, TLS handshakes and one record per exchange or flow.
-- [qlog](https://mahmoudimus.github.io/MicroProxy/observability/qlog/): Write a qlog trace of every QUIC connection the proxy makes or accepts, to read in qvis or with `jq`.
+- [Forward proxy](https://mahmoudimus.github.io/MicroProxy/guides/forward-proxy/): This is the default mode: clients name MicroProxy as their HTTP proxy, and it fetches what they ask for.
+- [Reverse proxy](https://mahmoudimus.github.io/MicroProxy/guides/reverse-proxy/): A reverse proxy stands in front of your servers, and clients talk to it as if it were the server.
+- [Transparent mode](https://mahmoudimus.github.io/MicroProxy/guides/transparent-mode/): In transparent mode clients need no proxy settings: a firewall or gateway redirects their traffic to MicroProxy.
+- [SOCKS](https://mahmoudimus.github.io/MicroProxy/guides/socks/): Serve clients that speak SOCKS5, SOCKS4 or SOCKS4a, such as curl, browsers and SSH.
+- [Chained proxies](https://mahmoudimus.github.io/MicroProxy/guides/chained-proxies/): Send traffic on through another proxy: a corporate HTTP or HTTPS proxy, a SOCKS proxy, or a second MicroProxy.
+- [Reverse tunnels](https://mahmoudimus.github.io/MicroProxy/guides/reverse-tunnels/): Put a service online from a machine that accepts no inbound connections: an agent there dials out to your public relay.
+
+## HTTPS
+
+- [Open HTTPS (MITM)](https://mahmoudimus.github.io/MicroProxy/guides/mitm/): MicroProxy can open HTTPS, so that your filters, scripts and logs see the requests inside.
+- [Browser fingerprints](https://mahmoudimus.github.io/MicroProxy/guides/browser-fingerprints/): A browser profile makes the proxy's connections to servers look like Chrome's or Firefox's: TLS, HTTP/2, HTTP/3 and request headers.
+
+## Change traffic
+
+- [Filters](https://mahmoudimus.github.io/MicroProxy/guides/filters/): Filters are Java hooks that see, change, answer or drop each request and response.
+- [Scripts](https://mahmoudimus.github.io/MicroProxy/guides/scripting/): Answer, change and route traffic with a script, without building anything.
+- [Ready-made rules](https://mahmoudimus.github.io/MicroProxy/guides/addons/): Change, block, record and replay traffic with ready-made filters, without writing code.
+- [Edit bodies](https://mahmoudimus.github.io/MicroProxy/guides/rewriting-bodies/): Change what is in a request or response: with rules, or in a filter of your own.
+- [Read bodies](https://mahmoudimus.github.io/MicroProxy/guides/content-views/): See message bodies as readable text: protobuf without a schema, gRPC, JSON, GraphQL, msgpack, forms and DNS.
+- [Compress responses](https://mahmoudimus.github.io/MicroProxy/guides/compression/): Compress text responses that servers send uncompressed, with Brotli, gzip, deflate or Zstandard, to save bandwidth to clients.
+- [Decompress requests](https://mahmoudimus.github.io/MicroProxy/guides/request-decompression/): Decompress request bodies that clients send with a `Content-Encoding`, so that filters and the server get them plain.
+- [Mirror requests](https://mahmoudimus.github.io/MicroProxy/guides/mirroring/): Copy a share of requests to a second server and throw its answers away.
+- [Cache](https://mahmoudimus.github.io/MicroProxy/guides/caching/): Keep responses in memory or on disk, to answer repeated requests faster or to browse without a network.
+- [WARC archives](https://mahmoudimus.github.io/MicroProxy/guides/warc/): Record the traffic with servers as WARC files, the format web archives use, and replay it later.
+
+## Protocols
+
+- [HTTP/2](https://mahmoudimus.github.io/MicroProxy/guides/http2/): MicroProxy speaks HTTP/2 to clients and to servers.
+- [HTTP/3 and QUIC](https://mahmoudimus.github.io/MicroProxy/guides/http3/): MicroProxy speaks HTTP/3 to clients and to servers, over its own QUIC transport.
+- [WebSockets](https://mahmoudimus.github.io/MicroProxy/guides/websockets/): Watch, change, drop or add WebSocket messages in both directions, also inside HTTPS that the proxy opens.
+- [UDP (MASQUE)](https://mahmoudimus.github.io/MicroProxy/guides/masque/): Send UDP, such as DNS or QUIC, through a forward proxy, and see or change each datagram.
+- [Protocol policies](https://mahmoudimus.github.io/MicroProxy/guides/protocol-policies/): A protocol policy sets limits, timeouts and a few behaviours for HTTP/1, HTTP/2 and HTTP/3 clients, each on its own.
+
+## Below HTTP
+
+- [Frames](https://mahmoudimus.github.io/MicroProxy/guides/frame-interception/): See, change, drop or add single HTTP/2 and HTTP/3 frames on live connections.
+- [QUIC streams](https://mahmoudimus.github.io/MicroProxy/guides/quic-hooks/): See, change, drop or add what QUIC connections carry when it is not HTTP/3, such as DNS over QUIC.
+- [TCP and TLS bytes](https://mahmoudimus.github.io/MicroProxy/guides/tcp-hooks/): See, change, drop or add the bytes of protocols that are not HTTP, such as mail or MQTT, also inside TLS that the proxy opens.
+
+## Operate
+
+- [Operate it](https://mahmoudimus.github.io/MicroProxy/operate/): Running MicroProxy for others: watch it, keep it up when servers or clients misbehave, and make it fast.
+
+## Watch it
+
+- [Access logs](https://mahmoudimus.github.io/MicroProxy/observability/access-logs/): Write one line for each request the proxy handles: what was asked, what was answered, how long it took and why it failed.
+- [Metrics](https://mahmoudimus.github.io/MicroProxy/observability/metrics/): Count requests, errors, latencies and connections, and send them to Prometheus or statsd.
+- [Admin interface](https://mahmoudimus.github.io/MicroProxy/observability/admin/): Run the proxy behind a load balancer or on Kubernetes: check that it is ready, read its stats and configuration, change log levels, and take it out of service without cutting requests.
+- [OpenTelemetry](https://mahmoudimus.github.io/MicroProxy/observability/opentelemetry/): Trace each request through the proxy, and send traces, metrics and access logs to an OpenTelemetry collector.
+- [Whole messages](https://mahmoudimus.github.io/MicroProxy/observability/request-logging/): See whole requests and responses as they pass, and what the proxy and your filters changed in them.
+- [Activity tracking](https://mahmoudimus.github.io/MicroProxy/observability/activity-tracking/): Follow connections, requests, tunnels and bytes from Java, to build your own logging or metrics.
+- [QUIC logs (qlog)](https://mahmoudimus.github.io/MicroProxy/observability/qlog/): Record what each QUIC connection does, packet by packet, to find out why HTTP/3 is slow or fails.
+
+## Keep it up
+
+- [When servers fail](https://mahmoudimus.github.io/MicroProxy/guides/upstream-resilience/): Keep one slow or failing server from taking the proxy down with it: retry failed requests, cap the traffic each server gets, and stop sending to one that keeps failing.
+- [Rate limits](https://mahmoudimus.github.io/MicroProxy/guides/rate-limiting/): Limit how many requests each client, user, host or other key may send over time.
+- [Concurrency limits](https://mahmoudimus.github.io/MicroProxy/guides/concurrency-limiting/): Cap how many requests one client, user or host may have in progress at once, so that no one can take over the proxy.
+- [Overload manager](https://mahmoudimus.github.io/MicroProxy/guides/overload-manager/): Shed load in steps as the proxy nears its limits, instead of running out of memory.
+- [Fault injection](https://mahmoudimus.github.io/MicroProxy/guides/fault-injection/): Make a share of requests slow or failing on purpose, to see how your clients and services cope.
+
+## Make it fast
+
+- [Performance options](https://mahmoudimus.github.io/MicroProxy/guides/performance/): Run the proxy on JDK 25: it is the choice that makes it faster.
+- [Load testing](https://mahmoudimus.github.io/MicroProxy/project/load-testing/): The system-level load and capacity harness runs MicroProxy and LittleProxy as separate processes under open-loop load, to find each proxy's sustainable rate, its memory per connection, its limits and its behaviour under adversarial clients, soak and faults.
+- [Other proxies compared](https://mahmoudimus.github.io/MicroProxy/project/performance/): How MicroProxy compares with LittleProxy, Envoy, a Go forward proxy (goproxy), a Rust forward proxy (g3proxy) and Squid on throughput, latency and memory, measured with the load-testing harness on one machine.
+- [LittleProxy compared](https://mahmoudimus.github.io/MicroProxy/project/benchmarks/): JMH benchmarks that measure MicroProxy and LittleProxy side by side, through the same origin server and the same client, in JVMs started with the same settings.
+
+## Security
+
+- [Overview](https://mahmoudimus.github.io/MicroProxy/security/): What to do before others use your proxy, what is safe by default, and how to change each default.
+- [DNSSEC](https://mahmoudimus.github.io/MicroProxy/guides/dnssec/): Check DNS answers for forgery before the proxy connects.
+
+## Who may use it
+
+- [Proxy authentication](https://mahmoudimus.github.io/MicroProxy/guides/authentication/): Let only clients with a password, a token or a check of your own use the proxy.
+- [External authorization](https://mahmoudimus.github.io/MicroProxy/guides/external-authorization/): Ask a service of yours, over HTTP or Envoy's gRPC protocol, whether each request may go on.
+
+## Cryptography
+
+- [What is proven](https://mahmoudimus.github.io/MicroProxy/formal-security/): Production HKDF, SHAKE128/256, ML-KEM-768 and the QUIC packet-number nonce primitive use Java generated from functionally verified Dafny implementations.
+- [Timing review](https://mahmoudimus.github.io/MicroProxy/security-timing-audit/): This source review distinguishes secret authentication material from public protocol data.
 
 ## Reference
 
-- [Command-line flags](https://mahmoudimus.github.io/MicroProxy/reference/cli/): Every option of the `org.microproxy.Launcher` command line (`java -jar microproxy.jar`, or the `-all` jar), grouped by topic, with the configuration property that sets the same thing in a `--config` file and a link to the guide that explains it.
-- [Configuration properties](https://mahmoudimus.github.io/MicroProxy/reference/properties/): Every key a MicroProxy properties file accepts, with its meaning and default.
-- [Stats and metrics names](https://mahmoudimus.github.io/MicroProxy/reference/stats/): Every stat MicroProxy keeps with metrics on, by name, type and meaning, under Envoy's names where Envoy has them.
+- [Command-line flags](https://mahmoudimus.github.io/MicroProxy/reference/cli/): Every flag of `java -jar microproxy.jar`, with the property that sets the same thing in a `--config` file.
+- [Properties](https://mahmoudimus.github.io/MicroProxy/reference/properties/): Every key a MicroProxy properties file accepts, with its meaning and default.
+- [Stats](https://mahmoudimus.github.io/MicroProxy/reference/stats/): Every stat MicroProxy keeps with metrics on, by name, type and meaning, under Envoy's names where Envoy has them.
 - [Access-log format](https://mahmoudimus.github.io/MicroProxy/reference/access-log-format/): The access log's format strings: how operators render as text and JSON, every operator, the filter syntax, and the presets.
 - [Response flags](https://mahmoudimus.github.io/MicroProxy/reference/response-flags/): Why an exchange ended as it did: the Envoy response flag and the response code details the proxy sets for each cause.
 - [Admin endpoints](https://mahmoudimus.github.io/MicroProxy/reference/admin-api/): Every path of the admin API, with its method and answer, and the flags and properties that configure the admin listener, draining and health checks.
-- [Starlark API](https://mahmoudimus.github.io/MicroProxy/reference/starlark-api/): Every hook a MicroProxy Starlark script can define, the objects they receive, the built-in functions and modules, the standard library that `load()` reaches, and the budgets each call runs under.
-- [QUIC feature matrix](https://mahmoudimus.github.io/MicroProxy/reference/quic-feature-matrix/): What the `quic` module and its interop endpoint support, area by area, against the QUIC baseline of issue #116.
-
-## More
-
-- [Security](https://mahmoudimus.github.io/MicroProxy/security/): What MicroProxy does to stay safe with untrusted clients and servers, and what an operator has to decide: who may reach the proxy, which servers clients may reach through it, what it trusts, and what it logs.
-- [Security assurance](https://mahmoudimus.github.io/MicroProxy/formal-security/): Production HKDF, SHAKE128/256, ML-KEM-768 and the QUIC packet-number nonce primitive use Java generated from functionally verified Dafny implementations.
-- [Timing review](https://mahmoudimus.github.io/MicroProxy/security-timing-audit/): This source review distinguishes secret authentication material from public protocol data.
-- [Migrating from LittleProxy](https://mahmoudimus.github.io/MicroProxy/migrating-from-littleproxy/): How to move a LittleProxy deployment or embedding to MicroProxy: the command line, the configuration file, embedding, filters, MITM and activity logging, mapped topic by topic to their MicroProxy equivalents, then the API renames and the behaviour that differs.
-- [Architecture](https://mahmoudimus.github.io/MicroProxy/architecture/): How MicroProxy is built: why it uses virtual threads and blocking I/O instead of Netty, what that costs and saves, how the modules fit together, and where to read the internals.
+- [Starlark API](https://mahmoudimus.github.io/MicroProxy/reference/starlark-api/): Every hook a MicroProxy Starlark script can define, the objects it gets and the functions it can call.
+- [Starlark examples](https://mahmoudimus.github.io/MicroProxy/reference/starlark-examples/): A small script for every Starlark hook, ready to copy, with a command that triggers it and what you see when it worked.
 - [Java API (Javadoc)](https://mahmoudimus.github.io/MicroProxy/java-api/): Where to find the Javadoc of MicroProxy's published modules: the aggregated API on this site, and each release's Javadoc on javadoc.io.
+- [QUIC feature matrix](https://mahmoudimus.github.io/MicroProxy/reference/quic-feature-matrix/): What the `quic` module and its interop endpoint support, area by area, against the QUIC baseline of issue #116.
 
 ## QUIC and crypto roadmap
 
@@ -105,10 +140,8 @@ Markdown file, and the Java API (Javadoc) is at https://mahmoudimus.github.io/Mi
 ## Optional
 
 - [Java API (Javadoc)](https://mahmoudimus.github.io/MicroProxy/api/): the aggregated Javadoc of the published modules
+- [Architecture](https://mahmoudimus.github.io/MicroProxy/architecture/): How MicroProxy is built: why it uses virtual threads and blocking I/O instead of Netty, what that costs and saves, how the modules fit together, and where to read the internals.
 - [Building and testing](https://mahmoudimus.github.io/MicroProxy/project/building-and-testing/): Build MicroProxy from source, run its test suites (unit, interop, conformance, DNSSEC), and cut releases.
-- [Benchmarks against LittleProxy](https://mahmoudimus.github.io/MicroProxy/project/benchmarks/): JMH benchmarks that measure MicroProxy and LittleProxy side by side, through the same origin server and the same client, in JVMs started with the same settings.
-- [Load and capacity testing](https://mahmoudimus.github.io/MicroProxy/project/load-testing/): The system-level load and capacity harness runs MicroProxy and LittleProxy as separate processes under open-loop load, to find each proxy's sustainable rate, its memory per connection, its limits and its behaviour under adversarial clients, soak and faults.
-- [Performance against other proxies](https://mahmoudimus.github.io/MicroProxy/project/performance/): How MicroProxy compares with LittleProxy, Envoy, a Go forward proxy (goproxy), a Rust forward proxy (g3proxy) and Squid on throughput, latency and memory, measured with the load-testing harness on one machine.
 - [Writing documentation](https://mahmoudimus.github.io/MicroProxy/CONTRIBUTING-DOCS/): Where new documentation goes, the conventions every page follows, and how the site, `llms.txt` and the checks are built.
 - [Publishing to Maven Central](https://mahmoudimus.github.io/MicroProxy/PUBLISHING/): MicroProxy publishes under the verified `io.github.mahmoudimus` namespace.
 - [Acknowledgements and license](https://mahmoudimus.github.io/MicroProxy/project/acknowledgements/): The code MicroProxy vendors or ports, the projects that contributed ideas, and its license.

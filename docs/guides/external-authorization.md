@@ -1,198 +1,258 @@
 # External authorization
 
-Ask an authorization service, over HTTP or Envoy's gRPC protocol, whether each request may proceed,
-as Envoy's `ext_authz` filter does: a `200` (or an `OK`) lets the request through and can add headers to
-it, and any other answer is what the client gets. Use this page to keep access decisions in one service
-for several proxies, with a timeout, fail open or fail closed, and a cache of answers.
+Ask a service of yours, over HTTP or Envoy's gRPC protocol, whether each request may go on. Use it to keep access decisions
+in one place for several proxies.
 
-`org.microproxy.extras.ExternalAuthorization` is a filters source. It calls the service with the
-request's head (no body) and acts on the answer:
+## Ask a service
+
+<div class="mp-tabs" markdown>
+
+**Command line**
+
+```bash
+java -jar microproxy.jar --ext-authz http://127.0.0.1:9000/check \
+    --ext-authz-allowed-headers authorization \
+    --ext-authz-allowed-upstream-headers x-user
+```
+
+**Java**
 
 ```java
 ExternalAuthorization authz = ExternalAuthorization.builder()
         .service(URI.create("http://authz.internal:9000/check"))
-        .allowedRequestHeaders("authorization", "cookie")   // sent to the service; default none
-        .allowedUpstreamHeaders("x-user", "x-tenant")       // copied from a 200 onto the request
-        .timeout(Duration.ofMillis(200))                    // Envoy's default
-        .failureModeAllow(false)                            // Envoy's default: fail closed
-        .cacheKeyHeaders("authorization")                   // answers depend on this header only
-        .cacheTtl(Duration.ofSeconds(30))
-        .when((request, flow) -> !request.uri().startsWith("/public/"))   // default: every request
+        .allowedRequestHeaders("authorization", "cookie")   // sent to the service
+        .allowedUpstreamHeaders("x-user", "x-tenant")       // copied from its 200
+        .when((request, flow) -> !request.uri().startsWith("/public/"))
         .build();
 MicroProxy.bootstrap().plusFiltersSource(authz).start();
 ```
 
-A service that implements `envoy.service.auth.v3.Authorization` is given as a `grpc` or `grpcs` URI
-instead; [below](#a-grpc-service) is what then differs. The rest of this page holds for both.
+</div>
+
+| The service answers | The request |
+|---|---|
+| `200` | goes on, with the headers you allowed |
+| any other status below `500`, such as `401` or a `302` to a login page | is answered with that status, headers and body |
+| a `5xx`, nothing within 200 ms, more than 1 MiB, or cannot be reached | gets `403`, or goes on if you [fail open](#timeout-and-failure-mode) |
+
+- **The service gets only the headers you name**, `Authorization` included. None are sent by default.
+- **Clients cannot fake the headers the service sets.** Their own copies of `allowedUpstreamHeaders` are removed from every
+  request, even when the service sends none.
+- Do not list those headers in `--strip-request-headers`. That runs last, and would remove the service's values.
+
+> **Turn on [path normalization](../security.md#paths-that-hide-from-your-rules) if the service decides by path.** The
+> server gets the path as the client wrote it. A service that reads it another way approves something else.
+
+## Settings
+
+The property is the flag's name with underscores: `ext_authz_timeout`. Flags change what `--config` sets.
+
+| Flag | Builder | Meaning |
+|---|---|---|
+| `--ext-authz <url>` | `service` | the service: `http`, `https`, `grpc` or `grpcs`. This turns the check on. |
+| `--ext-authz-allowed-headers <names>` | `allowedRequestHeaders` | client headers the service gets |
+| `--ext-authz-allowed-upstream-headers <names>` | `allowedUpstreamHeaders` | headers of its answer that the server gets |
+| `--ext-authz-timeout <millis>` | `timeout` | wait at most this long, 200 by default |
+| `--ext-authz-failure-mode-allow` | `failureModeAllow` | let requests through when the service fails. Off by default. |
+| `--ext-authz-cache-key-headers <names>` | `cacheKeyHeaders` | [keep answers](#cache), by these headers |
+| `--ext-authz-cache-ttl <millis>` | `cacheTtl` | keep them this long. 0 by default: nothing is kept |
+| `--ext-authz-cache-max-entries <n>` | `cacheMaxEntries` | keep this many, 10000 by default |
+
+<details markdown>
+<summary>All the properties</summary>
+
+`ext_authz`, `ext_authz_timeout`, `ext_authz_failure_mode_allow`, `ext_authz_allowed_headers`,
+`ext_authz_allowed_upstream_headers`, `ext_authz_cache_key_headers`, `ext_authz_cache_ttl`, `ext_authz_cache_max_entries`.
+
+</details>
 
 ## What the service is sent
 
-- **Method:** the client's. A `CONNECT` is sent as `GET`, because the JDK's HTTP client cannot
-  send `CONNECT`; `X-Forwarded-Method` has the real one.
-- **Path:** the service URI's path followed by the client's path and query: with
-  `http://authz:9000/check`, a request for `/orders?id=1` is checked at `/check/orders?id=1`. A
-  `CONNECT` (or `OPTIONS *`) is checked at the service path alone. The client's path has its dot
-  segments removed first (also `%2e` and `..;params`), so `/../admin` is checked at
-  `/check/admin`, never outside the service path; `X-Forwarded-Uri` keeps the target as the client
-  sent it. The origin still gets the path as the client sent it.
-- **Headers:** `X-Forwarded-Method`, `X-Forwarded-Host` (the client's `Host`, which the JDK's
-  client cannot set), `X-Forwarded-Uri` (the client's request target) and `X-Forwarded-For` (the
-  client's address), as Traefik's `forwardAuth` and nginx's `auth_request` send them. Then the
-  client's headers named in `allowedRequestHeaders`, and no others. Envoy sends `Authorization`
-  by default; here, as with every header, the service gets it only when you name it.
-- **No body.** The service URI is `http` or `https`, with no query. Redirects are not followed,
-  and no proxy is used. To trust a private CA, pass your own `HttpClient` with `httpClient(...)`.
+For a client's `GET /orders?id=1` and a service at `http://authz:9000/check`:
 
-## The answer
+```http
+GET /check/orders?id=1 HTTP/1.1
+X-Forwarded-Method: GET
+X-Forwarded-Host: shop.example.com
+X-Forwarded-Uri: /orders?id=1
+X-Forwarded-For: 203.0.113.9
+Authorization: Bearer ...
+```
 
-| the service answers | the request | response flag | details | stat |
-|---|---|---|---|---|
-| `200` | proceeds, with the `allowedUpstreamHeaders` of the answer set on it (the client's copies removed, whether or not the answer has them) | none | as the exchange ends | `ext_authz.ok` |
-| any other status below `500` (`401`, `403`, a `302` to a login page, ...) | the client gets that status, its headers and body; the request goes no further | `UAEX` | `ext_authz_denied` | `ext_authz.denied` |
-| no answer within the timeout, a connection failure, an answer body over 1 MiB, or a `5xx` | the client gets `403 Forbidden` | `UAEX` | `ext_authz_error` | `ext_authz.error` |
-| the same, with `failureModeAllow(true)` | proceeds, without the client's `allowedUpstreamHeaders` | none | as the exchange ends | `ext_authz.error` and `ext_authz.failure_mode_allowed` |
-| nothing: the check cannot carry the client's request (a control character in a header sent to the service or in `Host`) | the client gets `400 Bad Request`, with or without `failureModeAllow` | `DPE` | `ext_authz_invalid_request` | none |
+The last line is there because it is in `allowedRequestHeaders`. The body is never sent.
 
-A `5xx` from the service counts as an error, not a denial, as in Envoy: a failing service does
-not show its error pages to clients, and `failureModeAllow` covers it. Envoy's default answer to
-an error, `403`, is kept.
+<details markdown>
+<summary>CONNECT, dot segments and the connection</summary>
 
-A client can send the headers in `allowedUpstreamHeaders` itself, so the filter removes the
-client's copies from every request it lets through: after a `200` (whether or not the answer has
-the header), with failure mode allow, and for requests `when` skips. Only the service's values
-reach the origin. Envoy keeps the client's value when the answer lacks the header; here it never
-passes. Do not list these headers in `--strip-request-headers`: that runs after every filter and
-would remove the service's values too.
+- A `CONNECT` is sent as a `GET` to the service's own path. `X-Forwarded-Method` has the real method. `OPTIONS *` also goes
+  to that path.
+- Dot segments are removed first, `%2e` and `..;params` too, so `/../admin` is checked at `/check/admin`.
+  `X-Forwarded-Uri` has the target as the client sent it.
+- The service's URI has no query. No redirect is followed and no proxy is used.
+- To trust a private CA, pass your own `HttpClient` with `httpClient(...)`. It must not follow redirects.
+- The three `X-Forwarded-*` names and `X-Forwarded-For` are those of Traefik's `forwardAuth` and nginx's `auth_request`.
 
-A request with a header value the check cannot carry is bad input, not a failure of the service:
-it never reaches the service, gets `400`, and does not count in `ext_authz.error`, so failure
-mode allow does not let it through.
-
-## A gRPC service
-
-With `service(URI.create("grpc://authz.internal:9191"))` (or `--ext-authz grpc://authz.internal:9191`)
-the filter calls `envoy.service.auth.v3.Authorization/Check` instead, as Envoy does with a
-`grpc_service`. `grpc` is HTTP/2 over cleartext (with prior knowledge, port 80 unless given); `grpcs`
-is HTTP/2 over TLS (port 443), and the certificate must be valid for the URI's host. The URI has a host and a port only. It
-needs the `http2-codec` module: without it, `build()` throws `IllegalStateException`. The settings, the
-failure mode, the cache, the stats and the flags are the same.
-
-**The `CheckRequest`** has, under `attributes`:
-
-- `source` and `destination`: the client's address and the proxy's address it connected to;
-- `request.time`, and in `request.http`: `id` (the tracer's request id, else a random UUID), `method`, `path`,
-  `host`, `scheme`, `protocol`, `size` (the `Content-Length`, `-1` when the length is not known) and `headers`.
-
-`path` is the path and query exactly as the server will get them: dot segments are **not** removed, so a
-service that decides by path has to normalize it itself. A `CONNECT` has no `path` and no `scheme`; its `host` is the
-target. `headers` has the client's headers named in `allowedRequestHeaders` and no others, with
-lower-case names and several values joined with `,` (`cookie` with `; `). Bytes that are not UTF-8 are replaced
-with `!`, as Envoy does, so that any request can be checked (none gets `400`). The body, the TLS session, the
-certificate's principal and context extensions are not sent.
-
-**The `CheckResponse`**:
-
-| the service answers | the request |
-|---|---|
-| `status` `OK` (0), or no `status` and an `ok_response` | proceeds, changed as below |
-| another `status`, or any `denied_response` | the client gets `denied_response`'s `status` (`403` if there is none or it is not from 200 to 599), `headers` and `body`. A header that is not valid, or is one of framing or of one hop (`Content-Length`, `Connection`, ...), is left out |
-| a `grpc-status` other than 0 or none at all, a malformed message, one over 1 MiB, a compressed one, one with neither `status` nor `ok_response`, an `error_response`, a reset or closed connection, or no whole answer within the timeout | is a failure: `403`, or with `failureModeAllow(true)` proceeds |
-
-Of an `ok_response`:
-
-- `headers` named in `allowedUpstreamHeaders` are set on the request, with the client's copies removed as for an HTTP
-  service. One with `append` is added to those this answer has set before it, never to the client's.
-  (`append_action` is ignored here, as in Envoy.) A value that is not valid, such as one with a line break, is a failure.
-- `headers_to_remove` are then removed from the request, allowed or not, but for `Host`, `Content-Length`,
-  `Transfer-Encoding`, `Connection` and the other headers of framing and of one hop, which the service cannot
-  change in any way.
-- Other `headers`, `response_headers_to_add` and the query parameter fields are not applied; a warning is logged the first
-  time. `dynamic_metadata` is ignored.
-
-Envoy applies every header of an `ok_response`, appends to the client's values, and lets an answer
-without any `status` through. Here the list is the limit, as for an HTTP service.
-
-Connections are kept for a minute for the next check, with one check at a time on each. A check that fails on a
-kept connection before any of its answer arrived is made once more on a new connection, within the same timeout.
-To trust a private CA, pass an `HttpClient` with its `sslContext`: the filter uses its TLS context,
-protocols and cipher suites, and nothing else of it.
-
-## Where the service may be
-
-The service is the operator's own configuration, so it needs no `--allow-internal`: a service on
-loopback or a private network is called as it is (a name, at any address it resolves to). The one
-exception is instance metadata: a service, named or written as an IP literal, at a link-local
-address, `fd00:ec2::/32`, `168.63.129.16` or another provider's metadata address is not called unless the proxy's
-[destination policy](../security.md#which-servers-clients-can-reach-ssrf) allows that block by
-CIDR. Pass the proxy's policy with `ExternalAuthorization.builder().destinationPolicy(policy)` (the
-command line and the properties file use the proxy's own). The JDK's HTTP client connects by
-itself, so this is checked from a lookup just before each call; the client never follows a
-redirect, so no other destination is connected to. A gRPC service is connected to at the very
-addresses that were checked.
+</details>
 
 ## Timeout and failure mode
 
-The timeout (200 ms by default, Envoy's) runs from sending the check to the end of the answer,
-and is also the connect timeout of the HTTP client the filter makes. The exchange's virtual
-thread waits for the answer, so a slow service delays only the requests it is checking.
-`failureModeAllow(true)` fails open: requests proceed when the service cannot answer.
+The timeout covers the whole check, up to the end of the answer. A slow service delays only the requests it checks.
 
-## Cache
+> **`failureModeAllow(true)` lets every request through while the service is down or slow.** The default refuses them with
+> `403`. Watch `ext_authz.failure_mode_allowed` if you turn it on.
 
-With `cacheKeyHeaders` and a `cacheTtl`, answers are kept for the TTL, keyed by the values of those
-headers alone (an absent header is a value of its own). Requests with the same values are then
-answered without calling the service, whatever their path or other headers, so cache only when
-the service's answer depends on nothing else, as with a bearer token. Denials are cached; errors
-are not. `cacheMaxEntries` (10000 by default) bounds the cache, and the least recently used answer
-goes first. Cache hits count as `ok` or `denied`, and in `ext_authz.cache_hits`.
+An HTTP service cannot be asked about a request with a control character in its `Host` or in a header to be sent. Such a
+request gets `400` in either mode.
 
 ## Which requests are checked
 
-Every request is checked in `clientToProxyRequest`, after proxy authentication, unless `when`
-says otherwise. Requests refused with `407` are never sent to the service. A `CONNECT` is checked
-like any request, and so are the requests inside an intercepted session. The filter reads request
-heads only, so bodies keep the proxy's fast path. Put it first among your filters, or after a
-[concurrency limiter](concurrency-limiting.md), so that the others do no work for refused
-requests; `authz.placeIn(filters)` does that for you. The command line and properties file place
-it so, in any mix of the two: after the limiter of `max_concurrent_per_client`, before the
-[fault injection](fault-injection.md) filter of `--fault-*`.
+Every request is, after [proxy authentication](authentication.md): `CONNECT`s, and the requests inside opened HTTPS
+sessions too. `when` leaves some out, and those reach the server unchecked.
 
-## Command line and properties
+Put the check first among your filters, so that the others do no work for refused requests. `authz.placeIn(filters)` does
+it, after a [concurrency limiter](concurrency-limiting.md).
 
-| flag | property | meaning |
-|---|---|---|
-| `--ext-authz <url>` | `ext_authz` | the service (`http`, `https`, `grpc` or `grpcs`); turns the filter on |
-| `--ext-authz-timeout <millis>` | `ext_authz_timeout` | default `200` |
-| `--ext-authz-failure-mode-allow` | `ext_authz_failure_mode_allow` | let requests through when the service fails (default `false`) |
-| `--ext-authz-allowed-headers <names>` | `ext_authz_allowed_headers` | client headers sent to the service, comma-separated |
-| `--ext-authz-allowed-upstream-headers <names>` | `ext_authz_allowed_upstream_headers` | headers of a `200` set on the request, comma-separated |
-| `--ext-authz-cache-key-headers <names>` | `ext_authz_cache_key_headers` | cache answers keyed by these headers |
-| `--ext-authz-cache-ttl <millis>` | `ext_authz_cache_ttl` | how long a cached answer is used (default `0`: no cache) |
-| `--ext-authz-cache-max-entries <n>` | `ext_authz_cache_max_entries` | default `10000` |
+> **A script can turn the check off for a request**, with `"ext_authz": False` in its
+> [`filter_config`](scripting.md#per-route-filter-config). That is a hole as wide as the condition that opens it. Each such
+> request counts in `ext_authz.disabled_by_route`.
 
-```sh
-microproxy --ext-authz http://127.0.0.1:9000/check \
-    --ext-authz-allowed-headers authorization --ext-authz-allowed-upstream-headers x-user
-microproxy --ext-authz grpc://127.0.0.1:9191 --ext-authz-allowed-headers authorization
+<details markdown>
+<summary>Order on the command line, and turning it off from Java</summary>
+
+- The command line and the properties file put the check after `max_concurrent_per_client` and before
+  [fault injection](fault-injection.md) (`--fault-*`).
+- From Java, the per-request switch is `ExternalAuthorization.PerRoute.DISABLED`. Nothing else can change per request. Each
+  is logged at `DEBUG`.
+- Only heads are read, so bodies keep the fast path.
+
+</details>
+
+## Cache
+
+```java
+.cacheKeyHeaders("authorization")
+.cacheTtl(Duration.ofSeconds(30))
 ```
 
-Flags change a filter from the `--config` file, keeping the rest of its settings.
+> **Cache only if the answer depends on nothing but these headers.** Requests with the same values get the same answer,
+> whatever their path. An access rule by path would be skipped.
+
+Set both, or neither. Refusals are kept too, and failures are not. Access that you revoke lasts until the time is up.
+
+<details markdown>
+<summary>Keys, eviction and stats</summary>
+
+An absent header is a value of its own. When the cache is full, the answer used least recently goes. A hit counts as `ok` or
+`denied`, and in `ext_authz.cache_hits`.
+
+</details>
+
+## A gRPC service
+
+Give a `grpc` or `grpcs` URI for a service that implements `envoy.service.auth.v3.Authorization`. The settings mean the
+same.
+
+```bash
+java -jar microproxy.jar --ext-authz grpc://127.0.0.1:9191 \
+    --ext-authz-allowed-headers authorization
+```
+
+It needs the `http2-codec` module. `grpc` is clear text on port 80 unless you name one, `grpcs` is TLS on port 443. The URI
+has a host and a port only.
+
+| The service answers | The request |
+|---|---|
+| `status` `OK` | goes on, with the headers you allowed |
+| another `status`, or a `denied_response` | gets its status (`403` by default), headers and body |
+| an error, a broken answer, or nothing in time | fails as [above](#timeout-and-failure-mode) |
+
+> **The service gets the path as the server will, `..` included.** A service that decides by path has to normalize it, or
+> the proxy does with [`--normalize-path`](../security.md#paths-that-hide-from-your-rules).
+
+> **`headers_to_remove` is applied without a list of yours.** The service can remove any header from the request but `Host`
+> and those of the connection and the body's length.
+
+<details markdown>
+<summary>The CheckRequest</summary>
+
+Under `attributes`:
+
+- `source` and `destination`: the client's address, and the proxy's that it connected to
+- `request.time`, and in `request.http`: `id`, `method`, `path`, `host`, `scheme`, `protocol`, `size` and `headers`
+
+Then:
+
+- `id` is the tracer's request id, else a random UUID. `size` is the `Content-Length`, or `-1`.
+- A `CONNECT` has no `path` or `scheme`, and its `host` is the target.
+- Header names are in lower case. Several values are joined with `,`, those of `cookie` with `; `.
+- Bytes that are not UTF-8 become `!`, so no request gets `400` here.
+- The body, the TLS session, the certificate's principal and context extensions are not sent.
+
+</details>
+
+<details markdown>
+<summary>The CheckResponse</summary>
+
+An answer without `status` but with an `ok_response` counts as `OK`. A failure is any of:
+
+- a `grpc-status` other than 0, or none, or an `error_response`
+- a message that is malformed, compressed, over 1 MiB, or has neither `status` nor `ok_response`
+- a stream or connection that is reset or closed
+
+Of an `ok_response`:
+
+- `headers` that you allowed are set, and the client's copies removed. One with `append` is added to those of this answer,
+  never to the client's. `append_action` is ignored. A value with a line break is a failure.
+- `headers_to_remove` are removed after that, but for `Host`, `Content-Length`, `Transfer-Encoding`, `Connection` and the
+  like.
+- Other `headers`, `response_headers_to_add` and query parameters are not applied, with a warning the first time.
+  `dynamic_metadata` is ignored.
+
+Of a `denied_response`, a status that is not from 200 to 599 becomes `403`. Headers that are invalid, or of the connection
+or the body's length, are left out.
+
+Envoy applies every header, appends to the client's values, and accepts an answer without any status. MicroProxy does not.
+
+</details>
+
+<details markdown>
+<summary>Connections</summary>
+
+- A connection is kept for a minute, with one check at a time on each.
+- A check that fails on a kept connection before any answer is made once more on a new one, within the same timeout.
+- The certificate of a `grpcs` service must be valid for the URI's host. For a private CA, pass an `HttpClient` with its
+  `sslContext`. Only its TLS context, protocols and cipher suites are used.
+
+</details>
+
+## Where the service may be
+
+Anywhere, internal addresses included: you configured it, so it needs no `--allow-internal`.
+
+The exception is [instance metadata](../security.md#which-servers-clients-can-reach-ssrf). The check fails if the service is
+at such an address, unless the destination policy allows the block. In Java, pass the proxy's policy with
+`destinationPolicy(policy)`.
+
+For an HTTP service, the address is looked up just before each call. A name that changes its answer in that moment is not
+caught.
+
+<details markdown>
+<summary>How the address is checked</summary>
+
+The metadata addresses are link-local ones, `fd00:ec2::/32`, `168.63.129.16` and those of other providers. For an HTTP
+service, the address comes from a lookup just before each call, as Java's client connects by itself. A gRPC service is connected to at the very addresses that were checked.
+
+</details>
 
 ## Stats and access logs
 
-A proxy with metrics registers `ext_authz.ok`, `ext_authz.denied`, `ext_authz.error`,
-`ext_authz.failure_mode_allowed` (Envoy's names), `ext_authz.cache_hits` and
-`ext_authz.disabled_by_route` (requests a per-route config left unchecked); a second filter's go
-under `ext_authz_2`. `authz.stats()` returns the same counts. Refused requests carry the `UAEX`
-[response flag](../reference/response-flags.md) and the details `ext_authz_denied` or
-`ext_authz_error` (`DPE` and `ext_authz_invalid_request` for a request the check cannot carry),
-so `%RESPONSE_FLAGS%` and `%RESPONSE_CODE_DETAILS%` in access logs show them.
+| Result | Stat | Flag | Details |
+|---|---|---|---|
+| let through | `ext_authz.ok` | | |
+| refused | `ext_authz.denied` | `UAEX` | `ext_authz_denied` |
+| failed | `ext_authz.error` | `UAEX` | `ext_authz_error` |
+| failed, and let through | `ext_authz.error`, `ext_authz.failure_mode_allowed` | | |
+| could not be checked, `400` | none | `DPE` | `ext_authz_invalid_request` |
 
-A script's [`filter_config`](scripting.md#per-route-filter-config) can turn the check off for a
-request (`"ext_authz": False`, or `ExternalAuthorization.PerRoute.DISABLED` from Java), as Envoy's
-per-route `disabled: true`. The request then goes to the server unchecked, as one `when` leaves out
-does. That is a hole in the authorization, as wide as the condition that opens it. Each such
-request is logged at `DEBUG` and counted in `ext_authz.disabled_by_route`. Nothing else about the
-check can be changed per route.
-
-Not done yet: sending the request's body to the service.
+The [flag](../reference/response-flags.md) is `%RESPONSE_FLAGS%` in access logs, the details `%RESPONSE_CODE_DETAILS%`. In
+Java, `authz.stats()` has the counts. A second check counts under `ext_authz_2`.

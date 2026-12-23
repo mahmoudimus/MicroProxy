@@ -1,72 +1,81 @@
 # Rate limiting
 
-Limit how many requests each client, user, host or any key may send over time, with a token
-bucket per key, `429` answers, optional `x-ratelimit-*` headers, a shadow mode and Envoy's stats.
-Use this page to cap request rates; `--local-rate-limit` turns it on from the command line. To cap
-the requests in progress at once instead, see [Concurrency limiting](concurrency-limiting.md); to
-cap bandwidth, see [Throttling](forward-proxy.md#throttling).
+Limit how many requests each client, user, host or other key may send over time. Requests over the limit get a `429`.
 
-`org.microproxy.extras.LocalRateLimiter` is a filters source that works like Envoy's
-[local rate limit filter](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/local_rate_limit_filter):
+```sh
+java -jar microproxy.jar --port 8080 --local-rate-limit 100/1m,headers
+```
+
+Each client IP address may now send 100 requests a minute. The next one is refused:
+
+```text
+HTTP/1.1 429 Too Many Requests
+x-ratelimit-limit: 100
+x-ratelimit-remaining: 0
+x-ratelimit-reset: 60
+
+local_rate_limited
+```
+
+The [access log](../observability/access-logs.md) shows it with the flag `RL`. To cap what runs at once instead, see
+[Concurrency limiting](concurrency-limiting.md). To cap bandwidth, see [Throttling](forward-proxy.md#throttling).
+
+## Try a limit first
+
+Shadow mode counts the requests a limit would refuse, and lets them through. Watch `http_local_rate_limit.rate_limited`
+in the [stats](#stats) before you enforce it:
+
+```sh
+java -jar microproxy.jar --local-rate-limit 100/1m --local-rate-limit-shadow \
+    --admin-port 9901
+```
+
+## Set the limit
+
+Give `--local-rate-limit`, or the property `local_rate_limit`, a rate and then options, separated by commas:
+
+| Part | Meaning |
+|---|---|
+| `100/1s`, `5/500ms`, `6000/m`, `1000/1h` | requests per interval, which is also the burst. No unit means seconds |
+| `burst=<n>` | allow a burst of `n`, at least the rate |
+| `key=client` | per client IP address, the default |
+| `key=user` | per authenticated user, or per IP address without one |
+| `key=host` | per target host |
+| `key=header:<name>` | per value of a request header. Requests without it are not limited |
+| `headers` | add the `x-ratelimit-*` headers to every counted response |
+
+The property for shadow mode is `local_rate_limit_shadow=true`. A flag replaces the limit of a `--config` file.
+
+## From Java
+
+`LocalRateLimiter` is a [filter source](filters.md), with the rate split in three and more to choose:
 
 ```java
 LocalRateLimiter limiter = LocalRateLimiter.builder()
-        .maxTokens(100)                         // the burst: each key's bucket starts full
-        .tokensPerFill(10)                      // default: maxTokens
+        .maxTokens(100)                          // the burst
+        .tokensPerFill(10)                       // default: maxTokens
         .fillInterval(Duration.ofSeconds(1))
         .key(LocalRateLimiter.byUser())          // default: byClientIp()
-        .when((request, flow) -> request.uri().contains("/api/"))   // default: every request
-        .responseHeaders(true)                  // default: false, as in Envoy
+        .when((request, flow) -> request.uri().contains("/api/"))
+        .responseHeaders(true)
         .build();
 MicroProxy.bootstrap().plusFiltersSource(limiter).start();
 ```
 
-- **Bucket:** each key has a bucket of `maxTokens` tokens, full when the key is first seen. Every
-  `fillInterval` it gains `tokensPerFill` tokens, up to `maxTokens`. A request takes one token; a
-  request that finds none is over the limit.
-- **Key:** `byClientIp()` (the default), `byHost()` (the `CONNECT` target, absolute URI host or
-  `Host` header, lower-cased and without the port), `byUser()` (the authenticated user, or the
-  client's IP address without one), `byHeader(name)` (the header's value; requests without it are
-  not limited), or any `(request, flow) -> String`. A `null` key leaves the request unlimited.
-- **Scope:** `when((request, flow) -> ...)` limits only the requests it accepts, as a per-route
-  limit does in Envoy; the others are not counted. For different limits on different routes, give
-  each route a [per-route config](scripting.md#per-route-filter-config) from a script's
-  `filter_config` (or `LocalRateLimiter.PerRoute` from Java), with buckets of its own, or use one
-  limiter per route.
-- **Over the limit:** the answer is `429 Too Many Requests` (`status(int)` changes it, 4xx or 5xx)
-  with the body `local_rate_limited`, the `RL` [response flag](../reference/response-flags.md)
-  and `local_rate_limited` in the response code details.
-- **Headers:** with `responseHeaders(true)`, every response to a counted request, refused or not,
-  carries `x-ratelimit-limit` (the bucket size), `x-ratelimit-remaining` (tokens left) and
-  `x-ratelimit-reset` (seconds until the next fill).
-- **Shadow mode:** `shadow(true)` counts requests over the limit (`rate_limited`) but lets them
-  through, without the `RL` flag, to try a limit out before enforcing it.
-- **Memory:** at most `maxKeys` keys are tracked (default 100000). When a new key would pass that,
-  the buckets that are full again are dropped first (a key that comes back gets the full bucket it
-  would have had), then the least recently used. A key dropped while its bucket was not full
-  starts again with a full one. A key longer than 64 characters (a long header value or host) is
-  kept as its SHA-256 digest, so the tracked keys take at most about `maxKeys` x 64 characters
-  however long the keys clients send.
+| Method | Sets |
+|---|---|
+| `key(...)` | `byClientIp()`, `byUser()`, `byHost()`, `byHeader(name)`, or your own `(request, flow) -> String`. A `null` key is not limited |
+| `when(...)` | which requests are counted at all |
+| `status(int)` | another answer than `429`, from 400 to 599 |
+| `shadow(true)` | [shadow mode](#try-a-limit-first) |
+| `maxKeys(n)` | keys remembered at once, 100000 by default |
 
-The limiter reads request heads only, so bodies keep the fast path. A `CONNECT` is one request,
-and the requests inside an intercepted session are counted one by one.
+For different limits on different routes, use a limiter for each, or a
+[per-route config](scripting.md#per-route-filter-config): `filter_config` in a script, `LocalRateLimiter.PerRoute` in Java.
 
-## Where it goes among the filters
+## Limit by something you compute
 
-The limiter decides in `clientToProxyRequest`, after proxy authentication (requests refused with
-`407` are never counted) and after the filters before it in the chain. That order matters for a
-key a filter computes:
-
-- **A computed key:** a filter or script that sets a header for `byHeader` to read must come
-  **before** the limiter: `HttpFiltersChain.of(keyFilter, limiter)`. `FlowContext` has no
-  attribute map, so a header is how a filter hands the limiter a key.
-- **Cheap refusals:** a filter that answers a request itself before the limiter means the limiter
-  never sees that request.
-
-This differs from the `ConcurrencyLimiter`, which goes first so that other filters do no work for
-refused requests. The launcher places the limiter of `--local-rate-limit` (or `local_rate_limit`
-from `--config`) after its scripts and before the addons that answer requests (`--map-local`,
-`--server-replay`, ...), so a script can compute the key:
+Set a header in a script, and key on it:
 
 ```python
 # key.star: one bucket per tenant, named by the first path segment
@@ -75,40 +84,43 @@ def on_request(req, ctx):
 ```
 
 ```sh
-java -jar microproxy-starlark/target/microproxy-starlark-${MICROPROXY_VERSION}-all.jar \
-    --script key.star --local-rate-limit 100/1m,key=header:x-rl-key,headers
+java -jar microproxy.jar --script key.star \
+    --local-rate-limit 100/1m,key=header:x-rl-key,headers
 ```
 
-## Command line and properties
+Scripts need the [all jar](../getting-started/install.md#the-self-contained-all-jar). In Java, put the filter that sets the
+header before the limiter: `HttpFiltersChain.of(keyFilter, limiter)`.
 
-`--local-rate-limit <spec>` (or the `local_rate_limit` property) takes `<tokens>/<interval>`
-followed by optional comma-separated options:
+<details markdown>
+<summary>How the bucket works, order among filters, and memory</summary>
 
-| Part | Meaning |
-|---|---|
-| `<tokens>/<interval>` | `tokens` tokens every `interval`, which is also the bucket size: `100/1s`, `100/s`, `5/500ms`, `6000/m`, `1000/1h`; a number without a unit is seconds |
-| `key=client` | per client IP address (the default) |
-| `key=host` | per target host |
-| `key=user` | per authenticated user, or client IP address |
-| `key=header:<name>` | per value of the request header `<name>`; requests without it are not limited |
-| `burst=<n>` | a bucket of `n` tokens (at least `tokens`) |
-| `headers` | add the `x-ratelimit-*` headers |
+- **Bucket:** it starts full with `maxTokens` tokens and gains `tokensPerFill` every `fillInterval`. A request takes one,
+  and one that finds none is over the limit.
+- **Headers:** `x-ratelimit-limit` is the bucket's size, `x-ratelimit-remaining` the tokens left, `x-ratelimit-reset` the
+  seconds to the next fill.
+- **What counts:** a `CONNECT` is one request, and each request inside opened HTTPS is one. Requests refused with `407`, or
+  answered by an earlier filter, are not counted.
+- **Order:** the command line puts the limiter after scripts and before what answers requests, such as `--map-local` and
+  `--server-replay`.
+- **Hosts:** `byHost()` takes the `CONNECT` target, the URL's host or the `Host` header, in lower case and without the port.
+- **Memory:** past `maxKeys`, full buckets are dropped first, then the least recently used. A key dropped before its
+  bucket was full starts again with a full one.
+- A key longer than 64 characters is kept as its SHA-256 digest.
+- The response code details are `local_rate_limited`. Bodies are not read, so they stay fast.
+- It works like Envoy's [local rate limit
+  filter](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/local_rate_limit_filter).
 
-`--local-rate-limit-shadow` (or `local_rate_limit_shadow=true`) turns on shadow mode, for the
-limiter of `--local-rate-limit` or of `local_rate_limit` from `--config`. A `--local-rate-limit`
-replaces a `local_rate_limit` from `--config`.
+</details>
 
 ## Stats
 
-A proxy with metrics registers each limiter among its filters under `http_local_rate_limit` (a
-second one under `http_local_rate_limit_2`, and so on), with Envoy's names:
+With [metrics](../observability/metrics.md) on:
 
-| Stat | Meaning |
-|---|---|
-| `http_local_rate_limit.enabled` | requests the limiter decided on |
-| `http_local_rate_limit.ok` | requests that had a token |
-| `http_local_rate_limit.rate_limited` | requests that had none, refused or let through in shadow mode |
-| `http_local_rate_limit.enforced` | requests refused |
+| Stat | In Java | Requests |
+|---|---|---|
+| `http_local_rate_limit.enabled` | `enabledCount()` | the limiter decided on |
+| `http_local_rate_limit.ok` | `okCount()` | within the limit |
+| `http_local_rate_limit.rate_limited` | `rateLimitedCount()` | over it, refused or let through in shadow mode |
+| `http_local_rate_limit.enforced` | `enforcedCount()` | refused |
 
-`enabledCount()`, `okCount()`, `rateLimitedCount()` and `enforcedCount()` return the same counts
-without metrics.
+A second limiter counts under `http_local_rate_limit_2`, and so on.

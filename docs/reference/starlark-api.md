@@ -1,162 +1,285 @@
 # Starlark API
 
-Every hook a MicroProxy Starlark script can define, the objects they receive, the built-in
-functions and modules, the standard library that `load()` reaches, and the budgets each call runs
-under. Use this page as the reference while writing scripts; [Scripting with
-Starlark](../guides/scripting.md) explains how to run them, with worked examples.
+Every hook a MicroProxy Starlark script can define, the objects it gets and the functions it can call.
+[Scripting with Starlark](../guides/scripting.md) shows how to run a script.
 
 ## Hooks
 
-All are optional.
+Define only what you need. Every hook has a tested [example](starlark-examples.md).
 
-| Hook | Called | Returns |
+<div class="mp-explorer-source" markdown data-search="Search hooks, such as websocket or retry">
+
+### Requests and responses
+
+| Hook | Runs | Return | Example |
+|---|---|---|---|
+| `on_request(req, ctx)` | for every request, `CONNECT` and requests inside opened HTTPS included | `None` to go on, `response(...)` to answer | [example](starlark-examples.md#on_request) |
+| `on_response(req, res, ctx)` | for every response from a server | `None`, or `response(...)` to replace it | [example](starlark-examples.md#on_response) |
+| `buffer_request(req, ctx)` | before `on_request`, if there is a body | `True` to read it into `req.body`. Without this hook it is not read | [example](starlark-examples.md#buffer_request) |
+| `buffer_response(req, res, ctx)` | before `on_response` | `True` to read the body into `res.body`. Without this hook, text is read, except `text/event-stream` | [example](starlark-examples.md#buffer_response) |
+| `on_failure(req, failure, ctx)` | when the proxy must answer itself ([failures](../guides/filters.md#failure-responses)) | `response(...)`, or `None` for the usual answer | [example](starlark-examples.md#on_failure) |
+
+> **Two things a rule must handle.** `req.host` keeps a trailing dot: `ads.example.com.` is the same host as
+> `ads.example.com`, so compare `req.host.rstrip(".")`. And a response over 10 MiB is not buffered: it goes to the client
+> as it is, and `res.body` is `None`. A script that hides data should check for that and answer with
+> `response(502, ...)`.
+
+### Routing, HTTPS and access
+
+| Hook | Runs | Return | Example |
+|---|---|---|---|
+| `upstream(req, ctx)` | when a connection to a server is needed | `None` for the usual route, `"DIRECT"`, a proxy URL, or a list to try in order | [example](starlark-examples.md#upstream) |
+| `allow_mitm(req, ctx)` | for a `CONNECT`, with `--mitm` | `True` to open the HTTPS | [example](starlark-examples.md#allow_mitm) |
+| `on_client_hello(hello, ctx)` | after `allow_mitm`, once the client has said which site it wants | `False` to leave the connection closed, `True` or `None` to open it | [example](starlark-examples.md#on_client_hello) |
+| `authenticate(req, ctx)` | before the others, for clients not accepted yet | a user name or `True`; `False` or `None` for a `407`; or `response(...)` to refuse | [example](starlark-examples.md#authenticate) |
+
+### Settings for one request
+
+| Hook | Runs | Return | Example |
+|---|---|---|---|
+| `upstream_policy(req, ctx)` | once, before `on_request` | `None`, or a dict of [retries and limits](../guides/scripting.md#per-request-retries-and-limits) | [example](starlark-examples.md#upstream_policy) |
+| `filter_config(req, ctx)` | once, before any filter sees the request | `None`, or a dict of [filter settings](../guides/scripting.md#per-route-filter-config) | [example](starlark-examples.md#filter_config) |
+
+### WebSockets, frames, TCP, UDP and QUIC
+
+| Hook | Runs | Return | Example |
+|---|---|---|---|
+| `on_websocket_message(msg, ctx)` | for each whole WebSocket message, both ways | a [message result](#what-message-hooks-return) | [example](starlark-examples.md#on_websocket_message) |
+| `on_websocket_frame(req, frame, ctx)` | for each WebSocket frame, before the message hook | `None` to send it, `False` to drop it | [example](starlark-examples.md#on_websocket_frame) |
+| `on_frame(frame, ctx)` | for each [HTTP/2 or HTTP/3 frame](../guides/scripting.md#frames) | a [message result](#what-message-hooks-return) | [example](starlark-examples.md#on_frame) |
+| `on_tcp_start(ctx)` | when a [raw TCP](../guides/scripting.md#tcp-hooks) tunnel opens | | [example](starlark-examples.md#on_tcp_start) |
+| `on_tcp_message(msg, ctx)` | for the bytes of each read | a [bytes result](#what-message-hooks-return) | [example](starlark-examples.md#on_tcp_message) |
+| `on_tcp_end(ctx)` | when it ends | | [example](starlark-examples.md#on_tcp_end) |
+| `on_udp_start(ctx)` | when a [CONNECT-UDP](../guides/scripting.md#udp-hooks) flow opens | | [example](starlark-examples.md#on_udp_start) |
+| `on_udp_message(msg, ctx)` | for each datagram | a [bytes result](#what-message-hooks-return) | [example](starlark-examples.md#on_udp_message) |
+| `on_udp_end(ctx)` | when it ends | | [example](starlark-examples.md#on_udp_end) |
+| `on_quic_start(ctx)` | when a [QUIC](../guides/scripting.md#quic-hooks) connection that is not HTTP/3 is opened | | [example](starlark-examples.md#on_quic_start) |
+| `on_quic_stream_data(msg, ctx)` | for the bytes of each read of a stream | a [bytes result](#what-message-hooks-return) | [example](starlark-examples.md#on_quic_stream_data) |
+| `on_quic_message(msg, ctx)` | for each whole message of a [framed stream](../guides/quic-hooks.md#quic-message-framing), instead of `on_quic_stream_data` | a [message result](#what-message-hooks-return) | [example](starlark-examples.md#on_quic_message) |
+| `on_quic_datagram(msg, ctx)` | for each datagram | a [bytes result](#what-message-hooks-return) | [example](starlark-examples.md#on_quic_datagram) |
+| `on_quic_end(ctx)` | when it ends | | [example](starlark-examples.md#on_quic_end) |
+| `quic_message_length(data)` | on streams that `--quic-framing` gives to `script` | the first message's length, or `None` until it can tell | [example](starlark-examples.md#quic_message_length) |
+
+</div>
+
+### What message hooks return
+
+| | Message result | Bytes result |
 |---|---|---|
-| `on_request(req, ctx)` | for every request, including `CONNECT` and requests inside intercepted HTTPS | `None` to continue, or `response(...)` to answer without contacting the server |
-| `on_response(req, res, ctx)` | for every response head (the whole response when buffered) | `None`, or a new `response(...)` to replace it |
-| `upstream(req, ctx)` | when a server connection is needed | `None` for the default route, `"DIRECT"`, a proxy URL (`http://`, `https://`, `socks4://`, `socks5://`), or a list to try in order |
-| `allow_mitm(req, ctx)` | for `CONNECT` when `--mitm` is on | whether to intercept |
-| `on_client_hello(hello, ctx)` | once a client that may be intercepted has sent its TLS ClientHello (after `allow_mitm` and the host rules), over TCP or in the Initial packets of a [transparent QUIC](../guides/transparent-mode.md#transparent-quic) flow | `False` to tunnel (or relay) the connection untouched; `True` or `None` to intercept |
-| `buffer_request(req, ctx)` | before `on_request`, for requests with a body | whether to buffer it so `req.body` is available (default: no) |
-| `buffer_response(req, res, ctx)` | before `on_response` | whether to buffer it (default: text in a decodable coding, except `text/event-stream`) |
-| `on_websocket_frame(req, frame, ctx)` | for each frame of an upgraded WebSocket, in both directions | `None` to forward the frame (with any changes), `False` to drop it |
-| `on_websocket_message(msg, ctx)` | for each whole text or binary message of an upgraded WebSocket, in both directions, joined from its frames and inflated (after `on_websocket_frame`, if defined, has seen the frames) | `None` (or `msg`) to send the message with any changes, `False` to drop it, another message to replace it, or a list of messages to send instead (`[]` drops it) |
-| `on_failure(req, failure, ctx)` | when the proxy has to answer the request itself (see [Failure responses](../guides/filters.md#failure-responses)) | `response(...)` to answer, or `None` for the `FailureResponder`'s answer or the default |
-| `upstream_policy(req, ctx)` | once per request, when its filters are made (before `buffer_request` and `on_request`, so `req` is as the client sent it); also for `CONNECT` (see [Per-request retries and limits](../guides/scripting.md#per-request-retries-and-limits)) | `None` for the proxy's settings, or a dict of Envoy's per-route values: `retry_on` (names separated by commas, or a list), `num_retries`, `per_try_timeout_ms`, `retriable_status_codes` (a list of ints, or a string), `max_stream_duration_ms`, `stream_idle_timeout_ms` (`0` turns a limit off). Any retry key makes a [retry policy](../guides/upstream-resilience.md#retry-policy) of its own, from Envoy's defaults. Another key, or a value of the wrong kind, fails the hook: logged, and the proxy's settings stand |
-| `filter_config(req, ctx)` | once per request, while its filters are made (before every filter sees the request, `ext_authz` included, and before `on_request`; never again for a retry); also for `CONNECT`; `req.path` is normalized; a path a server may read as another (`%2F`, `%5C`, a backslash, `//`, `;`, a malformed `%`, a dot segment) is answered `400` without calling it, unless `--script-allow-ambiguous-paths` (see [Per-route filter config](../guides/scripting.md#per-route-filter-config)) | `None` for the filters' own settings, or a dict from `local_rate_limit`, `fault`, `compression`, `mirror` and `ext_authz` to `None`, `False` (the filter off for the request) or the filter's settings. A dict the proxy cannot read, or a failure, sets nothing and answers `500` |
-| `on_frame(frame, ctx)` | for each HTTP/2 and HTTP/3 frame, in each direction and on each side, when the script defines it (see [Frames](../guides/scripting.md#frames)); and for HTTP/3 frames run through an `Http3FramePipeline` | `None` (or the frame) to pass the frame on with any changes, `False` to drop it, another frame to replace it, or a list of frames to replace it with |
-| `on_tcp_start(ctx)`, `on_tcp_message(msg, ctx)`, `on_tcp_end(ctx)` | for raw TCP tunnels, when the script defines one of them (see [Raw TCP](../guides/scripting.md#tcp-hooks)): when a tunnel opens, for the bytes of each read, and when it ends | `on_tcp_message`: `None` (or `True`, or the message) to pass the bytes on with any changes, `False` to drop them, or bytes, a string or another message to replace them |
-| `on_udp_start(ctx)`, `on_udp_message(msg, ctx)`, `on_udp_end(ctx)` | for CONNECT-UDP flows, when the script defines one of them (see [UDP](../guides/scripting.md#udp-hooks)): when a flow opens, for each datagram, and when it ends | `on_udp_message`: as `on_tcp_message`, for one datagram |
-| `on_quic_start(ctx)`, `on_quic_stream_data(msg, ctx)`, `on_quic_datagram(msg, ctx)`, `on_quic_end(ctx)` | for QUIC that is not HTTP/3, intercepted stream by stream, when the script defines one of them (see [QUIC](../guides/scripting.md#quic-hooks)): when a connection is intercepted, for the bytes of each read of a stream, for each datagram, and when it ends | `on_quic_stream_data`: as `on_tcp_message`; `on_quic_datagram`: as `on_udp_message` |
-| `on_quic_message(msg, ctx)` | for each whole message of a stream that [QUIC message framing](../guides/quic-hooks.md#quic-message-framing) cuts into messages (DNS over QUIC by default), instead of `on_quic_stream_data` | as `on_websocket_message`: `None` (or `msg`) to send the message with any changes, `False` to drop it, another message (or bytes, or a string) to replace it, or a list of them to send instead (`[]` drops it); each is framed again |
-| `quic_message_length(data)` | a framer of the script's own, for the streams `--quic-framing` gives to `script`: given the bytes kept of a stream direction | the length of the whole message they start with, or `None` until the bytes say |
-| `authenticate(req, ctx)` | before the other hooks, for requests and `CONNECT`s from clients that have not authenticated (every request with `AUTHENTICATE_EVERY_REQUEST = True`); only when the script is the proxy authenticator | the user name or `True` to accept; `False` or `None` for the default `407`; `response(...)` to reject with that answer |
+| send it, with your changes | `None`, or the message | `None`, `True`, or the message |
+| drop it | `False` or `[]` | `False` |
+| send something else | another message, or a list of them | bytes, a string or another message |
+
+<details markdown>
+<summary>Exact timing, and rarer cases</summary>
+
+- `on_response` runs when the head arrives, or when the whole response is there if it is buffered.
+- `upstream` takes `http://`, `https://`, `socks4://` and `socks5://` URLs.
+- `on_client_hello` runs after the host rules too, over TCP and for [transparent
+  QUIC](../guides/transparent-mode.md#transparent-quic).
+- `authenticate` runs only when the script is the proxy's authenticator, as `--script` makes it. With
+  `AUTHENTICATE_EVERY_REQUEST = True` it runs for every request.
+- `upstream_policy` and `filter_config` also run for a `CONNECT`, and not again for a retry. `upstream_policy` takes
+  `retry_on` as text with commas or as a list, and `retriable_status_codes` as ints or as text.
+- `on_quic_message` also takes bytes or a string as a result.
+- `on_frame` and the TCP, UDP and QUIC hooks must be in the script when the proxy starts.
+- What happens when a hook fails: [Errors](../guides/scripting.md#errors-and-reloading).
+
+</details>
 
 ## Objects
 
-- `req`: `method`, `uri` (assignable), `url`, `scheme`, `host`, `port`, `path`, `query`, and
-  `headers`, `body`, `text`, plus `http_version`: the version the client used, `"HTTP/1.1"`,
-  `"HTTP/1.0"`, `"HTTP/2"` or `"HTTP/3"` (requests reach servers as HTTP/1.1, or as HTTP/2 or
-  HTTP/3 to servers that speak it: `http2_upstream`, on by default, and `http3_upstream`). `scheme` (and
-  `url`) is the absolute URI's for a request that has one, `https` for one the proxy fetches over
-  TLS of its own ([TLS origination](../guides/forward-proxy.md#tls-origination-https-uris-without-connect)), and stays so in
-  `on_response` and `on_failure`, after the proxy has made the request origin-form for the server;
-  an origin-form request's is the client connection's. `mirror` (assignable in `on_request`)
-  decides whether [request mirrors](../guides/mirroring.md#per-request-from-filters-and-scripts)
-  copy the request: `True`, `False`, a target (`"http://host:port"` or `"host:port"`) to copy it
-  there instead, or `None` (the default) to leave it to the route's choice from `filter_config`,
-  or without one to their share and condition.
-- `res`: `status`, `reason` (assignable), and `headers`, `body`, `text`, plus `source` and
-  `upstream_status` (below).
-- `body` and `text`: the decoded body as bytes or as a string. Both are `None` when the body was
-  streamed rather than buffered. Assigning either re-encodes the body.
-- `headers`: case-insensitive. `h["name"]` (first value), `h["name"] = v`, `"name" in h`,
-  `get`, `get_all`, `set`, `add`, `remove`, `keys`, `items`.
-- `ctx`: `client_ip`, `client_port`, `user` (from proxy authentication), `connection_id`, `tls`,
-  `timings` (below), `client_hello` (the ClientHello that started the intercepted session, or
-  `None`), `forwarded_via` (the client's HTTPS or HTTP proxy, `host:port`, that a `CONNECT` or an
-  absolute-form request inside its session, or a request inside the tunnel one opened, goes
-  through, else `None`; see
-  [In front of an HTTP or HTTPS proxy](../guides/chained-proxies.md#in-front-of-an-http-or-https-proxy)), `socks_version` (5
-  or 4 for a [SOCKS client](../guides/socks.md#socks5-mode), else `None`), `transparent_quic` (whether the client's
-  QUIC came to the [transparent QUIC](../guides/transparent-mode.md#transparent-quic) listener), `early_data` (whether the
-  HTTP/3 request arrived as 0-RTT early data, which may be a replay; see
-  [Session resumption and 0-RTT](../guides/http3.md#session-resumption-and-0-rtt)), `protocol` (what the client speaks
-  to the proxy, `"http1"`, `"http2"` or `"http3"`, whose
-  [protocol policy](../guides/protocol-policies.md) applies), `failure` (why the proxy has to
-  answer the request itself, a `Failure` as `on_failure` gets it, else `None`), `response_flags`
-  (the exchange's [response flags](response-flags.md#response-flags-and-details) so far, as short codes: `["UF"]`),
-  `response_code_details` (`"proxy_failure:connect_failed"`, ..., or `None`), `script_stats`
-  (what the calls into scripts for the exchange added up to before this one: `calls`, `time_ms`,
-  `steps` and `alloc_bytes`; see [Budgets and measurements](#script-budgets)), `tunnel_backend` (on a
-  [reverse-tunnel relay](../guides/reverse-tunnels.md#routing), the backend routing picked, else the one
-  a script asked for, else `None`; the one field a script assigns, below), `route` (the
-  [reverse route](../guides/reverse-proxy.md#several-upstreams-routes-and-clusters) the request matched as the client sent it, a dict of
-  `route`, its text, `clusters`, its clusters' names, and `cluster`, its only cluster's name or `None`; `None`
-  without routes or a match), and `vars`, a dict that lives for
-  one request so `on_request` can pass values to `on_response`. For a WebSocket it lives as long
-  as the connection.
-- `ctx.add_response_flag(flag)`: adds an Envoy [response flag](response-flags.md#response-flags-and-details)
-  to the exchange, by short code, long name or constant name in any case (`"FI"`,
-  `"FaultInjected"`), for the access log's `%RESPONSE_FLAGS%`, `downstream_rq_response_flag.<flag>`
-  and `ctx.response_flags`. An unknown name, or a call from `upstream` (which has no exchange),
-  fails the hook. A script that injects its own faults marks them `FI` (see
-  [Fault injection](../guides/fault-injection.md#from-a-starlark-script)).
-- `ctx.tunnel_backend = "grafana"`: asks a reverse-tunnel relay with a flow route (`--tunnel-routes
-  flow`) to send the request to that backend; set it in `on_request` or `authenticate` (the same
-  exchange), before routing. `None` withdraws it. A value that is not a backend name (lower case
-  `a-z`, `0-9`, `-` and `_`), or an assignment in `upstream`, fails the hook; the error leaves the
-  value out. See
-  [Routing](../guides/reverse-tunnels.md#routing).
-- `hello` (and `ctx.client_hello`): `sni` (`None` without one), `alpn` (the offered protocols, in
-  the client's order), `versions` (`"TLSv1.3"`, `"TLSv1.2"`, ...) and `cipher_suites` (numbers).
-  Its type is `ClientHello`.
-- `failure`: `kind` (`"unresolved_host"`, `"connect_failed"`, `"tls_failed"`,
-  `"server_timeout"`, `"bad_server_response"`, `"no_route"`, `"no_connection_available"`,
-  `"no_tunnel_agent"`, `"no_healthy_upstream"`, `"unknown_backend"`, `"bad_request"`,
-  `"request_too_large"`, `"destination_denied"`), `status` (of the default answer), `host` (the server's name without
-  the port; the backend's name for `no_tunnel_agent` and `unknown_backend`; `None` for
-  `bad_request`, `request_too_large` and a request that names no host), and `message`: the
-  cause's message (`Connection refused`, ...) or the reason, never a stack trace.
-- `frame`: `type` (`"text"`, `"binary"`, `"continuation"`, `"close"`, `"ping"`, `"pong"`),
-  `opcode`, `fin`, `from_client`, `length`, `truncated`, and `text` and `payload`, which can be
-  assigned. `text` is `None` for a payload that is not UTF-8; both are `None` for a truncated
-  frame. (In `on_frame`, `frame` is an HTTP/2 or HTTP/3 frame: see [Frames](../guides/scripting.md#frames).)
-- `msg`: `type` (`"text"` or `"binary"`), `from_client`, `length`, and `text` and `payload`, which
-  can be assigned. `text` is `None` for a payload that is not UTF-8. Its type is `WebSocketMessage`.
+### req
+
+| Field | |
+|---|---|
+| `url`, `scheme`, `host`, `port`, `path`, `query` | parts of the address, read-only |
+| `method` | to read and assign |
+| `uri` | assign it to change the path, or to send the request to another server |
+| `headers` | [headers](#headers), to read and change |
+| `body`, `text` | the decoded body as bytes or text, to read and assign. `None` if it was not buffered |
+| `http_version` | what the client speaks: `"HTTP/1.0"`, `"HTTP/1.1"`, `"HTTP/2"` or `"HTTP/3"` |
+| `mirror` | assign it in `on_request` to decide about [mirroring](../guides/mirroring.md#per-request-from-filters-and-scripts): `True`, `False`, a target or `None` |
+
+<details markdown>
+<summary>Scheme and version</summary>
+
+- `scheme` is that of an absolute URI, and `https` for a request the proxy sends over
+  [TLS of its own](../guides/forward-proxy.md#tls-origination-https-uris-without-connect). Otherwise it is the client
+  connection's. It stays the same in `on_response` and `on_failure`.
+- The version towards the server can differ: see `http2_upstream` and `http3_upstream`.
+
+</details>
+
+### res
+
+| Field | |
+|---|---|
+| `status`, `reason` | to read and assign |
+| `headers`, `body`, `text` | as in `req` |
+| `source`, `upstream_status` | [where the response came from](#where-a-response-came-from-and-how-long-it-took) |
+
+Assigning `body` or `text` compresses it again as it was.
+
+### headers
+
+Names match in any case. `h["name"]` is the first value; `h["name"] = v` and `"name" in h` work too. Methods: `get`, `get_all`,
+`set`, `add`, `remove`, `keys`, `items`.
+
+### ctx
+
+| Field | |
+|---|---|
+| `client_ip`, `client_port` | the client |
+| `user` | the name it authenticated with |
+| `vars` | a dict for your own values. It lasts for one request, or for a WebSocket's connection |
+| `client_hello` | what the client said when its opened HTTPS session began: a [`hello`](#hello), or `None` |
+| `timings` | [how long each phase took](#where-a-response-came-from-and-how-long-it-took) |
+| `route` | the [reverse route](../guides/reverse-proxy.md#several-upstreams-routes-and-clusters) the request matched: a dict of `route`, `clusters` and `cluster`, or `None` |
+| `failure` | why the proxy must answer itself: a [`failure`](#failure), or `None` |
+| `protocol` | `"http1"`, `"http2"` or `"http3"`, towards the client |
+| `tls`, `connection_id` | whether the request came over TLS, and the client connection's number |
+
+**`ctx.early_data`** is true for an HTTP/3 request sent as 0-RTT. An attacker may have
+[replayed it](../guides/http3.md#session-resumption-and-0-rtt).
+
+<details markdown>
+<summary>More fields: logging, tracing, SOCKS, chained proxies, tunnels</summary>
+
+| Field | |
+|---|---|
+| `response_flags`, `response_code_details` | the [response flags](response-flags.md#response-flags-and-details) so far (`["UF"]`), and the details (`"proxy_failure:connect_failed"`) or `None` |
+| `script_stats` | what earlier calls for this request used: `calls`, `time_ms`, `steps`, `alloc_bytes` ([limits](#script-budgets)) |
+| `trace_id`, `span_id` | [the trace](#the-exchanges-trace), or `None` |
+| `socks_version` | `5` or `4` for a [SOCKS client](../guides/socks.md#socks5-mode), else `None` |
+| `forwarded_via` | the client's own [HTTP or HTTPS proxy](../guides/chained-proxies.md#in-front-of-an-http-or-https-proxy) the request goes through (`host:port`), else `None` |
+| `transparent_quic` | whether the client came in over [transparent QUIC](../guides/transparent-mode.md#transparent-quic) |
+| `tunnel_backend` | on a [relay](../guides/reverse-tunnels.md#routing), the backend that routing picked, else the one a script asked for |
+
+- `ctx.add_response_flag("FI")` adds a flag for `%RESPONSE_FLAGS%` and `downstream_rq_response_flag.<flag>`. It takes a short
+  code, long name (`"FaultInjected"`) or constant name, in any case. Mark
+  [faults you inject](../guides/fault-injection.md#from-a-starlark-script) with `FI`.
+- `ctx.tunnel_backend = "grafana"` sends the request to that backend, on a relay with `--tunnel-routes flow`. Set it in
+  `on_request` or `authenticate`; `None` takes it back. Names have `a-z`, `0-9`, `-` and `_`.
+- Neither works in `upstream`. There, and with an unknown flag or a bad name, the hook fails.
+- `route` is as the client sent the request. `cluster` is `None` for a weighted split.
+- `protocol` tells which [protocol policy](../guides/protocol-policies.md) applies.
+
+</details>
+
+### hello
+
+`sni` (or `None`), `alpn` (in the client's order), `versions` (`"TLSv1.3"`, ...) and `cipher_suites` (numbers). Its type is
+`ClientHello`.
+
+### failure
+
+| Field | |
+|---|---|
+| `kind` | `"unresolved_host"`, `"connect_failed"`, `"tls_failed"`, `"server_timeout"`, `"bad_server_response"`, `"no_route"`, `"no_connection_available"`, `"no_healthy_upstream"`, `"no_tunnel_agent"`, `"unknown_backend"`, `"bad_request"`, `"request_too_large"`, `"destination_denied"` |
+| `status` | the status of the usual answer |
+| `host` | the server's name, or the backend's for `no_tunnel_agent` and `unknown_backend`. `None` when there is none, as for `bad_request` and `request_too_large` |
+| `message` | the reason, such as `Connection refused` |
+
+### WebSocket msg and frame
+
+| | Fields |
+|---|---|
+| `msg` | `type` (`"text"` or `"binary"`), `from_client`, `length`, and `text` and `payload`, to assign |
+| `frame` | the same, and `opcode`, `fin`, `truncated`. `type` can also be `"continuation"`, `"close"`, `"ping"` or `"pong"` |
+
+`text` is `None` if the content is not UTF-8. A truncated frame has neither `text` nor `payload`. The types are
+`WebSocketMessage` and `WebSocketFrame`.
+
+### frame in on_frame
+
+<details markdown>
+<summary>Fields of an HTTP/2 or HTTP/3 frame and its ctx</summary>
+
+| Field | |
+|---|---|
+| `protocol` | `"h2"` or `"h3"` |
+| `type`, `type_code` | `"DATA"`, `"HEADERS"`, `"PRIORITY"`, `"RST_STREAM"`, `"SETTINGS"`, `"PUSH_PROMISE"`, `"PING"`, `"GOAWAY"`, `"WINDOW_UPDATE"`, `"CANCEL_PUSH"`, `"MAX_PUSH_ID"`, or `"UNKNOWN"` for extension frames |
+| `direction` | `"from_client"`, `"to_client"`, `"from_server"` or `"to_server"`. `None` for frames the script made |
+| `stream_id`, `end_stream`, `ack` | |
+| `payload`, `text` | of `DATA` and extension frames, to assign. `text` is `None` if it is not UTF-8 |
+| `headers` | of `HEADERS`: [headers](#headers), with `:method` and the like. Names are set in lower case |
+| `settings` | of `SETTINGS`: a dict to change, by name (`"MAX_CONCURRENT_STREAMS"`) or `"0x..."` |
+| `error_code`, `error` | of `RST_STREAM` and `GOAWAY`: the number, to assign, and its name |
+| `debug_data`, `last_stream_id` | of `GOAWAY`. `debug_data` can be assigned |
+
+A field the frame does not have is `None`. `ctx` has `protocol`, `connection_id`, `stream_id`, `client_ip`, `client_port` and
+`server` (`host:port`, `None` on the client's side). The types are `Frame` and `FrameContext`.
+
+</details>
+
+### TCP, UDP and QUIC
+
+<details markdown>
+<summary>Fields of msg and ctx</summary>
+
+| `msg` | |
+|---|---|
+| `data`, `text` | bytes and text, to assign. `text` is `None` if it is not UTF-8 |
+| `from_client`, `timestamp` | who sent it, and when, in seconds since the epoch |
+| `with_data(data)`, `with_text(text)` | a changed copy |
+| `stream_id`, `with_from_client(bool)` | QUIC only. `stream_id` is `None` for a datagram |
+
+| `ctx` | |
+|---|---|
+| `connection_id`, `client_ip`, `client_port`, `host`, `port`, `server` | `server` is `host:port` |
+| `vars` | a dict that lasts as long as the tunnel, flow or connection. The streams of a QUIC connection share it |
+| `send(from_client, data)` | adds bytes as if that side had sent them. `True` sends them to the server |
+| `address` | UDP and QUIC: the address the proxy connected to |
+| `sni`, `alpn` | TCP and QUIC, or `None` |
+| `tls` | TCP: whether the proxy opened the client's TLS |
+| `error` | TCP and QUIC, in the end hook: why it failed, or `None` |
+| `masque` | QUIC: whether it came inside a CONNECT-UDP flow |
+| `stream_id`, `bidirectional`, `client_initiated` | QUIC, in `on_quic_stream_data`; `None` elsewhere |
+| `send_datagram(from_client, data)` | QUIC: adds a datagram |
+
+What you `send` in the direction of the message being handled goes after it. The types are `TcpMessage`, `TcpContext`,
+`UdpMessage`, `UdpContext`, `QuicMessage` and `QuicContext`.
+
+</details>
 
 ## Built-ins
 
-- From Starlark: everything in the language spec, including `json.encode`/`json.decode`.
-- `response(status=200, body="", headers=None, content_type=None)`.
-- `websocket_message(content, from_client=...)`: a message for `on_websocket_message` to return,
-  text from a string or binary from bytes; `from_client=True` sends it towards the server,
-  `False` towards the client.
-- `re`: `match`, `search`, `fullmatch`, `findall`, `sub` (template or function), `split`,
-  `escape`. Patterns use java.util.regex syntax plus Python's `(?P<name>...)`, and are
-  abandoned at the call's deadline.
-- `base64.encode`/`decode` (`urlsafe=True`), `codecs.encode`/`decode`.
-- `digest.md5`/`sha1`/`sha256`/`sha512`/`hmac_sha256` (all return hex), and `digest.equal(a, b)`,
-  which compares bytes or strings (as UTF-8) in constant time. Use it, not `==`, for tokens and
-  signatures: `==` stops at the first difference, so how long a guess takes to fail tells an
-  attacker how much of it was right. Compare digests of both sides (as below) so the length does
-  not leak either.
-- `url.quote`/`unquote`/`parse_query`/`encode_query`.
-- `h2.data(stream_id, payload, end_stream=False)`, `h2.headers(stream_id, headers,
-  end_stream=False)`, `h2.unknown(type, stream_id, payload, flags=0)`, and `h3.data(payload)`,
-  `h3.headers(headers)`, `h3.unknown(type, payload)`: frames for `on_frame` to return. `headers`
-  is a dict, a list of `(name, value)` pairs, or a `Headers`; `payload` is bytes or a string.
-- `time.now`/`monotonic`, and `log.debug`/`info`/`warn`/`error`. `print` also goes to the log.
-- `protobuf` and `grpc`: protobuf messages as dicts, and gRPC's framing (see **Protobuf and
-  gRPC** below).
-- `dns`: DNS messages as dicts, for DNS over QUIC, DNS over HTTPS bodies and DNS in UDP flows
-  (see **DNS** below).
-- More with `load()`: Python's `hashlib`, `hmac`, `re`, `urllib.parse`, `json`, `zlib`, ... (see
-  **Standard library** below).
-
-## Protobuf and gRPC
-
-`protobuf.decode(data)` turns a message into a dict keyed by field number,
-decoded as the [protobuf view](../guides/content-views.md#protobuf-without-a-schema) decodes it: varints are ints (negative
-when the top bit is set), text is `str`, other bytes `bytes`, nested messages dicts, and a field
-that occurs more than once a list. `protobuf.encode(fields)` turns such a dict back into bytes, the
-same bytes for what `decode` made. Fixed-width values decode to `ProtoFixed` values (`.value`,
-`.signed`, `.float`, `.bits`) and groups to `ProtoGroup` values (`.fields`), so that they encode
-back as they were; `protobuf.fixed32(x)`, `fixed64(x)` and `group(fields)` make new ones. A float
-encodes as a `fixed64` double.
+These need no `load`. Everything in the Starlark language is there too, `json.encode` and `json.decode` included.
 
 | Function | |
 |---|---|
-| `protobuf.decode(data, type=None)`, `protobuf.encode(fields, type=None)` | bytes to dict and back; with `type`, by field name |
-| `protobuf.render(data, type=None)` | the YAML the protobuf view shows |
-| `protobuf.fixed32(x)`, `protobuf.fixed64(x)`, `protobuf.group(fields)` | fixed-width values (from an int or a float) and groups |
-| `protobuf.pack(ints)`, `protobuf.unpack(data)`, `protobuf.zigzag_encode(n)`, `protobuf.zigzag_decode(n)` | packed repeated integers, and `sint32`/`sint64` values |
-| `grpc.messages(body, encoding=None)`, `grpc.frame(messages, encoding=None)` | a gRPC body to its messages (bytes, decompressed) and back (compressed when an encoding is given: `gzip` or `deflate`) |
-| `grpc.decode(body, encoding=None, type=None)`, `grpc.encode(dicts, encoding=None, type=None)` | the same, with `protobuf.decode` and `encode` of each message |
-| `grpc.status(details)`, `grpc.status_details(code, message, details=[])` | `grpc-status-details-bin` to a dict (`code`, `name`, `message`, `details`) and back |
-| `grpc.code_name(code)` | `INVALID_ARGUMENT` for 3, ... |
+| `response(status=200, body="", headers=None, content_type=None)` | an answer to return |
+| `websocket_message(content, from_client=...)` | a message for `on_websocket_message` to return. `from_client=True` sends it to the server |
+| `log.debug`, `log.info`, `log.warn`, `log.error`, `print` | write to the proxy's log |
+| `re.match`, `search`, `fullmatch`, `findall`, `sub`, `split`, `escape` | regular expressions, in Java's syntax and with `(?P<name>...)` |
+| `digest.sha256`, `md5`, `sha1`, `sha512`, `hmac_sha256` | hashes, as hex |
+| `digest.equal(a, b)` | compares in constant time |
+| `base64.encode`, `decode` | `urlsafe=True` for the URL alphabet |
+| `codecs.encode`, `decode` | text to bytes and back |
+| `url.quote`, `unquote`, `parse_query`, `encode_query` | URLs |
+| `time.now`, `time.monotonic` | seconds |
+| `protobuf`, `grpc`, `dns` | [messages as dicts](#protobuf-and-grpc) |
+| `h2`, `h3` | frames for `on_frame` to return (below) |
+| `trace`, `stats` | [the trace](#the-exchanges-trace) and [your own metrics](../observability/metrics.md#script-stats) |
 
-Rewrite every message of a gRPC response (the call's body must be buffered, so streaming calls
-wait for the whole stream):
+**Compare secrets with `digest.equal`, not `==`.** `==` stops at the first difference. Its timing tells an attacker how much of
+a guess was right. Compare digests of both sides, so that the length does not leak either.
+
+<details markdown>
+<summary>Making frames, and regular expressions</summary>
+
+- `h2.data(stream_id, payload, end_stream=False)`, `h2.headers(stream_id, headers, end_stream=False)`,
+  `h2.unknown(type, stream_id, payload, flags=0)`.
+- `h3.data(payload)`, `h3.headers(headers)`, `h3.unknown(type, payload)`.
+- `headers` is a dict, a list of `(name, value)` pairs or a `Headers`. `payload` is bytes or a string.
+- `re.sub` takes a template or a function. A match that takes too long is stopped when the call's time is up.
+
+</details>
+
+## Protobuf and gRPC
+
+`protobuf.decode` turns a message into a dict by field number, without a schema. `protobuf.encode` turns it back:
 
 ```python
 def buffer_response(req, res, ctx):
@@ -174,62 +297,67 @@ def on_response(req, res, ctx):
     return None
 ```
 
-Requests work the same with `buffer_request` and `on_request`. A hook for single HTTP/2 frames
-(`on_frame`) is being added separately; the same functions apply to each frame's bytes there. With
-a schema from Java, `ScriptedProxy.builder(path).protoSchema(ProtoSchema.load(Path.of("api.desc")))`,
-`protobuf.decode(data, type="shop.Order")` keys fields by name (enum values by name too) and
-`protobuf.encode(fields, type="shop.Order")` takes names. Typed scripts can annotate with
-`ProtoFixed` and `ProtoGroup`; the dicts are untyped.
+A streaming call that is buffered like this waits for the whole stream.
+
+| Function | |
+|---|---|
+| `protobuf.decode(data, type=None)`, `encode(fields, type=None)` | bytes to a dict and back |
+| `grpc.decode(body, encoding=None, type=None)`, `encode(dicts, ...)` | a gRPC body to a list of dicts and back |
+| `grpc.messages(body, encoding=None)`, `frame(messages, ...)` | a gRPC body to a list of bytes and back |
+| `grpc.status(details)`, `status_details(code, message, details=[])` | `grpc-status-details-bin` to a dict and back |
+| `grpc.code_name(code)` | `INVALID_ARGUMENT` for 3 |
+| `protobuf.render(data, type=None)` | YAML, as the [protobuf view](../guides/content-views.md#protobuf-without-a-schema) shows it |
+
+<details markdown>
+<summary>Field names from a schema, value types, packed fields</summary>
+
+With `ScriptedProxy.builder(path).protoSchema(ProtoSchema.load(Path.of("api.desc")))` in Java, pass a type:
+`protobuf.decode(data, type="shop.Order")` has field and enum names, and `encode` takes them.
+
+- Varints are ints, negative when the top bit is set. Text is `str`, other bytes `bytes`, a nested message a dict. A field that
+  occurs more than once is a list.
+- Fixed-width values are `ProtoFixed` (`.value`, `.signed`, `.float`, `.bits`), groups `ProtoGroup` (`.fields`). They encode
+  back as they were. Make new ones with `protobuf.fixed32(x)`, `fixed64(x)` and `group(fields)`.
+- A float encodes as a `fixed64` double.
+- `protobuf.pack(ints)` and `unpack(data)` are for packed fields, `zigzag_encode(n)` and `zigzag_decode(n)` for `sint32` and
+  `sint64`.
+- `encoding` is `gzip` or `deflate`. A status dict has `code`, `name`, `message` and `details`.
+- For requests, use `buffer_request` and `on_request`. In `on_frame`, the same functions work on a frame's bytes.
+
+</details>
 
 ## DNS
 
-`dns.decode(data)` turns a DNS message (wire format) into a dict, and `dns.encode(m)`
-turns such a dict back into bytes, owner names compressed; `dns.render(data)` is the text `dig`
-would show. The dict:
+`dns.decode(data)` turns a DNS message into a dict and `dns.encode(m)` turns it back. `dns.render(data)` is text like `dig`'s.
+Use them for DNS over QUIC, DNS over HTTPS and UDP flows ([example](../guides/scripting.md#quic-hooks)).
 
 | Key | Value |
 |---|---|
-| `id`, `flags` | the message ID, and the header's 16 bits of flags |
-| `response`, `opcode`, `authoritative`, `truncated`, `recursion_desired`, `recursion_available`, `rcode` | the flags by name; `encode` lets them win over `flags` |
 | `questions` | dicts with `name`, `type` and `class` |
 | `answers`, `authorities`, `additionals` | dicts with `name`, `type`, `class`, `ttl` and `data` |
+| `id`, `flags` | numbers |
+| `response`, `opcode`, `authoritative`, `truncated`, `recursion_desired`, `recursion_available`, `rcode` | the flags by name. They win over `flags` |
 
-Names are written without the final dot. Types are names (`"A"`, `"AAAA"`, `"MX"`, `"TYPE65280"`
-for a type without one), and `encode` also takes numbers. The `data` of A and AAAA records is the
-address (`"192.0.2.1"`, `"2001:db8::1"`), of NS, CNAME, PTR and DNAME records the name, of TXT
-records a list of strings, of MX, SRV and SOA records a dict of their fields (`preference` and
-`exchange`; `priority`, `weight`, `port` and `target`; `mname`, `rname`, `serial`, `refresh`,
-`retry`, `expire` and `minimum`), and of other types (an EDNS `OPT` record included) its bytes;
-`encode` takes bytes for any type. `encode` fills in what is left out: `id` 0, `class` 1 (IN),
-`ttl` 0, no flags.
+<details markdown>
+<summary>Types, the data of each record type, and defaults</summary>
+
+Names have no final dot. A type is a name, such as `"A"` or `"TYPE65280"`; `encode` takes numbers too.
+
+| Records | `data` |
+|---|---|
+| A, AAAA | the address |
+| NS, CNAME, PTR, DNAME | the name |
+| TXT | a list of strings |
+| MX | a dict of `preference`, `exchange` |
+| SRV | a dict of `priority`, `weight`, `port`, `target` |
+| SOA | a dict of `mname`, `rname`, `serial`, `refresh`, `retry`, `expire`, `minimum` |
+| others, `OPT` included | bytes |
+
+`encode` takes bytes for any type. What you leave out is `id` 0, `class` 1 (IN), `ttl` 0 and no flags.
+
+</details>
 
 ## Where a response came from, and how long it took
-
-`res.source` tells the server's responses
-from the others, like the `source` of the [access log](../observability/access-logs.md#access-logs-envoy-compatible), and `res.upstream_status`
-is the status the server sent (`None` if it sent none). They describe the response as the hook
-received it, not the script's own changes:
-
-| where | `res.source` |
-|---|---|
-| `on_response`, `buffer_response` | `"server"`; `"proxy"` for the `200` that opens a `CONNECT` tunnel and the `101` that accepts a CONNECT-UDP flow; `"cache"` for an `HttpCache` answer (a revalidated or stale entry) when the cache runs before the script in a filter chain; `"filter"` when an earlier filter in the chain gave the response another status; `None` when it cannot be told |
-| `response(...)` | `"filter"` |
-
-The script never sees the proxy's own answers or other filters' short-circuits as `res`
-(`on_failure` makes the former), and filters after it (including a cache placed last, as
-`--cache-dir` does) may still replace the response: `ActivityTracker`s and the access log report
-the final source.
-
-`ctx.timings` is a read-only snapshot, taken when read, of the exchange's
-[timings](../observability/activity-tracking.md#observability) in milliseconds: `dns_ms`, `connect_ms`, `tls_ms` (towards the server),
-`client_tls_ms`, `ttfb_ms` (to the first byte of the server's response) and `total_ms` (to the
-last byte sent to the client). Each is a float, or `None` for a phase that did not happen or has
-not happened yet: in `on_request` only `client_tls_ms` can be known, in `on_response` and
-`on_failure` the server phases so far, and `total_ms` only in `on_websocket_frame` (after the
-upgrade's response). A request on a reused connection has no `dns_ms`, `connect_ms` or `tls_ms`;
-inside an intercepted session they belong to the `CONNECT`.
-
-Log slow servers, and tell the client how long the server took:
 
 ```python
 def on_response(req, res, ctx):
@@ -243,25 +371,29 @@ def on_response(req, res, ctx):
     return None
 ```
 
+- `res.source` is `"server"`, `"proxy"`, `"cache"`, `"filter"` or `None` when it cannot be told.
+- `res.upstream_status` is the status the server sent, or `None`.
+- `ctx.timings` has `dns_ms`, `connect_ms`, `tls_ms` (to the server), `client_tls_ms`, `ttfb_ms` (to the server's first byte) and
+  `total_ms`. Each is a float, or `None` if that phase did not happen or is not over.
+
+<details markdown>
+<summary>When each value is known</summary>
+
+- `"proxy"` is the `200` that opens a `CONNECT` and the `101` that accepts a CONNECT-UDP flow. Other answers of the proxy go
+  to `on_failure`.
+- `"filter"` is a response whose status an earlier filter changed, or one made by `response(...)`.
+- `"cache"` appears only when an `HttpCache` runs before the script in a filter chain. `--cache-dir` puts it last.
+- Both fields describe the response as the hook got it. Later filters may replace it; the
+  [access log](../observability/access-logs.md#access-logs-envoy-compatible) has the final source.
+- In `on_request` only `client_tls_ms` can be known. `total_ms` is known only in `on_websocket_frame`.
+- A request on a reused connection has no `dns_ms`, `connect_ms` or `tls_ms`. Inside an opened HTTPS session they belong to the
+  `CONNECT`. See [timings](../observability/activity-tracking.md#observability).
+
+</details>
+
 ## The exchange's trace
 
-With a tracer ([OpenTelemetry](../observability/opentelemetry.md)), `ctx.trace_id` and
-`ctx.span_id` are the exchange's trace id and the proxy's span id for it, in hex (`None` without
-one), and the `trace` module adds to that span: `trace.set_attribute(key, value)` (a string, bool,
-int, float or a list of those), `trace.add_event(name, attributes={})`, and
-`trace.is_recording()`, false when the exchange is not sampled and the calls would be ignored. In
-the TCP, UDP and QUIC hooks they add to the span of the tunnel or flow; in hooks that run for no
-exchange (`upstream`, `quic_message_length`) they do nothing. The span's
-[limits](../observability/opentelemetry.md) bound what a script adds.
-
-Each hook call for a sampled exchange is also a span of its own, `starlark <hook>` (INTERNAL, a
-child of the exchange's, tunnel's or flow's span), with `starlark.hook`, `starlark.script`,
-`starlark.steps`, `starlark.alloc_bytes` and, when a [budget](#script-budgets) stopped it,
-`starlark.budget_exceeded` (`steps`, `memory` or `time`); a call that failed has an error status
-with its message. What `trace.set_attribute` and `trace.add_event` add goes on the exchange's span,
-not on the hook call's: it describes the exchange, and stays in one place however many hooks see
-it. Exchanges that are not sampled, and proxies without a tracer, get no hook spans and pay nothing
-for them.
+With [OpenTelemetry](../observability/opentelemetry.md) on, a script can add to the request's span:
 
 ```python
 def on_request(req, ctx):
@@ -271,14 +403,30 @@ def on_request(req, ctx):
     req.headers["X-Trace-Id"] = ctx.trace_id or "untraced"
 ```
 
+| | |
+|---|---|
+| `ctx.trace_id`, `ctx.span_id` | hex, or `None` without a tracer |
+| `trace.set_attribute(key, value)` | a string, bool, int, float or a list of them |
+| `trace.add_event(name, attributes={})` | |
+| `trace.is_recording()` | `False` when the request is not sampled and the calls do nothing |
+
+<details markdown>
+<summary>Spans of the hook calls, and other hooks</summary>
+
+- Each hook call of a sampled request is also a span, `starlark <hook>`. It has `starlark.hook`, `starlark.script`,
+  `starlark.steps` and `starlark.alloc_bytes`. When a [limit](#script-budgets) stopped it, `starlark.budget_exceeded` says which:
+  `steps`, `memory` or `time`.
+- What a script adds goes on the request's span, not on the call's. In TCP, UDP and QUIC hooks it goes on the tunnel's or
+  flow's.
+- In `upstream` and `quic_message_length` the calls do nothing.
+- The span's [limits](../observability/opentelemetry.md) bound what a script adds.
+
+</details>
+
 ## Standard library
 
-Scripts can `load()` a Python-compatible standard library, ported from
-[starlarky](https://github.com/verygoodsecurity/starlarky) (release 1.4.1) and running on the JDK
-alone (no dependency besides the interpreter's Guava). Which Python project and version each
-ported module came from is recorded in
-[`VENDORED.md`](https://github.com/mahmoudimus/MicroProxy/blob/main/microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md). Load a module by its label, `@stdlib//<module>` or
-`@vendor//<module>`, and name the bindings to take from it:
+`load()` gives a script modules that work like Python's. This one checks signed links, with `SECRET` as a
+[constant](../guides/scripting.md#constants):
 
 ```python
 load("@stdlib//hmac", "hmac")
@@ -299,105 +447,92 @@ def on_request(req, ctx):
 
 | Module | |
 |---|---|
-| `base64`, `binascii`, `codecs`, `struct`, `zlib` | Python's APIs over bytes (`zlib` on `java.util.zip`, including gzip and raw deflate streams) |
-| `hashlib`, `hmac` | `md5`, `sha1`, `sha224`, `sha256`, `sha384`, `sha512`, `sha512_224`, `sha512_256`, `sha3_224`…`sha3_512`, `new(name)`, `pbkdf2_hmac`; `hmac.new`/`digest`/`compare_digest` (the JDK's `MessageDigest` and `Mac`) |
-| `json` | `dumps`/`loads` and `encode`/`decode`/`indent` (Python's names beside the predeclared `json`'s; keys are sorted). As in Python, only None, bool, int, float, str, dict, list and tuple are encoded; other values go to `default=` or fail |
-| `re` | Python's `re`: `compile`, `match`, `search`, `fullmatch`, `findall`, `finditer`, `sub`/`subn`, `split`, `escape`, flags, match objects (see below) |
-| `urllib/parse`, `urllib/request` | `urlparse`, `urlsplit`, `urljoin`, `quote`, `unquote`, `urlencode`, `parse_qs`, ...; `Request` objects (no network access) |
-| `collections`, `dicts`, `enum`, `functools`, `itertools`, `operator`, `sets`, `types` | containers and functional helpers |
-| `string`, `textwrap`, `reprlib`, `csv`, `io` (`StringIO`, `BytesIO`) | text |
-| `math`, `random`, `uuid` | `random` and `uuid4` use `SecureRandom` (no seeding); `random` follows CPython 3.12's functions and errors, and `randbytes`/`urandom` give at most 16 MiB per call |
-| `xml/etree/ElementTree` | parsing, building, `find`/`findall` with ElementPath, serializing (a pure-Starlark parser) |
-| `zipfile` | reading and writing archives in memory (stored and deflated; `bz2` is a stub) |
-| `builtins`, `larky`, `sys` | Python builtins that Starlark lacks (`builtins.bytes(s, "latin-1")`, ...), and starlarky's helpers (`larky.struct`, `larky.mutablestruct`, ...) |
-| `@vendor//option/result` | Rust-style `Ok`/`Error` results, which the library returns internally |
-| `@vendor//asserts`, `six`, `escapes`, `multidict`, `luhn` | test assertions, compatibility helpers, case-insensitive multi-dicts, Luhn checksums |
+| `base64`, `binascii`, `codecs`, `struct`, `zlib` | bytes |
+| `hashlib`, `hmac` | `md5`, `sha1`, `sha224`, `sha256`, `sha384`, `sha512`, `sha3_224` to `sha3_512`, `pbkdf2_hmac`; `hmac.compare_digest` |
+| `json`, `csv`, `xml/etree/ElementTree` | formats |
+| `re` | Python's `re`, with match objects, flags, `finditer` and `subn` |
+| `urllib/parse`, `urllib/request` | `urlparse`, `urlsplit`, `urljoin`, `urlencode`, `quote`, `parse_qs`, ...; `Request` objects without network access |
+| `collections`, `dicts`, `enum`, `functools`, `itertools`, `operator`, `sets`, `types` | containers and functions |
+| `string`, `textwrap`, `reprlib`, `io` | text, `StringIO` and `BytesIO` |
+| `math`, `random`, `uuid` | numbers. `random` and `uuid4` use `SecureRandom` and take no seed |
+| `zipfile` | archives in memory |
+| `builtins`, `larky`, `sys` | what Starlark lacks, such as `builtins.bytes(s, "latin-1")` |
+| `@vendor//asserts`, `escapes`, `luhn`, `multidict`, `option/result`, `six` | helpers |
 
-What loading changes, and what it does not:
+Loading a module twice costs nothing: each runs once per process. A script can load only these modules, not files of its own.
 
-- A module is compiled and run once per process, frozen, and shared by every script and
-  connection; loading it costs nothing after the first time. Its functions run in the calling
-  hook, within the hook's step and time limits, under the same sandbox (no files, network or
-  processes). A module's own top level is bounded too (200 million steps, 60 seconds).
-- A script that loads anything runs with Python's string semantics, which the library relies on:
-  `"%5.2f" % x` and the other printf flags, Unicode-aware `upper()`/`isalpha()`/..., Python's
-  bounds for `find`/`count`, and CPython's codec names for `bytes.decode`. Scripts without
-  `load` statements behave exactly as before.
-- The predeclared built-ins (`re`, `json`, `base64`, `digest`, ...) stay available without
-  `load`. A loaded name may hide one: after `load("@stdlib//json", "json")`, `json` is the
-  library's; `load("@stdlib//json", py_json="json")` keeps both.
-- Typed scripts are checked as usual; values from the library are untyped (`Any`).
-- Only the library can be loaded: `load("helpers.star", ...)` is an error, as are unknown modules
-  (the message lists the available ones) and cycles.
-- The library's `re` translates Python patterns to `java.util.regex`. Unlike starlarky's (RE2),
-  it supports look-ahead, look-behind, backreferences, atomic groups and possessive quantifiers;
-  conditional groups (`(?(1)a|b)`) are rejected. `\d`, `\w`, `\s` and `\b` are Unicode-aware
-  for str patterns (ASCII with `re.ASCII` or for bytes), and `.`, `^` and `$` treat only `\n` as
-  a line end, as in Python. Java's engine backtracks, so a pathological pattern can take
-  exponential time: matching is abandoned at the hook's deadline with
-  `re.error: regular expression ran past the deadline`. Matches on bytes are returned as str
-  (Latin-1), as in starlarky.
+<details markdown>
+<summary>How loading changes a script, and differences from Python</summary>
 
-Not included: starlarky's cryptography, JOSE/JWT, OpenSSL, OpenPGP and XML-signature modules
-(`Crypto`, `cryptography`, `jose`, `OpenSSL`, `OpenPGP`, `xmlsig`, `lxml`), which need
-BouncyCastle, Tink or WSS4J; `iso8583`, `jks` and the company-specific modules of its `vgs`
-namespace; and `hashlib`'s BLAKE2 and SHAKE, which the JDK lacks (`hashlib.blake2b(...)` fails
-with `unsupported hash type`). starlarky's own tests run in the build against the port
-(`StarlarkyStdlibTest`), with the few known differences listed there.
+- A script that loads anything gets Python's string rules: all of `%5.2f`, Unicode-aware `upper()` and `isalpha()`, Python's
+  bounds for `find` and `count`, and its codec names.
+- A loaded name can hide a built-in. `load("@stdlib//json", py_json="json")` keeps both.
+- Library calls count against the hook's limits. A module's own start is limited to 200 million steps and 60 seconds.
+- To the type checker, library values are `Any`.
+- `json` has `dumps`, `loads`, `encode`, `decode` and `indent`, and sorts keys. It takes None, bool, int, float, str, dict, list
+  and tuple; others go to `default=` or fail.
+- `zlib` reads gzip and raw deflate too. `hashlib.new(name)`, `sha512_224` and `sha512_256` work.
+- `random.randbytes` and `urandom` give at most 16 MiB per call.
+- `zipfile` reads and writes stored and deflated entries. `bz2` is a stub.
+- `larky` has `struct` and `mutablestruct`. `option/result` has `Ok` and `Error`.
+
+`re` uses Java's engine:
+
+- Look-around, backreferences, atomic groups and possessive quantifiers work. `(?(1)a|b)` does not.
+- `\d`, `\w`, `\s` and `\b` know Unicode in text, unless `re.ASCII` is set. Only `\n` ends a line.
+- A slow pattern is stopped at the call's time limit: `re.error: regular expression ran past the deadline`.
+- Matches in bytes come back as Latin-1 text.
+
+The modules are a port of [starlarky](https://github.com/verygoodsecurity/starlarky) 1.4.1. The
+[`VENDORED.md`](https://github.com/mahmoudimus/MicroProxy/blob/main/microproxy-starlark/src/main/java/org/microproxy/thirdparty/larky/VENDORED.md)
+file says where each one came from. Not included:
+
+- cryptography, JOSE/JWT, OpenSSL, OpenPGP and XML signatures (`Crypto`, `cryptography`, `jose`, `OpenSSL`, `OpenPGP`, `xmlsig`,
+  `lxml`);
+- `iso8583` and `jks`;
+- BLAKE2 and SHAKE in `hashlib`, which fail with `unsupported hash type`.
+
+</details>
 
 <a id="script-budgets"></a>
 
 ## Budgets and measurements
 
-Every hook call is bounded, and measured, three ways:
+Each hook call has three limits:
 
-| budget | option (`StarlarkScript.Limits`) | default | checked |
+| Limit | Flag | Default | In `StarlarkScript.Limits` |
 |---|---|---|---|
-| interpreter steps | `--script-max-steps <n>` (`maxSteps`) | 10000000 | at every statement and expression |
-| wall-clock time | `--script-max-time <time>`, as `250ms`, `5s` or `1m` (`timeout`); `0` for none | `5s` | every 64 steps, and as they go by long-running builtins (`re`, the standard library's `re`, `hashlib.pbkdf2_hmac`) |
-| bytes of values created | `--script-max-alloc <bytes>`, as `512k`, `64m` or `1g` (`maxAllocBytes`); `0` for none | `256m` | where values are made |
+| steps | `--script-max-steps <n>` | 10000000 | `maxSteps` |
+| time | `--script-max-time <time>`: `250ms`, `5s`, `1m` | `5s` | `timeout` |
+| bytes of values created | `--script-max-alloc <bytes>`: `512k`, `64m`, `1g` | `256m` | `maxAllocBytes` |
 
-A call past a budget fails with an error (`too many steps`, `past expiration date` or `memory
-budget exceeded`), which is handled as any failing hook is (below): the call stops at its next
-check, cooperatively, and no thread is killed. Once past a budget, every later step of the call
-fails too, so a script cannot catch the error and go on. `--script-name <name>`
-(`ScriptedProxy.Builder.statsName`) names the script in its stats; by default it is the file name
-without `.star`.
+`0` turns the time or the bytes limit off. A call over a limit stops and [counts as
+failed](../guides/scripting.md#errors-and-reloading). The script cannot catch that.
 
-The bytes are an **estimate of what a call creates, not a measure of the heap**: the JVM cannot
-count a virtual thread's allocations, so the interpreter counts the values it makes, at about
-what they take on a 64-bit JVM: a string two bytes a character plus its objects (a Latin-1 string
-takes half that), bytes their length, lists and tuples a reference a slot (a list each time its
-array grows), dicts about 48 bytes an entry, structs and objects their fields; the strings and
-objects builtins return (`json`, `re`, `base64`, `digest`, `codecs`, `url`, `protobuf`, `grpc`,
-`dns`, the standard library's natives) count too, and ints, floats and booleans do not. Values
-that become garbage stay counted, so the budget bounds the work a call does with memory rather
-than what it keeps. A size known in advance is counted before the value is made, so
-`"x" * 10**9`, `[0] * 10**9` or `list(range(10**9))` fail at once without allocating; `replace`,
-`re.sub` and `json.encode` check as their output grows. The default leaves room for a buffered
-10 MiB body (about 20 MiB as a string) to be copied several times, and for the heaviest tests of
-the standard library (about 150 MB in one call), while stopping runaway allocation long before it
-fills a heap.
+The default leaves room to copy a 10 MiB body several times.
 
-With metrics, each script's calls are counted per hook, in `hooks.starlark.<script>.<hook>.*`
-(see [Metrics](../observability/metrics.md#metrics-envoy-compatible-stats)): `invocations`, `errors`, `latency_us`, the
-histograms `steps` (in powers of ten up to the step limit) and `alloc_bytes` (in powers of four
-from 1 KiB), and `budget_exceeded.steps`, `.memory` and `.time`. Each exchange adds its calls up
-(`FlowContext.scriptStats()`: calls, time, steps and bytes), which a script reads as
-`ctx.script_stats` and the access log shows with `%MP_SCRIPT_CALLS%`, `%MP_SCRIPT_TIME%`
-(milliseconds), `%MP_SCRIPT_STEPS%` and `%MP_SCRIPT_ALLOC%`. A `ScriptCallObserver`
-(`HttpProxyServerBootstrap.withScriptCallObserver`, or `ScriptedProxy.Builder.observer`) sees
-each call start, and end with its steps, bytes, time, exhausted budget and error: the place for
-tracing to make a span of each call.
+<details markdown>
+<summary>What counts as bytes, error texts, stats and logs</summary>
 
-```python
-def on_response(req, res, ctx):
-    s = ctx.script_stats  # the calls before this one, here on_request's
-    res.headers["X-Script"] = "%d calls, %d steps, %d bytes" % (s.calls, s.steps, s.alloc_bytes)
-```
+The bytes are an estimate of what a call creates, not of what it keeps or of the heap. Values that are no longer used still
+count.
 
-Measuring costs little: without metrics, an exchange, an observer or budgets, a call reads a few
-fields more, and counting allocations is a field addition where values are made (a thread-local
-lookup where the interpreter does not hand its code the thread: list growth, tuples, dicts and
-bytes); a representative hook (80 steps, 1 KB of values) runs within a few percent of its speed
-before counting.
+- A string counts two bytes a character (half if it is Latin-1), a dict about 48 bytes an entry. Numbers and booleans are
+  free. What `json`, `re`, `base64` and the other functions return counts too.
+- A size known in advance is checked first, so `"x" * 10**9` fails at once.
+- Steps are checked at each one, time every 64 steps and inside long functions such as `hashlib.pbkdf2_hmac`. No thread is
+  killed.
+- The errors are `too many steps`, `past expiration date` and `memory budget exceeded`.
+
+Where to see the use:
+
+- Metrics: `hooks.starlark.<script>.<hook>.*` ([Metrics](../observability/metrics.md#metrics-envoy-compatible-stats)), with
+  `invocations`, `errors`, `latency_us`, `steps`, `alloc_bytes` and `budget_exceeded.steps`, `.memory` and `.time`.
+- `--script-name <name>` (`ScriptedProxy.Builder.statsName`) names the script there. Otherwise it is the file name without
+  `.star`.
+- Access log: `%MP_SCRIPT_CALLS%`, `%MP_SCRIPT_TIME%` (milliseconds), `%MP_SCRIPT_STEPS%`, `%MP_SCRIPT_ALLOC%`.
+- In a script: `ctx.script_stats`. In Java: `FlowContext.scriptStats()`.
+- A `ScriptCallObserver` sees each call start and end. Set it with `HttpProxyServerBootstrap.withScriptCallObserver` or
+  `ScriptedProxy.Builder.observer`.
+
+</details>
