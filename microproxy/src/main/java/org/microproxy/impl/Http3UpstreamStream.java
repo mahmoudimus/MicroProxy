@@ -62,6 +62,8 @@ final class Http3UpstreamStream extends ServerConnection {
     private final AtomicBoolean done = new AtomicBoolean();
     /** The QUIC connection was made for this stream's exchange: it reports the connection to filters and trackers. */
     volatile boolean newConnection;
+    /** How long its exchange may still wait, in nanoseconds; {@link Long#MAX_VALUE} for no limit. */
+    private final java.util.function.LongSupplier left;
     /**
      * The request is a WebSocket upgrade, sent as an extended CONNECT. Volatile: the connection's
      * drain timeout leaves such a stream open ({@link #tunnel}).
@@ -74,8 +76,9 @@ final class Http3UpstreamStream extends ServerConnection {
     private boolean sentEarly;
 
     Http3UpstreamStream(Http3UpstreamConnection connection, QuicStream stream, FullFlowContext flowContext, String logPrefix,
-            boolean headRequest) {
+            boolean headRequest, java.util.function.LongSupplier left) {
         super(connection.hostAndPort, null, "direct", null, connection.remote, flowContext, connection.server.trackers);
+        this.left = left;
         this.connection = connection;
         this.cluster = connection.cluster;
         // (Its upstream's own stats, for a request that was routed to no cluster: not those of the
@@ -123,7 +126,8 @@ final class Http3UpstreamStream extends ServerConnection {
     @Override
     boolean supportsWebSockets() {
         try {
-            return connection.awaitPeerSettings(connection.options.upstreamHandshakeTimeout().toNanos())
+            return connection.awaitPeerSettings(
+                            Math.min(connection.options.upstreamHandshakeTimeout().toNanos(), left.getAsLong()))
                     .enableConnectProtocol();
         } catch (java.io.InterruptedIOException e) {
             return false;

@@ -133,6 +133,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * the {@link #destinations} guard, so that what it answers is judged each time it is asked.
      */
     final HostResolver serverResolver;
+    /** Bounds the lookups of {@link #serverResolver} an exchange makes by its duration limit. */
+    final TimedLookups lookups;
     /** Enforces the destination policy ({@link org.microproxy.DestinationPolicy}) where connections are opened. */
     final DestinationGuard destinations;
     /** Counts and logs the requests that name another host than their connection reaches. */
@@ -474,7 +476,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (a != null) stats.credentials.of(name, a.credentials()).denied.inc();
         });
         if (b.proxyAuthenticator != null) stats.credentials.prime(b.proxyAuthenticator.credentials().keySet());
-        this.serverResolver = destinations.around(b.serverResolver);
+        this.lookups = new TimedLookups(b.serverResolver);
+        this.serverResolver = destinations.around(lookups);
         destinations.listensOn(this::ownTcpAddresses, this::ownUdpAddresses);
         // The destinations the operator configured need no allowance (the exact host:port).
         if (b.reverseProxy != null) destinations.operatorConfigured(b.reverseProxy.host(), b.reverseProxy.port());

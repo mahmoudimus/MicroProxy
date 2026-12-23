@@ -35,6 +35,38 @@ public final class Http2Probe {
                 .anyMatch(h2 -> h2 != null && h2.writeLock.hasQueuedThread(thread));
     }
 
+    /**
+     * Has another thread take the writer of the HTTP/2 connection to a chained proxy right after the first
+     * DATA of a stream was written, before its flush, and keep it until {@code release} counts down.
+     */
+    public static void takeWriterAfterData(java.util.concurrent.CountDownLatch release) {
+        java.util.concurrent.atomic.AtomicInteger writes = new java.util.concurrent.atomic.AtomicInteger();
+        Http2Endpoint.wrote = (endpoint, stream) -> {
+            // (The stream's HEADERS come first.)
+            if (!(endpoint instanceof Http2UpstreamConnection c) || !c.toProxy || stream == 0
+                    || writes.incrementAndGet() != 2) {
+                return;
+            }
+            Http2Endpoint.wrote = (e, s) -> {};
+            Thread other = Thread.ofVirtual().start(() -> {
+                endpoint.writeLock.lock();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    endpoint.writeLock.unlock();
+                }
+            });
+            while (!endpoint.writeLock.hasQueuedThread(other)) Thread.onSpinWait();
+        };
+    }
+
+    /** Whether a thread has the writer of an HTTP/2 connection to a chained proxy. */
+    public static boolean writerTaken(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).http2Proxies.connections().stream().anyMatch(c -> c.writeLock.isLocked());
+    }
+
     /** Whether each HTTP/2 connection's write lock is fair: first those to clients, then those to servers or agents. */
     public static java.util.List<java.util.List<Boolean>> fairWriters(HttpProxyServer proxy) {
         DefaultHttpProxyServer server = (DefaultHttpProxyServer) proxy;

@@ -489,8 +489,13 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * known before the first stream), then starts reading frames on a thread of its own.
      */
     void start() throws IOException {
+        start(0);
+    }
+
+    /** {@link #start()}, which fails once {@code limitNanos} (0 for no limit) have passed without the server's SETTINGS. */
+    void start(long limitNanos) throws IOException {
         try {
-            startUp();
+            startUp(limitNanos);
         } catch (IOException | RuntimeException | Error e) {
             // However starting fails, an Error too (a frame interceptor's on the first SETTINGS or
             // on the GOAWAY, a timer or thread that could not start): the connection closes, its
@@ -527,7 +532,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         }
     }
 
-    private void startUp() throws IOException {
+    private void startUp(long limitNanos) throws IOException {
         Socket socket = carrier.socket;
         // Raw socket streams, throttled like the carrier's; the carrier's own reader and writer,
         // which nothing has used yet, are left alone. Bytes are counted per stream, by frame. A
@@ -584,14 +589,18 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
-        if (profile != null) {
-            writePreface(true, profile.settings(), connectionIncrement);
-        } else {
-            writePreface(true, ours, connectionIncrement);
+        Frame first;
+        try (Tls.TimeLimit limit = new Tls.TimeLimit(socket, limitNanos)) {
+            if (profile != null) {
+                writePreface(true, profile.settings(), connectionIncrement);
+            } else {
+                writePreface(true, ours, connectionIncrement);
+            }
+            int idle = server.idleTimeoutMillis();
+            socket.setSoTimeout(idle > 0 ? idle : (int) options.settingsAckTimeout().toMillis());
+            first = reader.readFrame();
+            limit.kept("no SETTINGS from the server in time");
         }
-        int idle = server.idleTimeoutMillis();
-        socket.setSoTimeout(idle > 0 ? idle : (int) options.settingsAckTimeout().toMillis());
-        Frame first = reader.readFrame();
         if (!(first instanceof Frame.Settings settings) || settings.ack()) {
             throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "the server preface must be SETTINGS");
         }
@@ -1334,7 +1343,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * @throws Unprocessed if the connection can take no new stream: nothing was sent
      */
     void open(StreamState s, List<HeaderField> fields, boolean endStream) throws IOException {
-        lockWrites();
+        if (!lockWritesInTime()) throw noTurn();
         try {
             if (writesFailed || closed) throw new Unprocessed("the HTTP/2 connection to the server closed");
             stateLock.lock();

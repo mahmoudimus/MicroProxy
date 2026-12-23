@@ -24,6 +24,10 @@ final class UdpDelayRelay implements AutoCloseable {
     private final long delayNanos;
     private final Map<SocketAddress, DatagramSocket> backs = new ConcurrentHashMap<>();
     private volatile boolean closed;
+    /** Whether what clients send goes nowhere, as to a server that is not there. */
+    volatile boolean dropping;
+    /** Counted down once something went nowhere. */
+    final java.util.concurrent.CountDownLatch dropped = new java.util.concurrent.CountDownLatch(1);
 
     /** A relay on {@code port} (0 for any) of the loopback interface. */
     UdpDelayRelay(int port, InetSocketAddress target, long delayMillis) throws IOException {
@@ -47,6 +51,10 @@ final class UdpDelayRelay implements AutoCloseable {
             DatagramPacket p = new DatagramPacket(buf, buf.length);
             try {
                 front.receive(p);
+                if (dropping) {
+                    dropped.countDown();
+                    continue;
+                }
                 SocketAddress client = p.getSocketAddress();
                 DatagramSocket back = backs.computeIfAbsent(client, this::open);
                 back.send(new DatagramPacket(Arrays.copyOf(p.getData(), p.getLength()), p.getLength(), target));
