@@ -1,6 +1,7 @@
 package org.microproxy.tls;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9,6 +10,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -69,5 +71,15 @@ class TrustAndCacheTest {
             proxy.abort();
             secure.stop(0);
         }
+    }
+
+    /** No certificates to add: the default ones decide alone, and one they do not know is refused, not an error. */
+    @Test
+    void systemDefaultPlusNothingIsTheSystemDefault() throws Exception {
+        var none = SslContexts.systemDefaultPlusTrustManager();
+        X509Certificate[] unknown = {CertificateAuthority.generate("An unknown CA").getCertificate()};
+        CertificateException refused = assertThrows(CertificateException.class,
+                () -> none.checkServerTrusted(unknown, "ECDHE_ECDSA"));
+        assertFalse(String.valueOf(refused).contains("trustAnchors"), refused.toString());
     }
 }
