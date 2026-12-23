@@ -1056,6 +1056,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             });
             throw e;
         }
+        if (acceptProxyProtocol && proxyProtocolTrustedSources.entries().isEmpty()
+                && !boundAddress.getAddress().isLoopbackAddress()) {
+            LOG.log(Level.WARNING, "{0} listener {1} accepts PROXY protocol headers from every peer: anyone who can reach it"
+                    + " can claim any client address. Name the load balancers in front of it with"
+                    + " --proxy-protocol-trusted-sources (proxy_protocol_trusted_sources, withProxyProtocolTrustedSources)",
+                    name, AdminServer.hostPort(boundAddress));
+        }
         try {
             // Before the proxy is ready and accepts: a relay is not ready without its tunnel port.
             startTunnel();
