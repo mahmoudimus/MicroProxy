@@ -246,6 +246,49 @@ To decide for each server instead, write a `MitmManager` and override what you n
 
 </details>
 
+## Keep clients' sessions with servers apart
+
+A server can tell that two connections belong together when the second resumes the TLS session of the first. The
+`SSLContext` keeps the sessions, and by default all clients share one. So one client's connection can resume another's
+session, and the server learns that both use the same proxy.
+
+To prevent that, give each user, or each group of users, a context of its own:
+
+```java
+class SessionsPerUser extends CertificateAuthorityMitmManager {
+    private final Map<String, SSLContext> contexts = new ConcurrentHashMap<>();
+
+    SessionsPerUser(CertificateAuthority ca) {
+        super(ca);
+    }
+
+    @Override
+    public SSLContext serverSslContext(String host, int port, FlowContext flow) {
+        String user = String.valueOf(flow.getClientDetails().getUserName());
+        return contexts.computeIfAbsent(user, u -> SslContexts.systemDefault());
+    }
+}
+```
+
+A user's own connections can still resume. `perConnection` does the same when each manager has a context of its own.
+
+**HTTP/3 to servers is not kept apart.** With `--http3-upstream`, off by default, all clients share its connections and
+sessions.
+
+<details markdown>
+<summary>Groups, memory and users without a name</summary>
+
+- Return the same context for a group each time. A new one for every call never resumes, and loads the trust store again.
+- The map keeps a context for as long as the proxy runs. Bound it if there can be many groups, such as client addresses.
+- Clients without a user name share one context here, under the name `"null"`.
+- With such an override, server connections are kept for each client, not shared in the
+  [pool](forward-proxy.md#shared-server-connection-pool).
+- `systemDefault()` trusts what the JDK trusts. If your servers need another CA, or a [browser
+  profile](browser-fingerprints.md), make each user's context with it. With a profile, also override
+  `preferredServerHandshake` to return `DEFERRED`.
+
+</details>
+
 <a id="server-tls-failures"></a>
 
 ## When TLS with a server fails
@@ -447,7 +490,8 @@ The flag is `--tls-protocols TLSv1.3`, the property `tls_protocols`.
 - TLS 1.1 and older stay off in the JDK (`jdk.tls.disabledAlgorithms`), whatever you list.
 - A server that refuses these versions is a `TlsFailed`: with a `protocol_version` alert, or `CLOSED_DURING_HANDSHAKE`
   if it hangs up.
-- Over TCP, the JDK resumes sessions by itself (`SSLSessionContext`, `javax.net.ssl.sessionCacheSize`,
+- Over TCP, the JDK resumes sessions by itself, [those of other clients
+  too](#keep-clients-sessions-with-servers-apart) (`SSLSessionContext`, `javax.net.ssl.sessionCacheSize`,
   `jdk.tls.server.enableSessionTicketExtension`). It sends and accepts no 0-RTT data.
 - QUIC has [its own resumption and 0-RTT](http3.md#session-resumption-and-0-rtt).
 
