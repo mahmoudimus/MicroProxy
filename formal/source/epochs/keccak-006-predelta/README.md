@@ -41,8 +41,8 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/QuicConnection.java` | `4c4bf8a9…` | `dde21262…` | server validates the path from its preferred address (stats Javadoc); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); local limit of the idle timeout |
 | `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `57619b31…` | server validates the path from its preferred address; FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); QUIC v2 key update label; client Handshake PTO: the Finished in both datagrams; server follows a client that rebinds in the handshake; local limit of the idle timeout |
 | `quic/src/test/.../MigrationLoopbackTest.java` | `a3403530…` | `92b39a7a…` | server validates the path from its preferred address |
-| `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `81332f49…` | server validates the path from its preferred address; close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); client Handshake PTO: the Finished in both datagrams |
-| `quic/src/test/.../connection/Pair.java` | `530179f1…` | `f5cdb15b…` | server validates the path from its preferred address (bytes and datagrams per endpoint address); FFM UDP ECN socket and QUIC ECN recovery (#257) |
+| `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `a952a28e…` | server validates the path from its preferred address; close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); client Handshake PTO: the Finished in both datagrams; key update tests run from a seed |
+| `quic/src/test/.../connection/Pair.java` | `530179f1…` | `79973343…` | server validates the path from its preferred address (bytes and datagrams per endpoint address); FFM UDP ECN socket and QUIC ECN recovery (#257); key update tests run from a seed |
 | `quic/.../quic/connection/RemoteCidQueue.java` | `61fe0df2…` | `35aea7ee…` | server validates the path from its preferred address (unused IDs, for spent probe IDs) |
 | `formal/crypto/NativeSampling.dfy` | `c6c9eebf…` | `5b317ae3…` | NativeSampling ghost source traces (declared releases) |
 | `formal/crypto/NativeJdkHash.dfy` | `464bd262…` | `c14bfafa…` | provider-call ghost trace axioms (public lengths) |
@@ -85,7 +85,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../connection/SendBuffer.java` | `2eacb1bb…` | `1c907488…` | reliable stream reset delivery (#116 F6) |
 | `quic/.../connection/SendState.java` | `adf05284…` | `683e1fc1…` | reliable stream reset delivery (#116 F6) |
 | `quic/src/test/.../PartialResetLoopbackTest.java` | absent | `41d9e047…` | reliable stream reset delivery (#116 F6); reset review fix (#116 F6); a reset or STOP_SENDING wakes the stream's blocked writer or reader |
-| `quic/src/test/.../Pair.java` | `530179f1…` | `f5cdb15b…` | reliable stream reset delivery (#116 F6); FFM UDP ECN socket and QUIC ECN recovery (#257) |
+| `quic/src/test/.../Pair.java` | `530179f1…` | `79973343…` | reliable stream reset delivery (#116 F6); FFM UDP ECN socket and QUIC ECN recovery (#257); key update tests run from a seed |
 | `quic/src/test/.../PartialResetTest.java` | absent | `1925c54e…` | reliable stream reset delivery (#116 F6); close #116 MUST gaps and Handshake-PTO rebind deadlock |
 | `quic/.../connection/EndpointConfig.java` | `aa356cd3…` | `ff1284bd…` | server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/.../connection/ServerConfig.java` | `1b5b3af4…` | `b0c87711…` | server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
@@ -99,7 +99,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../quic/token/TokenPayload.java` | `412a218b…` | `295a5fba…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/.../quic/token/TokenValidator.java` | `440018cb…` | `27ecfa70…` | tickets and tokens per QUIC version (#116 F2 review) |
 | `quic/src/test/.../TokenTest.java` | `24385c79…` | `e7c6f3cb…` | tickets and tokens per QUIC version (#116 F2 review) |
-| `quic/src/test/.../ConnectionTest.java` | `cc6f4632…` | `d806905d…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; QUIC v2 key update label; client Handshake PTO: the Finished in both datagrams; RESET_STREAM decoded across a key update in the STOP_SENDING test |
+| `quic/src/test/.../ConnectionTest.java` | `cc6f4632…` | `22e46634…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; QUIC v2 key update label; client Handshake PTO: the Finished in both datagrams; RESET_STREAM decoded across a key update in the STOP_SENDING test; key update tests run from a seed |
 | `quic/src/test/.../StreamLifecycleTest.java` | `2d422efc…` | `108f1271…` | close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps |
 | `quic/.../quic/ConnectionDriver.java` | `28e9633d…` | `fa3952a2…` | FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/.../quic/EcnDatagramSocket.java` | absent | `135c5da6…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
@@ -107,7 +107,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../connection/SentPacket.java` | `c165a731…` | `416c5040…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/.../connection/Transmit.java` | `2ad1d3c2…` | `b67de65b…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
 | `quic/src/test/.../EcnLoopbackTest.java` | absent | `11c4069d…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
-| `quic/src/test/.../EcnTest.java` | absent | `40ec88ae…` | FFM UDP ECN socket and QUIC ECN recovery (#257) |
+| `quic/src/test/.../EcnTest.java` | absent | `2d1e056a…` | FFM UDP ECN socket and QUIC ECN recovery (#257); key update tests run from a seed |
 | `quic/.../connection/PathResponses.java` | `356ff948…` | `8e83f58c…` | RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/src/test/.../ZeroRttLoopbackTest.java` | `b10a456c…` | `dafb49e0…` | RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `formal/crypto/bundle_checks.py` | `d40c5fe6…` | `738f0865…` | quic bundles the Dafny runtime, relocated |

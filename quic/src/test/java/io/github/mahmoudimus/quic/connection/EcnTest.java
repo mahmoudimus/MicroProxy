@@ -309,8 +309,9 @@ class EcnTest {
 
     @Test
     void closePacketBundlesAckEcnWhenPendingAcksExist() throws Exception {
-        Pair pair = Pair.withEcn();
-        Connection client = pair.connect();
+        // (Seeded: the client's first key update, after a random number of packets, would come between.)
+        Pair pair = Pair.seeded(1, TransportConfig.defaults(), true);
+        Connection client = pair.connect(pair.client(TransportConfig.defaults()));
         Connection server = pair.serverConnection();
         Pair.assertConnected(client, server);
         pair.drive();

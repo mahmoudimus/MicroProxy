@@ -106,8 +106,16 @@ class ConnectionTest {
         return client.isEstablished() && client.recovery().space(SpaceId.HANDSHAKE).keys() == null;
     }
 
+    /**
+     * A pair for a test that starts key updates itself, seeded: a connection also starts one by itself,
+     * after 10 to 999 packets, chosen at random, and refuses another meanwhile.
+     */
+    private static Pair forKeyUpdates() {
+        return Pair.seeded(1, TransportConfig.defaults());
+    }
+
     private static Connection[] connected(Pair pair) {
-        Connection client = pair.connect();
+        Connection client = pair.connect(pair.client(TransportConfig.defaults()));
         Connection server = pair.serverConnection();
         Pair.assertConnected(client, server);
         pair.drive();
@@ -452,7 +460,7 @@ class ConnectionTest {
 
     @Test
     void keyUpdateSimple() throws Exception {
-        Pair pair = new Pair();
+        Pair pair = forKeyUpdates();
         Connection[] c = connected(pair);
         Connection client = c[0];
         Connection server = c[1];
@@ -542,7 +550,7 @@ class ConnectionTest {
 
     @Test
     void keyUpdateReordered() throws Exception {
-        Pair pair = new Pair();
+        Pair pair = forKeyUpdates();
         Connection[] c = connected(pair);
         Connection client = c[0];
         Connection server = c[1];
@@ -566,8 +574,8 @@ class ConnectionTest {
     void keyUpdateWaitsThreeCurrentPtosNotThreeHandshakePtos() throws Exception {
         // The server's first flight reaches the client 900 ms late, as when it is lost on the
         // loopback and sent again: the client's first RTT sample, and so its PTO, starts out large
-        Pair pair = new Pair();
-        Connection client = pair.beginConnect(Pair.clientConfig());
+        Pair pair = forKeyUpdates();
+        Connection client = pair.beginConnect(pair.client(TransportConfig.defaults()));
         pair.driveClient();
         pair.server.drive(pair.time);
         pair.server.delayOutbound();
@@ -1579,7 +1587,7 @@ class ConnectionTest {
         // one just before it sends the frame, or the server just as the frame reaches it.
         for (boolean byServer : new boolean[] {false, true}) {
             String who = byServer ? "server-initiated" : "client-initiated";
-            Pair pair = new Pair();
+            Pair pair = forKeyUpdates();
             Connection[] c = connected(pair);
             Connection client = c[0];
             Connection server = c[1];
