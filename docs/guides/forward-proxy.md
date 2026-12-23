@@ -337,7 +337,7 @@ When the pool is full, a request waits up to the connect timeout, then gets `503
 - A connection serves one request at a time. It goes back when the response is complete.
 - Connections are kept apart by server and route: direct, through a chained proxy, and opened HTTPS.
 - Opened sessions share only between clients with the same [MITM manager](mitm.md#interception-per-client-connection).
-- If the server closed a pooled connection while it was idle, the request is tried again.
+- A pooled connection that the server closed is handled [like any other](#when-a-server-closes-a-kept-connection).
 - `HttpProxyServer.getServerConnectionPoolMetrics()` has the counts. The property for the pool itself is
   `use_shared_server_connection_pool`.
 - LittleProxy answered `502` at once when the pool was full.
@@ -345,6 +345,33 @@ When the pool is full, a request waits up to the connect timeout, then gets `503
 </details>
 
 <a id="upstream-connection-limits"></a>
+
+## When a server closes a kept connection
+
+A server may close an idle HTTP/1.1 connection just as the proxy sends the next request on it. The proxy cannot tell whether
+the server acted on that request, so it sends it again only if that is safe:
+
+| The request | What happens |
+|---|---|
+| `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` or `DELETE`, without a body or with one a filter buffered | sent again on another connection, up to three times |
+| any other, such as a `POST`, if the proxy sees that the connection is closed before it sends | sent on another connection |
+| any other, if the server closes later | `502` |
+
+To send a `POST` again too, use a [retry policy](upstream-resilience.md#retry-policy) with `reset` and
+`retry_non_idempotent`. The server may then get it twice.
+
+<details markdown>
+<summary>When it looks, and other cases</summary>
+
+- Before a request that could not be sent again, the proxy looks at a connection that was idle for 100 ms or more. On an open
+  connection this takes about a millisecond.
+- So a `POST` gets `502` if it comes within 100 ms of the last response on a connection that the server has closed, or if the
+  server closes after the look.
+- After three connections that turned out closed, the request gets a new one.
+- Over HTTP/1.1, nothing is sent again once an interim response other than `100` has gone to the client.
+- HTTP/2 and HTTP/3 servers say which requests they did not process. Those go again, whatever the method.
+
+</details>
 
 ## Renew server connections
 

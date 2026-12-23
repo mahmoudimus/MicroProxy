@@ -815,9 +815,19 @@ final class ProxyStats {
             if (nanos >= 0) cxLength.recordNanos(nanos);
         }
 
+        /** A request is in progress; it counts in the total once {@linkplain #requestSent sent}. */
         void requestStarted() {
-            rqTotal.inc();
             rqActive.inc();
+        }
+
+        /** Counts a request sent, or tried to: once, before it {@linkplain #requestEnded ends}. */
+        void requestSent() {
+            rqTotal.inc();
+        }
+
+        /** The request in progress was not sent on this connection after all: it counts as none. */
+        void requestNotSent() {
+            rqActive.dec();
         }
 
         /** Counts the end of a request: the server's {@code status} (0 for none), after {@code nanos} (-1 if not known). */

@@ -896,6 +896,14 @@ final class ClientConnection implements Runnable {
         Retries retries;
         /** An interim ({@code 1xx}) response has been relayed to the client: no retry may follow it. */
         boolean interimRelayed;
+        /** One of them was not a {@code 100}, which says nothing of the answer: see {@link #resendable}. */
+        boolean hintRelayed;
+        /**
+         * Whether the request, as this attempt wrote it, may go again: by itself ({@link #resendable}), and
+         * by the retry policy. (Filters and chained proxies may change its method before the write, or after.)
+         */
+        boolean wroteIdempotent;
+        boolean wroteRetriable;
         /** When the attempt in progress runs out of its per-try timeout ({@link System#nanoTime()}); 0 for none. */
         long perTryDeadline;
         /** When {@code max_stream_duration} counts from ({@link System#nanoTime()}): the request's start. */
@@ -4575,6 +4583,8 @@ final class ClientConnection implements Runnable {
         // The last attempt found its connection stale: is its member still there? (Asked once the
         // connection has closed, which may take the time a lookup needs to change the members.)
         boolean staleRetry = false;
+        // Connections that were found closed before the request was written: no attempts.
+        int foundClosed = 0;
         for (int attempt = 0; ; attempt++) {
             if (retrying) {
                 retrying = false;
@@ -4728,7 +4738,9 @@ final class ClientConnection implements Runnable {
                         // tunnel through an HTTP chained proxy, which would take it for its own.)
                         // (So does HTTP/2 with prior knowledge, which a chained HTTP proxy would
                         // take for requests of its own.)
-                        conn = pooled ? lease(hostAndPort, ex, route, mode, priorKnowledge, existing)
+                        // (A pool that gave several closed ones may go on so: a new one then.)
+                        conn = pooled ? lease(hostAndPort, ex, route, mode, priorKnowledge,
+                                        foundClosed >= MAX_FOUND_CLOSED, existing)
                                 : connect(hostAndPort, ex, route, throughTunnel || priorKnowledge
                                         ? Mode.TUNNEL : mode, via, 0, null, existing);
                     } catch (SharedConnectionPool.PoolExhaustedException e) {
@@ -4868,6 +4880,16 @@ final class ClientConnection implements Runnable {
                 conn = null;
                 route = null;
                 retrying = true;
+            } catch (ServerConnection.NotSent e) {
+                LOG.log(Level.DEBUG, ex.log + "nothing sent on " + conn + ": " + e.getMessage());
+                conn.closedByServer = true;
+                conn.close();
+                ex.undoHopChanges();
+                conn = null;
+                route = null;
+                staleRetry = true;
+                foundClosed++;
+                attempt--;
             } catch (StaleConnection e) {
                 unprocessed = conn;
                 Http2UpstreamStream refused = null;
@@ -4913,6 +4935,9 @@ final class ClientConnection implements Runnable {
             }
         }
     }
+
+    /** How many closed connections a request takes from the pool before it gets a new one. */
+    private static final int MAX_FOUND_CLOSED = 3;
 
     /** Marks the key of a pinned plain session's tunnels to its target ({@code throughTunnel}). */
     private static final String PINNED = "|pinned";
@@ -5305,11 +5330,11 @@ final class ClientConnection implements Runnable {
 
     /**
      * Whether the retry policy may still send {@code ex}'s request again: one applies to it
-     * ({@link Retries#forRequest}), and no part of the response has reached the client, not even
+     * ({@link Retries#forRequest}), also as the last attempt wrote it, and no part of the response has reached the client, not even
      * an interim one.
      */
     private static boolean retriable(Exchange ex) {
-        return ex.retries != null && !ex.responseStarted && !ex.interimRelayed;
+        return ex.retries != null && ex.wroteRetriable && !ex.responseStarted && !ex.interimRelayed;
     }
 
     /**
@@ -5551,8 +5576,14 @@ final class ClientConnection implements Runnable {
     /**
      * Sends the request on {@code conn} and relays the response, as an attempt of the exchange's
      * trace: one that began with the connection, or one on a connection at hand.
+     *
+     * @throws ServerConnection.NotSent if the connection turned out closed, or poisoned, before anything
+     *     was written: the caller closes it and takes another. Mostly found here, before the attempt
+     *     begins; found right before the write, the hooks have run and the trace has an attempt.
      */
     private boolean exchange(Exchange ex, ServerConnection conn, boolean retryAllowed) throws IOException {
+        if (!retryAllowed || !Retries.idempotent(ex.request.method())) conn.checkStillOpen();
+        conn.checkUnasked();
         FlowTrace trace = ex.trace;
         if (trace == FlowTrace.NONE) return send(ex, conn, retryAllowed);
         if (!ex.attemptTraced) {
@@ -5575,6 +5606,9 @@ final class ClientConnection implements Runnable {
         String error = null;
         try {
             return send(ex, conn, retryAllowed);
+        } catch (ServerConnection.NotSent e) {
+            error = "stale_connection";
+            throw e;
         } catch (StaleConnection e) {
             error = e.getCause() instanceof Misdirected ? "misdirected_request" : "stale_connection";
             throw e;
@@ -5640,6 +5674,17 @@ final class ClientConnection implements Runnable {
         conn.chainedProxy.filterRequest(request);
     }
 
+    /**
+     * Whether the request, once written to {@code conn}, may go again by itself after {@code e}. An
+     * HTTP/1.1 server that closes says nothing of what it did with the request, and a write that failed
+     * may have sent some of it: only an idempotent one goes again (RFC 9110 section 9.2.2), and none
+     * after a {@code 103}, say. A multiplexed connection's server says what it did not process.
+     */
+    private static boolean resendable(Exchange ex, ServerConnection conn, IOException e) {
+        return conn.retryable(e)
+                && (conn.multiplexed() || ex.wroteIdempotent && !ex.hintRelayed);
+    }
+
     /** Sends the request on {@code conn} and relays the response. */
     private boolean send(Exchange ex, ServerConnection conn, boolean retryAllowed) throws IOException {
         HttpRequest request = ex.request;
@@ -5658,6 +5703,11 @@ final class ClientConnection implements Runnable {
         RequestPump pump = null;
         // The final response head has been read: from here on, nothing is retried.
         boolean headRead = false;
+        // Counted as sent; or known not to be, with nothing to count.
+        boolean counted = false;
+        boolean notSent = false;
+        // (Until it is written, nothing was sent that a retry could repeat.)
+        ex.wroteRetriable = true;
         try {
             // (Recording it, like the chained proxy's hooks, may throw: in here, the connection,
             // or stream, is closed then.)
@@ -5685,17 +5735,26 @@ final class ClientConnection implements Runnable {
             HttpResponse response = null;
             boolean whole = !connect && request instanceof FullHttpRequest full && full.content().length > 0;
             try (BoundedOutput.Limit limit = BoundedOutput.limit(whole ? conn.readTimeoutMillis() : 0)) {
+                ex.wroteIdempotent = Retries.idempotent(request.method());
+                ex.wroteRetriable = ex.retries == null || Retries.mayRetry(ex.retries.policy(), request);
+                // (Once more: a hook may have changed the method, or taken long.)
+                if (!retryAllowed || !ex.wroteIdempotent) conn.checkStillOpen();
                 conn.writeRequestHead(request, streamingBody, ex.trailersAccepted);
+            } catch (ServerConnection.NotSent e) {
+                notSent = true;
+                throw e;
             } catch (IOException e) {
                 if (whole && BoundedOutput.stalled(e)) {
                     response = answerBeforeStall(ex, conn, e, false);
                     ex.serverStalled = true;
-                } else if (retryAllowed && conn.retryable(e)) {
+                } else if (retryAllowed && resendable(ex, conn, e)) {
                     throw new StaleConnection(e);
                 } else {
                     throw new ServerFailure("write to server failed", e);
                 }
             }
+            counted = true;
+            cluster.requestSent();
             if (!conn.used && !conn.multiplexed()) cluster.cxHttp1.inc();
             conn.used = true;
             // (With a response by now, the server stopped reading before all of it was sent.)
@@ -5774,7 +5833,8 @@ final class ClientConnection implements Runnable {
             if (response == null) {
                 filters.proxyToServerRequestSent();
                 boolean again = retryAllowed && ex.bodyReplayable();
-                long perTry = ex.retries != null ? ex.retries.perTryTimeoutNanos() : 0;
+                // (Only for a request the policy may send again, as it was written.)
+                long perTry = ex.retries != null && ex.wroteRetriable ? ex.retries.perTryTimeoutNanos() : 0;
                 // (Never 0, which means none.)
                 ex.perTryDeadline = perTry > 0 ? (System.nanoTime() + perTry) | 1 : 0;
                 try {
@@ -5894,7 +5954,12 @@ final class ClientConnection implements Runnable {
                 pump.stop();
                 ex.pump = null;
             }
-            cluster.requestEnded(ex.flow.upstreamStatusCode(), sentAt == 0 ? -1 : ClientFlowContext.now() - sentAt);
+            if (notSent) {
+                cluster.requestNotSent();
+            } else {
+                if (!counted) cluster.requestSent();
+                cluster.requestEnded(ex.flow.upstreamStatusCode(), sentAt == 0 ? -1 : ClientFlowContext.now() - sentAt);
+            }
         }
     }
 
@@ -6336,12 +6401,12 @@ final class ClientConnection implements Runnable {
             } catch (HttpParseException e) {
                 throw new ServerFailure("malformed response", e);
             } catch (IOException e) {
-                if (retryAllowed && conn.retryable(e)) throw new StaleConnection(e);
+                if (retryAllowed && resendable(ex, conn, e)) throw new StaleConnection(e);
                 throw new ServerFailure("read from server failed", e);
             }
             if (response == null) {
                 IOException eof = new EOFException("server closed connection");
-                if (retryAllowed) throw new StaleConnection(eof);
+                if (retryAllowed && resendable(ex, conn, eof)) throw new StaleConnection(eof);
                 throw new ServerFailure("server closed connection", eof);
             }
             int code = response.status().code();
@@ -6357,6 +6422,7 @@ final class ClientConnection implements Runnable {
             }
             if (code >= 100 && code < 200 && code != 101) {
                 ex.interimRelayed = true;
+                if (code != 100) ex.hintRelayed = true;
                 // No retry may follow it, so the retry before, if any, is over (Envoy drops its
                 // retry state on a 1xx): its max_retries slot goes back now, not when the body ends.
                 releaseRetry(ex);
@@ -8329,6 +8395,12 @@ final class ClientConnection implements Runnable {
             try {
                 // (A reused connection may have been closed by the proxy while idle: retry those.)
                 open = exchange(ex, conn, attempt < 3 && conn.used);
+            } catch (ServerConnection.NotSent e) {
+                LOG.log(Level.DEBUG, ex.log + "nothing sent on " + conn + ": " + e.getMessage());
+                conn.closedByServer = true;
+                conn.close();
+                ex.undoHopChanges();
+                continue;
             } catch (StaleConnection e) {
                 LOG.log(Level.DEBUG, ex.log + "retrying on a new connection after stale " + conn);
                 ex.undoHopChanges();
@@ -9417,23 +9489,24 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
             int priorFailures, IOException prior, boolean reserved) throws IOException {
-        return lease(hostAndPort, ex, route, mode, priorFailures, prior, reserved, false, null);
+        return lease(hostAndPort, ex, route, mode, priorFailures, prior, reserved, false, false, null);
     }
 
     /**
      * Leases as {@link #lease(String, Exchange, List, Mode)} does, or, with {@code priorKnowledge}
      * (a reverse proxy's {@code h2c://} upstream, {@code mode} plain), a connection for HTTP/2 with
      * prior knowledge: made as a tunnel (through an HTTP chained proxy, a {@code CONNECT}), and
-     * pooled apart from HTTP/1.1 connections, though the per-host limit counts them all. If the pool
-     * has no place, a stream of {@code existing}'s, if any.
+     * pooled apart from HTTP/1.1 connections, though the per-host limit counts them all. With {@code
+     * fresh}, none of the pool's idle connections is taken. If the pool has no place, a stream of
+     * {@code existing}'s, if any.
      */
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
-            boolean priorKnowledge, Existing existing) throws IOException {
-        return lease(hostAndPort, ex, route, mode, 0, null, false, priorKnowledge, existing);
+            boolean priorKnowledge, boolean fresh, Existing existing) throws IOException {
+        return lease(hostAndPort, ex, route, mode, 0, null, false, priorKnowledge, fresh, existing);
     }
 
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
-            int priorFailures, IOException prior, boolean reserved, boolean priorKnowledge, Existing existing)
+            int priorFailures, IOException prior, boolean reserved, boolean priorKnowledge, boolean fresh, Existing existing)
             throws IOException {
         String hostKey = mode + "|" + hostAndPort;
         String managerKey;
@@ -9472,7 +9545,7 @@ final class ClientConnection implements Runnable {
         boolean tired = !reserved && existing != null && server.http2Origins.tired(existing.key);
         while (!reserved) {
             try {
-                conn = server.pool.acquire(poolKey, hostKey, tired ? 0 : wait, this);
+                conn = server.pool.acquire(poolKey, hostKey, tired ? 0 : wait, this, fresh);
                 break;
             } catch (SharedConnectionPool.PoolExhaustedException e) {
                 ServerConnection stream = stream(existing, ex, hostAndPort, route.getFirst());

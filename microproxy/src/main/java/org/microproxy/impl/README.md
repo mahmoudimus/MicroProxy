@@ -112,7 +112,10 @@ are. `Http2UpstreamStream` overrides them for one stream of an HTTP/2 connection
   way) instead of keeping, pooling or closing a connection, and never stores it in
   `serverConnections` or `StreamServerConnections`;
 - `retryable(e)` is true only for streams the server never processed (`Unprocessed`: `GOAWAY`,
-  `REFUSED_STREAM`), so the stale-connection retry resends only those;
+  `REFUSED_STREAM`), so the stale-connection retry resends only those, whatever their method. On an
+  HTTP/1.1 connection it resends idempotent requests (`resendable`), and any that was not written
+  at all (`NotSent`): `checkStillOpen` looks at an idle connection before a request that is not
+  resendable;
 - `misdirected()` is true for a stream coalesced onto a connection made for another server name
   that the server answered `421`: the connection stops serving that name, and `readResponseHead`
   sends the request again on a connection of its own (`Misdirected`, through the stale-connection
