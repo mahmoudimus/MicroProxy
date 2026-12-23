@@ -521,6 +521,36 @@ class OtelEndToEndTest {
         }
     }
 
+    /** A client that rejects the certificate of an intercepted tunnel: its failure, not the server's, whose span has none. */
+    @Test
+    void aClientsFailedTlsIsNotTheServers() throws Exception {
+        CertificateAuthority originCa = CertificateAuthority.generate("Otel Pinned Origin CA");
+        HttpsServer tls = TestSupport.httpsOrigin(originCa.serverContext("127.0.0.1"), TestSupport.echo());
+        int port = tls.getAddress().getPort();
+        start(telemetry().build(), TestBootstrap.bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(
+                CertificateAuthority.generate("Otel Pinned Proxy CA"), originCa.clientContext())));
+        try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            TestSupport.write(s.getOutputStream(), "CONNECT 127.0.0.1:" + port + " HTTP/1.1\r\nHost: 127.0.0.1:" + port
+                    + "\r\n\r\n");
+            assertTrue(TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
+            SSLContext pinning = originCa.clientContext();
+            org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class, () ->
+                    ((javax.net.ssl.SSLSocket) pinning.getSocketFactory().createSocket(s, "127.0.0.1", port, false))
+                            .startHandshake());
+            s.close();
+            List<TestCollector.Span> spans = collector.awaitSpans("the tunnel's spans", l -> l.size() >= 2);
+            TestCollector.Span tunnel = kind(spans, 1);
+            TestCollector.Span connection = kind(spans, 3);
+            assertEquals("downstream_tls_failed", tunnel.attr("error.type"));
+            assertEquals("downstream_tls_failed", tunnel.statusMessage());
+            assertEquals("DC", tunnel.attr("response_flags"));
+            assertEquals(200L, tunnel.attr("http.response.status_code"));
+            assertNull(connection.attr("error.type"), "the connection to the server was fine");
+        } finally {
+            tls.stop(0);
+        }
+    }
+
     @Test
     void aPlainUpstreamOnPort443IsStillHttp() throws Exception {
         // Nothing listens there: the attempt fails, and its URL says what the proxy tried.

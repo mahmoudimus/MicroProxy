@@ -31,7 +31,7 @@ these are the ones MicroProxy adds:
 | what status the server really sent | `ctx.upstreamStatus()` | Still `500` when a filter made it a `200` |
 | how long each step took | `ctx.timings()` | Read it in `responseCompleted`. [The steps](#timings) |
 | that a server failed | `serverConnectionExceptionCaught(serverContext, cause)` | Once per failed attempt, timeout or bad response. Client errors go to `connectionExceptionCaught` |
-| that a TLS handshake failed | `tlsHandshakeFailed(ctx, clientSide, cause)` | Once per attempt. For servers, `ctx` is a `FullFlowContext` that names the server |
+| that a TLS handshake failed | `tlsHandshakeFailed(ctx, clientSide, cause)` | Once per attempt. For servers, and for [clients of an opened `CONNECT`](../guides/mitm.md#when-a-client-rejects-the-certificate), `ctx` is a `FullFlowContext` that names the server |
 | the TLS session with the server | `FullFlowContext.getServerSslSession()` | Set by `requestSentToServer`; `null` without TLS ([details](../guides/filters.md#the-servers-tls-session)) |
 | why an exchange ended as it did | `ctx.failure()`, `ctx.responseFlags()`, `ctx.responseCodeDetails()` | [Response flags](../reference/response-flags.md#response-flags-and-details). A filter can add its own with `ctx.addResponseFlag(flag)` and `ctx.setResponseCodeDetails(details)` |
 | which connection this is | `ctx.getConnectionId()`, `ctx.acceptedAt()` | The proxy's log lines start with `[conn <id>]` |

@@ -181,6 +181,10 @@ Names match in any case. `h["name"]` is the first value; `h["name"] = v` and `"n
 | `host` | the server's name, or the backend's for `no_tunnel_agent` and `unknown_backend`. `None` when there is none, as for `bad_request` and `request_too_large` |
 | `message` | the reason, such as `Connection refused` |
 
+`"tls_failed"` is always TLS with a server or chained proxy. No hook runs after a
+[client rejects the proxy's certificate](../guides/mitm.md#when-a-client-rejects-the-certificate), so scripts never see
+that failure.
+
 ### WebSocket msg and frame
 
 | | Fields |

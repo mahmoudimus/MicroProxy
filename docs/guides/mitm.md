@@ -201,6 +201,46 @@ reaches a filter or a server, and counts in `host.mismatch.mitm` ([why](../secur
 
 For a `CONNECT` to an IP address, the name is the one in the SNI. Without SNI, any name passes.
 
+## When a client rejects the certificate
+
+An app that pins its server's certificate ends TLS after its `CONNECT` was answered. `tlsHandshakeFailed` then names the
+server it asked for, so your code can leave that server closed from the next connection on:
+
+```java
+Set<String> pinned = ConcurrentHashMap.newKeySet();
+MicroProxy.bootstrap()
+        .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))
+        .plusActivityTracker(new ActivityTracker() {
+            @Override
+            public void tlsHandshakeFailed(FlowContext ctx, boolean clientSide,
+                    Throwable cause) {
+                if (clientSide && ctx instanceof FullFlowContext tunnel) {
+                    pinned.add(tunnel.getServerHostAndPort());
+                }
+            }
+        })
+        .withFiltersSource((request, flow) -> HttpFilters.builder()
+                .allowMitm(() -> !pinned.contains(request.uri()))
+                .build())
+        .start();
+```
+
+Any client can put a server on such a list. Bound it, or accept only servers you expect.
+
+<details markdown>
+<summary>What the context and the access log hold</summary>
+
+- `getServerHostAndPort()` is the host and port of the `CONNECT`, over HTTP/1.1, HTTP/2 and HTTP/3. It is there without
+  SNI too.
+- For the proxy's own TLS listener, the context names no server.
+- The tunnel's record keeps its `200`. It has the failure `TlsFailed`, the flag `DC` and the details
+  `downstream_tls_failed`.
+- The flag is `SI` if the client stopped until a timeout: the handshake's, or the idle one.
+- The details tell it from a failed handshake with the server, which is a `TlsFailed` too.
+- If TLS with the server had failed before, that stays the failure.
+
+</details>
+
 <a id="interception-per-client-connection"></a>
 
 ## Use another CA or trust per user

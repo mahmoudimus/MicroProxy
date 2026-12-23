@@ -432,8 +432,11 @@ public class FlowContext {
     /**
      * Why the proxy had to answer the exchange in progress on this connection (or the last one)
      * itself, or abandon it: the failure handed to {@link HttpFilters#proxyToServerFailure}, set
-     * before the filters see it. Empty when there was none, and for contexts made outside the
-     * proxy. Read it in {@link ActivityTracker#flowEnded} to see the whole exchange.
+     * before the filters see it; or that of an intercepted {@code CONNECT}'s client, answered already,
+     * to complete its TLS handshake with the proxy, which no filter is handed: a {@link
+     * ProxyFailure.TlsFailed} too, told from a server's by the {@linkplain #responseCodeDetails()
+     * details} {@code downstream_tls_failed}. Empty when there was none, and for contexts made outside
+     * the proxy. Read it in {@link ActivityTracker#flowEnded} to see the whole exchange.
      *
      * @return the exchange's failure, or empty
      */

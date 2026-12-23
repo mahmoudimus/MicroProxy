@@ -196,7 +196,7 @@ They follow OpenTelemetry's HTTP conventions where those have a name.
 |---|---|---|
 | `http.request.method` | all | the method. An unknown one is `_OTHER`, with the original in `http.request.method_original` |
 | `http.response.status_code` | all | what the client got. On CLIENT, what the server sent |
-| `error.type` | all | the status of a `5xx`, or the failure: `connect_failed`, `server_timeout`, `unresolved_host`, `tls_failed`, `stale_connection` and others. On CLIENT a `4xx` too |
+| `error.type` | all | the status of a `5xx`, or the failure: `connect_failed`, `server_timeout`, `unresolved_host`, `tls_failed` (with a server or chained proxy), `downstream_tls_failed` ([with a client](../guides/mitm.md#when-a-client-rejects-the-certificate)), `stale_connection` and others. On CLIENT a `4xx` too |
 | `url.full` | CLIENT, and SERVER for proxy requests | the URL. Left out on a relay's CLIENT span |
 | `url.scheme`, `url.path`, `url.query` | SERVER | the request's target |
 | `server.address`, `server.port` | all | the target. Left out on a relay's CLIENT span |
