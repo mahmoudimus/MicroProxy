@@ -135,8 +135,9 @@ MicroProxy.bootstrap()
 Every connection must then start with the header. The address in it is the client from then on, in filters, logs and
 limits.
 
-**Name your load balancers** with `--proxy-protocol-trusted-sources`. Without it, a header from anyone counts. With it,
-connections from others are closed.
+**Name your load balancers** with `--proxy-protocol-trusted-sources`. Without it, a header from anyone counts, and
+the proxy logs a warning when it starts, unless it listens on a loopback address. With it, connections from others are
+closed.
 
 ### Load balancers and direct clients on one port
 
