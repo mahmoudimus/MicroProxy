@@ -14,6 +14,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -21,14 +22,21 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.stats.StatsFormatter;
+import org.microproxy.stats.StatsRegistry;
 
 /** The read-only stats listener: its paths, extra paths, readiness and liveness, and what it refuses. */
 class StatsListenerTest {
@@ -242,6 +250,157 @@ class StatsListenerTest {
             });
             starting.join();
             assertEquals("failed, still interrupted", outcome.get());
+        }
+    }
+
+    /** Filters whose search never ends where every way to match is tried in turn. */
+    private static final List<String> COSTLY_FILTERS = List.of("(([a-z_.0-9]+)+)+!",
+            "(?:(?:(?:(?:){1000}){1000}){1000}){1000}!", "\\z" + "(?:|)".repeat(60) + "^");
+
+    private static String filter(String regex) {
+        return "/stats?filter=" + URLEncoder.encode(regex, StandardCharsets.UTF_8);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aCostlyFilterIsAnsweredAndTheHealthMeanwhile(boolean admin) throws Exception {
+        proxy = (admin ? TestBootstrap.bootstrap().withPort(0).withAdmin(ANY_LOOPBACK_PORT) : withStats()).start();
+        InetSocketAddress a = admin ? proxy.getAdminAddress() : proxy.getStatsListenerAddress();
+        List<CompletableFuture<HttpResponse<String>>> answers = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            for (String costly : COSTLY_FILTERS) {
+                answers.add(HTTP.sendAsync(HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + a.getPort() + filter(costly))).build(),
+                        HttpResponse.BodyHandlers.ofString()));
+            }
+        }
+        assertEquals("LIVE\n", send(a, "GET", "/ready").body());
+        assertEquals("ALIVE\n", send(a, "GET", "/live").body());
+        for (CompletableFuture<HttpResponse<String>> answer : answers) {
+            HttpResponse<String> r = answer.get(15, TimeUnit.SECONDS);
+            // (A machine that is busy may take too long for the last of them, which says so.)
+            assertTrue(r.statusCode() == 200 && r.body().isEmpty() || r.statusCode() == 503, r.body());
+        }
+    }
+
+    @Test
+    void aFilterTooLongOrTooDeeplyNestedIsRefused() throws Exception {
+        proxy = withStats().start();
+        for (String regex : List.of("a".repeat(1025), "(".repeat(200) + "a" + "|x)*".repeat(200),
+                "(".repeat(500) + "a" + "|x)*".repeat(500))) {
+            HttpResponse<String> r = get(filter(regex));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().startsWith("invalid regex in filter: "), r.body());
+        }
+        assertEquals("server.live: 1\n", get(filter("^server\\.live$")).body());
+    }
+
+    /** The time runs from the request's arrival, and no answer blames a filter that did not take it: here a gauge does. */
+    @Test
+    void aFilteredDumpThatTakesTooLongIsUnavailable() throws Exception {
+        StatsRegistry registry = StatsRegistry.create();
+        registry.gauge("a.slow", "", () -> {
+            long until = System.nanoTime() + 2_100_000_000L;
+            while (System.nanoTime() - until < 0) Thread.onSpinWait();
+            return 1;
+        });
+        proxy = TestBootstrap.bootstrap().withPort(0).withStats(registry).withStatsListener(ANY_LOOPBACK_PORT).start();
+        // (The second: read last, by which time the names have been looked at.)
+        for (String path : List.of(filter("server"), "/stats/prometheus?filter=slow")) {
+            HttpResponse<String> r = get(path);
+            assertEquals(503, r.statusCode(), r.body());
+            assertEquals("the stats were not ready within 2 s: the listener is busy, or the filter costly\n", r.body());
+        }
+        assertEquals(200, get("/stats").statusCode(), "without a filter it takes what it takes");
+    }
+
+    /** Dumps past those that may wait are refused at once, and those whose turn comes too late when it does. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theDumpsThatWaitAreFewAndWaitNotLong(boolean admin) throws Exception {
+        StatsRegistry registry = StatsRegistry.create();
+        CountDownLatch go = new CountDownLatch(1);
+        CountDownLatch reading = new CountDownLatch(2);
+        registry.gauge("test.waits", "", () -> {
+            reading.countDown();
+            try {
+                go.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return 1;
+        });
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withStats(registry);
+        proxy = (admin ? b.withAdmin(ANY_LOOPBACK_PORT).withAdminToken("t") : b.withStatsListener(ANY_LOOPBACK_PORT)).start();
+        InetSocketAddress a = admin ? proxy.getAdminAddress() : proxy.getStatsListenerAddress();
+        HttpRequest dump = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + a.getPort() + "/stats"))
+                .header("Authorization", "Bearer t").build();
+        List<CompletableFuture<HttpResponse<String>>> made = new ArrayList<>();
+        List<CompletableFuture<HttpResponse<String>>> others = new ArrayList<>();
+        try {
+            for (int i = 0; i < 2; i++) made.add(HTTP.sendAsync(dump, HttpResponse.BodyHandlers.ofString()));
+            assertTrue(reading.await(15, TimeUnit.SECONDS), "two are made at once");
+            for (int i = 0; i < 16 + 5; i++) others.add(HTTP.sendAsync(dump, HttpResponse.BodyHandlers.ofString()));
+            TestSupport.eventually("five refused at once", () -> others.stream().filter(o -> o.isDone()
+                    && o.join().statusCode() == 503 && o.join().body().startsWith("too many requests")).count() == 5);
+            if (admin) assertEquals(401, send(a, "GET", "/stats").statusCode(), "who has no token does not wait");
+            for (String bad : List.of(filter("("), "/stats/prometheus?filter=%28", "/stats?format=none")) {
+                HttpResponse<String> r = HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + a.getPort() + bad))
+                        .header("Authorization", "Bearer t").build(), HttpResponse.BodyHandlers.ofString());
+                assertEquals(400, r.statusCode(), "nor does one that is not valid: " + r.body());
+            }
+            Thread.sleep(2_500); // until the others have waited too long
+        } finally {
+            go.countDown();
+        }
+        for (CompletableFuture<HttpResponse<String>> m : made) assertEquals(200, m.get(15, TimeUnit.SECONDS).statusCode());
+        for (CompletableFuture<HttpResponse<String>> o : others) {
+            HttpResponse<String> r = o.get(15, TimeUnit.SECONDS);
+            assertEquals(503, r.statusCode(), r.body());
+            assertTrue(r.body().startsWith("the stats were not ready within 2 s: ")
+                    || r.body().startsWith("too many requests for the stats wait: "), r.body());
+        }
+    }
+
+    /** Dumps that take their time (here, ones that read a gauge that waits) keep no health check waiting. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theHealthIsAnsweredWhileDumpsAreMade(boolean admin) throws Exception {
+        StatsRegistry registry = StatsRegistry.create();
+        CountDownLatch go = new CountDownLatch(1);
+        CountDownLatch reading = new CountDownLatch(1);
+        registry.gauge("test.waits", "", () -> {
+            reading.countDown();
+            try {
+                go.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return 1;
+        });
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withStats(registry);
+        proxy = (admin ? b.withAdmin(ANY_LOOPBACK_PORT) : b.withStatsListener(ANY_LOOPBACK_PORT)
+                .withStatsListenerPaths(ACTUATOR)).start();
+        InetSocketAddress a = admin ? proxy.getAdminAddress() : proxy.getStatsListenerAddress();
+        List<CompletableFuture<HttpResponse<String>>> dumps = new ArrayList<>();
+        try {
+            for (int i = 0; i < 8; i++) {
+                String path = i % 2 == 0 ? "/stats" : admin ? "/stats/prometheus" : "/metrics";
+                dumps.add(HTTP.sendAsync(HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + a.getPort() + path)).build(), HttpResponse.BodyHandlers.ofString()));
+            }
+            assertTrue(reading.await(15, TimeUnit.SECONDS));
+            for (int i = 0; i < 3; i++) {
+                assertEquals("LIVE\n", send(a, "GET", "/ready").body());
+                assertEquals("ALIVE\n", send(a, "GET", admin || i > 0 ? "/live" : "/health/liveness").body());
+            }
+        } finally {
+            go.countDown();
+        }
+        for (CompletableFuture<HttpResponse<String>> dump : dumps) {
+            HttpResponse<String> r = dump.get(15, TimeUnit.SECONDS);
+            assertEquals(200, r.statusCode());
+            assertTrue(r.body().contains("waits"), r.body());
         }
     }
 
