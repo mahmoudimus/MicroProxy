@@ -381,6 +381,11 @@ Each is the chance, in percent, that a detection ejects. At `0` it is only count
 - Any other `5xx` ends a run of gateway failures. A status below `500` ends both runs.
 - Not counted: a name that does not resolve, and an open circuit breaker.
 - Nor are a kept-alive connection the server had closed, and what the proxy cut itself at a drain timeout.
+- Nor is a request that ends before its response because the client left, or because the proxy ended it for the client's
+  side (`request_timeout`, `max_stream_duration`, `drain_timeout`). It does not count as a success either.
+  A connection attempt that fails meanwhile still counts.
+- To detect a server that never answers while clients give up first, use active health checks, or set a
+  per-try timeout shorter than theirs. That one applies only to requests the retry policy may retry, and not to WebSockets.
 - Through a chained proxy only that proxy is counted. A server's bad certificate inside its tunnel is not its failure.
 - Results of requests already under way when an upstream was ejected are not counted.
 

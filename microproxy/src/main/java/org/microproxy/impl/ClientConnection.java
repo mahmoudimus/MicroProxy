@@ -5820,8 +5820,10 @@ final class ClientConnection implements Runnable {
             // (Outlier detection counts a reset before the response head as a 503, unless the
             // proxy caused it: it closed this client connection, at its drain_timeout say, and
             // with it the server connections it owns, or the drain timeout of the retired
-            // connection to the server cut the stream.)
-            if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason)) {
+            // connection to the server cut the stream. Nor when the client reset its stream, which
+            // closes the server's: no result at all then, as in Envoy.)
+            if (!headRead && !closedByProxy() && !ex.channel.cancelled()
+                    && !UpstreamConnectionLimits.drainCut(reason)) {
                 outlierResult(ex, conn, 503);
             }
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
@@ -7910,7 +7912,8 @@ final class ClientConnection implements Runnable {
             // The same account of a failed attempt as the connect loop keeps for one.
             if (failed.cluster != null) failed.cluster.connectFailed(cause);
             if (failed.chainedProxy != null) failed.chainedProxy.connectionFailed(cause);
-            if (!serverTlsThroughProxy(failed.chainedProxy, e)) {
+            // (Nor is it the server's failure if this connection closed, and the server's with it.)
+            if (!closed && !serverTlsThroughProxy(failed.chainedProxy, e)) {
                 outlierResult(ex, failed.chainedProxy, hostAndPort, connectFailureStatus(cause));
             }
             reportServerFailure(failed.flowContext, cause);

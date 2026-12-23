@@ -168,6 +168,11 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
     }
 
     @Override
+    public boolean cancelled() {
+        return server.get() == CANCELLED;
+    }
+
+    @Override
     public MessageBody requestBody(HttpRequest request) {
         return reader.body();
     }

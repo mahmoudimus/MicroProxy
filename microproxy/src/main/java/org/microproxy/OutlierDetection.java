@@ -27,7 +27,9 @@ import java.util.Objects;
  *
  * <p>Any other response resets the upstream's counts, and so does a {@code CONNECT} tunnel made
  * through it (Envoy's TCP proxy reports a connection as a final success). A name that does not
- * resolve and an open circuit breaker are no failure of the upstream.
+ * resolve and an open circuit breaker are no failure of the upstream. A request that ends before
+ * its response because its client left, or the proxy ended it for the client's side ({@code
+ * request_timeout}, {@code max_stream_duration}, {@code drain_timeout}), counts as neither.
  *
  * <p>An ejected chained proxy is passed over by the routes of a {@link ChainedProxyManager}, as
  * one whose connection failed would be; a request whose every route is ejected, such as one that

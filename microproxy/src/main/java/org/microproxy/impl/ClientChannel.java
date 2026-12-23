@@ -79,6 +79,16 @@ interface ClientChannel {
      */
     boolean serverConnectionDone(ServerConnection server);
 
+    /**
+     * Whether the transport ended the exchange for the client's side (its reset, an error of its
+     * own, the proxy's drain timeout) and closed the server connection in use: what that one fails
+     * with is not the server's doing. Also true once the exchange is over. False for HTTP/1, whose
+     * exchange fails as its client's then.
+     */
+    default boolean cancelled() {
+        return false;
+    }
+
     // ---------------------------------------------------------------------------------------
     // The request
     // ---------------------------------------------------------------------------------------

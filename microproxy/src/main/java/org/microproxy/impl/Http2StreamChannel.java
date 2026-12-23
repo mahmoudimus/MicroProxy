@@ -289,6 +289,11 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     }
 
     @Override
+    public boolean cancelled() {
+        return server.get() == CANCELLED;
+    }
+
+    @Override
     public MessageBody requestBody(HttpRequest request) {
         return body;
     }
