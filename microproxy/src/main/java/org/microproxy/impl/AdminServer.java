@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.lang.System.Logger.Level;
 import java.lang.management.ManagementFactory;
@@ -26,11 +27,13 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.PatternSyntaxException;
@@ -76,12 +79,18 @@ final class AdminServer {
     private static final Duration STATS_TIME = Duration.ofSeconds(2);
     /** How many requests for the stats wait while others are made; one more is refused. */
     private static final int STATS_WAITING = 16;
+    /** How many requests are served at once; when one more comes, the first of those that wait is cut off. */
+    static final int MAX_REQUESTS = 64;
+    /** How long a request's head may take, from its first byte on. */
+    static volatile Duration headTime = Duration.ofSeconds(5);
+    /** How long a client may take to read an answer, and to send the body it announced, which is not used. */
+    static volatile Duration answerTime = Duration.ofSeconds(10);
 
     private final DefaultHttpProxyServer server;
     private final HttpServer http;
-    private final ExecutorService executor;
-    /** What makes the dumps of the stats, so that they keep no health check waiting. */
-    private final ExecutorService dumps;
+    private final AdminRequests requests;
+    /** What makes the dumps of the stats: few at once, and few that wait. */
+    private final ThreadPoolExecutor dumps;
     /** The token as bytes, for a comparison in constant time; null for none. */
     private final byte[] token;
     private final boolean tokenHasColon;
@@ -126,13 +135,13 @@ final class AdminServer {
         }
     }
 
-    private AdminServer(DefaultHttpProxyServer server, HttpServer http, ExecutorService executor,
-            ExecutorService dumps, String token, boolean statsOnly, Map<String, String> aliases) {
+    private AdminServer(DefaultHttpProxyServer server, HttpServer http, AdminRequests requests,
+            ThreadPoolExecutor dumps, String token, boolean statsOnly, Map<String, String> aliases) {
         this.statsOnly = statsOnly;
         this.aliases = aliases;
         this.server = server;
         this.http = http;
-        this.executor = executor;
+        this.requests = requests;
         this.dumps = dumps;
         this.token = token == null ? null : token.getBytes(StandardCharsets.UTF_8);
         this.tokenHasColon = token != null && token.indexOf(':') >= 0;
@@ -217,13 +226,6 @@ final class AdminServer {
      */
     static AdminServer start(DefaultHttpProxyServer server, InetSocketAddress address, String token) throws IOException {
         HttpServer http = HttpServer.create(address, 0);
-        // Platform threads, not virtual ones: the JDK's server reads requests and writes responses
-        // in synchronized methods (sun.net.httpserver.Request.ReadStream.read and WriteStream.write),
-        // which on JDK 21 pin a virtual thread to its carrier while it blocks. A client sending its
-        // request or reading the response slowly would hold a carrier, and a few such clients would
-        // stall every virtual thread of the proxy. (Idle keep-alive connections wait in the server's
-        // selector, holding no thread; JDK 24, with JEP 491, no longer pins there.) A small pool
-        // bounds what the admin listener can take from the proxy.
         return start(server, http, "-admin-", token, false, Map.of());
     }
 
@@ -240,20 +242,19 @@ final class AdminServer {
 
     private static AdminServer start(DefaultHttpProxyServer server, HttpServer http, String threads, String token,
             boolean statsOnly, Map<String, String> aliases) {
-        ExecutorService executor = Executors.newFixedThreadPool(statsOnly ? 2 : 4,
-                Thread.ofPlatform().name(server.name + threads, 0).daemon(true).factory());
-        ExecutorService dumps = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(STATS_WAITING),
+        AdminRequests requests = new AdminRequests(server.name + threads, MAX_REQUESTS, headTime);
+        ThreadPoolExecutor dumps = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(STATS_WAITING),
                 Thread.ofPlatform().name(server.name + threads + "dump-", 0).daemon(true).factory());
         try {
-            AdminServer admin = new AdminServer(server, http, executor, dumps, token, statsOnly, aliases);
-            http.setExecutor(executor);
+            AdminServer admin = new AdminServer(server, http, requests, dumps, token, statsOnly, aliases);
+            http.setExecutor(requests);
             http.createContext("/", admin::handle);
             http.start();
             return admin;
         } catch (RuntimeException | Error e) {
             // The address is bound already (HttpServer.create): release it, and the threads.
             http.stop(0);
-            executor.shutdownNow();
+            requests.stop();
             dumps.shutdownNow();
             throw e;
         }
@@ -267,7 +268,7 @@ final class AdminServer {
     /** Closes the listener at once. */
     void stop() {
         http.stop(0);
-        executor.shutdownNow();
+        requests.stop();
         dumps.shutdownNow();
     }
 
@@ -281,29 +282,18 @@ final class AdminServer {
         return aliases.getOrDefault(path, path);
     }
 
-    private void handle(HttpExchange exchange) {
-        answer(exchange, () -> dispatch(exchange));
-    }
-
-    /** Answers {@code exchange} with what {@code replies} gives, or has a thread of the dumps do it. */
-    private void answer(HttpExchange exchange, Supplier<Reply> replies) {
+    private void handle(HttpExchange exchange) throws IOException {
         try {
+            requests.working();
             Reply reply;
             try {
-                reply = replies.get();
+                reply = dispatch(exchange);
+                if (reply.dump != null) reply = dump(reply.dump);
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "admin " + exchange.getRequestURI() + " failed", e);
                 reply = Reply.text(500, "error: " + e + "\n");
             }
-            if (reply.dump != null) {
-                Supplier<Reply> make = reply.dump.make;
-                try {
-                    dumps.execute(() -> answer(exchange, make));
-                    return;
-                } catch (RejectedExecutionException e) {
-                    reply = Reply.text(503, "too many requests for the stats wait: try again\n");
-                }
-            }
+            requests.waiting(answerTime);
             try {
                 send(exchange, reply);
             } finally {
@@ -312,6 +302,37 @@ final class AdminServer {
             }
         } catch (IOException e) {
             LOG.log(Level.DEBUG, "admin client went away: " + e);
+            // (To the JDK's server, which then forgets the connection.)
+            throw e;
+        }
+    }
+
+    /**
+     * What {@code wanted} gives, or that it could not begin in time. The request may be cut off while
+     * it waits for that.
+     */
+    private Reply dump(Dump wanted) throws IOException {
+        AtomicBoolean begun = new AtomicBoolean();
+        FutureTask<Reply> dump = new FutureTask<>(() -> begun.compareAndSet(false, true) ? wanted.make.get() : null);
+        try {
+            dumps.execute(dump);
+        } catch (RejectedExecutionException e) {
+            return Reply.text(503, "too many requests for the stats wait: try again\n");
+        }
+        requests.waiting(null);
+        try {
+            try {
+                return dump.get(wanted.deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException e) {
+                return begun.compareAndSet(false, true) ? tooLate() : dump.get();
+            }
+        } catch (InterruptedException e) {
+            throw new InterruptedIOException("cut off");
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e.getCause());
+        } finally {
+            dumps.remove(dump);
+            requests.working();
         }
     }
 
@@ -414,14 +435,17 @@ final class AdminServer {
     }
 
     private static void send(HttpExchange exchange, Reply reply) throws IOException {
+        boolean head = "HEAD".equalsIgnoreCase(exchange.getRequestMethod());
+        byte[] body = reply.body.getBytes(StandardCharsets.UTF_8);
+        // An answer without a body closes the exchange, which would hide that the announced body did
+        // not come: the JDK's server would keep the connection it closed. So that is read first.
+        if (head || body.length == 0) exchange.getRequestBody().close();
         Headers h = exchange.getResponseHeaders();
         h.set("Content-Type", reply.contentType);
         h.set("Cache-Control", "no-cache, max-age=0");
         h.set("X-Content-Type-Options", "nosniff");
         reply.headers.forEach(h::add);
         if (reply.status == 401) h.add("WWW-Authenticate", "Basic realm=\"MicroProxy admin\", charset=\"UTF-8\"");
-        byte[] body = reply.body.getBytes(StandardCharsets.UTF_8);
-        boolean head = "HEAD".equalsIgnoreCase(exchange.getRequestMethod());
         exchange.sendResponseHeaders(reply.status, head || body.length == 0 ? -1 : body.length);
         if (!head && body.length > 0) {
             try (OutputStream out = exchange.getResponseBody()) {
