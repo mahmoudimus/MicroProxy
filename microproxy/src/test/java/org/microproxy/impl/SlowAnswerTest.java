@@ -22,6 +22,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -65,7 +66,17 @@ class SlowAnswerTest {
 
     @AfterEach
     void close() throws Exception {
-        for (AutoCloseable c : closing.reversed()) c.close();
+        for (AutoCloseable c : closing.reversed()) {
+            // (Closing TLS reads until its peer ends: that may be closed only after it.)
+            if (c instanceof SSLSocket tls) {
+                try {
+                    tls.setSoTimeout(1);
+                } catch (IOException e) {
+                    // closed already
+                }
+            }
+            c.close();
+        }
     }
 
     private <T extends AutoCloseable> T closing(T c) {
