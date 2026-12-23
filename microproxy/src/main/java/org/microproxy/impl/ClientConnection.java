@@ -2706,6 +2706,12 @@ final class ClientConnection implements Runnable {
             return answerPathNormalization(ex, pathResult);
         }
         if (badTarget == null) badTarget = ProxyUtils.targetRefusal(request);
+        // (Not on an agent's tunnel, which refuses what is not its own, nor an extended CONNECT of a
+        // protocol the proxy does not know, which is none to a host and port.)
+        if (ProxyUtils.isCONNECT(request) && agentTcp == null && channel.tunnelProtocol() == null
+                && !ProxyUtils.namesPort(request.uri())) {
+            badTarget = "a CONNECT names a host and a port";
+        }
         if (badTarget != null) return refuseTarget(ex, badTarget);
         // ws:// and wss:// as everything that reads URLs knows them: the server's, over TLS or not. (As
         // the client sent it, then: not as a redirect.)

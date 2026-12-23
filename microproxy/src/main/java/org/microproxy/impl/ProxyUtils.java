@@ -237,6 +237,23 @@ public final class ProxyUtils {
     }
 
     /**
+     * Whether a {@code CONNECT}'s target ends in a port from 1 to 65535, in digits: a server rejects one
+     * without, or with an empty or invalid one (RFC 9110 section 9.3.6).
+     */
+    static boolean namesPort(String target) {
+        // (User information, which may hold a colon, is refused as such.)
+        if (target.indexOf('@') < 0 && unbracketedIpv6(target)) return false;
+        int port = 0;
+        int colon = target.lastIndexOf(':');
+        for (int i = colon + 1; i < target.length() && port <= 65535; i++) {
+            char c = target.charAt(i);
+            if (c < '0' || c > '9') return false;
+            port = port * 10 + (c - '0');
+        }
+        return colon >= 0 && port >= 1 && port <= 65535;
+    }
+
+    /**
      * Whether {@code authority} holds an IPv6 address without its brackets: readers split its port
      * differently ({@code ::1:80}).
      */

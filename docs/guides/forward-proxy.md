@@ -409,6 +409,8 @@ could miss them while the server still serves `/admin`.
 - The response code details are `invalid_request_target`. The rule covers HTTP/1, HTTP/2 and HTTP/3 (`:path`), in every
   mode.
 - `http://:80/`, `http://[]/` and `http://::1/` have no valid host.
+- A `CONNECT` needs a port from 1 to 65535: not `example.com`, `example.com:` or `example.com:+443`. An IPv6 address
+  needs brackets, as in `[::1]:443`.
 - A `ws://` or `wss://` URL counts as `http://` or `https://` in filters, rules, the cache and logs.
 - After the filters, a reverse proxy's or relay's routes still refuse a target that is no path or has a `#`, with `400`.
 - A URL a filter left without a host (`http:///admin`) gets `502`.
