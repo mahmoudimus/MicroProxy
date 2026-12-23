@@ -879,10 +879,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * Waits up to {@code nanos} for the client connections to end; those that carry only agents'
      * tunnels are not waited for, as an HTTP/1.1 agent's connection, no longer a client's, is not.
      *
-     * @return whether they ended
+     * @return whether they ended, or an {@link #abort()} ended the wait
      */
     private boolean awaitConnections(long nanos) throws InterruptedException {
-        if (relay == null || !relay.sameListener()) return executor.awaitTermination(nanos, TimeUnit.NANOSECONDS);
+        boolean tunnelsToo = relay != null && relay.sameListener();
         long start = System.nanoTime();
         while (true) {
             long left = nanos - (System.nanoTime() - start);
@@ -890,7 +890,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     TimeUnit.NANOSECONDS)) {
                 return true;
             }
-            if (!connections.isEmpty() && connections.stream().allMatch(ClientConnection::onlyTunnels)) return true;
+            if (aborted) return true;
+            if (tunnelsToo && !connections.isEmpty() && connections.stream().allMatch(ClientConnection::onlyTunnels)) return true;
             if (left <= 0) return false;
         }
     }
@@ -1715,10 +1716,107 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         closeOnStop.push(Objects.requireNonNull(resource));
     }
 
+    /** Set by an {@link #abort()}: there is no drain, or the one under way ends. */
+    private volatile boolean aborted;
+    /** Counted down once the server has stopped. */
+    private final CountDownLatch stopEnded = new CountDownLatch(1);
+    /** How long a second stop waits for the first, beyond the rest of its drain. Replaceable by tests. */
+    volatile long stopWaitNanos = TimeUnit.SECONDS.toNanos(15);
+    /** When the drain of the stop under way ends, or ended ({@link System#nanoTime()}); 0 before it begins. */
+    private volatile long drainEnds;
+
     private void shutdown(boolean graceful) {
-        // Both a shutdown hook and the application may stop the server; only the first one runs.
-        if (!stopping.compareAndSet(false, true)) return;
+        // Both a shutdown hook and the application may stop the server; only the first one runs, and
+        // the other waits for it (the JVM ends once its shutdown hooks return).
+        if (!graceful) aborted = true;
+        if (!stopping.compareAndSet(false, true)) {
+            if (!calledByProxy()) awaitStopped(graceful);
+            return;
+        }
+        try {
+            close(graceful);
+        } finally {
+            stopEnded.countDown();
+            if (stopInterrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Whether a thread of the proxy's calls {@link #stop} or {@link #abort}, from a hook say, or the
+     * stop itself does: the stop may wait for that thread, which must not wait for the stop. It looks
+     * for the proxy's code under that call, so a hook of another proxy in this JVM counts too, and
+     * does not wait either.
+     */
+    private static boolean calledByProxy() {
+        String self = DefaultHttpProxyServer.class.getName();
+        String proxy = DefaultHttpProxyServer.class.getPackageName() + ".";
+        return StackWalker.getInstance().walk(frames -> frames
+                .dropWhile(f -> !(f.getClassName().equals(self) && STOPS.contains(f.getMethodName()))).skip(1)
+                .anyMatch(f -> f.getClassName().startsWith(proxy)));
+    }
+
+    private static final Set<String> STOPS = Set.of("stop", "abort");
+
+    /** Waits for the stop under way, as long as it may take: a hook it runs may never return. */
+    private void awaitStopped(boolean graceful) {
+        try {
+            if (!stopEnded.await(stopTakes(graceful), TimeUnit.NANOSECONDS)) {
+                LOG.log(Level.WARNING, "{0} has not stopped yet: waiting no longer for the stop under way", name);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** How long the stop under way may still take, in nanoseconds: the rest of its drain, if that may go on, and what follows. */
+    long stopTakes(boolean graceful) {
+        long ends = drainEnds;
+        long drain = !graceful || aborted ? 0 : ends == 0 ? drainNanos() : Math.max(0, ends - System.nanoTime());
+        return drain + stopWaitNanos;
+    }
+
+    /** The drain time, capped so that adding to it does not overflow. */
+    private long drainNanos() {
+        return Math.min(saturatedNanos(drainTime), Long.MAX_VALUE / 4);
+    }
+
+    /** What {@link #await} runs. */
+    @FunctionalInterface
+    private interface Wait {
+        void run() throws InterruptedException;
+    }
+
+    /** Whether the thread that stops the server was interrupted. Only that thread uses it. */
+    private boolean stopInterrupted;
+
+    /**
+     * Runs {@code wait}, unless the thread that stops the server has been interrupted: that ends its
+     * waits, not the closing.
+     */
+    private void await(Wait wait) {
+        takeInterrupt();
+        if (stopInterrupted) return;
+        try {
+            wait.run();
+        } catch (InterruptedException e) {
+            stopInterrupted = true;
+        }
+        takeInterrupt();
+    }
+
+    /**
+     * Notes an interrupt of the thread that stops the server, and clears it: pending, it could cut the
+     * next closing steps' own writes and waits short. It is set again once the server has stopped. (One
+     * that comes during those steps stays pending until the next call.)
+     */
+    private void takeInterrupt() {
+        stopInterrupted |= Thread.interrupted();
+    }
+
+    private void close(boolean graceful) {
+        takeInterrupt();
         closeListeners();
+        takeInterrupt();
         if (clusterDns != null) clusterDns.close();
         if (clusterHealth != null) clusterHealth.close();
         toDraining();
@@ -1734,9 +1832,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         stopTunnel(graceful ? drainTime : Duration.ZERO);
         executor.shutdown();
         try {
-            if (graceful && !awaitConnections(saturatedNanos(drainTime))) {
-                LOG.log(Level.WARNING, "connections still open after {0}; closing", drainTime);
-            }
+            drainEnds = (System.nanoTime() + (graceful ? drainNanos() : 0)) | 1;
+            await(() -> {
+                if (graceful && !awaitConnections(drainNanos())) {
+                    LOG.log(Level.WARNING, "connections still open after {0}; closing", drainTime);
+                }
+            });
+            drainEnds = System.nanoTime() | 1;
             closeCarriedTunnels();
             ClientConnection.closeAll(connections);
             stopTunnel(Duration.ZERO);
@@ -1754,16 +1856,16 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             executor.shutdownNow();
             exchangeDeadlines.close();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            executor.awaitTermination(5, TimeUnit.SECONDS);
+            await(() -> executor.awaitTermination(5, TimeUnit.SECONDS));
             // (After the client connections' threads, which make such connections. One of these may close
             // a connection that closeAll found closing, and tells the trackers of the end of each.)
-            if (http2Origins != null) http2Origins.closing.await(deadline);
-            if (http2Proxies != null) http2Proxies.closing.await(deadline);
+            await(() -> {
+                if (http2Origins != null) http2Origins.closing.await(deadline);
+                if (http2Proxies != null) http2Proxies.closing.await(deadline);
+            });
             // None when the proxy stopped before it went LIVE (its tunnels failed to start).
             Thread a = acceptor;
-            if (a != null) a.join(5000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            if (a != null) await(() -> a.join(5000));
         } finally {
             stopped();
         }
@@ -1775,8 +1877,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         decisions.close();
         AutoCloseable resource;
         while ((resource = closeOnStop.poll()) != null) {
+            takeInterrupt();
             try {
                 resource.close();
+            } catch (InterruptedException e) {
+                stopInterrupted = true;
+                LOG.log(Level.WARNING, "closing " + resource + " was interrupted", e);
             } catch (Exception e) {
                 LOG.log(Level.WARNING, "closing " + resource + " failed", e);
             }

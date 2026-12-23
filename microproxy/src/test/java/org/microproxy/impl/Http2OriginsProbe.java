@@ -22,6 +22,11 @@ public final class Http2OriginsProbe {
         return all;
     }
 
+    /** Whether the proxy, stopping, has closed its HTTP/2 connections to servers. */
+    public static boolean closed(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).http2Origins.isClosed();
+    }
+
     /** Whether the proxy, stopping, waits for {@link #closing}. */
     public static boolean closingAwaited(HttpProxyServer proxy) {
         return origins(proxy).anyMatch(o -> o.closing.awaited());

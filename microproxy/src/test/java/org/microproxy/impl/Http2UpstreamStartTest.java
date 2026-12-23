@@ -86,6 +86,44 @@ class Http2UpstreamStartTest {
                 new Http2Origins.Key("test", "server.test:443"), null);
     }
 
+    private ServerConnection adopt(FakeSocket socket) throws IOException {
+        DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
+        Http2Origins.Key key = new Http2Origins.Key("test", "server.test:443");
+        return impl.http2Origins.adopt(new ServerConnection("k", "server.test:443", null, false, socket, null, null,
+                new InetSocketAddress("127.0.0.1", 443), null, impl.trackers), key, key, null, null, "server.test:443", "", false);
+    }
+
+    /** Once the proxy has closed its connections, HTTP/2 is started on none. */
+    @Test
+    void aConnectionMadeAfterTheProxyClosedThemIsNotStarted() {
+        server = TestBootstrap.bootstrap().withHttp2Upstream(true).withPort(0).start();
+        Http2Origins origins = ((DefaultHttpProxyServer) server).http2Origins;
+        origins.closeAll();
+        FakeSocket socket = new FakeSocket(new byte[] {0, 0, 0, 4, 0, 0, 0, 0, 0}, false);
+        IOException e = assertThrows(IOException.class, () -> adopt(socket));
+        assertEquals("the proxy is stopping", e.getMessage());
+        assertEquals(0, socket.written.size(), "nothing sent");
+        assertTrue(socket.isClosed(), "the carrier");
+        assertEquals(java.util.Set.of(), origins.closing.now());
+    }
+
+    /** A stopping proxy waits for a thread that starts one, before there is a reader. */
+    @Test
+    void aThreadThatStartsAConnectionIsKnown() {
+        server = TestBootstrap.bootstrap().withHttp2Upstream(true).withPort(0).start();
+        Http2Origins origins = ((DefaultHttpProxyServer) server).http2Origins;
+        java.util.Set<Thread> during = new java.util.HashSet<>();
+        assertThrows(IOException.class, () -> adopt(new FakeSocket(new byte[0], true) {
+            @Override
+            public InputStream getInputStream() throws IOException {
+                during.addAll(origins.closing.now());
+                return super.getInputStream();
+            }
+        }));
+        assertEquals(java.util.Set.of(Thread.currentThread()), during);
+        assertEquals(java.util.Set.of(), origins.closing.now());
+    }
+
     /** A failure before the preface is written (the socket's streams) closes the carrier too. */
     @Test
     void aConnectionWhoseSocketFailsBeforeThePrefaceIsClosed() throws Exception {
