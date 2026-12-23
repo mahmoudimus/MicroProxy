@@ -5,13 +5,18 @@ import io.github.mahmoudimus.http3.Http3StreamValidator;
 import io.github.mahmoudimus.quic.QuicConnection;
 import io.github.mahmoudimus.quic.QuicStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.microproxy.FullFlowContext;
 import org.microproxy.frames.FrameDirection;
@@ -268,18 +273,20 @@ final class Http3UpstreamConnection extends Http3Endpoint {
      * @throws Unprocessed if the server sent GOAWAY (before or while the stream was opened)
      * @throws IOException if the connection has ended
      */
-    Http3UpstreamStream open(ClientFlowContext flow, String log, boolean headRequest, boolean replaySafe) throws IOException {
+    Http3UpstreamStream open(ClientFlowContext flow, String log, boolean headRequest, boolean replaySafe,
+            java.util.function.LongSupplier left) throws IOException {
         if (!usable()) throw new Unprocessed("the HTTP/3 connection to " + hostAndPort + " takes no new streams");
         if (!replaySafe && !quic.isHandshakeComplete()
-                && !quic.awaitHandshake(server.http3Options.upstreamHandshakeTimeout())) {
+                && !quic.awaitHandshake(Http3Origins.within(server.http3Options.upstreamHandshakeTimeout(), left))) {
             throw new Unprocessed("the QUIC handshake with " + hostAndPort + " is not complete");
         }
         take();
         boolean opened = false;
         try {
-            QuicStream s = quic.openBidirectionalStream();
+            QuicStream s = openStream(left);
+            if (s == null) throw new Unprocessed(hostAndPort + " allowed no further HTTP/3 stream in time");
             FullFlowContext context = new FullFlowContext(flow, hostAndPort, null, remote);
-            Http3UpstreamStream stream = new Http3UpstreamStream(this, s, context, log, headRequest);
+            Http3UpstreamStream stream = new Http3UpstreamStream(this, s, context, log, headRequest, left);
             stateLock.lock();
             try {
                 if (peerGoAway >= 0 && s.id() >= peerGoAway) {
@@ -306,6 +313,56 @@ final class Http3UpstreamConnection extends Http3Endpoint {
                 }
                 closeIfRetiredAndIdle();
             }
+        }
+    }
+
+    /**
+     * Opens a stream, waiting while the server allows no further one, but no longer than {@code left}:
+     * null then. QUIC's own wait has no limit but ends when its thread is interrupted, so under a limit
+     * a thread of its own makes it.
+     */
+    private QuicStream openStream(java.util.function.LongSupplier left) throws IOException {
+        long nanos = left.getAsLong();
+        if (nanos == Long.MAX_VALUE) return quic.openBidirectionalStream();
+        CompletableFuture<QuicStream> opened = new CompletableFuture<>();
+        Thread opening = Thread.ofVirtual().name(server.name + "-h3-open-" + hostAndPort).start(() -> {
+            try {
+                QuicStream s = quic.openBidirectionalStream();
+                // (Too late: nobody has it. It carried nothing.)
+                if (!opened.complete(s)) cancel(s);
+            } catch (Throwable e) {
+                opened.completeExceptionally(e);
+            }
+        });
+        try {
+            while (true) {
+                try {
+                    return opened.get(nanos, TimeUnit.NANOSECONDS);
+                } catch (TimeoutException e) {
+                    if (opened.cancel(false)) {
+                        opening.interrupt();
+                        return null;
+                    }
+                    // (Opened at that very moment: it is there now.)
+                }
+            }
+        } catch (InterruptedException e) {
+            if (opened.cancel(false)) opening.interrupt();
+            else if (!opened.isCompletedExceptionally()) cancel(opened.join());
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted waiting for an HTTP/3 stream");
+        } catch (ExecutionException e) {
+            throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
+        }
+    }
+
+    /** Gives {@code s} back to the server, whose limit it counts in, unused. */
+    private static void cancel(QuicStream s) {
+        try {
+            s.reset(Http3ErrorCode.H3_REQUEST_CANCELLED.code());
+            s.stopSending(Http3ErrorCode.H3_REQUEST_CANCELLED.code());
+        } catch (IOException | RuntimeException e) {
+            // gone already
         }
     }
 

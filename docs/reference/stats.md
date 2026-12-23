@@ -51,7 +51,7 @@ tunnel's backend, bounded as clusters are (`--stats-max-clusters`; past it, `oth
 | `listener.<address>.downstream_cx_overflow_per_client` | counter | MicroProxy's: connections closed as accepted because their client address held `max_connections_per_client` already |
 | `listener.<address>.downstream_cx_overload_reject` | counter | connections closed as accepted, before any read, by the [overload manager](../guides/overload-manager.md#actions-in-the-data-path)'s `reject_incoming_connections` (TCP, and QUIC connections of the HTTP/3 listener) |
 | `cluster.<cluster>.upstream_cx_total`, `_active` | counter, gauge | connections to servers or chained proxies |
-| `cluster.<cluster>.upstream_cx_connect_fail`, `_connect_timeout` | counter | connection attempts that failed (TCP, TLS, a chained proxy's refusal) / timed out |
+| `cluster.<cluster>.upstream_cx_connect_fail`, `_connect_timeout` | counter | connection attempts that failed (TCP, TLS, a chained proxy's refusal) / timed out. One that a request's [`max_stream_duration`](../guides/protocol-policies.md#max_stream_duration) cut short counts in both |
 | `cluster.<cluster>.upstream_cx_connect_ms` | histogram | TCP connect time (QUIC: the handshake) |
 | `cluster.<cluster>.upstream_cx_http1_total`, `_http2_total`, `_http3_total` | counter | connections by protocol (a chained proxy's HTTP/2 connections carry its tunnels and requests as streams: [HTTP/2 to chained proxies](../guides/chained-proxies.md#http2-to-chained-proxies)) |
 | `cluster.<cluster>.upstream_cx_destroy`, `_destroy_local`, `_destroy_remote`, `upstream_cx_length_ms` | counter, histogram | connections closed, by whom, and how long they were open |
@@ -72,7 +72,7 @@ tunnel's backend, bounded as clusters are (`--stats-max-clusters`; past it, `oth
 | `cluster.<cluster>.outlier_detection.ejections_overflow` | counter | ejections not made because `max_ejection_percent` of the request's routes were ejected already |
 | `cluster.<cluster>.outlier_detection.ejections_consecutive_5xx` | counter | Envoy's deprecated count of `consecutive_5xx` detections |
 | `cluster.<cluster>.upstream_rq_per_try_timeout` | counter | attempts whose response head did not come within the retry policy's per-try timeout |
-| `cluster.<cluster>.ssl.handshake`, `ssl.connection_error` | counter | TLS handshakes with servers and TLS chained proxies |
+| `cluster.<cluster>.ssl.handshake`, `ssl.connection_error` | counter | TLS handshakes with servers and TLS chained proxies that succeeded / failed, or were cut short by `max_stream_duration` |
 | `cluster.<cluster>.ssl.retry_without_sni` | counter | TLS handshakes with servers tried again without SNI after the server's `unrecognized_name` alert ([`--tls-retry-without-sni`](../guides/mitm.md#server-tls-failures)) |
 | `cluster.<cluster>.upstream_cx_rx_bytes_total`, `_tx_bytes_total` | counter | bytes read from / written to the cluster (decrypted over TLS, as the downstream ones; tunnels included; over QUIC, the datagrams' bytes, added when the connection closes) |
 | `cluster.<cluster>.failover` | counter | connection attempts through the cluster that failed and moved on to the route's next choice |

@@ -3,7 +3,11 @@ package org.microproxy;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 
-/** Resolves server host names. */
+/**
+ * Resolves server host names. A lookup for a request with a duration limit ({@link
+ * ProtocolPolicy#maxStreamDuration()}) runs on a virtual thread of its own, which is interrupted at the
+ * limit; any other on the request's thread. A resolver that heeds the interrupt leaves nothing behind.
+ */
 @FunctionalInterface
 public interface HostResolver {
 

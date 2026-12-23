@@ -48,6 +48,11 @@ public final class Http2OriginsProbe {
         return Stream.of(p.http2Origins, p.http2Proxies);
     }
 
+    /** How many requests wait for an HTTP/2 connection to a server that another request makes. */
+    public static int waiting(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).http2Origins.waiting();
+    }
+
     /** How many requests in progress count against the circuit breakers of {@code hostAndPort}, reached directly. */
     public static int directRequests(HttpProxyServer proxy, String hostAndPort) {
         return ((DefaultHttpProxyServer) proxy).circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.REQUESTS, null,

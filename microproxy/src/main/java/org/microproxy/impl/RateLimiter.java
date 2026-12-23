@@ -38,7 +38,7 @@ final class RateLimiter {
      * The absolute deadline ({@link System#nanoTime}) of the read the current thread makes, 0 for
      * none: a throttled read waits no longer than it ({@link #bound}).
      */
-    private static final ThreadLocal<long[]> DEADLINE = ThreadLocal.withInitial(() -> new long[1]);
+    private static final ThreadLocal<long[]> DEADLINE = ThreadLocal.withInitial(() -> new long[2]);
 
     /** Bounds this thread's throttling waits by {@code deadlineNanos} until the returned scope closes. */
     static Bound bound(long deadlineNanos) {
@@ -46,6 +46,26 @@ final class RateLimiter {
         long previous = d[0];
         d[0] = deadlineNanos;
         return () -> d[0] = previous;
+    }
+
+    /**
+     * {@link #bound}, and also until when this thread waits for its turn to write on a connection it
+     * shares ({@link #turnBy}): for all that sets a request's server connection up.
+     */
+    static Bound boundSetup(long deadlineNanos) {
+        long[] d = DEADLINE.get();
+        long previous = d[1];
+        d[1] = deadlineNanos;
+        Bound waits = bound(deadlineNanos);
+        return () -> {
+            waits.close();
+            d[1] = previous;
+        };
+    }
+
+    /** Until when ({@link System#nanoTime}) the current thread waits for its turn to write; 0 for no limit. */
+    static long turnBy() {
+        return DEADLINE.get()[1];
     }
 
     /** The scope of a {@link #bound}. */

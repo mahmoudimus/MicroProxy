@@ -15,7 +15,6 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import javax.net.ssl.SNIHostName;
@@ -333,22 +332,17 @@ final class Tls {
             socket.startHandshake();
             return;
         }
-        AtomicBoolean expired = new AtomicBoolean();
-        // Closing the plain socket, not the SSLSocket, avoids contending for the handshake's locks.
-        ScheduledFuture<?> timer = DEADLINES.schedule(() -> {
-            expired.set(true);
-            cut(plain);
-        }, deadline.toMillis(), TimeUnit.MILLISECONDS);
-        if (TEST_HOOKS) deadlineArmed.accept(plain);
-        try {
-            socket.startHandshake();
-        } catch (IOException e) {
-            if (expired.get()) throw timedOut(deadline, e);
-            throw e;
-        } finally {
-            timer.cancel(false);
+        // Closing the plain socket, not the SSLSocket, avoids contending for the handshake's locks. (Never
+        // once the handshake is done: the connection may serve another request by then.)
+        try (TimeLimit limit = new TimeLimit(plain, ByteReader.nanos(deadline))) {
+            if (TEST_HOOKS) deadlineArmed.accept(plain);
+            try {
+                socket.startHandshake();
+            } catch (IOException e) {
+                throw limit.keep() ? e : timedOut(deadline, e);
+            }
+            if (!limit.keep()) throw timedOut(deadline, null);
         }
-        if (expired.get()) throw timedOut(deadline, null);
     }
 
     private static SocketTimeoutException timedOut(Duration deadline, Throwable cause) {
@@ -373,9 +367,14 @@ final class Tls {
 
         /** @param nanos how long from now; 0 or less for no limit */
         TimeLimit(Socket socket, long nanos) {
+            this(() -> cut(socket), nanos);
+        }
+
+        /** Runs {@code cut}, which must wait for nothing, instead of cutting a socket. */
+        TimeLimit(Runnable cut, long nanos) {
             timer = nanos <= 0 ? null : DEADLINES.schedule(() -> {
                 if (TEST_HOOKS) timeUp.run();
-                if (state.compareAndSet(State.RUNNING, State.CUT)) cut(socket);
+                if (state.compareAndSet(State.RUNNING, State.CUT)) cut.run();
             }, nanos, TimeUnit.NANOSECONDS);
         }
 

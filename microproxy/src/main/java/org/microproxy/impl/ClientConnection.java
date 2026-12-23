@@ -1002,6 +1002,18 @@ final class ClientConnection implements Runnable {
             }
         }
 
+        /**
+         * {@code millis}, the timeout of a wait before the exchange has its server connection (0 for
+         * none), or what the duration limit leaves the exchange if that is sooner: rounded up, so
+         * that the limit has come once the wait is over.
+         */
+        int within(int millis) {
+            long left = durationLeft();
+            if (left == Long.MAX_VALUE) return millis;
+            long most = TimeUnit.NANOSECONDS.toMillis(left) + 1;
+            return millis > 0 && millis <= most ? millis : (int) Math.min(most, Integer.MAX_VALUE);
+        }
+
         boolean durationUp() {
             ServerConnection taken = null;
             durationLock.lock();
@@ -3115,10 +3127,10 @@ final class ClientConnection implements Runnable {
      * aborts what its thread waits on, without writing to the client, so that thread ends the
      * exchange ({@link #durationReached}). Before the response starts, only the server connection
      * in use is closed, so the client can still get its {@code 408}; a read of the request body
-     * ends at the same deadline on its own ({@link ClientChannel#maxDurationDeadline}); with no
-     * server connection in use yet (connecting) the exchange is ended when that step does. Once
-     * the response has started, the client's stream is reset too (an HTTP/1 connection closed),
-     * however its thread is blocked.
+     * ends at the same deadline on its own ({@link ClientChannel#maxDurationDeadline}), and so does
+     * each wait while the server connection is set up ({@link Exchange#within}). Once the response
+     * has started, the client's stream is reset too (an HTTP/1 connection closed), however its
+     * thread is blocked.
      */
     private void durationExpired(Exchange ex, int arming) {
         ServerConnection conn;
@@ -3685,7 +3697,8 @@ final class ClientConnection implements Runnable {
         ex.destinationAllowance = destinationAllowance(ex.filters, ex.log);
         ex.destinationAllowanceKey = destinationAllowanceKey(ex.destinationAllowance);
         ex.flow.destinationAllowance(ex.destinationAllowance);
-        try (DestinationGuard.Scope allowed = server.destinations.allowance(ex.destinationAllowance)) {
+        try (DestinationGuard.Scope allowed = server.destinations.allowance(ex.destinationAllowance);
+                TimedLookups.Scope timed = server.lookups.within(ex::durationLeft)) {
             return routeFilteredRequest(ex);
         }
     }
@@ -4320,6 +4333,8 @@ final class ClientConnection implements Runnable {
                 releasePending(ex);
                 releaseRequest(ex);
             }
+            // (Its time went in the wait for HTTP/3: it does not go over TCP.)
+            if (conn == null && ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
             earlyHttp3 = conn;
         }
         // The chained proxy manager is asked on every request, whatever connection is at hand (a
@@ -4699,6 +4714,7 @@ final class ClientConnection implements Runnable {
                 if (http3 && route.getFirst() == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
                     // A stream on the HTTP/3 connection to the server, if it speaks HTTP/3.
                     conn = http3Stream(ex, hostAndPort);
+                    if (conn == null && ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
                 }
                 // A stream on an HTTP/2 connection to the server, if there is one with room.
                 http2Key = http2 && conn == null ? http2Key(ex, mode, hostAndPort, route.getFirst()) : null;
@@ -4728,7 +4744,7 @@ final class ClientConnection implements Runnable {
                         // (Tired ones too through a hop: they are this client's alone.)
                         conn = server.http2Origins.stream(http2Key, coalescing,
                                 via != null ? null : chained(route.getFirst()), ex.flow, hostAndPort, ex.log,
-                                ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)), eligible,
+                                ProxyUtils.isHEAD(ex.request), ex.within(Math.max(1000, connectTimeoutMillis(ex))), eligible,
                                 retireRefused, via != null);
                         existing = new Existing(http2Key, coalescing, route.getFirst(), eligible, retireRefused);
                         // (Found by the first route's key: the route it is taken for.)
@@ -4759,6 +4775,7 @@ final class ClientConnection implements Runnable {
                                         ? Mode.TUNNEL : mode, via, 0, null, existing);
                     } catch (SharedConnectionPool.PoolExhaustedException e) {
                         LOG.log(Level.DEBUG, ex.log + e.getMessage());
+                        if (ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
                         clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                         return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                     } catch (ClientFailure e) {
@@ -5085,7 +5102,7 @@ final class ClientConnection implements Runnable {
         ServerConnection avoid = unprocessed instanceof Http2UpstreamStream stream ? stream.carrier() : null;
         try {
             ServerConnection stream = tunnels.stream(ex.tunnelBackend, avoid, ex.flow, ex.log,
-                    ProxyUtils.isHEAD(ex.request), Math.max(1000, connectTimeoutMillis(ex)), ex.tunnelHash);
+                    ProxyUtils.isHEAD(ex.request), ex.within(Math.max(1000, connectTimeoutMillis(ex))), ex.tunnelHash);
             if (stream != null) ex.flow.tunnelAgent(tunnels.agentId(stream));
             if (stream != null && LOG.isLoggable(Level.DEBUG)) {
                 LOG.log(Level.DEBUG, ex.log + "new stream on a tunnel of " + ex.tunnelBackend
@@ -5145,7 +5162,8 @@ final class ClientConnection implements Runnable {
                 });
             }
             try {
-                taken = offered.awaitFetch(TimeUnit.MILLISECONDS.toNanos(Math.max(1000, connectTimeoutMillis(ex))));
+                taken = offered.awaitFetch(TimeUnit.MILLISECONDS.toNanos(
+                        ex.within(Math.max(1000, connectTimeoutMillis(ex)))));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -5322,7 +5340,7 @@ final class ClientConnection implements Runnable {
             stream = server.http3Origins.stream(
                     hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey, hostAndPort, trust,
                     ex.flow, ex.log, ProxyUtils.isHEAD(ex.request), Http3Connection.replaySafe(ex.request, noBody),
-                    () -> resolveServer(hostAndPort, ex), routedCluster(ex));
+                    () -> resolveServer(hostAndPort, ex), routedCluster(ex), ex::durationLeft);
             if (stream == null) return null;
             if (stream.newConnection) connected(ex, stream);
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, ex.log + "new stream on the HTTP/3 connection to " + hostAndPort);
@@ -5692,10 +5710,11 @@ final class ClientConnection implements Runnable {
      * Whether the request, once written to {@code conn}, may go again by itself after {@code e}. An
      * HTTP/1.1 server that closes says nothing of what it did with the request, and a write that failed
      * may have sent some of it: only an idempotent one goes again (RFC 9110 section 9.2.2), and none
-     * after a {@code 103}, say. A multiplexed connection's server says what it did not process.
+     * after a {@code 103}, say. A multiplexed connection's server says what it did not process. None
+     * goes again after its duration limit, whose timer closed the connection.
      */
     private static boolean resendable(Exchange ex, ServerConnection conn, IOException e) {
-        return conn.retryable(e)
+        return conn.retryable(e) && !ex.durationUp()
                 && (conn.multiplexed() || ex.wroteIdempotent && !ex.hintRelayed);
     }
 
@@ -5733,6 +5752,7 @@ final class ClientConnection implements Runnable {
             // The transport may close it if the client cancels the exchange (an HTTP/2 reset).
             ex.channel.serverConnectionInUse(conn);
             if (!ex.durationUpstream(conn)) {
+                notSent = true;
                 throw new ServerFailure("max_stream_duration reached", new SocketTimeoutException("max_stream_duration"));
             }
             filters.proxyToServerRequestSending();
@@ -7612,7 +7632,8 @@ final class ClientConnection implements Runnable {
         serverConnections.remove(carrier.key, carrier);
         try {
             Http2Origins.Key key = adoptionKey(ex, mode, hostAndPort, carrier, via, ex.proxyForm, http2Key);
-            server.http2Origins.adopt(carrier, http2Key, key, http2Owner(mode, via, ex.proxyForm), null, hostAndPort, ex.log, false);
+            server.http2Origins.adopt(carrier, http2Key, key, http2Owner(mode, via, ex.proxyForm), null, hostAndPort, ex.log, false,
+                    startLimit(ex));
         } catch (IOException e) {
             LOG.log(Level.DEBUG, ex.log + "HTTP/2 with " + hostAndPort + " failed: " + e.getMessage()
                     + "; its requests will connect again");
@@ -8612,7 +8633,7 @@ final class ClientConnection implements Runnable {
             // ones too.)
             ServerConnection stream = server.http2Origins.stream(http2Key, null,
                     hop.parent != null ? null : chained(route.getFirst()), ex.flow, hop.proxy, ex.log, false,
-                    Math.max(1000, connectTimeoutMillis(ex)), eligible, retireRefused, true);
+                    ex.within(Math.max(1000, connectTimeoutMillis(ex))), eligible, retireRefused, true);
             if (stream != null) return hop.parent == null ? matchedRoute(ex, route.getFirst(), stream) : stream;
         }
         boolean offerHttp2 = ex.offerHttp2;
@@ -8625,7 +8646,7 @@ final class ClientConnection implements Runnable {
             if (conn.http2) {
                 Http2Origins.Key adopted = adoptionKey(ex, Mode.TLS, hop.proxy, conn, hop.parent, false, http2Key);
                 ServerConnection stream = server.http2Origins.adopt(conn, http2Key, adopted,
-                        http2Owner(Mode.TLS, hop.parent, false), ex.flow, hop.proxy, ex.log, false);
+                        http2Owner(Mode.TLS, hop.parent, false), ex.flow, hop.proxy, ex.log, false, startLimit(ex));
                 // (The route matched on the tunnel is the stream's now, its first.)
                 if (ex.routeMatchedOn == conn) ex.routeMatchedOn = stream;
                 return stream;
@@ -8691,7 +8712,7 @@ final class ClientConnection implements Runnable {
             stripRequestHeaders(connect.headers());
             traceUpstream(ex, connect.headers());
             tunnel.writeRequestHead(connect, false, false);
-            reply = connectAnswer(tunnel, server.idleTimeoutMillis(), server.limits);
+            reply = connectAnswer(tunnel, ex.within(server.idleTimeoutMillis()), server.limits);
             if (reply == null) throw new EOFException(hop.proxy + " closed the connection");
         } catch (IOException | RuntimeException | Error e) {
             tunnel.close();
@@ -9559,9 +9580,11 @@ final class ClientConnection implements Runnable {
         boolean tired = !reserved && existing != null && server.http2Origins.tired(existing.key);
         while (!reserved) {
             try {
-                conn = server.pool.acquire(poolKey, hostKey, tired ? 0 : wait, this, fresh);
+                conn = server.pool.acquire(poolKey, hostKey, tired ? 0 : ex.within(wait), this, fresh);
                 break;
             } catch (SharedConnectionPool.PoolExhaustedException e) {
+                // (Waited until its duration limit: nothing is taken after it.)
+                if (ex.durationUp()) throw e;
                 ServerConnection stream = stream(existing, ex, hostAndPort, route.getFirst());
                 if (stream != null) return stream;
                 if (!tired) throw e;
@@ -9573,7 +9596,7 @@ final class ClientConnection implements Runnable {
             // key, by the numeric address, does not tell them apart. It goes, its place in the pool
             // with it, and the lease is a miss, or another of the pool's.)
             ServerConnection.forEachOnItsOwn(List.of(conn), ServerConnection::close);
-            conn = server.pool.acquire(poolKey, hostKey, wait, this);
+            conn = server.pool.acquire(poolKey, hostKey, ex.within(wait), this);
         }
         if (conn != null) {
             if (LOG.isLoggable(Level.DEBUG)) {
@@ -9854,8 +9877,15 @@ final class ClientConnection implements Runnable {
             String hostAndPort, Exchange ex) throws IOException {
         LOG.log(Level.DEBUG, ex.log + "HTTP/2 to " + hostAndPort + (carrier.priorKnowledge ? " (prior knowledge)" : " (ALPN h2)"));
         Http2Origins.Key key = adoptionKey(ex, mode, hostAndPort, carrier, via, ex.proxyForm, lookupKey);
-        return server.http2Origins.adopt(carrier, lookupKey, key, http2Owner(mode, via, ex.proxyForm),
-                ex.flow, hostAndPort, ex.log, ProxyUtils.isHEAD(ex.request));
+        try (RateLimiter.Bound bound = setupBound(ex)) {
+            return server.http2Origins.adopt(carrier, lookupKey, key, http2Owner(mode, via, ex.proxyForm),
+                    ex.flow, hostAndPort, ex.log, ProxyUtils.isHEAD(ex.request), startLimit(ex));
+        }
+    }
+
+    /** How long starting HTTP/2 on a connection made for {@code ex} may take, in nanoseconds: 0 without a duration limit. */
+    private static long startLimit(Exchange ex) {
+        return TimeUnit.MILLISECONDS.toNanos(ex.within(0));
     }
 
     /**
@@ -10238,6 +10268,24 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection connect(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode, Hop via,
             int priorFailures, IOException prior, Existing existing) throws IOException {
+        try (RateLimiter.Bound bound = setupBound(ex)) {
+            return connectInTime(hostAndPort, ex, route, mode, via, priorFailures, prior, existing);
+        }
+    }
+
+    /**
+     * Until the scope closes, this thread waits no longer than {@code ex}'s duration limit leaves for
+     * what is throttled, and for its turn to write on a connection it shares: closing a connection
+     * ends neither.
+     */
+    private static RateLimiter.Bound setupBound(Exchange ex) {
+        long left = ex.durationLeft();
+        return left == Long.MAX_VALUE ? () -> {} : RateLimiter.boundSetup((System.nanoTime() + left) | 1);
+    }
+
+    /** {@link #connect(String, Exchange, List, Mode, Hop, int, IOException, Existing)}, whose waits are bounded. */
+    private ServerConnection connectInTime(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode, Hop via,
+            int priorFailures, IOException prior, Existing existing) throws IOException {
         if (via != null) {
             try {
                 return connectThrough(via, hostAndPort, ex, mode);
@@ -10387,14 +10435,18 @@ final class ClientConnection implements Runnable {
                 last = e;
                 failures++;
                 if (server.stats.enabled) failedCluster = clusterStats(ex, proxy, hostAndPort);
+                // The duration limit cut the attempt short, or came during it: no attempt after it, and no
+                // failure of the upstream.
+                durationCut = ex.durationUp();
                 // A name that did not resolve never got as far as connecting.
                 connecting |= !(e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy);
-                if (proxy != null) {
+                // (Told of its own failures only: a client's short limit is none of them.)
+                if (proxy != null && !durationCut) {
                     proxy.connectionFailed(cause);
                 }
                 // (A name that did not resolve, or a client that left, is no failure of the upstream;
                 // nor is the server's TLS handshake through a chained proxy one of the proxy.)
-                if (!(e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
+                if (!(durationCut || e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
                         || e instanceof ClientFailure || serverTlsThroughProxy(proxy, e))) {
                     outlierResult(ex, proxy, hostAndPort, connectFailureStatus(cause), ex.attemptOutlierKey);
                 }
@@ -10402,6 +10454,7 @@ final class ClientConnection implements Runnable {
                         : new FullFlowContext(ex.flow, hostAndPort, proxy, proxy == null ? null : proxy.getChainedProxyAddress());
                 reportServerFailure(failed, cause);
                 traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
+                if (durationCut) break;
             }
             } finally {
                 if (!slotHeld) connectionSlot.release();
@@ -10840,8 +10893,9 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * The upstream TLS handshake timeout for {@code ex}'s connections (zero = none): the filters'
-     * ({@link HttpFilters#proxyToServerTlsHandshakeTimeout()}), else the server's.
+     * The timeout of a TLS handshake for {@code ex}'s connection that begins now (zero = none): the
+     * filters' ({@link HttpFilters#proxyToServerTlsHandshakeTimeout()}), else the server's, and no
+     * longer than its duration limit leaves it.
      */
     private java.time.Duration tlsHandshakeTimeout(Exchange ex) {
         if (ex.tlsHandshakeTimeout == null) {
@@ -10853,7 +10907,10 @@ final class ClientConnection implements Runnable {
             }
             ex.tlsHandshakeTimeout = own != null && own.isPositive() ? own : server.tlsHandshakeTimeout;
         }
-        return ex.tlsHandshakeTimeout;
+        java.time.Duration timeout = ex.tlsHandshakeTimeout;
+        if (ex.durationLeft() == Long.MAX_VALUE) return timeout;
+        java.time.Duration most = java.time.Duration.ofMillis(ex.within(0));
+        return timeout.isPositive() && timeout.compareTo(most) <= 0 ? timeout : most;
     }
 
     /**
@@ -11026,6 +11083,8 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection connectVia(String hostAndPort, Exchange ex, ChainedProxy proxy, Mode mode,
             Http2Origins.Key proxyKey) throws IOException {
+        // (While it waited for a connection to an HTTP/2 proxy, say: none is made after the limit.)
+        if (ex.durationUp()) throw new SocketTimeoutException("max_stream_duration reached");
         HttpFilters filters = ex.filters;
         HostAndPort target = HostAndPort.parse(hostAndPort, 80);
         InetSocketAddress remote;
@@ -11083,7 +11142,7 @@ final class ClientConnection implements Runnable {
             // The address connected to, not the name: judged right here (a chained proxy's was, resolved).
             if (proxy == null) server.destinations.verifyConnect(remote, target.host());
             try {
-                plain.connect(remote, connectTimeoutMillis(ex));
+                plain.connect(remote, ex.within(connectTimeoutMillis(ex)));
             } catch (java.net.SocketException e) {
                 // An HTTP chained proxy that accepted the connection and reset it before the
                 // CONNECT went out is the same failure as one resetting while it is written or
@@ -11170,8 +11229,8 @@ final class ClientConnection implements Runnable {
             if (socks) {
                 // (Its replies have the idle timeout in all, however their bytes come.)
                 try (Tls.TimeLimit limit = new Tls.TimeLimit(plain,
-                        TimeUnit.MILLISECONDS.toNanos(server.idleTimeoutMillis()))) {
-                    String late = "the SOCKS proxy did not answer within the idle timeout";
+                        TimeUnit.MILLISECONDS.toNanos(ex.within(server.idleTimeoutMillis())))) {
+                    String late = "the SOCKS proxy did not answer in time";
                     try {
                         if (type == ChainedProxyType.SOCKS4) {
                             Socks.connect4(rawIn, rawOut, target.host(), target.port(), seen.getUsername());
@@ -11195,7 +11254,7 @@ final class ClientConnection implements Runnable {
                     new HttpCodec.HttpWriter(output).writeHead(connectRequest, false);
                     // (The answer has the idle timeout in all, however its bytes come.)
                     // (A throttled read's wait counts against it too.)
-                    int idle = server.idleTimeoutMillis();
+                    int idle = ex.within(server.idleTimeoutMillis());
                     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idle);
                     if (idle > 0) reader.beginResponseDeadline(active, deadline);
                     try (RateLimiter.Bound bound = idle > 0 ? RateLimiter.bound(deadline) : null) {
@@ -11487,7 +11546,7 @@ final class ClientConnection implements Runnable {
             // none of it. Kept above, for the streams it left unprocessed.)
             ex.attemptOutlierKey = null;
             ServerConnection stream = server.http2Proxies.stream(proxyKey, null, proxy, ex.flow, hostAndPort,
-                    ex.log, headRequest, Math.max(1000, connectTimeoutMillis(ex)));
+                    ex.log, headRequest, ex.within(Math.max(1000, connectTimeoutMillis(ex))));
             if (stream != null) {
                 // A new stream on a connection made before: as a new connection to the proxy would be.
                 ex.connectionFailedTold = false;
@@ -11510,7 +11569,7 @@ final class ClientConnection implements Runnable {
                     }
                     LOG.log(Level.DEBUG, ex.log + "HTTP/2 to chained proxy " + proxyKey.authority());
                     stream = server.http2Proxies.adopt(conn, proxyKey, proxyKey, null, ex.flow, hostAndPort, ex.log,
-                            headRequest);
+                            headRequest, startLimit(ex));
                 } catch (IOException e) {
                     // (On a tired connection, then, if there is one with room.)
                     if (e instanceof ClientFailure || ex.durationUp()) throw e;
@@ -11580,7 +11639,7 @@ final class ClientConnection implements Runnable {
             HttpResponse reply;
             try {
                 stream.writeRequestHead(connect, false, false);
-                reply = connectAnswer(stream, server.idleTimeoutMillis(), server.limits);
+                reply = connectAnswer(stream, ex.within(server.idleTimeoutMillis()), server.limits);
             } catch (Http2UpstreamConnection.Unprocessed e) {
                 throw e; // sent again on another connection (connectViaHttp2)
             } catch (IOException e) {

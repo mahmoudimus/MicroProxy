@@ -178,13 +178,38 @@ HTTPS session each are.
 
 - Before the response, the client gets `408` with the body `downstream duration timeout`. The HTTP/1 connection to the
   server is closed, and never used again. An HTTP/2 or HTTP/3 one loses only the stream.
-- While the proxy is still connecting, the `408` comes when that ends. The connect timeout bounds it.
+- While the proxy is still connecting, the `408` comes at the limit too. The connection it was making is closed.
 - After the response began, the client's stream is reset or its HTTP/1 connection closed.
 - The body is under the same limit, whether it is passed on or held for filters.
 - An upgrade is an HTTP/1 `Upgrade`, or an extended `CONNECT` over HTTP/2 and HTTP/3. It is answered by the `101` or `200`.
 - A filter's own limit counts from the request's start too.
 - The access log has the flag `DT` and the details `max_duration_timeout`. The stat is
   `downstream_rq_max_duration_reached`.
+
+</details>
+
+<details markdown>
+<summary>What the limit ends while the proxy is connecting</summary>
+
+| Waiting for | At the limit |
+|---|---|
+| the name lookup | The request ends, and the lookup is interrupted. The JDK's cannot be, and finishes in the background |
+| the TCP connection, TLS, or a chained proxy's answer | The connection is closed. A stream of a shared HTTP/2 connection is reset |
+| bytes held back by [throttling](forward-proxy.md#throttling), or its turn to write on a shared HTTP/2 connection | The wait ends |
+| a place in the shared pool, or a retry's backoff | The request leaves the queue |
+| an HTTP/2 or HTTP/3 connection that another request makes | That connection goes on |
+| an HTTP/2 or HTTP/3 connection it makes itself | The connection is closed. A request that waits for it makes the next one |
+
+- Its places in the pool and the circuit breakers are given back.
+- No other route is tried, and no retry is made.
+- It does not go from HTTP/3 to TCP.
+- Filters and trackers hear of a failed connection, and the server's or chained proxy's `upstream_cx_connect_fail`
+  counts it.
+- `ChainedProxy.connectionFailed` is not called, and [outlier
+  detection](upstream-resilience.md#outlier-detection) does not count it. Neither blames a proxy for a client's short
+  limit.
+- Under a limit, your own `HostResolver` runs on a virtual thread of its own, not on the request's.
+- The time your own code takes, such as a filter or a `ChainedProxyManager`, is not cut short.
 
 </details>
 

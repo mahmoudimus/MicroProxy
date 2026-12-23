@@ -90,7 +90,7 @@ class Http2UpstreamStartTest {
         DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
         Http2Origins.Key key = new Http2Origins.Key("test", "server.test:443");
         return impl.http2Origins.adopt(new ServerConnection("k", "server.test:443", null, false, socket, null, null,
-                new InetSocketAddress("127.0.0.1", 443), null, impl.trackers), key, key, null, null, "server.test:443", "", false);
+                new InetSocketAddress("127.0.0.1", 443), null, impl.trackers), key, key, null, null, "server.test:443", "", false, 0);
     }
 
     /** Once the proxy has closed its connections, HTTP/2 is started on none. */

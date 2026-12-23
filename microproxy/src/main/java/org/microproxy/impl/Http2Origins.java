@@ -499,16 +499,17 @@ final class Http2Origins {
      *     another route than the one it took
      * @param owner the client connection a private connection belongs to, null if it is shared
      * @param flow the exchange to give the connection's first stream, or null for none
+     * @param limitNanos how long starting HTTP/2 may take, 0 for no limit but the connection's own
      * @return that stream, or null without {@code flow}
      * @throws IOException if HTTP/2 could not be started, or the proxy is stopping (the carrier is closed)
      */
     ServerConnection adopt(ServerConnection carrier, Key lookupKey, Key key, Object owner, ClientFlowContext flow,
-            String hostAndPort, String log, boolean headRequest) throws IOException {
+            String hostAndPort, String log, boolean headRequest, long limitNanos) throws IOException {
         // (Before closed is looked at: a stopping proxy, which sets it first, waits for this thread, or
         // this starts nothing.)
         boolean added = closing.add(Thread.currentThread());
         try {
-            return adopting(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest);
+            return adopting(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest, limitNanos);
         } finally {
             if (added) closing.remove(Thread.currentThread());
         }
@@ -524,7 +525,8 @@ final class Http2Origins {
     }
 
     private ServerConnection adopting(ServerConnection carrier, Key lookupKey, Key key, Object owner,
-            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest) throws IOException {
+            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest, long limitNanos)
+            throws IOException {
         Http2UpstreamConnection c = null;
         try {
             if (isClosed()) throw new IOException("the proxy is stopping");
@@ -532,7 +534,7 @@ final class Http2Origins {
             // The carrier now belongs to the HTTP/2 connection, not to a client or the pool's idle list.
             carrier.onDetach = null;
             carrier.perRequestLease = false;
-            c.start();
+            c.start(limitNanos);
         } catch (IOException | RuntimeException | Error e) {
             // However it fails, an Error too: no exchange waits for the connection, and the carrier
             // (which start closes) is closed, so that what it holds is given back.
@@ -752,6 +754,16 @@ final class Http2Origins {
         lock.lock();
         try {
             return connecting.size();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** How many exchanges wait for a connection another makes ({@link #find}), for tests. */
+    int waiting() {
+        lock.lock();
+        try {
+            return lock.getWaitQueueLength(changed);
         } finally {
             lock.unlock();
         }

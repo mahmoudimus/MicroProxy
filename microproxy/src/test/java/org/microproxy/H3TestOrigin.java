@@ -91,6 +91,8 @@ final class H3TestOrigin implements AutoCloseable {
     volatile long resetCode = 0x010b;
     /** An optional reserved control frame after SETTINGS, for tests that order peer SETTINGS against a request. */
     volatile boolean settingsMarker;
+    /** Whether connections made from now on get no control stream, so no SETTINGS. */
+    volatile boolean noSettings;
     static final long SETTINGS_MARKER = 0x21;
     /** How many empty DATA frames follow each response's body. */
     volatile int emptyData;
@@ -144,8 +146,18 @@ final class H3TestOrigin implements AutoCloseable {
         this(ca, address, false, 4096, 16);
     }
 
+    /** An origin with a transport of its own: one that grants fewer streams, say. */
+    H3TestOrigin(CertificateAuthority ca, io.github.mahmoudimus.quic.connection.TransportConfig transport) throws IOException {
+        this(ca, new InetSocketAddress(TestSupport.LOOPBACK, 0), false, 4096, 16, transport);
+    }
+
     private H3TestOrigin(CertificateAuthority ca, InetSocketAddress address, boolean zeroRtt, long qpackMaxTableCapacity,
                  int qpackBlockedStreams) throws IOException {
+        this(ca, address, zeroRtt, qpackMaxTableCapacity, qpackBlockedStreams, null);
+    }
+
+    private H3TestOrigin(CertificateAuthority ca, InetSocketAddress address, boolean zeroRtt, long qpackMaxTableCapacity,
+                 int qpackBlockedStreams, io.github.mahmoudimus.quic.connection.TransportConfig transport) throws IOException {
         this.qpackMaxTableCapacity = qpackMaxTableCapacity;
         this.qpackBlockedStreams = qpackBlockedStreams;
         KeyPair keys;
@@ -158,9 +170,10 @@ final class H3TestOrigin implements AutoCloseable {
         }
         X509Certificate leaf = ca.issue(keys.getPublic(), List.of("localhost", "127.0.0.1", "origin.test"));
         CertifiedKey certified = new CertifiedKey(List.of(leaf, ca.getCertificate()), keys.getPrivate());
-        ServerConfig config = ServerConfig.builder(TlsConfig.builder().certificate(certified).alpnProtocols("h3")
-                .sessionTickets(Ticketer.create()).earlyData(zeroRtt).build()).build();
-        server = QuicServer.bind(address, config);
+        ServerConfig.Builder config = ServerConfig.builder(TlsConfig.builder().certificate(certified).alpnProtocols("h3")
+                .sessionTickets(Ticketer.create()).earlyData(zeroRtt).build());
+        if (transport != null) config.transport(transport);
+        server = QuicServer.bind(address, config.build());
         Thread.ofVirtual().name("h3-origin-accept").start(this::acceptLoop);
     }
 
@@ -280,14 +293,16 @@ final class H3TestOrigin implements AutoCloseable {
 
         void serve() {
             try {
-                QuicStream c = quic.openUnidirectionalStream();
-                control = new Http3FrameWriter(c.getOutputStream());
-                control.writeStreamType(Http3StreamType.CONTROL);
-                control.writeSettings(Http3Settings.builder().qpackMaxTableCapacity(qpackMaxTableCapacity)
-                        .qpackBlockedStreams(qpackBlockedStreams)
-                        .enableConnectProtocol(extendedConnect).build());
-                if (settingsMarker) control.writeFrame(new Http3Frame.Unknown(SETTINGS_MARKER, new byte[0]));
-                control.flush();
+                if (!noSettings) {
+                    QuicStream c = quic.openUnidirectionalStream();
+                    control = new Http3FrameWriter(c.getOutputStream());
+                    control.writeStreamType(Http3StreamType.CONTROL);
+                    control.writeSettings(Http3Settings.builder().qpackMaxTableCapacity(qpackMaxTableCapacity)
+                            .qpackBlockedStreams(qpackBlockedStreams)
+                            .enableConnectProtocol(extendedConnect).build());
+                    if (settingsMarker) control.writeFrame(new Http3Frame.Unknown(SETTINGS_MARKER, new byte[0]));
+                    control.flush();
+                }
                 QuicStream d = quic.openUnidirectionalStream();
                 decoderOut = d.getOutputStream();
                 decoderOut.write(Http3StreamType.encode(Http3StreamType.QPACK_DECODER));

@@ -402,7 +402,9 @@ abstract class Http2Endpoint {
     private void write(Stream s, FrameWrite action, boolean flush, boolean opening) throws IOException {
         boolean failed = false;
         IOException failure = null;
-        lockWrites();
+        // (The connection's own frames, its window's credit say, are owed whatever the time.)
+        if (s == null) lockWrites();
+        else if (!lockWritesInTime()) throw noTurn();
         try {
             if (writesFailed || closed) throw writeFailure(new IOException("HTTP/2 connection closed"));
             // (Reset since its write began, by the peer or here: its RST_STREAM may still be on its way.)
@@ -464,6 +466,41 @@ abstract class Http2Endpoint {
     final void lockWrites() {
         if (Tls.TEST_HOOKS) checkMayWrite();
         writeLock.lock();
+        writesLocked();
+    }
+
+    /**
+     * {@link #lockWrites}, but waiting no longer than this thread does for its turn ({@link
+     * RateLimiter#turnBy}), if it is setting a request's connection up under a limit.
+     *
+     * @return whether it has the lock
+     */
+    final boolean lockWritesInTime() {
+        long by = RateLimiter.turnBy();
+        if (by == 0) {
+            lockWrites();
+            return true;
+        }
+        if (Tls.TEST_HOOKS) checkMayWrite();
+        try {
+            if (!writeLock.tryLock(Math.max(0, by - System.nanoTime()), TimeUnit.NANOSECONDS)) return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        writesLocked();
+        return true;
+    }
+
+    /**
+     * What a write fails with that did not get its turn ({@link #lockWritesInTime}), or a window, in
+     * time: nothing of it was written.
+     */
+    static java.net.SocketTimeoutException noTurn() {
+        return new java.net.SocketTimeoutException("could not write on the HTTP/2 connection in time");
+    }
+
+    private void writesLocked() {
         TrackedBytes.deferDrains();
         held(1);
         if (writeLock.getHoldCount() == 1) writeHanded();
@@ -773,6 +810,9 @@ abstract class Http2Endpoint {
         if (len == 0) return 0;
         int idle = server.idleTimeoutMillis();
         long remaining = idle > 0 ? TimeUnit.MILLISECONDS.toNanos(idle) : Long.MAX_VALUE;
+        // (While a request's connection is set up, no longer than its limit leaves: lockWritesInTime.)
+        long by = RateLimiter.turnBy();
+        if (by != 0) remaining = Math.min(remaining, by - System.nanoTime());
         boolean blocked = false;
         stateLock.lock();
         try {
@@ -791,6 +831,7 @@ abstract class Http2Endpoint {
                             : stats.streamFlowControlBlocked).inc();
                 }
                 if (remaining <= 0) {
+                    if (by != 0 && by - System.nanoTime() <= 0) throw noTurn();
                     throw writeFailure(new BoundedOutput.Stalled("the " + peer() + " opened no flow-control window for "
                             + idle + " ms"));
                 }
@@ -804,8 +845,14 @@ abstract class Http2Endpoint {
         }
     }
 
+    /** Flushes what a stream wrote, once it gets its turn, as for a write of the stream's ({@link #lockWritesInTime}). */
     final void flush() throws IOException {
-        write(null, () -> {}, true);
+        if (!lockWritesInTime()) throw noTurn();
+        try {
+            write(null, () -> {}, true);
+        } finally {
+            unlockWrites();
+        }
     }
 
     /**
@@ -857,7 +904,11 @@ abstract class Http2Endpoint {
             return;
         }
         boolean failed = false;
-        lockWrites();
+        if (!lockWritesInTime()) {
+            // (Whoever ends its setup does not wait for this one's turn either.)
+            Thread.ofVirtual().name("microproxy-h2-reset").start(() -> writeReset(s, id, code, done));
+            return;
+        }
         try {
             if (s != null) {
                 if (s.rstWritten) return;

@@ -2,6 +2,7 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.ChainTestSupport.always;
 import static org.microproxy.TestSupport.eventually;
 
@@ -122,10 +123,10 @@ class Http2ForwardedResetsTest {
             closeables.add(h2);
         }
 
-        int send(String method, String path) throws IOException {
+        int send(String method, String path, String... extra) throws IOException {
             int id = next;
             next += 2;
-            h2.headers(id, h2.request(method, path), true);
+            h2.headers(id, h2.request(method, path, extra), true);
             return id;
         }
 
@@ -451,6 +452,102 @@ class Http2ForwardedResetsTest {
         eventually("it is to make a connection", () -> Http2OriginsProbe.claims(proxy) == 1);
         c.cancel(only);
         c.assertAnswered(second);
+        assertEquals(1, origin.accepts.get());
+    }
+
+    private static final Duration LIMIT = Duration.ofMillis(500);
+
+    /** Requests with {@code x-limited} have that limit, in milliseconds; one failure ejects the server. */
+    private static HttpProxyServerBootstrap limiting(HttpProxyServerBootstrap b, RecordedFlows flows) {
+        return b.plusActivityTracker(flows).withConnectTimeout(30_000).withIdleConnectionTimeout(Duration.ofSeconds(30))
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).consecutiveGatewayFailure(1)
+                        .maxEjectionPercent(100).build())
+                .withFiltersSource((request, flow) -> new HttpFilters() {
+                    @Override
+                    public Duration maxStreamDuration() {
+                        String limit = request.headers().get("x-limited");
+                        return limit == null ? null : Duration.ofMillis(Long.parseLong(limit));
+                    }
+                });
+    }
+
+    /** The request with that {@code limit} got its {@code 408} there: it was no request to the server, nor a retry. */
+    private FlowRecord assertEndedAtTheLimit(Client c, int id, Duration limit, RecordedFlows flows, long started,
+            long requests) throws Exception {
+        assertEquals(408, c.h2.response(id).status());
+        long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        assertTrue(took >= limit.toMillis() - 50 && took < limit.toMillis() + 10_000, "ended after " + took + " ms");
+        FlowRecord record = flows.await("the limited request's record", r -> r.responseCode() == 408);
+        assertEquals(java.util.Set.of(ResponseFlag.DURATION_TIMEOUT), record.responseFlags());
+        assertEquals(requests, stat("cluster.direct.upstream_rq_total"));
+        assertEquals(0, stat("cluster.direct.upstream_rq_retry"));
+        return record;
+    }
+
+    /**
+     * A request with a duration limit makes a connection in a tired one's place, which is never set up:
+     * it ends at its limit, and takes no stream on the tired one after it. The next one does.
+     */
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    void aRequestThatTriesAnotherConnectionEndsAtItsLimit(boolean chained) throws Exception {
+        options.cleartext = true;
+        origin = new H2TestOrigin(options, this::answer);
+        closeables.add(origin);
+        List<Socket> accepted = new CopyOnWriteArrayList<>();
+        ServerSocket listener = new ServerSocket(0, 50, TestSupport.LOOPBACK);
+        closeables.add(listener);
+        InetSocketAddress address = (InetSocketAddress) listener.getLocalSocketAddress();
+        Thread.ofVirtual().start(() -> {
+            try {
+                while (true) {
+                    Socket s = listener.accept();
+                    closeables.add(s);
+                    accepted.add(s);
+                    // (The second says nothing.)
+                    if (accepted.size() == 1) origin.serve(s);
+                }
+            } catch (IOException e) {
+                // the test's end
+            }
+        });
+        RecordedFlows flows = new RecordedFlows();
+        start(limiting(!chained ? reverse(address.getPort()) : TestBootstrap.bootstrap().withHttp2Cleartext(true)
+                .withChainProxyManager(always(Http2ChainedProxyTest.chained(address, true, false, null, null))), flows));
+        Client c = new Client();
+        c.assertAnswered(c.send("GET", "/first"));
+        c.cancel(c.hold(50));
+        long requests = chained ? 0 : stat("cluster.direct.upstream_rq_total");
+        long started = System.nanoTime();
+        int limited = c.send("GET", "/limited", "x-limited", Long.toString(LIMIT.toMillis()));
+        assertEndedAtTheLimit(c, limited, LIMIT, flows, started, requests);
+        assertEquals(2, accepted.size());
+        c.assertAnswered(c.send("GET", "/after"));
+        eventually("no exchange says that it makes a connection", () -> Http2OriginsProbe.claims(proxy) == 0);
+    }
+
+    /** A tired connection without room, and no place in the pool for another: the wait for one ends at the limit. */
+    @Test
+    void aRequestThatWaitsBesideATiredConnectionEndsAtItsLimit() throws Exception {
+        options.maxConcurrentStreams = 60;
+        RecordedFlows flows = new RecordedFlows();
+        start(limiting(reverse(origin().port()).withMaxConnectionsPerHost(1), flows));
+        Client c = new Client();
+        c.cancel(c.hold(50));
+        List<Integer> all = c.hold(60);
+        long requests = stat("cluster.direct.upstream_rq_total");
+        long started = System.nanoTime();
+        // (Long enough for what is to happen before it.)
+        Duration limit = Duration.ofSeconds(5);
+        int limited = c.send("GET", "/limited", "x-limited", Long.toString(limit.toMillis()));
+        eventually("it is to make a connection", () -> Http2OriginsProbe.claims(proxy) == 1);
+        // (Room for a stream meanwhile, which the wait for a place does not see: none is taken at its end.)
+        c.cancel(List.of(all.removeLast()));
+        FlowRecord record = assertEndedAtTheLimit(c, limited, limit, flows, started, requests);
+        assertNull(record.upstreamAddress());
+        release.countDown();
+        for (int id : all) c.assertAnswered(id);
+        c.assertAnswered(c.send("GET", "/after"));
         assertEquals(1, origin.accepts.get());
     }
 

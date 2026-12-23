@@ -242,31 +242,33 @@ final class Http3Origins {
      */
     Http3UpstreamStream stream(String key, String hostAndPort, X509TrustManager trust, ClientFlowContext flow, String log,
             boolean headRequest, boolean replaySafe, Resolver resolve) throws IOException {
-        return stream(key, hostAndPort, trust, flow, log, headRequest, replaySafe, resolve, null);
+        return stream(key, hostAndPort, trust, flow, log, headRequest, replaySafe, resolve, null, () -> Long.MAX_VALUE);
     }
 
     /**
      * As {@link #stream(String, String, X509TrustManager, ClientFlowContext, String, boolean,
      * boolean, Resolver)}, for a request routed to the reverse proxy's cluster {@code routed}
-     * (null for none): a connection it opens counts in that cluster's stats.
+     * (null for none): a connection it opens counts in that cluster's stats. It waits (for the
+     * connection, made here or by another, for a stream on it) no longer than {@code left}, in
+     * nanoseconds ({@link Long#MAX_VALUE} for no limit), asked before each wait.
      */
     Http3UpstreamStream stream(String key, String hostAndPort, X509TrustManager trust, ClientFlowContext flow, String log,
-            boolean headRequest, boolean replaySafe, Resolver resolve, String routed) throws IOException {
+            boolean headRequest, boolean replaySafe, Resolver resolve, String routed, LongSupplier left) throws IOException {
         int port = http3Port(hostAndPort);
         if (port < 0) return null;
         String connectionKey = key + "|" + port;
         // A connection the upstream limits retired just now refuses the stream: once, another.
         for (int attempt = 0; ; attempt++) {
-            Http3UpstreamConnection c = find(connectionKey);
+            Http3UpstreamConnection c = find(connectionKey, left);
             boolean made = false;
             if (c == null) {
-                if (!claimed(connectionKey)) return tcpFallback();
-                c = connect(connectionKey, hostAndPort, port, trust, resolve, log, replaySafe, routed);
-                if (c == null) return tcpFallback();
+                if (!claimed(connectionKey)) return tcpFallback(left);
+                c = connect(connectionKey, hostAndPort, port, trust, resolve, log, replaySafe, routed, left);
+                if (c == null) return tcpFallback(left);
                 made = true;
             }
             try {
-                Http3UpstreamStream stream = c.open(flow, log, headRequest, replaySafe);
+                Http3UpstreamStream stream = c.open(flow, log, headRequest, replaySafe, left);
                 stream.newConnection = made;
                 return stream;
             } catch (Http3UpstreamConnection.Unprocessed e) {
@@ -275,17 +277,24 @@ final class Http3Origins {
                     continue;
                 }
                 LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
-                return tcpFallback();
+                return tcpFallback(left);
             } catch (IOException e) {
                 LOG.log(Level.DEBUG, log + "no HTTP/3 stream to " + hostAndPort + ": " + e.getMessage() + "; going over TCP");
-                return tcpFallback();
+                return tcpFallback(left);
             }
         }
     }
 
-    /** An exchange for a server known to speak HTTP/3 goes over TCP: counted, and no stream. */
-    private Http3UpstreamStream tcpFallback() {
-        server.stats.http3Upstream.tcpFallback.inc();
+    /** {@code timeout} (null for none), or what {@code left} gives if that is sooner. */
+    static Duration within(Duration timeout, LongSupplier left) {
+        long nanos = left.getAsLong();
+        return nanos == Long.MAX_VALUE || timeout != null && timeout.compareTo(Duration.ofNanos(nanos)) <= 0 ? timeout
+                : Duration.ofNanos(nanos);
+    }
+
+    /** An exchange for a server known to speak HTTP/3 goes over TCP: counted (unless its time is up), and no stream. */
+    private Http3UpstreamStream tcpFallback(LongSupplier left) {
+        if (left.getAsLong() > 0) server.stats.http3Upstream.tcpFallback.inc();
         return null;
     }
 
@@ -294,8 +303,8 @@ final class Http3Origins {
      * another exchange is making; null when there is none, after claiming the making of one for
      * the calling thread unless the key is broken or another thread kept the claim.
      */
-    private Http3UpstreamConnection find(String key) throws IOException {
-        long deadline = System.nanoTime() + options.upstreamHandshakeTimeout().toNanos() + TimeUnit.MILLISECONDS.toNanos(100);
+    private Http3UpstreamConnection find(String key, LongSupplier left) throws IOException {
+        long deadline = System.nanoTime() + within(options.upstreamHandshakeTimeout().plusMillis(100), left).toNanos();
         Thread waitedFor = null;
         lock.lock();
         try {
@@ -341,8 +350,9 @@ final class Http3Origins {
      * the server's ticket allows that.
      */
     private Http3UpstreamConnection connect(String key, String hostAndPort, int port, X509TrustManager trust, Resolver resolve,
-            String log, boolean replaySafe, String routed) {
+            String log, boolean replaySafe, String routed, LongSupplier left) {
         Http3UpstreamConnection c = null;
+        QuicClient own = null;
         try {
             InetSocketAddress tcp = resolve.resolve();
             InetSocketAddress remote = new InetSocketAddress(tcp.getAddress(), port);
@@ -351,29 +361,41 @@ final class Http3Origins {
             String host = HostAndPort.parse(hostAndPort, 443).host();
             org.microproxy.tls.BrowserProfile browser = options.upstreamProfile();
             // a browser's empty source connection IDs need a UDP socket per connection
-            QuicClient client = browser != null ? ownClient(trust, remote.getAddress() instanceof Inet6Address, browser)
-                    : client(trust, remote.getAddress() instanceof Inet6Address);
+            if (browser != null) own = ownClient(trust, remote.getAddress() instanceof Inet6Address, browser);
+            QuicClient client = own != null ? own : client(trust, remote.getAddress() instanceof Inet6Address);
             long started = ClientFlowContext.now();
+            Duration timeout = within(options.upstreamHandshakeTimeout(), left);
+            long by = System.nanoTime() + timeout.toNanos();
             QuicConnection quic = replaySafe && options.upstreamZeroRtt()
-                    ? client.connectEarly(remote, host, options.upstreamHandshakeTimeout(), sessions)
-                    : client.connect(remote, host, options.upstreamHandshakeTimeout(), sessions);
+                    ? client.connectEarly(remote, host, timeout, sessions)
+                    : client.connect(remote, host, timeout, sessions);
             c = new Http3UpstreamConnection(server, this, quic, key, hostAndPort, routed);
-            if (browser != null) c.ownedClient = client;
+            c.ownedClient = own;
             if (c.cluster.enabled) {
                 c.countedAt = ClientFlowContext.now();
                 c.cluster.connected(c.countedAt - started);
                 c.cluster.cxHttp3.inc();
             }
-            c.begin();
+            // (Its first streams may have to wait until the server allows them: within the same time.)
+            Http3UpstreamConnection starting = c;
+            try (Tls.TimeLimit limit = new Tls.TimeLimit(() -> Thread.ofVirtual().start(
+                    () -> starting.shutdown("it did not start in time")), Math.max(1, by - System.nanoTime()))) {
+                c.begin();
+                limit.kept("the HTTP/3 connection did not start in time");
+            }
             LOG.log(Level.DEBUG, log + "HTTP/3 to " + hostAndPort + " (" + remote + ")"
                     + (quic.isZeroRtt() ? ", sending 0-RTT data" : quic.isResumed() ? ", resumed" : ""));
             return c;
         } catch (IOException | RuntimeException e) {
-            LOG.log(Level.DEBUG, log + "HTTP/3 to " + hostAndPort + " failed (" + e.getMessage() + "); TCP for "
-                    + options.upstreamFailureTimeout().toSeconds() + " s");
+            // (Cut short by the exchange's own limit, it says nothing of the server.)
+            boolean cutShort = left.getAsLong() <= 0;
+            LOG.log(Level.DEBUG, log + "HTTP/3 to " + hostAndPort + " failed (" + e.getMessage() + ")"
+                    + (cutShort ? "" : "; TCP for " + options.upstreamFailureTimeout().toSeconds() + " s"));
             if (c == null) server.stats.cluster(null, hostAndPort, routed).connectFailed(e);
             if (c != null) c.shutdown("starting HTTP/3 failed");
+            else if (own != null) own.close();
             c = null;
+            if (cutShort) return null;
             lock.lock();
             try {
                 brokenUntil.put(key, clock.getAsLong() + options.upstreamFailureTimeout().toNanos());
