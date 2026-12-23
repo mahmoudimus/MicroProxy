@@ -390,6 +390,7 @@ final class Http3Connection extends Http3Endpoint {
         Http3StreamChannel stream = new Http3StreamChannel(this, reader, writer, flow);
         channel[0] = stream;
         reader.onResetHere = () -> stream.endedByProxy = true;
+        reader.onResetDone = stream::tellEnded;
         stateLock.lock();
         try {
             streams.put(id, stream);
@@ -856,6 +857,7 @@ final class Http3Connection extends Http3Endpoint {
         IOException cause = new IOException("HTTP/3 connection closed");
         for (Http3StreamChannel s : open) {
             s.reader.failWith(cause);
+            s.tellEnded();
         }
         if (quic.isOpen()) quic.close(Http3ErrorCode.H3_NO_ERROR.code(), "");
         if (tracked != null) tracked.close();

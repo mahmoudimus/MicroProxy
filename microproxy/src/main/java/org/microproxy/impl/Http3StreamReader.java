@@ -93,6 +93,8 @@ final class Http3StreamReader {
 
     /** Told before this endpoint resets the stream itself; null for nobody. Set before {@link #start}. */
     volatile Runnable onResetHere;
+    /** Told after it has; as {@link #onResetHere}. */
+    volatile Runnable onResetDone;
 
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
@@ -414,7 +416,7 @@ final class Http3StreamReader {
      * This endpoint resets the stream, for an error of the peer's (a malformed message) or its own:
      * its doing either way, as over HTTP/2, not the peer cancelling the request.
      */
-    private void resetBothWays(Http3ErrorCode code) {
+    void resetBothWays(Http3ErrorCode code) {
         Runnable here = onResetHere;
         if (here != null) here.run();
         try {
@@ -427,6 +429,8 @@ final class Http3StreamReader {
         } catch (IOException | RuntimeException e) {
             // already finished or reset
         }
+        Runnable done = onResetDone;
+        if (done != null) done.run();
     }
 
     // ---------------------------------------------------------------------------------------

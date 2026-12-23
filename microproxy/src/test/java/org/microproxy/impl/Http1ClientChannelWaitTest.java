@@ -430,4 +430,117 @@ class Http1ClientChannelWaitTest {
             assertArrayEquals(bytes, in.peekBuffered());
         }
     }
+
+    /** A stream that a client's connection runs in, over a TCP connection of its own. */
+    private static final class CarryingStream implements StreamSocket.Stream {
+        final StreamSocket.Told told = new StreamSocket.Told();
+        final java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        volatile boolean ended;
+
+        void end() {
+            ended = true;
+            told.tell();
+        }
+
+        @Override
+        public boolean endedByProxy() {
+            return ended;
+        }
+
+        @Override
+        public void onEndedByProxy(Runnable run) {
+            asked.incrementAndGet();
+            told.add(this, run);
+        }
+
+        @Override
+        public void setReadTimeout(int millis) {}
+
+        @Override
+        public int readTimeout() {
+            return 0;
+        }
+
+        @Override
+        public void endTunnelOutput() {}
+
+        @Override
+        public void closeTunnel() {}
+
+        @Override
+        public void cutTunnel() {}
+
+        @Override
+        public String logPrefix() {
+            return "";
+        }
+    }
+
+    /** The stream is asked once for a connection's end, however many requests it has, and under any TLS. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"0, TLSv1.3, false", "0, TLSv1.3, true", "1, TLSv1.2, false",
+        "1, TLSv1.2, true", "2, TLSv1.3, false", "2, TLSv1.3, true"})
+    void theStreamAConnectionRunsInTellsOfItsEnd(int tls, String version, boolean before) throws Exception {
+        // (So that no watch reads a TLS 1.2 client.)
+        proxy = (DefaultHttpProxyServer) TestBootstrap.bootstrap().withPort(0).withHalfClosedClients(true).start();
+        org.microproxy.tls.CertificateAuthority ca = org.microproxy.tls.CertificateAuthority.generate("Carrier CA");
+        try (ServerSocket listener = new ServerSocket(0, 1, TestSupport.LOOPBACK);
+                Socket client = new Socket(TestSupport.LOOPBACK, listener.getLocalPort());
+                Socket accepted = listener.accept()) {
+            CarryingStream stream = new CarryingStream();
+            Http1ClientChannel channel = new Http1ClientChannel(proxy, accepted, null, "", () -> {});
+            channel.attach(new StreamSocket(stream, accepted.getInputStream(), accepted.getOutputStream(), null, null));
+            Thread handshakes = Thread.ofVirtual().start(() -> {
+                try {
+                    Socket s = client;
+                    for (int i = 0; i < tls; i++) {
+                        s = ca.clientContext().getSocketFactory().createSocket(s, "localhost", 443, true);
+                        ((javax.net.ssl.SSLSocket) s).setEnabledProtocols(new String[] {version});
+                        ((javax.net.ssl.SSLSocket) s).startHandshake();
+                    }
+                } catch (java.io.IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+            for (int i = 0; i < tls; i++) {
+                channel.startTls(ca.serverContext("localhost"), false, s -> { },
+                        new TlsLog.Peer("", "client", "localhost"));
+            }
+            handshakes.join();
+            if (before) stream.end();
+            for (int i = 0; i < 100 && !before; i++) {
+                channel.awaitingServer(() -> true, () -> { });
+                assertNull(channel.serverAnswered());
+            }
+            java.util.concurrent.CountDownLatch gone = new java.util.concurrent.CountDownLatch(1);
+            channel.awaitingServer(() -> true, gone::countDown);
+            if (!before) stream.end();
+            assertTrue(gone.await(20, TimeUnit.SECONDS), "the wait goes on");
+            assertNull(channel.serverAnswered());
+            assertTrue(channel.watch().endedByProxy());
+            // Nor does a wait before a retry last.
+            long far = System.nanoTime() + TimeUnit.MINUTES.toNanos(10);
+            org.junit.jupiter.api.Assertions.assertThrows(ClientConnection.ClientFailure.class,
+                    () -> channel.awaitUnlessClientLeaves(far));
+            assertEquals(1, stream.asked.get());
+        }
+    }
+
+    /** Each connection that ran in the stream is told once, whether it asks before the end or after. */
+    @Test
+    void whoAsksForAStreamsEndIsToldOnce() {
+        CarryingStream stream = new CarryingStream();
+        int[] told = new int[3];
+        stream.onEndedByProxy(() -> {
+            told[0]++;
+            throw new InternalError("a test's"); // (which neither the others nor the stream's end is to see)
+        });
+        stream.onEndedByProxy(() -> told[1]++);
+        assertEquals(0, told[0] + told[1]);
+        stream.end();
+        stream.end();
+        stream.onEndedByProxy(() -> told[2]++);
+        stream.end();
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[] {1, 1, 1}, told);
+    }
 }

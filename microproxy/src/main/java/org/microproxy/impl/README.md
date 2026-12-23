@@ -66,7 +66,9 @@ The channel owns:
   the watch still reads, and whoever reads the client next takes the reader back first (`reader()`).
   If the proxy itself ended the HTTP/2 or HTTP/3 stream the client's connection runs in, or that
   stream's connection (`StreamSocket.Stream.endedByProxy`), the wait ends too, but as the proxy's
-  close of the client connection does.
+  close of the client connection does. The stream tells the watch of that itself
+  (`StreamSocket.Stream.onEndedByProxy`), as not every client that waits is read: not one with 64 KiB
+  kept, nor the TLS 1.2 clients below.
   With `withHalfClosedClients` only a reset is the client's leaving, and TLS 1.2 clients are not watched:
   the JDK ends its own output as it reads their `close_notify`. Not watched either: a `CONNECT`'s wait
   (the server may speak first in its tunnel), and the rest of a response once its head came, where a

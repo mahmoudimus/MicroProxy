@@ -497,18 +497,31 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
         return drained;
     }
 
-    /** The proxy reset the stream; set before its reads fail. */
+    /** The proxy reset the stream, which the client had not; set before its reads fail. */
     volatile boolean endedByProxy;
 
     @Override
     public boolean endedByProxy() {
-        return endedByProxy || connection.byProxy();
+        return endedByProxy || connection.byProxy() && !reader.resetByPeer();
+    }
+
+    private final StreamSocket.Told told = new StreamSocket.Told();
+
+    @Override
+    public void onEndedByProxy(Runnable told) {
+        this.told.add(this, told);
+    }
+
+    /** The stream, or its connection, has ended: tells of it if that was the proxy's doing. */
+    void tellEnded() {
+        if (endedByProxy()) told.tell();
     }
 
     /** Resets the stream both ways with {@code code}, as a stream error or a cancelled exchange does. */
     void resetStream(Http3ErrorCode code) {
-        endedByProxy = true;
+        if (!reader.resetByPeer()) endedByProxy = true;
         writer.reset(code);
         reader.abort(code);
+        tellEnded(); // (once it is reset: who is told closes what runs in it, which would end it cleanly)
     }
 }

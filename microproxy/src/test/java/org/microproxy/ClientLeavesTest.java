@@ -448,6 +448,146 @@ class ClientLeavesTest {
 
     private enum Http3End { PROXY_CLOSES, CONNECTION_ERROR, CLIENT_CLOSES }
 
+    /** The two clients that no watch reads, so that only the stream itself can tell of its end. */
+    private enum Unread { ENOUGH_KEPT, TLS12_HALF_CLOSED }
+
+    /** A client's HTTP/2 or HTTP/3 connection, whose streams are tunnels to {@link #origin}. */
+    private interface Outer {
+        /** The next tunnel, which {@link #resetStream} and {@link #failStream} are about from then on. */
+        Socket open() throws Exception;
+    }
+
+    private Outer outer(boolean http3, boolean halfClosed) throws Exception {
+        origin(true);
+        SelfSignedSslContextSource listener = new SelfSignedSslContextSource();
+        HttpProxyServerBootstrap b = bootstrap().withHalfClosedClients(halfClosed)
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(CA, CA.clientContext()));
+        start(http3 ? b.withSslContextSource(listener).withHttp3(true) : b.withHttp2Cleartext(true));
+        String target = "localhost:" + originPort;
+        if (http3) {
+            H3TestClient h3 = H3TestClient.connect(new InetSocketAddress(TestSupport.LOOPBACK,
+                    proxy.getListenAddress().getPort()), "localhost", listener.getCertificate());
+            closing.add(h3);
+            return () -> {
+                H3TestClient.Tunnel tunnel = h3.open(H3TestClient.connect(target));
+                resetStream = () -> tunnel.reset(0x10c); // H3_REQUEST_CANCELLED
+                // (Any frame but DATA is an error of the connection.)
+                failStream = () -> assertTrue(wait.failStream(), "not told, or before the reset");
+                return tunnel.asSocket();
+            };
+        }
+        H2StreamClient h2 = H2StreamClient.cleartext(proxy.getListenAddress(), target);
+        closing.add(h2);
+        return () -> {
+            H2StreamClient.Stream tunnel = h2.open(H2StreamClient.connect(target), false);
+            assertEquals(200, tunnel.status());
+            resetStream = () -> tunnel.reset(ErrorCode.CANCEL);
+            failStream = () -> tunnel.trailers(":status", "200"); // (malformed)
+            return tunnel.asSocket();
+        };
+    }
+
+    /** A client in a stream of an HTTP/2 or HTTP/3 connection, {@code unread} while its request for /slow waits. */
+    private Arrived unread(boolean http3, Unread unread) throws Exception {
+        Socket stream = outer(http3, unread == Unread.TLS12_HALF_CLOSED).open();
+        Socket client = tls(stream, unread == Unread.TLS12_HALF_CLOSED ? "TLSv1.2" : "TLSv1.3");
+        wait = ClientWatchProbe.nextWait();
+        write(client.getOutputStream(), request(Via.TLS_IN_AN_HTTP2_STREAM, "GET", "/slow"));
+        Arrived slow = arrival();
+        assertEquals(unread == Unread.ENOUGH_KEPT, wait.look());
+        if (unread == Unread.ENOUGH_KEPT) {
+            // (More than is kept: the rest may wait to be read.)
+            Thread.ofVirtual().start(() -> {
+                try {
+                    client.getOutputStream().write(new byte[100_000]);
+                } catch (IOException e) {
+                    // the stream's end
+                }
+            });
+            eventually("enough kept", () -> !wait.watched());
+        }
+        return slow;
+    }
+
+    /** The wait of the client {@link #unread} made. */
+    private ClientWatchProbe.Wait wait;
+    /** Has that client reset the stream it runs in. */
+    private AutoCloseable resetStream;
+    /** Has the proxy reset it for an error, and that stream only. */
+    private AutoCloseable failStream;
+
+    /** The proxy ends the stream of a client that no watch reads: the request to the server ends all the same. */
+    @ParameterizedTest
+    @CsvSource({"false, ENOUGH_KEPT, DRAIN", "false, ENOUGH_KEPT, CONNECTION", "false, ENOUGH_KEPT, STREAM",
+        "false, TLS12_HALF_CLOSED, DRAIN", "false, TLS12_HALF_CLOSED, CONNECTION", "false, TLS12_HALF_CLOSED, STREAM",
+        "false, TLS12_HALF_CLOSED, STREAM_ERROR", "true, ENOUGH_KEPT, DRAIN", "true, ENOUGH_KEPT, CONNECTION", "true, ENOUGH_KEPT, STREAM",
+        "true, TLS12_HALF_CLOSED, DRAIN", "true, TLS12_HALF_CLOSED, CONNECTION", "true, TLS12_HALF_CLOSED, STREAM",
+        "true, TLS12_HALF_CLOSED, STREAM_ERROR"})
+    void theEndOfAStreamEndsTheRequestOfAClientNotRead(boolean http3, Unread unread, ProxyEnds end) throws Exception {
+        boolean drained = end == ProxyEnds.DRAIN;
+        Arrived slow = unread(http3, unread);
+        System.gc(); // (The stream holds the wait weakly: its thread must hold it.)
+        switch (end) {
+            case DRAIN -> ClientWatchProbe.drainTimeout(proxy);
+            case CONNECTION -> ClientWatchProbe.closeClients(proxy);
+            case STREAM -> wait.closeStream();
+            case STREAM_ERROR -> failStream.close();
+        }
+        assertTrue(slow.ended.await(20, TimeUnit.SECONDS), "the request to the server goes on");
+        FlowRecord r = flows.await("/slow", x -> x.request() != null && x.request().uri().endsWith("/slow"));
+        String recorded = r.responseCodeDetails() + " " + r.responseFlags();
+        assertFalse(recorded.startsWith("downstream_remote_disconnect"), recorded);
+        assertEquals(drained, r.responseFlags().contains(ResponseFlag.DURATION_TIMEOUT), recorded);
+        if (drained) {
+            assertEquals("max_requests_per_connection_reached", r.responseCodeDetails());
+            assertFalse(r.responseFlags().contains(ResponseFlag.UPSTREAM_CONNECTION_TERMINATION), recorded);
+        }
+        assertEquals(1, flows.records.stream().filter(x -> x.request() != null && x.request().uri().endsWith("/slow")).count());
+        assertTrue(arrivals.isEmpty(), "sent again");
+    }
+
+    /** Nothing keeps the TLS sockets of tunnels that are over, though the connection they were streams of goes on. */
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    void aTunnelsEndLeavesNoSocketBehind(boolean http3) throws Exception {
+        Outer outer = outer(http3, false);
+        List<java.lang.ref.WeakReference<Socket>> sockets = ClientWatchProbe.waitingSockets();
+        int tunnels = 20;
+        for (int i = 0; i < tunnels; i++) {
+            Socket client = tls(outer.open(), i % 2 == 0 ? "TLSv1.2" : "TLSv1.3");
+            write(client.getOutputStream(), request(Via.TLS_IN_AN_HTTP2_STREAM, "GET", "/now"));
+            answered(client);
+            if (i == tunnels / 2) resetStream.close();
+            else client.close();
+        }
+        assertEquals(tunnels, sockets.size());
+        ClientWatchProbe.nextWait(); // (no more of them)
+        eventually("all collected", () -> {
+            flows.records.clear(); // (A record has its connection.)
+            System.gc();
+            return sockets.stream().allMatch(s -> s.get() == null);
+        });
+    }
+
+    private enum ProxyEnds { DRAIN, CONNECTION, STREAM, STREAM_ERROR }
+
+    /**
+     * The client's own reset of such a stream is not the proxy's end of it: it goes unnoticed until the
+     * answer, and is still the client's leaving if the connection's drain timeout passes meanwhile.
+     */
+    @ParameterizedTest
+    @CsvSource({"false, ENOUGH_KEPT, false", "false, TLS12_HALF_CLOSED, false", "true, ENOUGH_KEPT, false",
+        "true, TLS12_HALF_CLOSED, false", "false, ENOUGH_KEPT, true", "false, TLS12_HALF_CLOSED, true",
+        "true, ENOUGH_KEPT, true", "true, TLS12_HALF_CLOSED, true"})
+    void aResetByAClientNotReadIsNotTheProxys(boolean http3, Unread unread, boolean drained) throws Exception {
+        Arrived slow = unread(http3, unread);
+        resetStream.close();
+        eventually("the reset read", wait::streamReset);
+        if (drained) ClientWatchProbe.drainTimeout(proxy);
+        slow.answer(OK);
+        assertEquals(200, leftIn("/slow").response().status().code());
+    }
+
     /** The proxy's end of the connection, or of the one it runs in, ends the wait before a retry at once: none follows. */
     @ParameterizedTest
     @CsvSource({"PLAIN, true", "PLAIN, false", "TLS_IN_AN_HTTP2_STREAM, true", "TLS_IN_AN_HTTP2_STREAM, false"})

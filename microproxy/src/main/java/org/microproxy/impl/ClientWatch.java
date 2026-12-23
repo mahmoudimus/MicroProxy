@@ -57,7 +57,7 @@ final class ClientWatch {
     /** A test hook: told of each wait that begins. */
     static volatile Consumer<ClientWatch> begun = w -> { };
 
-    private final Socket socket;
+    final Socket socket;
     private final ByteReader in;
     /** What {@link #in}'s TLS reads its records from; null for a plain client. */
     private final DeadlineInput records;
@@ -124,14 +124,39 @@ final class ClientWatch {
     }
 
     /**
+     * The proxy ended the stream the client's connection runs in ({@link
+     * StreamSocket.Stream#onEndedByProxy}). A watch reads that too, but not every wait has one: not a
+     * client that is not {@link #watchable}, nor one with enough kept. Only hands over.
+     */
+    void endedUnderneath() {
+        lock.lock();
+        try {
+            // (What the client did first counts, and the close of its connection is no end underneath.)
+            if (closing || left != null) return;
+            left = new EOFException("the stream of the client's connection was ended");
+            byProxy = true;
+            // (A request still being read fails by itself, or the wait ends once it is looked at.)
+            if (gone == null || !requestRead.getAsBoolean() || endWait() == null) return;
+            // (No thread can be started, and it may not run here: the sweeper runs it.)
+            ended = false;
+            WAITS.add(this);
+        } finally {
+            lock.unlock();
+        }
+        if (resting) LockSupport.unpark(SWEEPER);
+    }
+
+    /**
      * A wait begins, for the server.
      *
      * @param requestRead whether the client's request has been read, or is read no more: until
      *     then another thread reads the client, and sees its end
      * @param gone ends the wait if the client leaves, or if the proxy ended the connection
-     *     underneath ({@link #endedByProxy}); runs on a thread of the watch's, at most once
+     *     underneath ({@link #endedByProxy}), at most once; runs on a thread of its own, or if none can
+     *     be started on the watch's, the sweeper's, or the caller's if that was so before
      */
     void begin(BooleanSupplier requestRead, Runnable gone) {
+        Runnable here = null;
         lock.lock();
         try {
             wait++;
@@ -141,9 +166,11 @@ final class ClientWatch {
             ended = false;
             since = System.nanoTime();
             WAITS.add(this);
+            if (byProxy && requestRead.getAsBoolean()) here = endWait();
         } finally {
             lock.unlock();
         }
+        if (here != null) here.run();
         if (resting) LockSupport.unpark(SWEEPER);
         if (Tls.TEST_HOOKS) begun.accept(this);
     }
@@ -162,6 +189,7 @@ final class ClientWatch {
             until = deadline;
             ends = true;
             ended = false;
+            since = System.nanoTime();
             here = closing ? endWait() : watch();
         } finally {
             lock.unlock();
@@ -274,7 +302,7 @@ final class ClientWatch {
         }
     }
 
-    private static void logNotWatched(Throwable t) {
+    static void logNotWatched(Throwable t) {
         try {
             LOG.log(Level.WARNING, "a waiting HTTP/1 client is not watched", t);
         } catch (Throwable again) {
@@ -305,11 +333,10 @@ final class ClientWatch {
      * caller is to run without it, or null ({@link #endWait}).
      */
     private Runnable watch() {
-        if (!watchable) return null;
         watched = wait;
         if (left != null) {
             return endWait();
-        } else if (!reading) {
+        } else if (watchable && !reading) {
             try {
                 readTimeout = socket.getSoTimeout();
             } catch (SocketException e) {
