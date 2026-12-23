@@ -368,7 +368,7 @@ one in the SNI. **Without SNI, any name passes there:** the policy judged the ad
 
 | Path | It connects to | The `Host` must name | TLS name and certificate |
 |---|---|---|---|
-| forward proxy, full URI | the URI's host | nothing: the URI's replaces it. Over HTTP/2 and HTTP/3, a `Host` other than `:authority` is malformed. | the URI's host |
+| forward proxy, full URI | the URI's host | nothing: the URI's replaces it, before filters and logs see the request. Over HTTP/2 and HTTP/3, a `Host` other than `:authority` is malformed. | the URI's host |
 | opened `CONNECT` or SOCKS | the target | the target, else `421` | the target's host. The client's SNI if the target is an IP address. |
 | transparent TLS | the SNI's host, on `--transparent-tls-port` | the SNI's host, else `421` | the SNI's host |
 | transparent HTTP | the `Host`, for each request | itself | none |

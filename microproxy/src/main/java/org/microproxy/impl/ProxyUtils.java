@@ -150,6 +150,16 @@ public final class ProxyUtils {
         return request.headers().get(HttpHeaderNames.HOST);
     }
 
+    /**
+     * Makes {@code request}'s {@code Host} its absolute-form URI's authority, without user information
+     * (RFC 9112 section 3.2.2); any other request, and one whose URI names no host, is as it was.
+     */
+    static void hostFromTarget(HttpRequest request) {
+        if (isCONNECT(request)) return;
+        String authority = parseHostAndPort(request.uri());
+        if (authority != null && !authority.isEmpty()) request.headers().set(HttpHeaderNames.HOST, authority);
+    }
+
     private static int indexOfPathStart(String afterScheme) {
         for (int i = 0; i < afterScheme.length(); i++) {
             char c = afterScheme.charAt(i);
