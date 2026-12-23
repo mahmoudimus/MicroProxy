@@ -44,8 +44,8 @@ The syntax is RE2's, as in Envoy: `.`, `[a-z]`, `^`, `$`, `|`, groups, `*`, `+`,
 valid or too large gets `400` and the reason.
 
 **Asked too often, `/stats` answers `503`.** Two answers are made at once, and up to 16 requests wait. One more gets `503`
-at once. So does one that has waited for 2 seconds, when its turn comes. The time runs from when the listener has read
-the request's head. Health checks are not held up.
+at once. So does one that has waited for 2 seconds. The time runs from when the listener has read the request's head.
+Health checks are not held up.
 
 <details markdown>
 <summary>Syntax and limits</summary>
@@ -86,6 +86,37 @@ four, so that the listener fits the layout the platform expects; for Spring Boot
 `withReadinessCheck(BooleanSupplier)` adds an embedder's condition to `/ready` on both listeners
 (`503 NOT_READY` while it is false or throws). It is asked on every `/ready`; it changes neither
 the proxy's state nor its health-check path nor `/live`.
+
+## Slow and stalled clients
+
+Both listeners cut off clients that keep them waiting, by closing the connection:
+
+| A client | Has |
+|---|---|
+| sending a request's head | 5 seconds from its first byte, however steadily bytes come |
+| reading an answer, or sending a body it announced | 10 seconds |
+
+Each listener serves 64 requests at once. When one more comes, it cuts off the first client that has yet to send its
+request's head. If there is none, it cuts off the first one it waits for otherwise. So clients that stall do not keep
+health checks from an answer.
+
+**This is no protection against a flood.** Let only your monitoring reach these ports.
+
+<details markdown>
+<summary>What a flood can still do</summary>
+
+- **Slow down or cut off honest requests.** With 64 clients that stall after their head, the next one can cut off a
+  scrape that is being made or read. Enough new connections at once can cut off a request whose head is on its way.
+- **Get scrapes refused.** Many requests for `/stats` make others get `503`.
+- **Use up file descriptors.** A connection that sends nothing uses no thread, and is closed after 30 to 40 seconds. But
+  their number is not limited, and the whole proxy shares the descriptors. `-Djdk.httpserver.maxConnections=1000` limits
+  it for every `com.sun.net.httpserver` server in the process. Connections past it are closed at once, health checks
+  among them.
+- **Take the place of idle connections.** Java's server keeps 200 idle connections open after an answer. Others are
+  closed after theirs, so a client has to connect again.
+- **When all 64 are being worked on,** such as by a readiness check that hangs, a new connection is closed.
+
+</details>
 
 ## Flags and properties
 
