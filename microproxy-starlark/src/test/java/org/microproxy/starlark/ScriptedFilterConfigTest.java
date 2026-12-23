@@ -529,6 +529,38 @@ class ScriptedFilterConfigTest {
         }
     }
 
+    @Test
+    void theLineAboutAnAmbiguousPathHasNoSecretOfItsUrl() throws Exception {
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withFiltersSource(
+                script("def filter_config(req, ctx):\n    return None\n")));
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(ScriptedProxy.class.getName());
+        List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                if (record.getMessage().contains("may read the path")) lines.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        java.util.logging.Level before = logger.getLevel();
+        handler.setLevel(java.util.logging.Level.ALL);
+        logger.setLevel(java.util.logging.Level.FINE);
+        logger.addHandler(handler);
+        try {
+            assertEquals("400", send(proxy, "http://alice:s3cret@a.example/x/../y?token=s3cret", "a.example")[0]);
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(before);
+        }
+        assertEquals(1, lines.size(), lines.toString());
+        assertTrue(lines.getFirst().contains("the path of http://a.example/x/../y as another"), lines.getFirst());
+    }
+
     /** Paths with dot segments, plain and escaped, that are /admin once the segments are removed. */
     private static final List<String> DOT_PATHS = List.of("/health/../admin", "/health/%2E%2E/admin",
             "/health/./../admin", "/health/x/../../admin", "/health/.%2e/admin", "/health/%2e/../admin");

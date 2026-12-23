@@ -422,15 +422,14 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         try {
             head = head(request, to);
         } catch (IllegalArgumentException e) {
-            LOG.log(Level.DEBUG, "not mirroring " + request.method() + " " + request.uri() + ": " + e.getMessage());
+            LOG.log(Level.DEBUG, "not mirroring " + Specs.logged(request) + ": " + e.getMessage());
             return null;
         }
         while (true) {
             int now = active.get();
             if (now >= maxInFlight) {
                 dropped.increment();
-                LOG.log(Level.DEBUG, "not mirroring " + request.method() + " " + request.uri() + ": " + now
-                        + " copies in flight");
+                LOG.log(Level.DEBUG, "not mirroring " + Specs.logged(request) + ": " + now + " copies in flight");
                 return null;
             }
             if (active.compareAndSet(now, now + 1)) break;

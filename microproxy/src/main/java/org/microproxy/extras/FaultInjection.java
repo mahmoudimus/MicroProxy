@@ -365,7 +365,7 @@ public final class FaultInjection implements HttpFiltersSource, StatsSource {
             if (!acquire()) {
                 if (LOG.isLoggable(Level.DEBUG)) {
                     LOG.log(Level.DEBUG, "[conn " + flow.getConnectionId() + "] " + maxActiveFaults
-                            + " faults active; none for " + request.method() + " " + request.uri());
+                            + " faults active; none for " + Specs.logged(request));
                 }
                 return null;
             }

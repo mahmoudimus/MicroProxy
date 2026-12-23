@@ -20,6 +20,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import org.microproxy.FlowContext;
+import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpRequest;
 
 /**
@@ -190,6 +191,17 @@ final class Specs {
      */
     static String url(HttpRequest request, FlowContext ctx) {
         return RewriteRules.absoluteUrl(request, ctx);
+    }
+
+    /**
+     * {@code request} for a log line: its method and authority, without the user information, path and
+     * query, which may hold secrets, and without control characters.
+     */
+    static String logged(HttpRequest request) {
+        String authority = HttpMethod.CONNECT.equals(request.method()) ? request.uri()
+                : ExternalAuthorization.authority(request.uri(), request);
+        return request.method() + " " + (authority == null ? "-"
+                : authority.substring(authority.lastIndexOf('@') + 1).replaceAll("\\p{Cntrl}", "?"));
     }
 
     /** The scheme of an absolute URL, lower case. */
