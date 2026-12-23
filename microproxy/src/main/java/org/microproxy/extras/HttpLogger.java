@@ -901,7 +901,19 @@ public final class HttpLogger implements HttpFiltersSource {
 
     /** {@code uri} with the values of redacted query parameters replaced. */
     String redactUri(String uri) {
-        if (redactedQueryParams.isEmpty()) return uri;
+        return redactQueryParams(uri, redactedQueryParams);
+    }
+
+    /**
+     * {@code uri} with the values of the query parameters {@code names} replaced with {@value
+     * #REDACTED}, as {@link Builder#redactQueryParams} has them logged.
+     *
+     * @param uri a URL or a request target
+     * @param names the parameters' names, in lower case; they match in any case, and percent-encoded
+     * @return the redacted URI
+     */
+    public static String redactQueryParams(String uri, Set<String> names) {
+        if (names.isEmpty()) return uri;
         int q = uri.indexOf('?');
         if (q < 0) return uri;
         int hash = uri.indexOf('#', q);
@@ -913,7 +925,7 @@ public final class HttpLogger implements HttpFiltersSource {
             String param = params[i];
             int eq = param.indexOf('=');
             String name = eq < 0 ? param : param.substring(0, eq);
-            if (eq >= 0 && redactedQueryParams.contains(decode(name).toLowerCase(Locale.ROOT))) {
+            if (eq >= 0 && names.contains(decode(name).toLowerCase(Locale.ROOT))) {
                 sb.append(name).append('=').append(REDACTED);
             } else {
                 sb.append(param);

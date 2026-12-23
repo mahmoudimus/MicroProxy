@@ -12,11 +12,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -32,6 +34,7 @@ import org.microproxy.FlowTracer;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.extras.AccessLogFormat;
+import org.microproxy.extras.HttpLogger;
 import org.microproxy.http.HttpHeaders;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.stats.StatsRegistry;
@@ -142,6 +145,9 @@ public final class Telemetry implements FlowTracer {
     final String forceTraceHeader;
     final WhenStripped whenStripped;
     final boolean trustIncoming;
+    private final boolean redactQuery;
+    private final Set<String> redactedQueryParams;
+    final boolean redactUserAgent;
     final boolean traces;
     final boolean metrics;
     final boolean logs;
@@ -177,6 +183,9 @@ public final class Telemetry implements FlowTracer {
         this.forceTraceHeader = b.forceTraceHeader;
         this.whenStripped = b.whenStripped;
         this.trustIncoming = b.trustIncoming;
+        this.redactQuery = b.redactQuery;
+        this.redactedQueryParams = Set.copyOf(b.redactedQueryParams);
+        this.redactUserAgent = b.redactUserAgent;
         this.traces = b.enabled && b.traces;
         this.metrics = b.enabled && b.metrics;
         this.logs = b.enabled && b.logs;
@@ -494,7 +503,7 @@ public final class Telemetry implements FlowTracer {
                 || sampler.shouldSample(parent, high, low);
         long spanId = SpanContext.randomSpanId();
         if (sampled && traces) {
-            return new RecordingSpan(this, high, low, spanId, parent, requestId, Semconv.RequestInfo.of(request, flow));
+            return new RecordingSpan(this, high, low, spanId, parent, requestId, Semconv.RequestInfo.of(request, flow, this));
         }
         return new PropagatedTrace(this, high, low, spanId, sampled, parent == null ? "" : parent.traceState(), requestId);
     }
@@ -511,6 +520,13 @@ public final class Telemetry implements FlowTracer {
             if (c != null) found = c;
         }
         return found;
+    }
+
+    /** {@code target} without its query, or without the values of parameters of it, as configured. */
+    String redactQuery(String target) {
+        if (!redactQuery) return HttpLogger.redactQueryParams(target, redactedQueryParams);
+        int query = target.indexOf('?');
+        return query < 0 ? target : target.substring(0, query);
     }
 
     private String requestId(HttpHeaders headers) {
@@ -560,7 +576,7 @@ public final class Telemetry implements FlowTracer {
         if (!sampler.shouldSample(parent, high, low)) return;
         long start = record.startEpochMillis() > 0 ? record.startEpochMillis() * 1_000_000L : epochNanos();
         long end = record.durationNanos() >= 0 ? start + record.durationNanos() : Math.max(start, epochNanos());
-        Semconv.RequestInfo info = request == null ? null : Semconv.RequestInfo.of(request, record.context());
+        Semconv.RequestInfo info = request == null ? null : Semconv.RequestInfo.of(request, record.context(), this);
         Attrs a = new Attrs(limits.maxAttributes(), limits.maxAttributeValueLength());
         if (info != null) {
             Semconv.request(a, info);
@@ -730,7 +746,7 @@ public final class Telemetry implements FlowTracer {
             Attrs a = new Attrs(limits.maxAttributes(), limits.maxAttributeValueLength());
             HttpRequest request = record.request();
             if (request != null) {
-                Semconv.request(a, Semconv.RequestInfo.of(request, record.context()));
+                Semconv.request(a, Semconv.RequestInfo.of(request, record.context(), Telemetry.this));
             } else {
                 Semconv.client(a, record.context().getClientAddress());
             }
@@ -792,6 +808,9 @@ public final class Telemetry implements FlowTracer {
         String forceTraceHeader;
         WhenStripped whenStripped = WhenStripped.OWN;
         boolean trustIncoming = true;
+        boolean redactQuery;
+        final Set<String> redactedQueryParams = new LinkedHashSet<>();
+        boolean redactUserAgent;
         AccessLogFormat logFormat = AccessLogFormat.envoy(AccessLogFormat.ENVOY_DEFAULT);
         String metricPrefix;
         int maxAttempts = 5;
@@ -996,6 +1015,45 @@ public final class Telemetry implements FlowTracer {
          */
         public Builder trustIncoming(boolean trust) {
             this.trustIncoming = trust;
+            return this;
+        }
+
+        /**
+         * Whether to leave the query of requests' URLs out of the spans, and of the log records'
+         * attributes ({@code url.full}, {@code url.query}); false by default. User information
+         * ({@code user:password@}) is never in them. The body of log records is what {@link
+         * #logFormat} says, and what filters and scripts add to spans is kept as it is.
+         *
+         * @param redact whether to leave the whole query out
+         * @return this builder
+         */
+        public Builder redactQuery(boolean redact) {
+            this.redactQuery = redact;
+            return this;
+        }
+
+        /**
+         * Replaces the values of these query parameters (any case) with {@value HttpLogger#REDACTED}
+         * where {@link #redactQuery} would leave out the query, as {@link
+         * HttpLogger.Builder#redactQueryParams} does in logged URLs; none by default.
+         *
+         * @param names the query parameter names whose values to redact, besides those named before
+         * @return this builder
+         */
+        public Builder redactQueryParams(String... names) {
+            for (String name : names) redactedQueryParams.add(name.toLowerCase(Locale.ROOT));
+            return this;
+        }
+
+        /**
+         * Whether to leave the {@code User-Agent} ({@code user_agent.original}) out of the spans, and
+         * of the log records' attributes; false by default.
+         *
+         * @param redact whether to leave it out
+         * @return this builder
+         */
+        public Builder redactUserAgent(boolean redact) {
+            this.redactUserAgent = redact;
             return this;
         }
 

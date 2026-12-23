@@ -4,6 +4,8 @@ import java.net.InetSocketAddress;
 import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.microproxy.FlowContext;
 import org.microproxy.FlowRecord;
 import org.microproxy.FlowTimings;
@@ -23,6 +25,11 @@ final class Semconv {
 
     private Semconv() {}
 
+    private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*://");
+    /** A URL the proxy takes: user information if any, a host, a port if any, and no fragment. */
+    private static final Pattern URL = Pattern.compile("(?<scheme>(?i:https?|wss?)://)(?:[^/?#]*@)?"
+            + "(?<host>\\[[^\\]/?#@]*\\]|[^:/?#@\\[\\]]+)(?::(?<port>[0-9]*))?(?:[/?][^#]*)?");
+
     /** The methods {@code http.request.method} names; others are {@code _OTHER}. */
     private static final Set<String> KNOWN_METHODS =
             Set.of("CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE", "QUERY");
@@ -40,9 +47,10 @@ final class Semconv {
      * proxied).
      *
      * @param method the method
-     * @param uri the request-target as the client sent it
-     * @param host the {@code Host} header (the {@code :authority}), or {@code null}
-     * @param userAgent the {@code User-Agent}, or {@code null}
+     * @param uri the request-target as the client sent it, without user information and what {@link
+     *     Telemetry} redacts
+     * @param host the {@code Host} header (the {@code :authority}) without user information, or {@code null}
+     * @param userAgent the {@code User-Agent}, or {@code null} for none or a redacted one
      * @param version {@code 1.0}, {@code 1.1}, {@code 2} or {@code 3}
      * @param secure whether the client connection is TLS (QUIC included)
      * @param client the client's address, or {@code null}
@@ -50,13 +58,16 @@ final class Semconv {
     record RequestInfo(String method, String uri, String host, String userAgent, String version, boolean secure,
             InetSocketAddress client) {
 
-        static RequestInfo of(HttpRequest request, FlowContext flow) {
+        static RequestInfo of(HttpRequest request, FlowContext flow, Telemetry telemetry) {
             HttpVersion v = flow.getStreamId() != 0 || flow.getHttpVersion().majorVersion() >= 2 ? flow.getHttpVersion()
                     : request.protocolVersion();
             String version = v.majorVersion() >= 2 ? Integer.toString(v.majorVersion())
                     : v.majorVersion() + "." + v.minorVersion();
-            return new RequestInfo(request.method().name(), request.uri(), request.headers().get(HttpHeaderNames.HOST),
-                    request.headers().get(HttpHeaderNames.USER_AGENT), version,
+            String method = request.method().name();
+            String host = request.headers().get(HttpHeaderNames.HOST);
+            return new RequestInfo(method, telemetry.redactQuery(withoutUserInformation(request.uri(), "CONNECT".equals(method))),
+                    host == null ? null : withoutUserInformation(host, true),
+                    telemetry.redactUserAgent ? null : request.headers().get(HttpHeaderNames.USER_AGENT), version,
                     flow.getClientSslSession() != null || v.majorVersion() == 3, flow.getClientAddress());
         }
 
@@ -102,6 +113,35 @@ final class Semconv {
             }
             return uri;
         }
+    }
+
+    /**
+     * {@code target} without its user information ({@code user:password@}), which the conventions
+     * keep out of {@code url.full}, and which is no less secret in another attribute or a span's
+     * name. A target whose parts cannot be told apart for sure, which the proxy refuses, loses all
+     * up to its last {@code @} but the scheme: a password may have a {@code /}, {@code ?} or {@code #}.
+     * (In {@code http://alice/x@host/}, a valid URL, {@code alice} is the host.)
+     *
+     * @param authority whether {@code target} is to be a {@code host:port}: a {@code CONNECT}'s, a {@code Host}
+     */
+    static String withoutUserInformation(String target, boolean authority) {
+        int last = target.lastIndexOf('@');
+        if (last < 0 || !authority && target.startsWith("/")) return target;
+        Matcher url = URL.matcher(target);
+        if (!authority && url.matches() && validPort(url.group("port"))) {
+            return url.group("scheme") + target.substring(url.start("host"));
+        }
+        Matcher scheme = SCHEME.matcher(target);
+        int start = scheme.lookingAt() ? scheme.end() : 0;
+        return last < start ? target : target.substring(0, start) + target.substring(last + 1);
+    }
+
+    private static boolean validPort(String port) {
+        if (port == null || port.isEmpty()) return true;
+        // (Leading zeros are allowed, however many.)
+        int zeros = 0;
+        while (zeros < port.length() - 1 && port.charAt(zeros) == '0') zeros++;
+        return port.length() - zeros < 6 && Integer.parseInt(port.substring(zeros)) <= 65535;
     }
 
     /** {@code host} of {@code host[:port]} (brackets of an IPv6 literal removed), or {@code null}. */

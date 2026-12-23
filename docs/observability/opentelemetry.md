@@ -86,6 +86,7 @@ HttpProxyServer proxy = otel.install(MicroProxy.bootstrap().withPort(8080)).star
 | a header, such as a login | `--otel-header <k=v>` | `OTEL_EXPORTER_OTLP_HEADERS` | none |
 | what is sent | `--otel-signals traces,metrics,logs` | `OTEL_{TRACES,METRICS,LOGS}_EXPORTER`, `otlp` or `none` | all three |
 | which requests are traced | [`--otel-sampler`](#sampling) | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | all new ones |
+| what spans leave out | [`--otel-redact-query`](#keep-secrets-out) and others | | nothing |
 | the trace headers | [`--otel-propagators <list>`](#propagation) | `OTEL_PROPAGATORS` | `tracecontext` |
 
 <details markdown>
@@ -235,6 +236,49 @@ The scheme in a CLIENT span's `url.full` is `https` when the proxy itself speaks
   are cut.
 
 </details>
+
+## Keep secrets out
+
+**Spans show the whole URL**, its query included, and the `User-Agent`. A query can hold tokens. To leave them out:
+
+<div class="mp-tabs" markdown>
+
+**Command line**
+
+```sh
+java -jar microproxy.jar --port 8080 --otel \
+    --otel-redact-query-params token,api_key --otel-redact-user-agent
+```
+
+**Java**
+
+```java
+Telemetry otel = Telemetry.fromEnvironment()
+        .redactQueryParams("token", "api_key")
+        .redactUserAgent(true)
+        .build();
+```
+
+</div>
+
+| Flag | Java | What it does |
+|---|---|---|
+| `--otel-redact-query-params <list>` | `redactQueryParams(names...)` | writes `██` for the values of these parameters, in any case |
+| `--otel-redact-query` | `redactQuery(true)` | leaves out the whole query |
+| `--otel-redact-user-agent` | `redactUserAgent(true)` | leaves out `user_agent.original` |
+
+They cover every span, and the attributes of log records.
+
+A name and password in a URL or a `Host` (`user:password@`) are never in them, whatever you set. If
+a refused target is ambiguous, all up to its last `@` is left out.
+
+**These are still sent:**
+
+- The path, `url.path`, as it is. In `//user:password@host/x`, sent as a path, that is all of it.
+- The text of log records. By default it has the query, the `User-Agent` and the `Host`, with a name and password in
+  it. Choose another with `--otel-log-format`, such as `'%REQ(:METHOD)% %RESPONSE_CODE% %DURATION%'`, or send no logs with
+  `--otel-signals traces,metrics`.
+- What your filters and scripts add to spans, and the message of a script's error.
 
 ## Export
 

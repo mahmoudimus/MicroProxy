@@ -790,6 +790,8 @@ The [timing review](security-timing-audit.md) lists the comparisons, advisories 
 - **Logged bodies are not redacted.** Header logs hide `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization`.
   With `BODY`, whatever is in a body is written as it is ([Request logging](observability/request-logging.md)).
 - **Logged URLs show their query**, tokens included, unless you name the parameters with `redactQueryParams(...)`.
+- **OpenTelemetry spans show the query and the `User-Agent`**, unless you
+  [leave them out](observability/opentelemetry.md#keep-secrets-out).
 - **HAR and WARC files are complete**, passwords and cookies included ([HAR](guides/addons.md#har-files),
   [WARC](guides/warc.md)).
 - **Other users of the machine can read your command line** (`ps`). Use `--admin-token-file` and `--script-var-file` instead

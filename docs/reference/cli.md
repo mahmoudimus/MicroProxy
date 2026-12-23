@@ -397,6 +397,9 @@ See [OpenTelemetry](../observability/opentelemetry.md).
 | `--otel-request-id <mode>` | keep (default: add X-Request-Id when missing), replace, off |  |
 | `--otel-when-stripped <mode>` | with --strip-tracing-headers, send the proxy's own context (own, the default) or none |  |
 | `--otel-ignore-incoming` | start a new trace per request, ignoring the clients' context |  |
+| `--otel-redact-query` | leave the query of URLs out of spans and log attributes ([Keep secrets out](../observability/opentelemetry.md#keep-secrets-out)) |  |
+| `--otel-redact-query-params <list>` | replace the values of these query parameters there, comma-separated |  |
+| `--otel-redact-user-agent` | leave the User-Agent out of them |  |
 | `--otel-metric-interval <ms>` | how often metrics are exported (60000) |  |
 | `--otel-log-format <format>` | the body of exported access-log records: a preset or an Envoy format string (Envoy's default) |  |
 
