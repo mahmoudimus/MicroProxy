@@ -14,8 +14,9 @@ import java.util.regex.PatternSyntaxException;
  * Which TLS connections to intercept, by host name: mitmproxy's {@code ignore_hosts} and {@code
  * allow_hosts}. Each rule is a regular expression searched for (not matched whole), ignoring case,
  * in {@code host:port} names of the connection: the {@code CONNECT} target, and the client's SNI
- * with the same port. A connection is ignored (tunnelled untouched) when any ignore rule finds any
- * name; with allow rules, it is also ignored when no allow rule finds any name.
+ * with the same port, each without a final dot. A connection is ignored (tunnelled untouched) when
+ * any ignore rule finds any name; with allow rules, it is also ignored when no allow rule finds any
+ * name.
  */
 final class HostRules {
 
@@ -65,10 +66,16 @@ final class HostRules {
     private static boolean anyFinds(List<Pattern> patterns, String... names) {
         for (Pattern p : patterns) {
             for (String name : names) {
-                if (name != null && p.matcher(name).find()) return true;
+                if (name != null && p.matcher(withoutFinalDot(name)).find()) return true;
             }
         }
         return false;
+    }
+
+    /** {@code host.:port} as {@code host:port}: the final dot only says that the name is complete. */
+    private static String withoutFinalDot(String name) {
+        int dot = name.lastIndexOf(':') - 1;
+        return dot > 0 && name.charAt(dot) == '.' ? name.substring(0, dot) + name.substring(dot + 1) : name;
     }
 
     /**
