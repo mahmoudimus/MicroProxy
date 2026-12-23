@@ -643,6 +643,13 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             return 0;
         }
 
+        /** {@code uri} for a log line: without its query and user information, which may hold secrets. */
+        private static String withoutSecrets(String uri) {
+            int query = uri.indexOf('?');
+            String s = query < 0 ? uri : uri.substring(0, query);
+            return s.startsWith("/") ? s : s.replaceFirst("//[^/]*@", "//");
+        }
+
         /**
          * Calls {@code filter_config} once for the exchange, while its filters are made (before
          * any filter's {@code clientToProxyRequest}), and gives the exchange the per-route configs
@@ -662,7 +669,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             HttpRequest r = original != null ? original : new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
             if (!allowAmbiguousPaths && ScriptFilterConfig.ambiguous(r.uri())) {
                 filterConfigAmbiguous = true;
-                LOG.log(Level.DEBUG, () -> s.name() + ": a server may read the path of " + r.uri()
+                LOG.log(Level.DEBUG, () -> s.name() + ": a server may read the path of " + withoutSecrets(r.uri())
                         + " as another one; answering the request 400 without calling filter_config");
                 return;
             }

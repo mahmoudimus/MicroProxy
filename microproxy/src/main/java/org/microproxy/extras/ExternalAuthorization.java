@@ -722,7 +722,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
     }
 
     /** The authority the client asked for: an absolute URI's, else the {@code Host} header. */
-    private static String authority(String target, HttpRequest request) {
+    static String authority(String target, HttpRequest request) {
         int scheme = target.indexOf("://");
         if (scheme > 0 && !target.startsWith("/")) {
             int start = scheme + 3;
@@ -896,7 +896,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                 disabledByRoute.increment();
                 if (LOG.isLoggable(Level.DEBUG)) {
                     LOG.log(Level.DEBUG, "[conn " + flow.getConnectionId() + "] ext_authz turned off by the exchange's"
-                            + " per-route config; not checking " + request.method() + " " + request.uri());
+                            + " per-route config; not checking " + Specs.logged(request));
                 }
                 removeUpstreamHeaders(request);
                 return null;
@@ -938,8 +938,8 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         private HttpResponse failed(HttpRequest request, Exception e) {
             error.increment();
             if (LOG.isLoggable(Level.DEBUG)) {
-                LOG.log(Level.DEBUG, "[conn " + flow.getConnectionId() + "] ext_authz check for " + request.method()
-                        + " " + request.uri() + " failed: " + (e instanceof TimeoutException
+                LOG.log(Level.DEBUG, "[conn " + flow.getConnectionId() + "] ext_authz check for "
+                        + Specs.logged(request) + " failed: " + (e instanceof TimeoutException
                                 ? "no answer within " + timeout.toMillis() + " ms" : e));
             }
             if (failureModeAllow) {

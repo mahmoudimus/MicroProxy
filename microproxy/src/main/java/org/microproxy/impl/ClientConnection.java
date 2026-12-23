@@ -2933,7 +2933,9 @@ final class ClientConnection implements Runnable {
         if (ProxyUtils.viaNames(headers, server.proxyAlias)) {
             stats.rqLoopDetected.inc();
             ex.flow.setResponseCodeDetails("loop_detected");
-            LOG.log(Level.WARNING, ex.log + "refusing " + request.method() + " " + request.uri()
+            // (Not its URL, whose user information and query may be secrets.)
+            String named = ProxyUtils.isCONNECT(request) ? request.uri() : ProxyUtils.authority(request);
+            LOG.log(Level.WARNING, ex.log + "refusing " + request.method() + " " + DestinationGuard.printable(named)
                     + ": its Via already names this proxy (" + server.proxyAlias + ")");
             refused(DecisionLog.Kind.LOOP, "via", request);
             return errorResponse(ex, HttpResponseStatus.valueOf(508, "Loop Detected"),

@@ -700,7 +700,7 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource, o
             rateLimited.increment();
             if (LOG.isLoggable(Level.DEBUG)) {
                 LOG.log(Level.DEBUG, "[conn " + flow.getConnectionId() + "] over the local rate limit for " + key
-                        + (shadowed ? " (shadow mode: let through): " : ": ") + request.method() + " " + request.uri());
+                        + (shadowed ? " (shadow mode: let through): " : ": ") + Specs.logged(request));
             }
             if (shadowed) return null;
             enforced.increment();
