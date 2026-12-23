@@ -159,6 +159,8 @@ final class Http2Origins {
         }
     };
     private boolean closed;
+    /** The threads that read or close the connections, listed here or not. */
+    final ClosingThreads closing = new ClosingThreads();
 
     Http2Origins(DefaultHttpProxyServer server) {
         this(server, false);

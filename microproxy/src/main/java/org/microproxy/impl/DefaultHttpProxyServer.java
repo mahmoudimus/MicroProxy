@@ -1753,13 +1753,24 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (pool != null) pool.closeAll();
             executor.shutdownNow();
             exchangeDeadlines.close();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             executor.awaitTermination(5, TimeUnit.SECONDS);
+            // (After the client connections' threads, which make such connections. One of these may close
+            // a connection that closeAll found closing, and tells the trackers of the end of each.)
+            if (http2Origins != null) http2Origins.closing.await(deadline);
+            if (http2Proxies != null) http2Proxies.closing.await(deadline);
             // None when the proxy stopped before it went LIVE (its tunnels failed to start).
             Thread a = acceptor;
             if (a != null) a.join(5000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            stopped();
         }
+    }
+
+    /** The end of a {@link #shutdown}, however its waits ended. */
+    private void stopped() {
         overload.stop();
         decisions.close();
         AutoCloseable resource;
