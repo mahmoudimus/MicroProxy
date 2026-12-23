@@ -283,10 +283,10 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource, o
     }
 
     /**
-     * Keys requests by the host they go to, lower-cased and without the port: the {@code CONNECT}
-     * target, the absolute URI's host, or the {@code Host} header.
+     * Keys requests by the host they go to, in one spelling ({@link org.microproxy.HostNames}) and
+     * without the port: the {@code CONNECT} target, the absolute URI's host, or the {@code Host} header.
      *
-     * @return a function extracting the lower-case destination host key
+     * @return a function extracting the destination host key
      */
     public static BiFunction<HttpRequest, FlowContext, String> byHost() {
         return (request, flow) -> ConcurrencyLimiter.targetHost(request);

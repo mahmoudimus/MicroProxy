@@ -3,7 +3,6 @@ package org.microproxy.extras;
 import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
 import java.time.Duration;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -18,6 +17,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import org.microproxy.FlowContext;
+import org.microproxy.HostNames;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersBuilder.Body;
 import org.microproxy.HttpFiltersSource;
@@ -203,10 +203,10 @@ public final class ConcurrencyLimiter implements HttpFiltersSource, StatsSource 
     }
 
     /**
-     * Keys requests by the host they go to, lower-cased and without the port: the {@code CONNECT}
-     * target, the absolute URI's host, or the {@code Host} header (inside intercepted sessions).
+     * Keys requests by the host they go to, in one spelling ({@link HostNames}) and without the port: the
+     * {@code CONNECT} target, the absolute URI's host, or the {@code Host} header (inside intercepted sessions).
      *
-     * @return a function extracting the lower-case destination host key
+     * @return a function extracting the destination host key
      */
     public static BiFunction<HttpRequest, FlowContext, String> byTargetHost() {
         return (request, flow) -> targetHost(request);
@@ -244,7 +244,7 @@ public final class ConcurrencyLimiter implements HttpFiltersSource, StatsSource 
             int colon = authority.lastIndexOf(':');
             host = colon >= 0 && authority.indexOf(':') == colon ? authority.substring(0, colon) : authority;
         }
-        return host.strip().toLowerCase(Locale.ROOT);
+        return HostNames.ofAuthority(host.strip());
     }
 
     /** {@return the permits per key unless {@link Builder#permits(Function)} says otherwise} */

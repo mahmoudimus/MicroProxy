@@ -37,7 +37,9 @@ import org.microproxy.http.HttpResponse;
  * }</pre>
  *
  * <p>URLs are matched in absolute form: as sent by the client, or rebuilt from the {@code Host}
- * header ({@code https://} inside an intercepted TLS session). Body edits apply to textual
+ * header ({@code https://} inside an intercepted TLS session); and also in the one spelling that
+ * URL filters see ({@link FlowFilter}: host in lower case without a final dot, no default port, ...),
+ * so that a rule is not passed by writing the URL another way. Body edits apply to textual
  * responses ({@link HttpBodies#isText}, except event streams) whose content coding can be decoded
  * (gzip, deflate); only those responses are buffered, everything else streams. {@link
  * ModifyBody} edits request and response bodies of any type with mitmproxy's spec syntax and
@@ -71,9 +73,10 @@ public final class RewriteRules implements HttpFiltersSource {
             return null;
         }
         String url = absoluteUrl(originalRequest, flowContext);
+        String normalized = FlowFilter.normalizedUrl(url);
         List<Rule> matched = new ArrayList<>();
         for (Rule rule : rules) {
-            if (rule.matches(originalRequest.method(), url)) {
+            if (rule.matches(originalRequest.method(), url) || rule.matches(originalRequest.method(), normalized)) {
                 matched.add(rule);
             }
         }

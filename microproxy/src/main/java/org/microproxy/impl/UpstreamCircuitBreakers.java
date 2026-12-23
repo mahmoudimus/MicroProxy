@@ -11,6 +11,7 @@ import java.util.function.BiFunction;
 import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyAdapter;
 import org.microproxy.CircuitBreakers;
+import org.microproxy.HostNames;
 import org.microproxy.RetryPolicy;
 import org.microproxy.stats.TagExtractor;
 
@@ -409,19 +410,25 @@ final class UpstreamCircuitBreakers {
     }
 
     private static String key(ChainedProxy proxy, String hostAndPort) {
-        if (proxy == null) return "host|" + hostAndPort.toLowerCase(Locale.ROOT);
+        if (proxy == null) return "host|" + HostNames.ofAuthority(hostAndPort);
         String address = proxyAddress(proxy);
         return "proxy|" + (address == null ? "?" : address);
     }
 
-    /** A chained proxy's address as {@code host:port} in lower case ({@code [v6]:port}), or null without one. */
+    /**
+     * A chained proxy's address as {@code host:port} ({@code [v6]:port}) in one spelling ({@link
+     * HostNames}), without a zone, as {@link CircuitBreakers} keep it; null without one.
+     */
     static String proxyAddress(ChainedProxy proxy) {
         InetSocketAddress address = proxy.getChainedProxyAddress();
         if (address == null) return null;
-        String host = address.getHostString().toLowerCase(Locale.ROOT);
-        int scope = host.indexOf('%');
-        if (scope >= 0) host = host.substring(0, scope);
-        return (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + address.getPort();
+        return HostNames.authority(withoutZone(address.getHostString()), address.getPort());
+    }
+
+    /** {@code host}, an IPv6 address without its zone. */
+    static String withoutZone(String host) {
+        int zone = host.indexOf('%');
+        return zone < 0 ? host : host.substring(0, zone);
     }
 
     /** What one upstream uses now; guarded by its map entry ({@link ConcurrentHashMap#compute}). */

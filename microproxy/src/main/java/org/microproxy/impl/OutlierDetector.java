@@ -15,6 +15,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyAdapter;
+import org.microproxy.HostNames;
 import org.microproxy.OutlierDetection;
 
 /**
@@ -743,7 +744,7 @@ final class OutlierDetector {
 
     /** The upstream's key, as {@link UpstreamCircuitBreakers} keys it. */
     static String key(ChainedProxy proxy, String hostAndPort) {
-        if (direct(proxy)) return DIRECT_KEY + hostAndPort.toLowerCase(java.util.Locale.ROOT);
+        if (direct(proxy)) return DIRECT_KEY + HostNames.ofAuthority(hostAndPort);
         String address = UpstreamCircuitBreakers.proxyAddress(proxy);
         return PROXY_KEY + (address == null ? "?" : address);
     }

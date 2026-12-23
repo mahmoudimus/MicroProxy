@@ -102,7 +102,8 @@ header before the limiter: `HttpFiltersChain.of(keyFilter, limiter)`.
   answered by an earlier filter, are not counted.
 - **Order:** the command line puts the limiter after scripts and before what answers requests, such as `--map-local` and
   `--server-replay`.
-- **Hosts:** `byHost()` takes the `CONNECT` target, the URL's host or the `Host` header, in lower case and without the port.
+- **Hosts:** `byHost()` takes the `CONNECT` target, the URL's host or the `Host` header, without the
+  port. `X.example.` is the same host as `x.example`.
 - **Memory:** past `maxKeys`, full buckets are dropped first, then the least recently used. A key dropped before its
   bucket was full starts again with a full one.
 - A key longer than 64 characters is kept as its SHA-256 digest.
