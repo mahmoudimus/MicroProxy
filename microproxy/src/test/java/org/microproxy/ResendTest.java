@@ -661,12 +661,23 @@ class ResendTest {
     void aConnectionPassedOverCountsNoRequest(boolean atTheLast) throws Exception {
         StatsRegistry stats = StatsRegistry.create();
         List<String> attempts = new CopyOnWriteArrayList<>();
+        AtomicInteger over = new AtomicInteger();
         java.util.concurrent.atomic.AtomicBoolean poisoned = new java.util.concurrent.atomic.AtomicBoolean();
         Client client = client(Way.PLAIN, TestBootstrap.bootstrap().withStats(stats)
-                .withTracer((flow, request) -> new FlowTrace() {
+                .withTracer(new FlowTracer() {
                     @Override
-                    public void attemptEnded(int status, String error) {
-                        attempts.add(status + " " + error);
+                    public FlowTrace startExchange(FlowContext flow, HttpRequest request) {
+                        return new FlowTrace() {
+                            @Override
+                            public void attemptEnded(int status, String error) {
+                                attempts.add(status + " " + error);
+                            }
+                        };
+                    }
+
+                    @Override
+                    public void flowEnded(FlowRecord record) {
+                        over.incrementAndGet();
                     }
                 })
                 .withFiltersSource(filters(new Hooks() {
@@ -680,7 +691,9 @@ class ResendTest {
         assertEquals(200, client.send("GET", atTheLast ? "/" : "/bye", null));
         if (!atTheLast) origin.leave();
         assertEquals(200, client.send("POST", "/pay", null));
-        TestSupport.eventually("both requests counted", () -> stat(stats, "upstream_rq_time") == 2);
+        // (The client may have its response before the proxy has counted and traced all of it.)
+        TestSupport.eventually("both exchanges to be over", () -> over.get() == 2);
+        assertEquals(2, stat(stats, "upstream_rq_time"));
         assertEquals(2, stat(stats, "upstream_rq_total"));
         assertEquals(0, stat(stats, "upstream_rq_active"));
         assertEquals(0, stat(stats, "upstream_rq_retry"));
