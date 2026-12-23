@@ -425,6 +425,10 @@ In every mode, a request must ask for one of these. Anything else gets `400`, be
 | the server itself | `OPTIONS *` |
 | a host and port, for a tunnel | `CONNECT example.com:443` |
 
+The host must be written as the name to connect to: `%78.test`, `x%2etest` and `[x.test]` are refused, in `Host` too, and so
+is any host with characters that are not ASCII. A rule would compare another name than the proxy looks up. Browsers and
+other clients send `münchen.example` as `xn--mnchen-3ya.example`.
+
 So `GET ftp://host/admin`, `GET admin`, `GET http:/host/admin` and anything with a `#` are refused. A rule on paths
 could miss them while the server still serves `/admin`.
 
@@ -437,6 +441,8 @@ could miss them while the server still serves `/admin`.
 - The response code details are `invalid_request_target`. The rule covers HTTP/1, HTTP/2 and HTTP/3 (`:path`), in every
   mode.
 - `http://:80/`, `http://[]/` and `http://::1/` have no valid host.
+- A `Host` next to a full URL is not looked at: the URL's host takes its place.
+- Only an IPv6 address goes in brackets. Only a link-local one may have a zone: `[fe80::1%25eth0]`, or `[fe80::1%eth0]`.
 - A `CONNECT` needs a port from 1 to 65535: not `example.com`, `example.com:` or `example.com:+443`. An IPv6 address
   needs brackets, as in `[::1]:443`.
 - A `ws://` or `wss://` URL counts as `http://` or `https://` in filters, rules, the cache and logs.

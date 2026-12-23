@@ -460,7 +460,7 @@ class ScriptedHostTest {
             r.headers().set("Host", host);
             seen.add(new ScriptRequest(r, false, true).getValue("host").toString());
         }
-        assertEquals(List.of("x.test", "x.test.", ".", "", "127.0.0.1", "::1", "fe80::a%25Eth0", "192.0.2.1", "x.test"),
+        assertEquals(List.of("x.test", "x.test.", ".", "", "127.0.0.1", "::1", "fe80::a%Eth0", "192.0.2.1", "x.test"),
                 seen);
     }
 }

@@ -149,8 +149,8 @@ A host that a script gets in a field of its own is in one spelling, to compare: 
 
 - **A name** is in lower case and without its final dot. One dot goes: `x.example..` is not a valid name, and keeps one.
 - **An IPv6 address** is in its shortest form, `::1`, without brackets unless a port follows. One that stands for an IPv4
-  address (`::ffff:192.0.2.1`) is that address.
-- **`failure.host`** is the backend's name, as it is, for `no_tunnel_agent` and `unknown_backend`.
+  address (`::ffff:192.0.2.1`) is that address. The zone of a link-local one follows a `%`: `fe80::1%eth0`.
+- **`failure.host`** is the backend's name, in lower case, for `no_tunnel_agent` and `unknown_backend`.
 
 `req.uri`, the `Host` header and `:authority` are as the client wrote them. `req.url` keeps the client's spelling of the host,
 but has a lower-case scheme and no user information or fragment. The server gets what the client wrote, unless the script
