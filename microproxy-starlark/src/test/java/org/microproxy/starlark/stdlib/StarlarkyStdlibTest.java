@@ -73,8 +73,11 @@ class StarlarkyStdlibTest {
     private static final String ROOT = "org/microproxy/starlark/";
     private static final List<String> DIRS = List.of("stdlib_tests", "vendor_tests", "microproxy_tests");
     private static final String FILE_LEVEL = "<file>";
-    /** Ends a file, or a test, that hangs. A script's default would also end a long test on a slow machine. */
-    private static final Duration TIMEOUT = Duration.ofMinutes(5);
+    /**
+     * Ends a file, or a test, that hangs, before the limit of the JUnit method that runs them all does. A script's
+     * default would also end a long test on a slow machine.
+     */
+    private static final Duration TIMEOUT = Duration.ofMinutes(4);
 
     /**
      * "file::test" (or "file::<file>") -> why it fails here. The starlarky files behind these three

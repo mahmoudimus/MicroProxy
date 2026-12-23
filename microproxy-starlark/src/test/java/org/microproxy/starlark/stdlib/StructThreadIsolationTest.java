@@ -13,7 +13,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.starlark.StarlarkScript;
 import org.microproxy.thirdparty.larky.modules.types.LarkyObject;
@@ -60,11 +59,6 @@ class StructThreadIsolationTest {
             "B = larky.struct(__eq__ = _eq, __hash__ = _hash)",
             "D = {A: 1}",
             "");
-
-    @BeforeEach
-    void noEvaluationIsCurrent() {
-        assertNull(StarlarkThread.current());
-    }
 
     private static StarlarkScript compile(String source, long maxSteps) throws Exception {
         return StarlarkScript.compile(source, "isolation.star",

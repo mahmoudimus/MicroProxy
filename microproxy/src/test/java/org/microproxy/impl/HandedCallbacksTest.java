@@ -28,6 +28,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.microproxy.FlowContext;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.TestSupport;
@@ -37,8 +38,9 @@ import org.microproxy.stats.StatsRegistry;
 /**
  * What the reading thread leaves to be written ({@link HandedFrames}), on a connection without a
  * socket: each frame is written or dropped, and what was to run then runs once, with no lock held.
- * The test's thread is the reading thread.
+ * The test's thread is the reading thread, and the one that sets up: no thread of its own for a method.
  */
+@Timeout(value = 5, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SAME_THREAD)
 class HandedCallbacksTest {
 
     private final CountDownLatch release = new CountDownLatch(1);
@@ -192,6 +194,7 @@ class HandedCallbacksTest {
     }
 
     @BeforeEach
+    @Timeout(value = 5, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SAME_THREAD)
     void setUp() {
         proxy = new DefaultHttpProxyServerBootstrap().withPort(0).start();
         endpoint = new Endpoint((DefaultHttpProxyServer) proxy);

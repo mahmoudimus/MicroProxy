@@ -21,16 +21,9 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class PropertyTest {
-
-  @BeforeEach
-  void noEvaluationIsCurrent() {
-    // StarlarkThreadCurrentTest checks that a finished evaluation leaves no thread current.
-    assertNull(StarlarkThread.current());
-  }
 
   private static StarlarkCallable accessor(StarlarkThread expectedThread, Tuple expectedArgs) {
     return new StarlarkCallable() {
