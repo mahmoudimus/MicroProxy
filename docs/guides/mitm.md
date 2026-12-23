@@ -130,8 +130,8 @@ mean:
 | `^(.+\.)?example\.com:443$` | `example.com` and its subdomains, on port 443 |
 | `^10\.` | addresses that start with `10.` |
 
-Both the `CONNECT` target and the server name the client sends (SNI) are checked. Ignore patterns win over allow
-patterns. Plain HTTP is not affected.
+Both the `CONNECT` target and the server name the client sends (SNI) are checked, without a final dot: `example.com.` is
+`example.com`. Ignore patterns win over allow patterns. Plain HTTP is not affected.
 
 <details markdown>
 <summary>Properties files and QUIC</summary>
