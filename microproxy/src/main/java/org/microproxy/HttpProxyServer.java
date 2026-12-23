@@ -43,10 +43,18 @@ public interface HttpProxyServer extends AutoCloseable {
      * HTTP/2 and HTTP/3 ones are sent GOAWAY, and exchanges in progress get up to the {@linkplain
      * #getDrainTime() drain time} to finish before every connection is closed. The state is then
      * {@link ServerState#STOPPED}.
+     *
+     * <p>Once they are closed, waits up to five seconds for the threads of the client connections and
+     * of the HTTP/2 connections to servers and chained proxies to end, and so for the filters,
+     * trackers and {@link ChainedProxy#disconnected()} they call. A hook called by a thread of an
+     * HTTP/2 connection to a server or chained proxy may stop the proxy: that thread is not waited for.
      */
     void stop();
 
-    /** Stops immediately, closing all connections without waiting. */
+    /**
+     * Stops without letting exchanges in progress finish: closes every connection now. Then waits
+     * for their threads as {@link #stop} does, up to five seconds.
+     */
     void abort();
 
     /** {@return where the proxy is in its life: {@link ServerState#LIVE} once started, until it drains or stops} */

@@ -2,12 +2,14 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.mahmoudimus.http2.HeaderField;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -16,6 +18,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.http.DefaultFullHttpResponse;
@@ -25,6 +28,7 @@ import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
 import org.microproxy.impl.CircuitBreakerProbe;
+import org.microproxy.impl.Http2OriginsProbe;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 
@@ -1197,5 +1201,188 @@ class UpstreamLeaksTest {
             proxy.stop();
         }
         assertEquals(2, disconnected.get(), "each connection closed");
+    }
+
+    /** Holds the hook it is until let go, on a proxy that is then stopped. */
+    private static final class HeldHook implements Runnable, AutoCloseable {
+        final CompletableFuture<Thread> called = new CompletableFuture<>();
+        private final CountDownLatch goOn = new CountDownLatch(1);
+        private final AtomicBoolean over = new AtomicBoolean();
+
+        @Override
+        public void run() {
+            called.complete(Thread.currentThread());
+            awaitQuietly(goOn);
+            over.set(true);
+        }
+
+        /** Stops {@code proxy}, and lets the hook go once that waits, or is done without. */
+        void assertStopWaits(HttpProxyServer proxy, boolean graceful) throws Exception {
+            AtomicBoolean overWhenStopped = new AtomicBoolean();
+            Thread stopping = Thread.ofPlatform().daemon().start(() -> {
+                if (graceful) proxy.stop();
+                else proxy.abort();
+                overWhenStopped.set(over.get());
+            });
+            TestSupport.eventually("stopped, or waiting",
+                    () -> !stopping.isAlive() || Http2OriginsProbe.closingAwaited(proxy));
+            close();
+            stopping.join();
+            assertTrue(called.isDone(), "the hook called");
+            assertTrue(overWhenStopped.get(), "stopped while the hook ran");
+            assertEquals(java.util.Set.of(), Http2OriginsProbe.closing(proxy), "threads kept");
+            assertEquals(ServerState.STOPPED, proxy.state());
+        }
+
+        @Override
+        public void close() {
+            goOn.countDown();
+        }
+    }
+
+    /**
+     * The thread that reads an HTTP/2 connection closes it when its server ends it, and always tells
+     * the trackers. A stopping proxy waits for what that thread calls: a chained proxy's {@code
+     * disconnected()}, a tracker's {@code serverDisconnected}.
+     */
+    @ParameterizedTest
+    @CsvSource({"disconnected, true", "disconnected, false", "serverDisconnected, true", "serverDisconnected, false"})
+    void aStoppingProxyWaitsForTheReadersOfItsHttp2Connections(String hook, boolean graceful) throws Exception {
+        try (H2TestOrigin h2 = new H2TestOrigin(Http2UpstreamTest.originContext(), s -> s.respond(200, true));
+                HeldHook held = new HeldHook()) {
+            HttpProxyServer proxy;
+            if (hook.equals("disconnected")) {
+                HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true));
+                proxy = proxies.start(oneConnection().withChainProxyManager(
+                        ChainTestSupport.always(http2Proxy(chained.getListenAddress(), held))));
+                assertEquals(200, get(proxy));
+                chained.stop();
+                held.called.get();
+            } else {
+                proxy = proxies.start(Http2UpstreamTest.mitm().withHttp2(true).plusActivityTracker(new ActivityTrackerAdapter() {
+                    @Override
+                    public void serverDisconnected(FullFlowContext flow, InetSocketAddress address) {
+                        held.run();
+                    }
+                }));
+                try (H2TestClient c = H2TestClient.connect(proxy.getListenAddress(), "localhost:" + h2.port(),
+                        Http2UpstreamTest.proxyCa.clientContext()).handshake()) {
+                    c.get(1, "/");
+                    assertEquals(200, c.response(1).status());
+                }
+            }
+            held.assertStopWaits(proxy, graceful);
+        }
+    }
+
+    /** An idle connection is closed by a thread of its own, which may go on after the reader has ended. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStoppingProxyWaitsForTheThreadThatClosesAnIdleHttp2Connection(boolean graceful) throws Exception {
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = true;
+        options.closeOnGoAway = false; // (or the reader may be the one to close)
+        try (H2TestOrigin h2 = new H2TestOrigin(null, options, s -> s.respond(200, true)); HeldHook held = new HeldHook()) {
+            HttpProxyServer proxy = proxies.start(oneConnection().withIdleConnectionTimeout(Duration.ofMillis(300))
+                    .withChainProxyManager(ChainTestSupport.always(
+                            http2Proxy(new InetSocketAddress(TestSupport.LOOPBACK, h2.port()), held))));
+            assertEquals(200, get(proxy));
+            Thread closer = held.called.get();
+            TestSupport.eventually("the reader gone", () -> Http2OriginsProbe.closing(proxy).stream().allMatch(closer::equals));
+            held.assertStopWaits(proxy, graceful);
+        }
+    }
+
+    /** A reader about to start is waited for like the others. */
+    @Test
+    void aStoppingProxyWaitsForAReaderAboutToStart() throws Exception {
+        try (HeldHook held = new HeldHook()) {
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap());
+            Runnable start = Http2OriginsProbe.aboutToStart(proxy, held);
+            CountDownLatch closed = new CountDownLatch(1);
+            proxy.closeOnStop(closed::countDown);
+            CompletableFuture<Void> stopped = CompletableFuture.runAsync(proxy::stop);
+            TestSupport.eventually("stopped, or waiting", () -> stopped.isDone() || Http2OriginsProbe.closingAwaited(proxy));
+            if (stopped.isDone()) stopped.get(); // (what it failed with)
+            start.run();
+            held.called.get();
+            assertFalse(stopped.isDone(), "stopped while the reader ran");
+            held.close();
+            stopped.get();
+            assertEquals(0, closed.getCount());
+            assertEquals(ServerState.STOPPED, proxy.state());
+        }
+    }
+
+    /** An interrupt ends the wait, and the stop still does the rest. */
+    @Test
+    void aStopInterruptedAsItWaitsStillEnds() throws Exception {
+        try (HeldHook held = new HeldHook()) {
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap());
+            Http2OriginsProbe.aboutToStart(proxy, held).run();
+            held.called.get();
+            CountDownLatch closed = new CountDownLatch(1);
+            proxy.closeOnStop(closed::countDown);
+            AtomicBoolean interrupted = new AtomicBoolean();
+            Thread stopping = Thread.ofPlatform().daemon().start(() -> {
+                proxy.stop();
+                interrupted.set(Thread.interrupted());
+            });
+            TestSupport.eventually("waiting", () -> Http2OriginsProbe.closingAwaited(proxy));
+            stopping.interrupt();
+            stopping.join();
+            assertEquals(0, closed.getCount());
+            assertEquals(ServerState.STOPPED, proxy.state());
+            assertTrue(interrupted.get(), "the interrupt kept");
+        }
+    }
+
+    /** A hook on such a thread may stop the proxy, which then does not wait for that thread. */
+    @Test
+    void aProxyStoppedByAnHttp2ConnectionsHookDoesNotWaitForItself() throws Exception {
+        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap().withHttp2Cleartext(true));
+        java.util.concurrent.atomic.AtomicReference<HttpProxyServer> proxy = new java.util.concurrent.atomic.AtomicReference<>();
+        CountDownLatch stopped = new CountDownLatch(1);
+        proxy.set(proxies.start(oneConnection().withChainProxyManager(ChainTestSupport.always(
+                http2Proxy(chained.getListenAddress(), () -> {
+                    proxy.get().stop();
+                    stopped.countDown();
+                })))));
+        assertEquals(200, get(proxy.get()));
+        chained.stop();
+        AtomicBoolean waited = new AtomicBoolean();
+        TestSupport.eventually("stopped", () -> {
+            if (Http2OriginsProbe.closingAwaited(proxy.get())) waited.set(true);
+            return waited.get() || stopped.getCount() == 0;
+        });
+        assertFalse(waited.get(), "the reader waits for itself");
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** The HTTP/2 chained proxy at {@code address}, whose {@code disconnected()} runs {@code hook}. */
+    private static ChainedProxy http2Proxy(InetSocketAddress address, Runnable hook) {
+        return new ChainedProxyAdapter() {
+            @Override
+            public InetSocketAddress getChainedProxyAddress() {
+                return address;
+            }
+
+            @Override
+            public boolean http2() {
+                return true;
+            }
+
+            @Override
+            public void disconnected() {
+                hook.run();
+            }
+        };
     }
 }

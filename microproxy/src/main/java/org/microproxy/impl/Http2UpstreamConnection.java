@@ -614,9 +614,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                     limits.untilExpiry(carrier.openedAt, System.nanoTime()));
             if (closed) lifetime.cancel(false);
         }
-        Thread.ofVirtual().name(server.name + (toProxy ? "-h2-proxy-" : tunnel ? "-h2-tunnel-" : "-h2-upstream-")
-                        + carrier.hostAndPort)
-                .start(this::run);
+        origins.closing.start(server.name + (toProxy ? "-h2-proxy-" : tunnel ? "-h2-tunnel-" : "-h2-upstream-")
+                + carrier.hostAndPort, this::run);
     }
 
     private static String describe(long limit) {
@@ -1806,12 +1805,15 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * {@link Unprocessed}), and the carrier connection closes, which counts it out of any pool.
      */
     void close(IOException cause) {
-        if (!closing.compareAndSet(false, true)) return;
-        try {
-            failStreams(cause);
-        } finally {
-            finishClose();
-        }
+        // (Known to a stopping proxy before the reader finds the connection closing, and ends.)
+        origins.closing.run(() -> {
+            if (!closing.compareAndSet(false, true)) return;
+            try {
+                failStreams(cause);
+            } finally {
+                finishClose();
+            }
+        });
     }
 
     /** {@link #close}'s first part, once {@link #closing} is set; {@link #finishClose} is the other. */
