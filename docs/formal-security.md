@@ -191,6 +191,18 @@ python3 scripts/security/check_quic_models.py
 Tools are cached outside the checkout; evidence is in `target/formal-security/`. CI repeats the
 checks. Normal Maven/interop tests still run separately. Formal tools are development dependencies.
 
+### Which proofs a pull request runs
+
+On `main`, and twice a week, CI runs every proof. A pull request into `main` skips ten long proof jobs when it changes
+only files they do not read. `scripts/ci/proof_scope.py` lists them:
+
+- the documentation and the examples
+- the proxy
+- the modules and tools that `quic` does not use
+
+Any other file runs every proof. So does a `pom.xml`, or a name that starts with a dot, in any directory. The other jobs
+always run. They include the checks that every change to a sealed source is declared.
+
 ## Timing and stronger implementation proofs
 
 ### Direct Java bytecode proof

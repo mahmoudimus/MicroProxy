@@ -26,6 +26,23 @@ env:
   KECCAK_PREDELTA_SHA256: 52b8e0142f4e7a78e8ead3e50459462c89831d2c105d9d5477c6c609d14f8db1
 
 jobs:
+  proof-scope:
+    # Whether the pull request changes anything that ten long proof jobs (5 to 50 minutes each) read. They are skipped
+    # only if this job says so: when it fails, or for anything but a pull request, they run.
+    # scripts/ci/test_proof_scope.py lists the jobs that always run, and requires the condition of every other.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      proofs: ${{ steps.scope.outputs.proofs }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # The pull request's merge commit and its parents, the base and the head
+          fetch-depth: 2
+      - name: Compare the pull request with its base
+        id: scope
+        run: python3 -I -B scripts/ci/proof_scope.py
+
   keccak-current-epoch:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -167,6 +184,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-secret-traces:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -209,6 +228,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-native-crypto-delivery:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -356,6 +377,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-shake-source-traces:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     # Current-source scope: proves the instrumented NativeShake traces, the two-run harness and every
     # changed caller on this checkout, requires the delivered verifiedcrypto Java to be byte-identical to
     # a fresh translation, and runs the secrecy and coverage controls. Coverage-only and proof receipts
@@ -385,6 +408,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-native-codec-source-traces:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     # Current-source scope: proves the instrumented NativeCodec traces, the two-run harness and every
     # changed caller (NativeSampling, NativeMlKem composition) on this checkout, requires the delivered verifiedcrypto Java to be byte-identical to
     # a fresh translation, and runs the secrecy and coverage controls. Coverage-only and proof receipts
@@ -414,6 +439,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-sampling-source-traces:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     # Current-source scope: proves the instrumented NativeSampling traces (with the explicitly released
     # prefix/acceptance-pattern values), the NativeJdkHash provider trace axioms, the two-run harness and the
     # NativeMlKem composition that binds the new ghost results on this checkout, requires the delivered
@@ -444,6 +471,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-mlkem-source-traces:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     # Current-source scope: proves the instrumented NativeMlKem traces (KeyGen, Encaps, Decaps and every
     # helper) in the NativeMlKem composition, the two-run harness (including the #117 V7 implicit-rejection
     # selection with independent keys and ciphertexts), requires the delivered verifiedcrypto Java to be
@@ -508,6 +537,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-polynomial-source-traces:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -560,6 +591,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-select-source-traces:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -726,6 +759,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-native-codec-sampling:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -760,6 +795,8 @@ jobs:
           if-no-files-found: ignore
 
   dafny-native-kem-current:
+    needs: proof-scope
+    if: ${{ !cancelled() && needs.proof-scope.outputs.proofs != 'skip' }}
     # Current-source scope: runs formal/crypto/native_kem_checks.py on this checkout (the keccak-004
     # historical job runs the released runner on released sources). --scope owned proves the owned ML-KEM
     # composition (NativeMlKem, NativeJdkHash, native_kem_domain), the provider audit, the semantic mutation
