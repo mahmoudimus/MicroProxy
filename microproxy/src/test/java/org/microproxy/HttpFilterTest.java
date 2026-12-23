@@ -158,6 +158,27 @@ class HttpFilterTest {
     }
 
     @Test
+    void aResponseOverTheBufferIsStreamedUnlessTheFilterRefusesIt() {
+        start(req -> new HttpFilters() {
+            @Override
+            public int responseBufferSizeInBytes(org.microproxy.http.HttpResponse response) {
+                return 10;
+            }
+
+            @Override
+            public boolean refusesResponseOverBuffer(org.microproxy.http.HttpResponse response) {
+                return req.uri().endsWith("/refused");
+            }
+        }, 0, 0);
+        HttpResponse<String> streamed = get(client(proxy), url(origin, "/streamed"));
+        assertEquals(200, streamed.statusCode());
+        assertTrue(streamed.body().startsWith("method: GET"), streamed.body());
+        HttpResponse<String> refused = get(client(proxy), url(origin, "/refused"));
+        assertEquals(502, refused.statusCode());
+        assertEquals("Bad Gateway", refused.body());
+    }
+
+    @Test
     void bufferedResponseCanBeRewritten() {
         start(req -> new HttpFilters() {
             @Override

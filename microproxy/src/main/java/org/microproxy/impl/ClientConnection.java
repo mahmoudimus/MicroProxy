@@ -6532,9 +6532,14 @@ final class ClientConnection implements Runnable {
         } else if (!switching) {
             int filterBuffer = filters.responseBufferSizeInBytes(response);
             if (filterBuffer > 0) {
+                boolean refuse = filters.refusesResponseOverBuffer(response);
+                if (refuse && framing.kind() == Framing.Kind.LENGTH && framing.length() > filterBuffer) {
+                    throw responseTooLarge(ex, conn, filterBuffer);
+                }
                 // Buffer on the filter's request; if the body is larger, stream it after all.
                 FullHttpResponse full = aggregateResponse(response, framing, body, filterBuffer, request.method(),
                         prefetched);
+                if (full == null && refuse) throw responseTooLarge(ex, conn, filterBuffer);
                 if (full != null) {
                     head = full;
                     body = null;
@@ -6549,8 +6554,9 @@ final class ClientConnection implements Runnable {
         }
         ex.flow.hookSource(source(ResponseSource.SERVER, head, upstreamStatus, res));
         if (filtered instanceof FullHttpMessage && body != null) {
-            // The filter replaced a streamed response with a complete one: discard the original body.
-            serverKeepAlive &= drain(body);
+            // The filter replaced a streamed response with a complete one: the client is not to wait for
+            // the rest of the original, which may be long, or never end.
+            serverKeepAlive = serverKeepAlive && conn.drain(body);
             body = null;
         }
 
@@ -6597,7 +6603,7 @@ final class ClientConnection implements Runnable {
                 : withHeaders(hooked, hooked.headers().copy().add("Set-Cookie", ex.hashCookie));
         if (finalResponse instanceof FullHttpMessage && body != null) {
             // Replaced by a complete response here too: the server's body must not follow it.
-            serverKeepAlive &= drain(body);
+            serverKeepAlive = serverKeepAlive && conn.drain(body);
             body = null;
         }
         if (switching && finalResponse.status().code() != 101) {
@@ -6813,17 +6819,6 @@ final class ClientConnection implements Runnable {
         if (ex.releasedServer != conn) conn.close();
         abortClient(ex);
         return false;
-    }
-
-    private static boolean drain(MessageBody body) {
-        try {
-            while (body.next() != null) {
-                // discard
-            }
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
     }
 
     @FunctionalInterface
@@ -12195,6 +12190,14 @@ final class ClientConnection implements Runnable {
                 request.uri(), request.headers(), buffer.toByteArray());
         if (ex.body.hasBody() || trailers != null && !trailers.isEmpty()) frame(full, trailers);
         return full;
+    }
+
+    /** Refuses a response with a body larger than the {@code limit} up to which filters must see it whole. */
+    private static ServerFailure responseTooLarge(Exchange ex, ServerConnection conn, int limit) {
+        String message = "response body larger than the " + limit + " bytes a filter must see whole";
+        LOG.log(Level.WARNING, ex.log + "refusing the response from " + conn.hostAndPort + ": " + message);
+        return new ServerFailure(message,
+                new InvertingProxyExchange.RefusedAnswer("proxy_failure:response_too_large", message));
     }
 
     /**

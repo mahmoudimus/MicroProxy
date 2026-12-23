@@ -77,6 +77,44 @@ class HttpFiltersChainTest {
     }
 
     @Test
+    void anyFilterCanRefuseAResponseOverTheBuffer() {
+        HttpFiltersSource other = source("a", false, 10, true);
+        assertFalse(refuses(other, other));
+        assertTrue(refuses(other, refusing(5)));
+        assertTrue(refuses(refusing(5), other));
+        assertTrue(refuses(HttpFiltersChain.of(other, refusing(5)), other), "a chain in a chain");
+        // One that did not ask for the body has no say.
+        assertFalse(refuses(other, refusing(0)));
+        assertFalse(refuses(refusing(0), other));
+        assertFalse(refuses(refusing(0), refusing(0)));
+    }
+
+    private static HttpFiltersSource refusing(int size) {
+        return (request, flow) -> new HttpFilters() {
+            private boolean asked;
+
+            @Override
+            public int responseBufferSizeInBytes(HttpResponse response) {
+                assertFalse(asked, "asked once");
+                asked = true;
+                return size;
+            }
+
+            @Override
+            public boolean refusesResponseOverBuffer(HttpResponse response) {
+                return true;
+            }
+        };
+    }
+
+    private static boolean refuses(HttpFiltersSource... sources) {
+        HttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+        HttpFilters f = HttpFiltersChain.of(sources).filterRequest(REQUEST, null);
+        f.responseBufferSizeInBytes(response);
+        return f.refusesResponseOverBuffer(response);
+    }
+
+    @Test
     void firstShortCircuitWinsAndAnyFilterCanRefuseMitm() {
         HttpFilters f = HttpFiltersChain.of(source("a", true, 0, true), source("b", true, 0, false))
                 .filterRequest(REQUEST, null);

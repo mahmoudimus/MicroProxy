@@ -122,13 +122,32 @@ public interface HttpFilters {
      * receive the head and body as one {@link org.microproxy.http.FullHttpResponse} in {@link
      * #serverToProxyResponse}, or 0 to stream. Unlike {@link
      * HttpFiltersSource#getMaximumResponseBufferSizeInBytes()}, a body larger than the size is not
-     * an error: it is streamed through as usual. Ignored when the source already buffers.
+     * an error: it is streamed through as usual, unless {@link #refusesResponseOverBuffer} refuses
+     * it. Ignored when the source already buffers.
      *
      * @param response the response being handled
      * @return the requested body buffer limit in bytes, or zero to stream
      */
     default int responseBufferSizeInBytes(HttpResponse response) {
         return 0;
+    }
+
+    /**
+     * Whether a response whose body is larger than {@link #responseBufferSizeInBytes} allows is
+     * refused rather than streamed through, for filters that must not let a body pass unseen, such
+     * as one that masks data. The client then gets none of it: the request fails as {@link
+     * ProxyFailure.BadServerResponse} ({@code 502}), with the details {@code
+     * proxy_failure:response_too_large}. A {@code Content-Length} over the size is refused before
+     * the body is read. Asked right after {@code responseBufferSizeInBytes} returned a size above
+     * zero for the same response, and only then. In a {@link HttpFiltersChain}, whose size is its
+     * filters' largest, any filter that gave a size may refuse. Filters that wrap others must pass
+     * this method on along with {@code responseBufferSizeInBytes}, or a refusal is lost.
+     *
+     * @param response the response being handled
+     * @return whether to refuse a larger body
+     */
+    default boolean refusesResponseOverBuffer(HttpResponse response) {
+        return false;
     }
 
     /** Called when the server did not respond within the idle timeout. */

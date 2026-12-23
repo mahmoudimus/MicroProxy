@@ -155,7 +155,7 @@ MicroProxy.bootstrap()
 | `UnresolvedHost` | the server's name was not found | `502` |
 | `ConnectFailed` | the server, or a [chained proxy](chained-proxies.md#when-a-chained-proxy-refuses-the-connect), refused or could not be reached | `502` |
 | `TlsFailed` | TLS with the server or a chained proxy failed | `502` |
-| `BadServerResponse` | the response was malformed or cut short | `502` |
+| `BadServerResponse` | the response was malformed, cut short, or [too large](rewriting-bodies.md#in-a-filter) for a filter that must see all of it | `502` |
 | `NoRoute` | the request names no host, or no proxy may take it | `502` |
 | `ServerTimeout` | the server did not answer, or stopped reading, for the idle timeout | `504` |
 | `NoConnectionAvailable` | the connection pool is full | `503` |

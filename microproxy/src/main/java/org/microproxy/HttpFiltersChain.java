@@ -99,6 +99,8 @@ public final class HttpFiltersChain implements HttpFiltersSource {
     /** The filters of several sources for one request. */
     public static final class Chained implements HttpFilters {
         private final List<HttpFilters> members;
+        /** The members that asked to buffer the response: only they may refuse one too large. */
+        private List<HttpFilters> buffering = List.of();
 
         Chained(List<HttpFilters> members) {
             this.members = members;
@@ -157,8 +159,24 @@ public final class HttpFiltersChain implements HttpFiltersSource {
         @Override
         public int responseBufferSizeInBytes(HttpResponse response) {
             int max = 0;
-            for (HttpFilters f : members) max = Math.max(max, f.responseBufferSizeInBytes(response));
+            List<HttpFilters> asked = List.of();
+            for (HttpFilters f : members) {
+                int size = f.responseBufferSizeInBytes(response);
+                if (size <= 0) continue;
+                if (asked.isEmpty()) asked = new ArrayList<>(members.size());
+                asked.add(f);
+                max = Math.max(max, size);
+            }
+            buffering = asked;
             return max;
+        }
+
+        @Override
+        public boolean refusesResponseOverBuffer(HttpResponse response) {
+            for (HttpFilters f : buffering) {
+                if (f.refusesResponseOverBuffer(response)) return true;
+            }
+            return false;
         }
 
         @Override

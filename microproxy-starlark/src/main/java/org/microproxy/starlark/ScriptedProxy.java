@@ -110,8 +110,11 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
  *       later hooks of the session see it as {@code ctx.client_hello}.
  *   <li>{@code buffer_request(req, ctx)}: whether to buffer this request's body so {@code
  *       on_request} can read {@code req.body}. Default: no.
- *   <li>{@code buffer_response(req, res, ctx)}: whether to buffer this response's body. Default:
- *       text bodies in a coding the proxy can decode, except event streams.
+ *   <li>{@code buffer_response(req, res, ctx)}: whether to buffer this response's body. A body
+ *       larger than {@link Builder#maxBodySize} is then refused with {@code 502}, so that none
+ *       passes unseen; {@code "if_fits"} instead of {@code True} lets it pass, without its body in
+ *       {@code on_response}, as the default does: text bodies in a coding the proxy can decode,
+ *       except event streams.
  *   <li>{@code on_websocket_frame(req, frame, ctx)}: for each frame of an upgraded WebSocket
  *       connection, in both directions. Assign {@code frame.text} or {@code frame.payload} to
  *       change it; return {@code False} to drop it, or {@code None} to forward it.
@@ -198,7 +201,8 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
  *       whole), or {@code None} until the bytes say.
  * </ul>
  *
- * <p>A failing hook is logged and answered with {@code 500}; a failing {@code allow_mitm} or
+ * <p>A failing hook ({@code buffer_request} and {@code buffer_response} too: nothing of the message passes) is logged and
+ * answered with {@code 500}; a failing {@code allow_mitm} or
  * {@code on_client_hello} declines interception, a failing {@code upstream} rejects the request with {@code 502}, and a
  * failing {@code on_failure} leaves the answer to the responder or the default, and a failing
  * {@code upstream_policy} the proxy's policy and limits. A failing {@code filter_config} sets no
@@ -333,7 +337,9 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         }
 
         /**
-         * The most body bytes buffered for a script (default 10 MiB).
+         * The most body bytes buffered for a script (default 10 MiB). A request over it that {@code
+         * buffer_request} asked for is answered {@code 413}, a response that {@code buffer_response}
+         * asked for {@code 502}.
          *
          * @param maxBodySize the positive buffer limit in bytes
          * @return this builder
@@ -620,6 +626,14 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
          * {@code 400}.
          */
         private boolean filterConfigAmbiguous;
+        /** Set when {@code buffer_request} failed: the request is answered {@code 500}, as {@code on_request} may need its body. */
+        private boolean bufferRequestFailed;
+        /** Whether the response's body is held for {@code on_response}, unless it is too large. */
+        private boolean bodyHeld;
+        /** Whether {@code buffer_response} asked for the body, so that one too large is refused. */
+        private boolean bodyRequired;
+        /** Set when {@code buffer_response} failed: the response is answered {@code 500}, as {@code on_response} may need its body. */
+        private boolean bufferResponseFailed;
 
         ScriptFilters(StarlarkScript s, HttpRequest original, FlowContext flow) {
             this.s = s;
@@ -631,6 +645,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
 
         @Override
         public int requestBufferSizeInBytes(HttpRequest request) {
+            bufferRequestFailed = false;
             if (!s.defines("buffer_request")) return 0;
             try {
                 Object r = s.call(flow, "buffer_request", mu, new ScriptRequest(request, secure, true), ctx);
@@ -640,6 +655,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            bufferRequestFailed = true;
             return 0;
         }
 
@@ -694,6 +710,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             if (!(httpObject instanceof HttpRequest request)) return null;
             if (filterConfigFailed) return scriptError();
             if (filterConfigAmbiguous) return ambiguousPath();
+            if (bufferRequestFailed) return scriptError();
             req = new ScriptRequest(request, secure, false, flow);
             if (s.defines("on_response")) {
                 // Keep the server from choosing a coding (dcb, ...) the script could not read.
@@ -747,26 +764,51 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
 
         @Override
         public int responseBufferSizeInBytes(HttpResponse response) {
-            if (!s.defines("on_response")) return 0;
+            // (What an earlier call chose, if there was one, is over.)
+            bodyRequired = false;
+            bufferResponseFailed = false;
+            bodyHeld = holdsBody(response);
+            return bodyHeld ? maxBodySize : 0;
+        }
+
+        @Override
+        public boolean refusesResponseOverBuffer(HttpResponse response) {
+            return bodyRequired;
+        }
+
+        private boolean holdsBody(HttpResponse response) {
+            if (!s.defines("on_response")) return false;
             if (s.defines("buffer_response")) {
                 try {
                     Object r = s.call(flow, "buffer_response", mu, request(), received(response, true), ctx);
-                    return s.truth(r) ? maxBodySize : 0;
+                    boolean held = s.truth(r);
+                    bodyRequired = held && !"if_fits".equals(r);
+                    return held;
                 } catch (EvalException e) {
                     failed("buffer_response", e);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-                return 0;
+                bufferResponseFailed = true;
+                return false;
             }
             return HttpBodies.isText(response) && HttpBodies.canDecode(response)
-                    && !"text/event-stream".equals(HttpBodies.mediaType(response)) ? maxBodySize : 0;
+                    && !"text/event-stream".equals(HttpBodies.mediaType(response));
         }
 
         @Override
         public HttpObject serverToProxyResponse(HttpObject httpObject) {
             if (!(httpObject instanceof HttpResponse response) || !s.defines("on_response")) return httpObject;
+            if (bufferResponseFailed) return scriptError();
             ScriptResponse res = received(response, false);
+            if (bodyHeld && !res.buffered()) {
+                // "if_fits" chose this. Without the hook no one did, and on_response may be there to hide something.
+                boolean chosen = s.defines("buffer_response");
+                LOG.log(chosen ? Level.INFO : Level.WARNING, () -> s.name() + ": the body of the response to "
+                        + request().request().method() + " " + withoutSecrets(request().request().uri()) + " is larger than "
+                        + maxBodySize + " bytes, so on_response does not see it"
+                        + (chosen ? "" : "; define buffer_response to refuse such responses, or to say that they may pass"));
+            }
             try {
                 Object r = s.call(flow, "on_response", mu, request(), res, ctx);
                 if (r instanceof ScriptResponse replacement && replacement != res) return replacement.response();

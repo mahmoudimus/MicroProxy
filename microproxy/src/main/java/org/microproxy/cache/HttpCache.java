@@ -468,7 +468,7 @@ public final class HttpCache implements HttpFiltersSource {
 
         @Override
         public HttpResponse proxyToServerFailure(ProxyFailure failure) {
-            if (!answered && !sawServerResponse && candidate != null) {
+            if (!answered && !sawServerResponse && candidate != null && !tooLarge()) {
                 int status = failure.status().code();
                 if ((status == 502 || status == 504) && serveStaleOnError && !requestCc.has("no-cache")
                         && !revalidationRequired(candidate.cacheControl())) {
@@ -479,6 +479,14 @@ public final class HttpCache implements HttpFiltersSource {
                 }
             }
             return null;
+        }
+
+        /**
+         * Whether the server did answer, with a response too large for a filter that must see it whole
+         * ({@link HttpFilters#refusesResponseOverBuffer}): no failure of the server's to cover for.
+         */
+        private boolean tooLarge() {
+            return ctx != null && ctx.responseCodeDetails().filter("proxy_failure:response_too_large"::equals).isPresent();
         }
 
         private HttpResponse serve(CachedResponse stored, long now, String status) {

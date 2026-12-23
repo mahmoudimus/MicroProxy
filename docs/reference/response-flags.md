@@ -18,6 +18,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | TLS with the server or a chained proxy failed (`TlsFailed`) | `UF`, and `%UPSTREAM_TRANSPORT_FAILURE_REASON%` (`TlsFailed.reason()`: `certificate_revoked: ...`) | `proxy_failure:tls_failed` |
 | the server did not answer in time (`ServerTimeout`) | `UT` | `proxy_failure:server_timeout` (`upstream_response_timeout` mid-response) |
 | a malformed response (`BadServerResponse`), one whose head has more fields than `max_headers_count` included | `UPE` | `proxy_failure:bad_server_response` |
+| a response body larger than a filter or [script](starlark-api.md#large-bodies) that must see it whole may hold (`BadServerResponse`, `502`) | `UPE` | `proxy_failure:response_too_large` |
 | the server closed before its response head was complete | `UC` | `proxy_failure:bad_server_response` |
 | the server reset or closed mid-response | `UR` | `upstream_reset_after_response_started` |
 | nowhere to send it (`NoRoute`) | `NR` | `proxy_failure:no_route` |

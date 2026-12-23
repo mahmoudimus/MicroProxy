@@ -706,7 +706,7 @@ client connections has no limit** until you [set one](#client-connection-limits)
 | HTTP/3 | streams, headers, flow control, and floods of unknown frames and streams | [HTTP/3 limits](guides/http3.md#limits) |
 | SOCKS handshake | the TLS handshake timeout for all of it | [SOCKS hardening](guides/socks.md#hardening) |
 | WebSocket messages | 16 MiB, joined or decompressed. Then the connection closes with 1009. | [WebSockets](guides/websockets.md) |
-| Bodies that filters read | 64 MiB decoded. A buffered request over the filter's limit gets `413`. | [Bodies](guides/rewriting-bodies.md) |
+| Bodies that filters read | 64 MiB decoded. A buffered request over the filter's limit gets `413`; a response passes unread, or gets `502` if a filter or script [insists](reference/starlark-api.md#large-bodies). | [Bodies](guides/rewriting-bodies.md) |
 | QUIC and CONNECT-UDP flows | clients, flows per address and queues. Datagrams over it are dropped. | [QUIC](guides/transparent-mode.md#transparent-quic), [CONNECT-UDP](guides/masque.md) |
 | QUIC messages | `--quic-max-message-size`, then the stream is reset | [Framing](guides/quic-hooks.md#quic-message-framing) |
 | Scripts | steps, time and memory for each call. No files, network or processes. | [Budgets](reference/starlark-api.md#script-budgets) |
@@ -792,6 +792,10 @@ The [timing review](security-timing-audit.md) lists the comparisons, advisories 
 - **Logged URLs show their query**, tokens included, unless you name the parameters with `redactQueryParams(...)`.
 - **OpenTelemetry spans show the query and the `User-Agent`**, unless you
   [leave them out](observability/opentelemetry.md#keep-secrets-out).
+- **Hiding data in responses needs the whole body.** In a script, return `True` from `buffer_response`: a body too large to
+  hold is then [refused with a `502`](guides/scripting.md#hiding-data-in-responses). Take `Range` away from requests, so that
+  nothing is split across two parts. Body rules (`--modify-body`,
+  `RewriteRules`) and scripts without that hook let one over 10 MiB pass as it is.
 - **HAR and WARC files are complete**, passwords and cookies included ([HAR](guides/addons.md#har-files),
   [WARC](guides/warc.md)).
 - **Other users of the machine can read your command line** (`ps`). Use `--admin-token-file` and `--script-var-file` instead
