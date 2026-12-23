@@ -18,8 +18,8 @@ import java.util.regex.Pattern;
  *
  * <ul>
  *   <li>Port 9000, HTTP and WebSocket: answers with the request it got, so you see what reached
- *       it. {@code /card.json} is a JSON document, {@code /api/flaky} fails twice, then works. A
- *       WebSocket gets its own messages back.
+ *       it. {@code /card.json} is a JSON document, {@code /large.json} one of 12 MiB, {@code
+ *       /api/flaky} fails twice, then works. A WebSocket gets its own messages back.
  *   <li>Port 9001, a mail server (POP3) that says yes to every command.
  * </ul>
  */
@@ -82,6 +82,8 @@ public class LocalServer {
         String path = head.toString().split(" ")[1];
         if (path.endsWith("/card.json")) {
             answer(out, "200 OK", "application/json", "{\"name\": \"Ada\", \"card\": \"4111111111111111\"}\n");
+        } else if (path.endsWith("/large.json")) {
+            answer(out, "200 OK", "application/json", "{\"card\": \"4111111111111111\"}" + " ".repeat(12 << 20) + "\n");
         } else if (path.endsWith("/api/flaky") && FLAKY.incrementAndGet() % 3 != 0) {
             answer(out, "503 Service Unavailable", "text/plain", "try again\n");
         } else if (path.endsWith("/api/flaky")) {

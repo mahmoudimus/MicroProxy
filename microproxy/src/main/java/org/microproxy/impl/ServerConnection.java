@@ -491,6 +491,39 @@ class ServerConnection {
         return new HttpCodec.BodyReader(in, framing, limits);
     }
 
+    /** How much of a body that nobody wants is read, and for how long, to keep the connection. */
+    private static final int MAX_DRAINED = 64 * 1024;
+    /** Replaceable by tests. */
+    static volatile long drainNanos = TimeUnit.MILLISECONDS.toNanos(100);
+
+    /**
+     * Discards the rest of {@code body}, a response's that is not to be sent, if it is short and
+     * comes at once: whether it has been read to its end, so that the connection can be kept. If
+     * not, it is to be closed. (Of a stream only what has come is read: resetting it costs less than
+     * waiting.)
+     */
+    boolean drain(MessageBody body) {
+        if (body.declaredLength() > MAX_DRAINED) return false;
+        long deadline = System.nanoTime() + drainNanos;
+        // (A throttled read's wait ends then too.)
+        try (RateLimiter.Bound bound = RateLimiter.bound(deadline)) {
+            if (!multiplexed()) in.beginResponseDeadline(socket, deadline);
+            try {
+                for (long left = MAX_DRAINED; !multiplexed() || body.hasBufferedInput(); ) {
+                    HttpContent content = body.next();
+                    if (content == null) return true;
+                    left -= content.contentLength();
+                    if (left < 0) return false;
+                }
+                return body.isDone();
+            } finally {
+                if (!multiplexed()) in.endDeadline();
+            }
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     /** The exchange is over and the connection reusable: gives back the buffers it held. */
     void exchangeDone() {
         in.release();

@@ -55,7 +55,7 @@ A script defines only the functions it needs. Each hook links to a tested exampl
 | To | Hooks |
 |---|---|
 | answer or change requests and responses | [`on_request`](../reference/starlark-examples.md#on_request), [`on_response`](../reference/starlark-examples.md#on_response) |
-| read whole bodies | [`buffer_request`](../reference/starlark-examples.md#buffer_request), [`buffer_response`](../reference/starlark-examples.md#buffer_response) |
+| [read whole bodies](#hiding-data-in-responses) | [`buffer_request`](../reference/starlark-examples.md#buffer_request), [`buffer_response`](../reference/starlark-examples.md#buffer_response) |
 | send a request through another proxy | [`upstream`](../reference/starlark-examples.md#upstream) |
 | [choose which HTTPS to open](#deciding-by-the-clienthello) | [`allow_mitm`](../reference/starlark-examples.md#allow_mitm), [`on_client_hello`](../reference/starlark-examples.md#on_client_hello) |
 | [write your own error pages](#answering-failures) | [`on_failure`](../reference/starlark-examples.md#on_failure) |
@@ -75,6 +75,31 @@ The [Starlark API](../reference/starlark-api.md) says when each one runs and wha
 
 A proxy that `upstream` returns needs [`--allow-internal`](../security.md#which-servers-clients-can-reach-ssrf) when it is on
 your own machine or network.
+
+## Hiding data in responses
+
+Ask for the body with `buffer_response`, then change it in `on_response`:
+
+```python
+def on_request(req, ctx):
+    req.headers.remove("Range")  # whole answers only: a part could begin within a number
+
+def buffer_response(req, res, ctx):
+    return "json" in res.headers.get("Content-Type", "")
+
+def on_response(req, res, ctx):
+    if res.text != None:  # None: not JSON, so not asked for
+        res.text = re.sub(r"\b[0-9]{13,16}\b", "[card]", res.text)
+```
+
+A body over 10 MiB that the hook asked for is refused with a `502`, so none passes unmasked. To let large ones pass as they
+are, return `"if_fits"` instead of `True`.
+
+> **Take `Range` away from requests, or refuse a `206`.** A client can ask for an answer in parts. The script sees each part,
+> also of a body that is too large as a whole, but finds no number that is split across two of them.
+
+> **Without `buffer_response`, a large response passes unmasked.** Text is then read by itself, but a body over 10 MiB goes
+> to the client as it is, with a warning in the log. [Large bodies](../reference/starlark-api.md#large-bodies) has the details.
 
 ## Deciding by the ClientHello
 
@@ -739,7 +764,7 @@ A hook that fails is logged with its stack trace. Then:
 
 | Hook | What happens |
 |---|---|
-| `on_request`, `on_response`, `filter_config` | the client gets a `500` that says nothing about the script |
+| `on_request`, `on_response`, `buffer_request`, `buffer_response`, `filter_config` | the client gets a `500` that says nothing about the script |
 | `upstream` | the client gets a `502` |
 | `authenticate` | the request is refused |
 | `allow_mitm`, `on_client_hello` | the connection stays closed |

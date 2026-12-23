@@ -31,7 +31,7 @@ final class InvertingProxyExchange extends ServerConnection {
             name -> name.length() > FIELD_PREFIX.length()
                     && name.replace('_', '-').toLowerCase(Locale.ROOT).startsWith(FIELD_PREFIX);
 
-    /** An answer of the agent's that is refused, and why, for the user's flow. */
+    /** An answer of the agent's, or any server's, that is refused, and why, for the user's flow. */
     static final class RefusedAnswer extends IOException {
         final String details;
 

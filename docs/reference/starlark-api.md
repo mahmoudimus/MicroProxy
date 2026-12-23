@@ -16,14 +16,44 @@ Define only what you need. Every hook has a tested [example](starlark-examples.m
 | `on_request(req, ctx)` | for every request, `CONNECT` and requests inside opened HTTPS included | `None` to go on, `response(...)` to answer | [example](starlark-examples.md#on_request) |
 | `on_response(req, res, ctx)` | for every response from a server | `None`, or `response(...)` to replace it | [example](starlark-examples.md#on_response) |
 | `buffer_request(req, ctx)` | before `on_request`, if there is a body | `True` to read it into `req.body`. Without this hook it is not read | [example](starlark-examples.md#buffer_request) |
-| `buffer_response(req, res, ctx)` | before `on_response` | `True` to read the body into `res.body`. Without this hook, text is read, except `text/event-stream` | [example](starlark-examples.md#buffer_response) |
+| `buffer_response(req, res, ctx)` | before `on_response` | `True` to read the body into `res.body`, and refuse a [larger one](#large-bodies); `"if_fits"` to let that pass. Without this hook, text is read, except `text/event-stream` | [example](starlark-examples.md#buffer_response) |
 | `on_failure(req, failure, ctx)` | when the proxy must answer itself ([failures](../guides/filters.md#failure-responses)) | `response(...)`, or `None` for the usual answer | [example](starlark-examples.md#on_failure) |
 
 > **Compare `req.host`, not `req.url`.** `ADS.example.com.` is the same host as `ads.example.com`, and `req.host` is
 > `ads.example.com` for both. `req.url` and `req.headers["host"]` keep the client's spelling.
 
-> **A rule must handle a large response.** One over 10 MiB is not buffered: it goes to the client as it is, and `res.body`
-> is `None`. A script that hides data should check for that and answer with `response(502, ...)`.
+### Large bodies
+
+A script can read a body of up to 10 MiB, counted as it is sent, so compressed. In Java, `maxBodySize(n)` sets another limit.
+What happens to a larger one depends on how it was asked for:
+
+| Asked for by | A larger body |
+|---|---|
+| `buffer_request` returns `True` | the client gets a `413` |
+| `buffer_response` returns `True` | the client gets a `502` and nothing of the body |
+| `buffer_response` returns `"if_fits"` | it goes to the client as it is. `res.body` is `None`, and the log has a line at info level |
+| no `buffer_response`, for text | the same, but the log line is a warning. Define the hook to choose |
+
+> **A script that hides data needs `buffer_response` with `True`.** With `"if_fits"`, or without the hook, a large response
+> passes with everything in it. It must [take `Range` away](../guides/scripting.md#hiding-data-in-responses) from requests too.
+
+<details markdown>
+<summary>What the 502 means for the other hooks, logs and streams</summary>
+
+- `on_response` does not run. `on_failure` does: `failure.kind` is `"bad_server_response"`, and
+  `ctx.response_code_details` is `"proxy_failure:response_too_large"`. The [response flag](response-flags.md) is `UPE`.
+- The log has a warning with the server and the limit.
+- If `buffer_request` or `buffer_response` itself fails, the client gets a `500` and nothing of the body goes on, as when
+  `on_request` or `on_response` fails.
+- A response whose `Content-Length` is over the limit is refused before its body is read. Any other is held until it ends or
+  is too large, so the client gets nothing before that. The connection to the server is closed.
+- Every true value but `"if_fits"` counts as `True`.
+- The cache does not answer with an old response in its place.
+- Do not ask for bodies that never end, such as `text/event-stream`: the client waits, and then gets the `502`.
+- A compressed body may unpack to 64 MiB. Reading `res.body` or `res.text` of a larger one fails the hook, which is a `500`.
+- When another filter holds the response with a larger limit, the script sees the body up to that limit.
+
+</details>
 
 ### Routing, HTTPS and access
 
@@ -98,7 +128,7 @@ Define only what you need. Every hook has a tested [example](starlark-examples.m
 | `method` | to read and assign |
 | `uri` | assign it to change the path, or to send the request to another server |
 | `headers` | [headers](#headers), to read and change |
-| `body`, `text` | the decoded body as bytes or text, to read and assign. `None` if it was not buffered |
+| `body`, `text` | the decoded body as bytes or text, to read and assign. `None` if it was not buffered, or [too large](#large-bodies) |
 | `http_version` | what the client speaks: `"HTTP/1.0"`, `"HTTP/1.1"`, `"HTTP/2"` or `"HTTP/3"` |
 | `mirror` | assign it in `on_request` to decide about [mirroring](../guides/mirroring.md#per-request-from-filters-and-scripts): `True`, `False`, a target or `None` |
 
