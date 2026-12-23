@@ -194,14 +194,19 @@ holds for a configured destination: a reverse proxy to `http://169.254.169.254` 
 <details markdown>
 <summary>How a host is read before it is judged</summary>
 
-- `user@host` is refused. Percent-encoding is decoded once, and refused if anything is still encoded.
-- A trailing dot is removed, and names that are not ASCII go through IDNA.
+- `user@host` is refused. A client's percent-encoded host, or one that is not ASCII, [gets a `400`](guides/forward-proxy.md#request-targets)
+  before that.
+- In a host that a filter or script chose, percent-encoding is decoded once, and refused if anything is still encoded. A name
+  that is not ASCII goes through IDNA.
+- A trailing dot is removed.
 - A host whose last label is a number is an IPv4 address: `2130706433`, `0x7f.1`, `0177.0.0.1`, `127.1`. The C
   library (`inet_aton`) and Java read some differently, so every reading is judged. Any form but plain dotted decimal is
   refused.
 - An address that `proxyToServerResolutionStarted` returns is judged too, and so is what a DNS-over-HTTPS resolver answers.
 - A refused `CONNECT`, HTTP/2 or HTTP/3 stream or CONNECT-UDP request also gets `403`. A SOCKS client gets "connection not
   allowed", or "host unreachable" for a name.
+- **Block an address with `--deny-destination`, not with a rule on the host's text.** `[::ffff:192.0.2.1]` reaches `192.0.2.1`,
+  and only the policy knows that they are one address.
 - An IP literal, or a reserved name such as `localhost`, gets `403`, as it needs no lookup.
 
 </details>

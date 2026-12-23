@@ -145,12 +145,17 @@ class DestinationPolicyProxyTest {
         List<String> spellings = List.of("127.0.0.1", "127.1", "127.0.1", "2130706433", "0x7f.1", "0x7f000001", "0177.0.0.1",
                 "017700000001", "127.0.0.1.", "localhost", "LOCALHOST", "localhost.", "foo.localhost", "[::1]",
                 "[::ffff:127.0.0.1]", "[::ffff:7f00:1]", "[::127.0.0.1]", "[64:ff9b::7f00:1]", "[2002:7f00:1::]",
-                "[2001:0:4136:e378:8000:63bf:80ff:fffe]", "%31%32%37.0.0.1", "127%2e0%2e0%2e1", "127.0.0.1%2e");
+                "[2001:0:4136:e378:8000:63bf:80ff:fffe]");
         for (String host : spellings) {
             String viaRequest = forward(host, listener.port());
             assertEquals("403", status(viaRequest), host + ": " + viaRequest);
             String viaConnect = connect(host + ":" + listener.port());
             assertEquals("403", status(viaConnect), host + ": " + viaConnect);
+        }
+        // Percent-encoded, it is no host the proxy takes.
+        for (String host : List.of("%31%32%37.0.0.1", "127%2e0%2e0%2e1", "127.0.0.1%2e")) {
+            assertEquals("400", status(forward(host, listener.port())), host);
+            assertEquals("400", status(connect(host + ":" + listener.port())), host);
         }
         assertNoConnection(listener);
         assertEquals(2 * spellings.size(), value(proxy.getStats(), "destination.denied"));

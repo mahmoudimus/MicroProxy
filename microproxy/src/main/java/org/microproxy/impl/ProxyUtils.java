@@ -1,5 +1,6 @@
 package org.microproxy.impl;
 
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
@@ -9,6 +10,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import org.microproxy.DestinationPolicy;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.FullHttpResponse;
 import org.microproxy.http.HttpHeaderNames;
@@ -231,9 +233,15 @@ public final class ProxyUtils {
      * {@code wss} URI that names a host, or the {@code *} of {@code OPTIONS}, without a {@code #},
      * which no request target has (RFC 9112 section 3.2). What judges requests by their URL (rules,
      * routes, an authorization service, cache keys) finds no path in {@code ftp://host/admin}, {@code
-     * admin} or {@code /admin#x}, or another one than the server that gets it as it is.
+     * admin} or {@code /admin#x}, or another one than the server that gets it as it is. Nor does it
+     * take a host, in either or in {@code Host}, that is not {@linkplain #plainHost plain}.
      */
     static String targetRefusal(HttpRequest request) {
+        String named = isCONNECT(request) ? request.uri() : parseHostAndPort(request.uri());
+        if (named != null && !plainHost(named)) return "the request target's host is not valid";
+        for (String host : request.headers().getAll(HttpHeaderNames.HOST)) {
+            if (!plainHost(host)) return "the Host is not valid";
+        }
         if (isCONNECT(request)) return null;
         String uri = request.uri();
         if (uri.indexOf('#') >= 0) return "the request target has a fragment";
@@ -244,6 +252,38 @@ public final class ProxyUtils {
             return unbracketedIpv6(authority) ? "the request target's host is not valid" : null;
         }
         return isAbsoluteUri(uri) ? "the request target's scheme is not supported" : "the request target is not a path";
+    }
+
+    /**
+     * Whether the host of {@code authority} is written as the name that would be connected to. A
+     * percent-escape and a character that is not ASCII are not: whoever looks the name up decodes
+     * them, to another name than the rules compare ({@code %78.test} is {@code x.test}; so is one
+     * with a soft hyphen). RFC 3986 section 3.2.2 allows escapes, but a name in DNS needs none, and
+     * clients write an internationalized one in ASCII ({@code xn--}). Nor are brackets round
+     * anything but an IPv6 address, nor a zone on one that is not link-local: it means nothing
+     * there, and makes another text of the same address.
+     */
+    private static boolean plainHost(String authority) {
+        int start = 0;
+        if (authority.startsWith("[")) {
+            start = authority.indexOf(']') + 1;
+            // (That "[]" is no host is said elsewhere.)
+            if (start == 0 || start > 2 && !ipv6(authority.substring(1, start - 1))) return false;
+        }
+        for (int i = start; i < authority.length(); i++) {
+            char c = authority.charAt(i);
+            if (c > 0x7f || c == '%') return false;
+        }
+        return true;
+    }
+
+    /** Whether {@code text} is an IPv6 address, with a zone only if it is link-local. */
+    private static boolean ipv6(String text) {
+        int zone = text.indexOf('%');
+        String address = zone < 0 ? text : text.substring(0, zone);
+        InetAddress parsed = address.indexOf(':') < 0 ? null : DestinationPolicy.parseLiteral(address);
+        if (parsed == null || zone < 0) return parsed != null;
+        return parsed instanceof Inet6Address && parsed.isLinkLocalAddress() && text.chars().allMatch(c -> c <= 0x7f);
     }
 
     /**
