@@ -111,7 +111,8 @@ With `--retry-non-idempotent`, `POST` and `PATCH` are retried too. The server ma
   it, and `0` retries at once. A client that leaves ends the wait.
 - **In Java:** `RetryPolicy.Builder.backoff` takes any `RetryBackoff`. Its budget (`withBudget`, or the connect timeout, at
   most 30 seconds) caps the waits together.
-- **Without a policy** the proxy still resends in three cases: a kept-alive connection turned out closed, an HTTP/2 or
+- **Without a policy** the proxy still resends in three cases: a kept-alive connection turned out closed (only
+  [requests that are safe to repeat](forward-proxy.md#when-a-server-closes-a-kept-connection)), an HTTP/2 or
   HTTP/3 server did not process the stream (`GOAWAY`, `REFUSED_STREAM`), or there is another chained proxy. Those resends
   do not count against `num_retries`.
 - `refused-stream` covers `REFUSED_STREAM` and HTTP/3's `H3_REQUEST_REJECTED`, once the proxy's own three resends are spent.

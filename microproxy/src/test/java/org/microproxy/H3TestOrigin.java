@@ -85,6 +85,10 @@ final class H3TestOrigin implements AutoCloseable {
     volatile boolean extendedConnect = true;
     /** Whether requests are answered {@code 503}, whatever they are for. */
     volatile boolean failing;
+    /** How many of the next requests are reset, with {@link #resetCode}. */
+    final AtomicInteger rejecting = new AtomicInteger();
+    /** H3_REQUEST_REJECTED: not processed. */
+    volatile long resetCode = 0x010b;
     /** An optional reserved control frame after SETTINGS, for tests that order peer SETTINGS against a request. */
     volatile boolean settingsMarker;
     static final long SETTINGS_MARKER = 0x21;
@@ -406,6 +410,10 @@ final class H3TestOrigin implements AutoCloseable {
                 if (early) earlyRequestLines.add(request.method() + " " + request.path());
             } finally {
                 lock.unlock();
+            }
+            if (rejecting.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                s.reset(resetCode);
+                return;
             }
             if (failing) {
                 respond(s, "503", new byte[0], List.of());

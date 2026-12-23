@@ -179,6 +179,8 @@ class ServerConnection {
     private final ReentrantLock idleLock = new ReentrantLock();
     /** Kept between exchanges ({@link #kept}) and not taken since. Guarded by {@link #idleLock}. */
     private volatile boolean idle;
+    /** When it was last kept ({@link System#nanoTime()}): how long it has been {@link #idle}. */
+    private volatile long idleFrom = openedAt;
     /**
      * The client connection the connection is kept by ({@link #own}), whose exchanges alone may
      * {@linkplain #claim claim} it; null in the pool, or when no client keeps it. Guarded by {@link
@@ -338,6 +340,12 @@ class ServerConnection {
      * @param trailersAccepted the client sent {@code TE: trailers}
      */
     void writeRequestHead(HttpRequest request, boolean bodyFollows, boolean trailersAccepted) throws IOException {
+        checkUnasked();
+        writer.writeHead(request, true);
+    }
+
+    /** Fails with {@link NotSent}, and closes the connection, if the server sent something while it was idle. */
+    void checkUnasked() throws IOException {
         if (used && hasUnsolicitedInput()) {
             // Last check before the request goes out: whatever the server sent while the connection
             // was idle would be read as this request's answer. Nothing was written, so the request
@@ -345,9 +353,41 @@ class ServerConnection {
             LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort
                     + " sent bytes no request asked for on an idle connection; not sending the request on it");
             close();
-            throw new IOException("unsolicited bytes from the server on an idle connection");
+            throw new NotSent("unsolicited bytes from the server on an idle connection", null);
         }
-        writer.writeHead(request, true);
+    }
+
+    /** Nothing of the request was written to the connection, so it may go on another, whatever its method. */
+    static final class NotSent extends IOException {
+        NotSent(String message, IOException cause) {
+            super(message, cause);
+        }
+    }
+
+    /** A connection idle for less is not looked at ({@link #checkStillOpen}). (None in tests.) */
+    static volatile long lookAfterNanos = TimeUnit.MILLISECONDS.toNanos(100);
+
+    /**
+     * Before a request that could not be sent again once written (its method is not idempotent, its body
+     * is not kept, or it is out of resends): fails with {@link NotSent} if the server closed the
+     * connection while it was idle. Only a read shows that, and it takes a
+     * millisecond on a connection that is open (the shortest read timeout there is), so one that was
+     * idle for a moment only is taken as it is. A server that closes later than this look is not seen.
+     */
+    void checkStillOpen() throws IOException {
+        if (!used || multiplexed() || http2 || in == null || System.nanoTime() - idleFrom < lookAfterNanos) return;
+        try {
+            if (!awaitResponse(1)) {
+                // (Known to be open now: not looked at again right before the write.)
+                idleFrom = System.nanoTime();
+                return;
+            }
+            // (Bytes no request asked for: checkUnasked finds them.)
+            if (in.buffered() > 0) return;
+        } catch (IOException e) {
+            throw new NotSent("the server closed the idle connection", e);
+        }
+        throw new NotSent("the server closed the idle connection", null);
     }
 
     /** Writes a piece of the request body; a {@link org.microproxy.http.LastHttpContent} ends it. */
@@ -476,8 +516,9 @@ class ServerConnection {
     }
 
     /**
-     * Whether a request that failed with {@code e} on a reused connection may be sent again: for
-     * HTTP/1.1, any failure before the response can mean the server had closed the idle connection.
+     * Whether a request that failed with {@code e} on a reused connection may be sent again, as far as
+     * the connection knows: for HTTP/1.1, any failure before the response can mean the server had closed
+     * the idle connection. Or that it acted on the request first: the exchange looks at the method.
      */
     boolean retryable(IOException e) {
         return true;
@@ -550,7 +591,10 @@ class ServerConnection {
             // Its age may have passed while an exchange had it, when its timer left it be: it is
             // retired now. (Under the lock, as the timer looks: one of the two closes it.)
             retire = retireIfDue(limits);
-            if (!retire) idle = true;
+            if (!retire) {
+                idleFrom = System.nanoTime();
+                idle = true;
+            }
         } finally {
             idleLock.unlock();
         }
@@ -706,6 +750,7 @@ class ServerConnection {
                 this.owner = GIVEN_UP;
                 return Finish.CLOSE;
             }
+            idleFrom = System.nanoTime();
             idle = true;
             if (!multiplexed() && !http2 && in != null) IdleSweeper.watch(this);
             if (expiry == null && limits.maxDurationNanos() != 0 && !multiplexed() && !http2) {

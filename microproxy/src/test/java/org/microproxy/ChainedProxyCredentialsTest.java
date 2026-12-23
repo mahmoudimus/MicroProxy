@@ -79,7 +79,10 @@ class ChainedProxyCredentialsTest {
                     seen.add(request);
                     int status = statuses[Math.min(n.getAndIncrement(), statuses.length - 1)];
                     if (status == 0) return;
+                    boolean last = status < 0;
+                    status = Math.abs(status);
                     TestSupport.write(s.getOutputStream(), "HTTP/1.1 " + status + " Scripted\r\nContent-Length: 0\r\n\r\n");
+                    if (last) return;
                 }
             });
             closeables.add(server);
@@ -317,10 +320,14 @@ class ChainedProxyCredentialsTest {
                 chained.connects.toString());
     }
 
-    /** Nor does a forwarded {@code CONNECT} sent again after a stale connection get the filter's changes twice. */
-    @Test
-    void aForwardedConnectSentAgainIsFilteredOnce() throws Exception {
-        Peer target = new Peer(200, 0, 403);
+    /**
+     * Nor does a forwarded {@code CONNECT} that goes on a new connection, as the server closed the idle one,
+     * get the filter's changes twice. One the server read is not sent again: {@code CONNECT} is not idempotent.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aForwardedConnectSentAgainIsFilteredOnce(boolean read) throws Exception {
+        Peer target = read ? new Peer(200, 0, 403) : new Peer(-200, 403);
         Tunnels chained = new Tunnels();
         ChainedProxy way = new ChainedProxyAdapter() {
             @Override
@@ -342,15 +349,22 @@ class ChainedProxyCredentialsTest {
             TestSupport.write(client.getOutputStream(),
                     "GET http://elsewhere.test/x HTTP/1.1\r\nHost: elsewhere.test\r\n\r\n");
             assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
-            assertEquals(403, ChainTestSupport.status(ChainTestSupport.connect(client, "elsewhere.test:443")));
+            if (!read) {
+                TestSupport.eventually("the server to close", () -> chained.ended.get() == 1);
+                // (Idle for long enough that the proxy looks.)
+                Thread.sleep(150);
+            }
+            assertEquals(read ? 502 : 403, ChainTestSupport.status(ChainTestSupport.connect(client, "elsewhere.test:443")));
         }
-        assertEquals(List.of(List.of("hop"), List.of("hop"), List.of("hop")),
+        assertEquals(List.of(List.of("hop"), List.of("hop")),
                 target.seen.stream().map(r -> r.header("X-Hop")).toList());
     }
 
     /** A chained proxy that opens tunnels. */
     private final class Tunnels {
         final List<Seen> connects = new CopyOnWriteArrayList<>();
+        /** The tunnels whose target closed, as the proxy can see. */
+        final AtomicInteger ended = new AtomicInteger();
         final TestSupport.RawServer server = TestSupport.rawServer(s -> {
             Seen connect = read(s.getInputStream());
             connects.add(connect);
@@ -361,6 +375,7 @@ class ChainedProxyCredentialsTest {
                     try {
                         to.getInputStream().transferTo(s.getOutputStream());
                         s.shutdownOutput();
+                        ended.incrementAndGet();
                     } catch (IOException e) {
                         // the tunnel ended
                     }

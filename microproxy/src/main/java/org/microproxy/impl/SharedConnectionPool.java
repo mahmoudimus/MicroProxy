@@ -80,6 +80,12 @@ final class SharedConnectionPool {
      *     and must either {@link #register} the connection it creates or {@link #cancel}
      */
     ServerConnection acquire(String poolKey, String hostKey, long waitMillis, Object owner) throws IOException {
+        return acquire(poolKey, hostKey, waitMillis, owner, false);
+    }
+
+    /** {@link #acquire(String, String, long, Object)}, but with {@code fresh} always a reservation. */
+    ServerConnection acquire(String poolKey, String hostKey, long waitMillis, Object owner, boolean fresh)
+            throws IOException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0, waitMillis));
         List<ServerConnection> toClose = new ArrayList<>();
         lock.lock();
@@ -89,7 +95,7 @@ final class SharedConnectionPool {
                     throw new PoolExhaustedException("pool closed");
                 }
                 evictExpired(toClose);
-                ArrayDeque<ServerConnection> candidates = idle.get(poolKey);
+                ArrayDeque<ServerConnection> candidates = fresh ? null : idle.get(poolKey);
                 while (candidates != null && !candidates.isEmpty()) {
                     ServerConnection c = candidates.pollFirst();
                     // (No key is kept without idle connections: addresses come and go.)
