@@ -88,10 +88,9 @@ You see `blocked: ads.example.com`; every other host works as before.
 BLOCKED = ["ads.example.com", "tracker.example.net"]
 
 def on_request(req, ctx):
-    host = req.host.rstrip(".")  # "ads.example.com." is the same host
     for name in BLOCKED:
-        if host == name or host.endswith("." + name):  # the host, and every name under it
-            return response(403, "blocked: %s\n" % host)
+        if req.host == name or req.host.endswith("." + name):  # the host, and every name under it
+            return response(403, "blocked: %s\n" % req.host)
     return None  # go on to the server
 ```
 
@@ -312,7 +311,7 @@ You see `GET http://wiki.office.example/ HTTP/1.1`: the full address, as only a 
 OFFICE_PROXY = "http://127.0.0.1:9000"
 
 def upstream(req, ctx):
-    if req.host.rstrip(".").endswith(".office.example"):  # with or without a final dot
+    if req.host.endswith(".office.example"):
         return OFFICE_PROXY  # or [OFFICE_PROXY, "DIRECT"], to go direct when it is down
     return None  # the default route
 ```
@@ -497,7 +496,7 @@ You see an `issuer:` line with `CN=MicroProxy`: this one is opened.
 PRIVATE = ["example.com", "mybank.example"]
 
 def allow_mitm(req, ctx):
-    return req.host.rstrip(".") not in PRIVATE  # "example.com." is the same host
+    return req.host not in PRIVATE
 ```
 
 ### on_client_hello

@@ -2,6 +2,7 @@ package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
 import java.net.InetSocketAddress;
+import org.microproxy.HostNames;
 import org.microproxy.frames.FrameContext;
 import org.microproxy.thirdparty.starlark.annot.StarlarkBuiltin;
 import org.microproxy.thirdparty.starlark.eval.Printer;
@@ -52,7 +53,7 @@ public final class ScriptFrameContext implements Structure {
             case "client_ip" -> client == null ? "" : client.getAddress() != null
                     ? client.getAddress().getHostAddress() : client.getHostString();
             case "client_port" -> StarlarkInt.of(client == null ? 0 : client.getPort());
-            case "server" -> context.server() == null ? Starlark.NONE : context.server();
+            case "server" -> context.server() == null ? Starlark.NONE : HostNames.ofAuthority(context.server());
             default -> null;
         };
     }

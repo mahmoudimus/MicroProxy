@@ -4,6 +4,7 @@ import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.List;
 import org.microproxy.ClientHello;
+import org.microproxy.HostNames;
 import org.microproxy.thirdparty.starlark.annot.StarlarkBuiltin;
 import org.microproxy.thirdparty.starlark.eval.Printer;
 import org.microproxy.thirdparty.starlark.eval.Starlark;
@@ -19,7 +20,7 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  * it: a read-only view of a {@link ClientHello}.
  *
  * <ul>
- *   <li>{@code sni}: the host name the client asked for, or {@code None};
+ *   <li>{@code sni}: the host name the client asked for, in lower case and without a final dot, or {@code None};
  *   <li>{@code alpn}: the application protocols it offered, in its order ({@code ["h2",
  *       "http/1.1"]}), empty without ALPN;
  *   <li>{@code versions}: the TLS versions it offered by name ({@code ["TLSv1.3", "TLSv1.2"]});
@@ -54,7 +55,7 @@ public final class ScriptClientHello implements Structure {
     @Override
     public Object getValue(String name) {
         return switch (name) {
-            case "sni" -> hello.sni() == null ? Starlark.NONE : hello.sni();
+            case "sni" -> hello.sni() == null ? Starlark.NONE : HostNames.of(hello.sni());
             case "alpn" -> StarlarkList.immutableCopyOf(hello.alpnProtocols());
             case "versions" -> StarlarkList.immutableCopyOf(hello.versionNames());
             case "cipher_suites" -> {
@@ -78,6 +79,6 @@ public final class ScriptClientHello implements Structure {
 
     @Override
     public void repr(Printer printer, StarlarkSemantics semantics) {
-        printer.append("<client_hello ").append(hello.sni() == null ? "(no sni)" : hello.sni()).append('>');
+        printer.append("<client_hello ").append(hello.sni() == null ? "(no sni)" : HostNames.of(hello.sni())).append('>');
     }
 }

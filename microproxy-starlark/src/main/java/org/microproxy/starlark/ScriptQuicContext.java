@@ -2,6 +2,7 @@ package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
 import java.net.InetSocketAddress;
+import org.microproxy.HostNames;
 import org.microproxy.quic.QuicContext;
 import org.microproxy.quic.QuicStreamContext;
 import org.microproxy.thirdparty.starlark.annot.Param;
@@ -73,12 +74,11 @@ public final class ScriptQuicContext implements Structure {
             case "client_ip" -> client == null ? "" : client.getAddress() != null
                     ? client.getAddress().getHostAddress() : client.getHostString();
             case "client_port" -> StarlarkInt.of(client == null ? 0 : client.getPort());
-            case "host" -> context.host();
+            case "host" -> HostNames.of(context.host());
             case "port" -> StarlarkInt.of(context.port());
-            case "server" -> (context.host().indexOf(':') >= 0 ? "[" + context.host() + "]" : context.host())
-                    + ":" + context.port();
+            case "server" -> HostNames.authority(context.host(), context.port());
             case "address" -> server == null || server.getAddress() == null ? "" : server.getAddress().getHostAddress();
-            case "sni" -> context.sni() == null ? Starlark.NONE : context.sni();
+            case "sni" -> context.sni() == null ? Starlark.NONE : HostNames.of(context.sni());
             case "alpn" -> context.alpn() == null ? Starlark.NONE : context.alpn();
             case "masque" -> context.masque();
             case "stream_id" -> stream == null ? Starlark.NONE : StarlarkInt.of(stream.streamId());
