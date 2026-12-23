@@ -25,10 +25,14 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
-import java.util.regex.Pattern;
+import java.util.function.Supplier;
 import java.util.regex.PatternSyntaxException;
 import org.microproxy.FlowTracer;
 import org.microproxy.HttpFiltersChain;
@@ -65,10 +69,19 @@ final class AdminServer {
     private static final Set<String> GET_POST = Set.of("GET", "HEAD", "POST");
     /** What the read-only stats listener answers (and {@code /}, the list of them). */
     static final List<String> STATS_PATHS = List.of("/stats", "/stats/prometheus", "/ready", "/live");
+    /**
+     * How long a request for the stats may take, once its head is read, until its dump begins, and
+     * with a {@code ?filter=} until it is made; a plain filter takes some 0.2 s for 100,000 metrics.
+     */
+    private static final Duration STATS_TIME = Duration.ofSeconds(2);
+    /** How many requests for the stats wait while others are made; one more is refused. */
+    private static final int STATS_WAITING = 16;
 
     private final DefaultHttpProxyServer server;
     private final HttpServer http;
     private final ExecutorService executor;
+    /** What makes the dumps of the stats, so that they keep no health check waiting. */
+    private final ExecutorService dumps;
     /** The token as bytes, for a comparison in constant time; null for none. */
     private final byte[] token;
     private final boolean tokenHasColon;
@@ -88,10 +101,20 @@ final class AdminServer {
         Reply handle(Map<String, String> params, String method);
     }
 
-    /** An answer: its status, content type, body and extra headers, and what to do once it is sent (or null). */
-    record Reply(int status, String contentType, String body, Map<String, String> headers, Runnable then) {
+    /** What {@code make} gives, for a thread of the dumps to make: it must begin before {@code deadline}, a nanoTime. */
+    private record Dump(long deadline, Supplier<Reply> make) {}
+
+    /**
+     * An answer: its status, content type, body and extra headers, and what to do once it is sent (or
+     * null); or, if {@code dump} is not null, only that.
+     */
+    record Reply(int status, String contentType, String body, Map<String, String> headers, Runnable then, Dump dump) {
         Reply(int status, String contentType, String body, Map<String, String> headers) {
-            this(status, contentType, body, headers, null);
+            this(status, contentType, body, headers, null, null);
+        }
+
+        static Reply dump(long deadline, Supplier<Reply> make) {
+            return new Reply(0, null, null, null, null, new Dump(deadline, make));
         }
 
         static Reply text(int status, String body) {
@@ -103,13 +126,14 @@ final class AdminServer {
         }
     }
 
-    private AdminServer(DefaultHttpProxyServer server, HttpServer http, ExecutorService executor, String token,
-            boolean statsOnly, Map<String, String> aliases) {
+    private AdminServer(DefaultHttpProxyServer server, HttpServer http, ExecutorService executor,
+            ExecutorService dumps, String token, boolean statsOnly, Map<String, String> aliases) {
         this.statsOnly = statsOnly;
         this.aliases = aliases;
         this.server = server;
         this.http = http;
         this.executor = executor;
+        this.dumps = dumps;
         this.token = token == null ? null : token.getBytes(StandardCharsets.UTF_8);
         this.tokenHasColon = token != null && token.indexOf(':') >= 0;
         InetAddress bound = http.getAddress().getAddress();
@@ -218,8 +242,10 @@ final class AdminServer {
             boolean statsOnly, Map<String, String> aliases) {
         ExecutorService executor = Executors.newFixedThreadPool(statsOnly ? 2 : 4,
                 Thread.ofPlatform().name(server.name + threads, 0).daemon(true).factory());
+        ExecutorService dumps = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(STATS_WAITING),
+                Thread.ofPlatform().name(server.name + threads + "dump-", 0).daemon(true).factory());
         try {
-            AdminServer admin = new AdminServer(server, http, executor, token, statsOnly, aliases);
+            AdminServer admin = new AdminServer(server, http, executor, dumps, token, statsOnly, aliases);
             http.setExecutor(executor);
             http.createContext("/", admin::handle);
             http.start();
@@ -228,6 +254,7 @@ final class AdminServer {
             // The address is bound already (HttpServer.create): release it, and the threads.
             http.stop(0);
             executor.shutdownNow();
+            dumps.shutdownNow();
             throw e;
         }
     }
@@ -241,20 +268,41 @@ final class AdminServer {
     void stop() {
         http.stop(0);
         executor.shutdownNow();
+        dumps.shutdownNow();
     }
 
     // ---------------------------------------------------------------------------------------
     // Requests
     // ---------------------------------------------------------------------------------------
 
+    /** The path {@code exchange} asks for, or the one it answers as. */
+    private String path(HttpExchange exchange) {
+        String path = exchange.getRequestURI().getPath();
+        return aliases.getOrDefault(path, path);
+    }
+
     private void handle(HttpExchange exchange) {
+        answer(exchange, () -> dispatch(exchange));
+    }
+
+    /** Answers {@code exchange} with what {@code replies} gives, or has a thread of the dumps do it. */
+    private void answer(HttpExchange exchange, Supplier<Reply> replies) {
         try {
             Reply reply;
             try {
-                reply = dispatch(exchange);
+                reply = replies.get();
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "admin " + exchange.getRequestURI() + " failed", e);
                 reply = Reply.text(500, "error: " + e + "\n");
+            }
+            if (reply.dump != null) {
+                Supplier<Reply> make = reply.dump.make;
+                try {
+                    dumps.execute(() -> answer(exchange, make));
+                    return;
+                } catch (RejectedExecutionException e) {
+                    reply = Reply.text(503, "too many requests for the stats wait: try again\n");
+                }
             }
             try {
                 send(exchange, reply);
@@ -272,7 +320,7 @@ final class AdminServer {
         if (loopback && !loopbackHost(headers.getFirst("Host"))) {
             return Reply.text(403, "the admin listener is bound to a loopback address and answers loopback hosts only\n");
         }
-        String path = aliases.getOrDefault(exchange.getRequestURI().getPath(), exchange.getRequestURI().getPath());
+        String path = path(exchange);
         if (!"/ready".equals(path) && !authorized(headers.getFirst("Authorization"))) {
             Map<String, String> challenge = new LinkedHashMap<>();
             challenge.put("WWW-Authenticate", "Bearer realm=\"MicroProxy admin\"");
@@ -397,32 +445,45 @@ final class AdminServer {
         return server.stats.registry;
     }
 
-    /** The metrics {@code ?filter=} and {@code ?usedonly} keep; null (and a 400) for a bad regex. */
-    private static Predicate<Metric> include(Map<String, String> params) {
-        Predicate<Metric> include = m -> true;
-        String filter = params.get("filter");
-        if (filter != null && !filter.isEmpty()) {
-            Pattern pattern = Pattern.compile(filter);
-            include = m -> pattern.matcher(m.name()).find();
-        }
-        if (params.containsKey("usedonly")) include = include.and(StatsFormatter::used);
-        return include;
-    }
-
+    /**
+     * The stats, for a thread of the dumps to make. The filter is compiled here, so that one that is
+     * not valid does not wait: its bounds make that short.
+     */
     private Reply stats(Map<String, String> params) {
-        Predicate<Metric> include;
+        long deadline = System.nanoTime() + STATS_TIME.toNanos();
+        String format = params.getOrDefault("format", "text");
+        if (!List.of("text", "", "json", "prometheus").contains(format)) {
+            return Reply.text(400, "unknown format: " + format + "; expected text, json or prometheus\n");
+        }
+        String filter = params.getOrDefault("filter", "");
+        StatsFilter names;
         try {
-            include = include(params);
+            names = filter.isEmpty() ? null : new StatsFilter(filter, deadline);
         } catch (PatternSyntaxException e) {
             return Reply.text(400, "invalid regex in filter: " + e.getDescription() + "\n");
         }
-        return switch (params.getOrDefault("format", "text")) {
-            case "text", "" -> Reply.text(200, StatsFormatter.text(registry(), include));
-            case "json" -> new Reply(200, JSON, StatsFormatter.json(registry(), include), Map.of());
-            case "prometheus" -> new Reply(200, StatsFormatter.PROMETHEUS_CONTENT_TYPE,
-                    StatsFormatter.prometheus(registry(), include), Map.of());
-            default -> Reply.text(400, "unknown format: " + params.get("format") + "; expected text, json or prometheus\n");
-        };
+        Predicate<Metric> found = names == null ? m -> true : m -> names.find(m.name());
+        Predicate<Metric> include = params.containsKey("usedonly") ? found.and(StatsFormatter::used) : found;
+        return Reply.dump(deadline, () -> {
+            // (Its turn may have come too late.)
+            if (System.nanoTime() - deadline > 0) return tooLate();
+            try {
+                Reply reply = switch (format) {
+                    case "json" -> new Reply(200, JSON, StatsFormatter.json(registry(), include), Map.of());
+                    case "prometheus" -> new Reply(200, StatsFormatter.PROMETHEUS_CONTENT_TYPE,
+                            StatsFormatter.prometheus(registry(), include), Map.of());
+                    default -> Reply.text(200, StatsFormatter.text(registry(), include));
+                };
+                return names != null && System.nanoTime() - deadline > 0 ? tooLate() : reply;
+            } catch (StatsFilter.TimeoutException e) {
+                return tooLate();
+            }
+        });
+    }
+
+    private static Reply tooLate() {
+        return Reply.text(503, "the stats were not ready within " + STATS_TIME.toSeconds()
+                + " s: the listener is busy, or the filter costly\n");
     }
 
     private Reply prometheus(Map<String, String> params) {
@@ -473,7 +534,7 @@ final class AdminServer {
         // Once answered: stopping closes this listener. A platform thread, not a daemon: the JVM
         // lives until the proxy has stopped.
         return new Reply(200, TEXT, "OK\n", Map.of(),
-                () -> Thread.ofPlatform().name(server.name + "-quit").start(server::stop));
+                () -> Thread.ofPlatform().name(server.name + "-quit").start(server::stop), null);
     }
 
     private Reply logging(Map<String, String> params, String method) {

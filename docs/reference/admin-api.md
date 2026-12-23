@@ -10,7 +10,7 @@ model, server states and draining.
 | path | method | answer |
 |---|---|---|
 | `/`, `/help` | GET | the paths and what they do |
-| `/stats` | GET | the stats as `name: value` lines, histograms as their quantiles (Envoy's text dump); `?filter=<regex>` keeps the names it finds, `?usedonly` the stats with a value, `?format=json` or `?format=prometheus` changes the form |
+| `/stats` | GET | the stats as `name: value` lines, histograms as their quantiles (Envoy's text dump); [`?filter=<regex>`](#stats-filter) keeps the names it finds, `?usedonly` the stats with a value, `?format=json` or `?format=prometheus` changes the form |
 | `/stats/prometheus` | GET | Prometheus's text exposition format 0.0.4 (`text/plain; version=0.0.4; charset=utf-8`), with `?filter=` and `?usedonly` too |
 | `/ready` | GET | `200 LIVE`, or `503` and the state: `DRAINING`, `INITIALIZING`, `PRE_INITIALIZING`, `HEALTH_CHECK_FAILED` after `/healthcheck/fail`, `OVERLOADED` while the [overload manager](../guides/overload-manager.md#readiness) stops requests and is told to fail readiness, or `NOT_READY` while the embedder's [readiness check](#stats-listener) is false; needs no token |
 | `/live` | GET | `200 ALIVE`, or `503 STOPPED` once the proxy has stopped, or `503 NOT_ACCEPTING` when it is `LIVE` but its listener no longer accepts (closed, or its acceptor thread gone); starting and draining are alive, so a liveness probe does not restart a proxy finishing its exchanges. It opens no connection to the proxy |
@@ -31,6 +31,34 @@ prefetch cannot change it; any other method gets `405` with an `Allow` header. A
 gets `404` and the list. Envoy's other paths (`/certs`, `/memory`, `/runtime`,
 `/stats/recentlookups`, `/reset_counters`, `/heap_dump`, `/hot_restart_version`, ...) are not
 served: MicroProxy has no runtime-overridable settings, hot restarts or certificates to list.
+
+## Stats filter
+
+`?filter=` keeps the metrics whose name contains a match of a regular expression:
+
+```bash
+curl -sG localhost:9901/stats --data-urlencode 'filter=^cluster\..*_rq_(total|5xx)$'
+```
+
+The syntax is RE2's, as in Envoy: `.`, `[a-z]`, `^`, `$`, `|`, groups, `*`, `+`, `?` and `{2,5}`. A filter that is not
+valid or too large gets `400` and the reason.
+
+**Asked too often, `/stats` answers `503`.** Two answers are made at once, and up to 16 requests wait. One more gets `503`
+at once. So does one that has waited for 2 seconds, when its turn comes. The time runs from when the listener has read
+the request's head. Health checks are not held up.
+
+<details markdown>
+<summary>Syntax and limits</summary>
+
+- **Also supported:** `[^.]`, `[[:digit:]]`, `\d`, `\w`, `\s`, `\b`, `(?i)` and `\Q...\E`.
+- **Not supported:** lookaround, backreferences, possessive repetitions, classes within classes, `\p{...}`, `\x2e` and
+  characters outside ASCII, which no metric's name has.
+- **Size:** 1024 characters, groups nested 100 deep, and repetitions of up to 1000. Repetitions count as if written out,
+  up to about 10,000 characters: `(abc){1000}` is fine, `((abc){1000}){4}` is not.
+- **Time:** a request with a filter gets `503` if its answer is not made within those 2 seconds, the wait
+  included. One without a filter takes what it takes, once it has begun.
+
+</details>
 
 ## Stats listener
 
