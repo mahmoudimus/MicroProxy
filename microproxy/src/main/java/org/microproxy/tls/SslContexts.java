@@ -183,7 +183,7 @@ public final class SslContexts {
      * (e.g. a corporate or test CA). Host names are still verified where endpoint identification
      * is enabled.
      *
-     * @param extraAnchors the CA certificates trusted in addition to the system defaults
+     * @param extraAnchors the CA certificates trusted in addition to the system defaults; may be none
      * @return a context that trusts the JDK's default trust store and, in addition, {@code extraAnchors} (e.g. a corporate or test CA)
      */
     public static SSLContext systemDefaultPlus(X509Certificate... extraAnchors) {
@@ -203,7 +203,8 @@ public final class SslContexts {
         TrustManagerFactory system = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         system.init((KeyStore) null);
         List<X509ExtendedTrustManager> delegates = new ArrayList<>();
-        for (TrustManager tm : trustManagers(extraAnchors)) {
+        // (One without anchors does not refuse: it fails, and with it every handshake.)
+        for (TrustManager tm : extraAnchors.length == 0 ? new TrustManager[0] : trustManagers(extraAnchors)) {
             if (tm instanceof X509ExtendedTrustManager x) delegates.add(x);
         }
         for (TrustManager tm : system.getTrustManagers()) {
