@@ -35,12 +35,6 @@ public final class Http2Probe {
                 .anyMatch(h2 -> h2 != null && h2.writeLock.hasQueuedThread(thread));
     }
 
-    /** How many threads wait to write to the proxy's HTTP/2 clients. */
-    public static int waitingToWrite(HttpProxyServer proxy) {
-        return ((DefaultHttpProxyServer) proxy).connections.stream().map(c -> c.http2)
-                .mapToInt(h2 -> h2 == null ? 0 : h2.writeLock.getQueueLength()).sum();
-    }
-
     /** Whether each HTTP/2 connection's write lock is fair: first those to clients, then those to servers or agents. */
     public static java.util.List<java.util.List<Boolean>> fairWriters(HttpProxyServer proxy) {
         DefaultHttpProxyServer server = (DefaultHttpProxyServer) proxy;

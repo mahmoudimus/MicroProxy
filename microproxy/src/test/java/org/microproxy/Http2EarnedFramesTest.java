@@ -12,6 +12,8 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -50,6 +52,8 @@ class Http2EarnedFramesTest {
     private final CountDownLatch release = new CountDownLatch(1);
     private HttpServer origin;
     private HttpProxyServer proxy;
+    /** The threads of the requests so far, each its stream's, which writes the response too. */
+    private final Set<Thread> answering = ConcurrentHashMap.newKeySet();
 
     /**
      * Answers {@code /<n>} with n bytes, {@code /endless} with bytes until its connection closes,
@@ -107,13 +111,14 @@ class Http2EarnedFramesTest {
      * Answers {@code /whole} with 65,535 bytes in one piece, which nothing but the client's window cuts,
      * and {@code /none} with none, before the request has ended.
      */
-    private static final HttpFiltersSource WHOLE = new HttpFiltersSourceAdapter() {
+    private final HttpFiltersSource whole = new HttpFiltersSourceAdapter() {
         @Override
         public HttpFilters filterRequest(HttpRequest request, FlowContext ctx) {
             return new HttpFiltersAdapter(request, ctx) {
                 @Override
                 public HttpResponse clientToProxyRequest(HttpObject o) {
                     if (!(o instanceof HttpRequest r)) return null;
+                    answering.add(Thread.currentThread());
                     int size = r.uri().endsWith("/whole") ? 65_535 : r.uri().endsWith("/none") ? 0 : -1;
                     if (size < 0) return null;
                     return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK, new byte[size]);
@@ -132,7 +137,7 @@ class Http2EarnedFramesTest {
 
     private H2TestClient client(Http2Options.Builder options, Duration rateWindow,
             Consumer<HttpProxyServerBootstrap> configure) throws IOException {
-        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withFiltersSource(WHOLE)
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withFiltersSource(whole)
                 .withHttp2Options(options.rateWindow(rateWindow).build());
         configure.accept(b);
         proxy = b.start();
@@ -542,7 +547,9 @@ class Http2EarnedFramesTest {
             try {
                 if (end == End.ADDED_TRAILERS) release.countDown();
                 else for (int id = 1; id <= 3; id += 2) c.headers(id, c.request("HEAD", "/none"), true);
-                TestSupport.eventually("two responses wait to be written", () -> Http2Probe.waitingToWrite(proxy) == 2);
+                // (Those two threads: the one that acknowledges the client's SETTINGS may wait with them.)
+                TestSupport.eventually("two responses wait to be written", () -> answering.size() == 2
+                        && answering.stream().allMatch(t -> Http2Probe.waitsToWrite(proxy, t)));
                 for (int id = 1; id <= 3; id += 2) c.rst(id, ErrorCode.CANCEL);
                 MetricsAssertions.awaitValue(proxy.getStats(), "http2.downstream.inbound_rapid_reset_flood", 1);
             } finally {
