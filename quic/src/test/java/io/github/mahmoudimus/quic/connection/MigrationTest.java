@@ -1328,8 +1328,9 @@ class MigrationTest {
 
     @Test
     void multipleDistinctPathChallengesInOneBatchAreAllEchoedWithoutOverwriting() throws Exception {
-        Pair pair = new Pair();
-        Connection client = pair.connect();
+        // (Seeded: the client's first key update, after a random number of packets, would come between.)
+        Pair pair = Pair.seeded(1, TransportConfig.defaults());
+        Connection client = pair.connect(pair.client(TransportConfig.defaults()));
         Connection server = pair.serverConnection();
         pair.drive();
 

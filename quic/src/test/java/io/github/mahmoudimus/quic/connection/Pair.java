@@ -133,6 +133,11 @@ final class Pair {
      * @return the pair
      */
     static Pair seeded(long seed, TransportConfig transport) {
+        return seeded(seed, transport, false);
+    }
+
+    /** As {@link #seeded(long, TransportConfig)}, with ECN if {@code allowEcn}, as {@link #withEcn()}. */
+    static Pair seeded(long seed, TransportConfig transport, boolean allowEcn) {
         TestCerts.Authority ca = TestCerts.seeded("Seeded CA", seed);
         TlsConfig serverTls = TlsConfig.builder()
                 .certificate(ca.issue(TestCerts.KeyType.P256, "localhost"))
@@ -141,7 +146,7 @@ final class Pair {
                 .build();
         Pair pair = new Pair(EndpointConfig.builder().random(TestCerts.seededRandom(seed + 2)).build(),
                 ServerConfig.builder(serverTls).transport(transport).build(),
-                EndpointConfig.builder().random(TestCerts.seededRandom(seed + 3)).build());
+                EndpointConfig.builder().random(TestCerts.seededRandom(seed + 3)).build(), allowEcn);
         pair.random.setSeed(seed);
         pair.seededClientTls = TlsConfig.builder()
                 .serverName("localhost")
