@@ -588,7 +588,7 @@ final class Overload implements NotificationListener {
         lock.unlock();
         callbacksLock.lock();
         try {
-            // (The server's stop comes with its interrupt restored: waited out all the same, and kept.)
+            // (An interrupt of the server's stop may come: waited out all the same, and kept.)
             while (callbacks > 0) callbacksEnded.awaitUninterruptibly();
         } finally {
             callbacksLock.unlock();

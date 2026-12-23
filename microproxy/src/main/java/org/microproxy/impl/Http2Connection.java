@@ -1929,14 +1929,20 @@ final class Http2Connection extends Http2Endpoint {
      * is not done, nor a graceful stop, until they are.
      */
     void awaitStreams(long nanos) {
+        boolean interrupted = false;
+        long deadline = System.nanoTime() + nanos;
         stateLock.lock();
         try {
-            long left = nanos;
-            while (!streams.isEmpty() && left > 0) left = windowOpened.awaitNanos(left); // signalled as a stream ends
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            for (long left; !streams.isEmpty() && (left = deadline - System.nanoTime()) > 0; ) {
+                try {
+                    windowOpened.awaitNanos(left); // signalled as a stream ends
+                } catch (InterruptedException e) {
+                    interrupted = true; // (by the proxy's stop, which waits for the streams through this)
+                }
+            }
         } finally {
             stateLock.unlock();
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 

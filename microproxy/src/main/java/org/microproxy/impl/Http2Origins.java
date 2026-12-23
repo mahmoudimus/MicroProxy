@@ -500,12 +500,34 @@ final class Http2Origins {
      * @param owner the client connection a private connection belongs to, null if it is shared
      * @param flow the exchange to give the connection's first stream, or null for none
      * @return that stream, or null without {@code flow}
-     * @throws IOException if HTTP/2 could not be started (the carrier is closed)
+     * @throws IOException if HTTP/2 could not be started, or the proxy is stopping (the carrier is closed)
      */
     ServerConnection adopt(ServerConnection carrier, Key lookupKey, Key key, Object owner, ClientFlowContext flow,
             String hostAndPort, String log, boolean headRequest) throws IOException {
+        // (Before closed is looked at: a stopping proxy, which sets it first, waits for this thread, or
+        // this starts nothing.)
+        boolean added = closing.add(Thread.currentThread());
+        try {
+            return adopting(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest);
+        } finally {
+            if (added) closing.remove(Thread.currentThread());
+        }
+    }
+
+    boolean isClosed() {
+        lock.lock();
+        try {
+            return closed;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private ServerConnection adopting(ServerConnection carrier, Key lookupKey, Key key, Object owner,
+            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest) throws IOException {
         Http2UpstreamConnection c = null;
         try {
+            if (isClosed()) throw new IOException("the proxy is stopping");
             c = new Http2UpstreamConnection(server, this, carrier, key, owner);
             // The carrier now belongs to the HTTP/2 connection, not to a client or the pool's idle list.
             carrier.onDetach = null;

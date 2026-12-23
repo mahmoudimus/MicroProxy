@@ -48,12 +48,26 @@ public interface HttpProxyServer extends AutoCloseable {
      * of the HTTP/2 connections to servers and chained proxies to end, and so for the filters,
      * trackers and {@link ChainedProxy#disconnected()} they call. A hook called by a thread of an
      * HTTP/2 connection to a server or chained proxy may stop the proxy: that thread is not waited for.
+     *
+     * <p>If the calling thread is interrupted, the waits end, but everything is closed all the same,
+     * and the thread's interrupt status is set as this returns.
+     *
+     * <p>If the proxy is being stopped already, waits for that to end, for up to the rest of its
+     * drain time and fifteen seconds. On a thread that is running a hook of the proxy's (a filter's
+     * or tracker's method, say) or closing a resource given to {@link #closeOnStop}, the call returns
+     * at once instead, as the stop may be waiting for that thread. For the same reason, a hook or
+     * such a resource must not wait for another thread that stops the proxy.
+     *
+     * <p>A hook that is the first to stop the proxy during a request waits for that request too, which
+     * cannot end meanwhile: until the drain time is over, and five seconds more.
      */
     void stop();
 
     /**
      * Stops without letting exchanges in progress finish: closes every connection now. Then waits
-     * for their threads as {@link #stop} does, up to five seconds.
+     * for their threads as {@link #stop} does, up to five seconds. If a {@link #stop} is letting
+     * exchanges finish, this ends that, and waits up to fifteen seconds for the stop to end, but not
+     * on a thread that is running a hook of the proxy's or closing one of its resources.
      */
     void abort();
 

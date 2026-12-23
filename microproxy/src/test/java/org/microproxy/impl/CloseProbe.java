@@ -32,6 +32,23 @@ public final class CloseProbe {
         });
     }
 
+    /** Waits for the streams of the one client, over HTTP/2 or HTTP/3, as its connection does once closed. */
+    public static void awaitStreams(HttpProxyServer proxy, long nanos) {
+        ClientConnection client = ((DefaultHttpProxyServer) proxy).connections.iterator().next();
+        if (client.http2 != null) client.http2.awaitStreams(nanos);
+        else client.http3.awaitStreams(nanos);
+    }
+
+    /** {@return how long a second stop would wait now, in nanoseconds} */
+    public static long stopTakes(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).stopTakes(true);
+    }
+
+    /** Sets how long a second stop waits beyond the drain. */
+    public static void stopWait(HttpProxyServer proxy, Duration wait) {
+        ((DefaultHttpProxyServer) proxy).stopWaitNanos = wait.toNanos();
+    }
+
     /** The calling thread is every connection's writer, which has not begun to write yet, until the result runs. */
     public static Runnable holdWrites(HttpProxyServer proxy) {
         List<Http2Connection> held = http2(proxy);

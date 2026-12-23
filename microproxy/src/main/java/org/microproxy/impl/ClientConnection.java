@@ -1262,7 +1262,7 @@ final class ClientConnection implements Runnable {
      */
     private volatile TunnelTcp agentTcp;
     /** The HTTP/3 connection this client is, for a client of the HTTP/3 listener; else null. */
-    private volatile Http3Connection http3;
+    volatile Http3Connection http3;
     /** Whether this client may have HTTP/2 connections to servers of its own ({@link #http2Owner}). */
     private volatile boolean ownsHttp2Connections;
 
