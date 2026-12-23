@@ -66,10 +66,18 @@ import org.microproxy.FullFlowContext;
  * exchange takes a stream on the connection with the fewest streams, and connections are never
  * coalesced, closed for being idle, or made on demand.
  *
+ * <p>A connection many of whose streams were reset lately is tired ({@link
+ * Http2UpstreamConnection#tiredFor}): with only tired ones to take a stream on, an exchange makes a
+ * connection, until there are {@link #MAX_TIRED}. It is the only one to try while they are tired:
+ * others share them meanwhile, and so does it if it fails.
+ *
  * <p>All state is guarded by {@link #lock}, which may be held while taking a connection's state
  * lock (or its {@link Http2Coalescing.Peer}'s), never the other way round.
  */
 final class Http2Origins {
+
+    /** With so many tired connections for a key, exchanges share them rather than make another. */
+    static final int MAX_TIRED = 3;
 
     /** Keys remembered as reaching servers that chose HTTP/1.1. */
     private static final int MAX_HTTP1_KEYS = 4096;
@@ -232,12 +240,14 @@ final class Http2Origins {
      * @param proxy the chained proxy picked for the exchange, whose {@link ChainedProxy#filterRequest}
      *     it gets: not always the one the connection was made with, which may be another object for
      *     the same proxy; null for the connection's
+     * @param waitMillis how long to wait at most; 0 for only a connection there is: then null claims
+     *     the making of none, and there is nothing to report
      * @return the stream, or null: the caller connects itself, then reports with {@link #adopt},
      *     {@link #negotiatedHttp1} or {@link #connectFailed}
      */
     ServerConnection stream(Key key, Http2Coalescing.Request coalescing, ChainedProxy proxy, ClientFlowContext flow,
             String hostAndPort, String log, boolean headRequest, long waitMillis) throws IOException {
-        return stream(key, coalescing, proxy, flow, hostAndPort, log, headRequest, waitMillis, null, false);
+        return stream(key, coalescing, proxy, flow, hostAndPort, log, headRequest, waitMillis, null, false, false);
     }
 
     /**
@@ -246,11 +256,13 @@ final class Http2Origins {
      * reserved, after any wait and among coalesced connections too. One it refuses is passed over as
      * if it were not there: the caller may make a connection of its own. With {@code retireRefused},
      * one refused with no streams is retired, if it has none then, checked and marked under its
-     * reservation lock: no request would take it again, and it would only wait to time out.
+     * reservation lock: no request would take it again, and it would only wait to time out. With
+     * {@code tired}, a tired connection is taken if no other has room, however few there are.
      */
     ServerConnection stream(Key key, Http2Coalescing.Request coalescing, ChainedProxy proxy, ClientFlowContext flow,
             String hostAndPort, String log, boolean headRequest, long waitMillis,
-            java.util.function.Predicate<Http2UpstreamConnection> eligible, boolean retireRefused) throws IOException {
+            java.util.function.Predicate<Http2UpstreamConnection> eligible, boolean retireRefused, boolean tired)
+            throws IOException {
         List<Http2UpstreamConnection> refused = new ArrayList<>();
         java.util.function.Predicate<Http2UpstreamConnection> check = eligible == null ? null : c -> {
             if (eligible.test(c)) return true;
@@ -259,7 +271,7 @@ final class Http2Origins {
         };
         Function<List<Http2UpstreamConnection>, ServerConnection> take = list -> reserve(
                 check == null ? list : list.stream().filter(check).toList(), key, proxy, flow, hostAndPort, log,
-                headRequest);
+                headRequest, tired);
         try {
             return stream(key, coalescing, take, waitMillis);
         } finally {
@@ -363,13 +375,18 @@ final class Http2Origins {
                 if (closed) throw new IOException("the proxy is stopping");
                 T found = take.apply(served(key, dedicated));
                 if (found != null) return found;
-                if (http1Only.containsKey(key)) return null;
+                if (waitMillis == 0) return null;
+                boolean http1 = http1Only.containsKey(key);
+                served(key, dedicated).forEach(Http2UpstreamConnection::otherTried);
                 Thread maker = connecting.get(key);
-                if (maker == null || !maker.isAlive()) {
+                if (!http1 && (maker == null || !maker.isAlive())) {
                     connecting.put(key, Thread.currentThread());
                     return null;
                 }
-                if (maker == waitedFor || maker == Thread.currentThread()) return null;
+                // (While it is tried, or would speak HTTP/1.1, tired ones serve.)
+                found = take.apply(served(key, dedicated));
+                if (found != null) return found;
+                if (http1 || maker == waitedFor || maker == Thread.currentThread()) return null;
                 // Another exchange is making a connection for this key: wait for it, once, but not
                 // for long while that connection waits for its client's ClientHello.
                 long remaining = deadline - System.nanoTime();
@@ -395,17 +412,40 @@ final class Http2Origins {
     /**
      * A stream on one of {@code list}'s connections with room for it; null if none. The first in
      * the list with room, but with {@link #tunnels}, the one with the fewest streams (the first of
-     * those). Holds lock.
+     * those). A tired one, the least tired first, only with {@code tired}, {@link #MAX_TIRED} of them,
+     * or another tried in their place already. Holds lock.
      */
     private ServerConnection reserve(List<Http2UpstreamConnection> list, Key key, ChainedProxy proxy,
-            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest) {
+            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest, boolean tired) {
         if (tunnels) list = leastLoadedFirst(list);
+        Map<Http2UpstreamConnection, Long> tiredFor = tunnels ? Map.of() : tiredFor(list);
+        if (!tiredFor.isEmpty()) {
+            list = new ArrayList<>(list);
+            if (tired || tiredFor.size() >= MAX_TIRED
+                    || tiredFor.keySet().stream().allMatch(Http2UpstreamConnection::wasOtherTried)) {
+                list.sort(Comparator.comparing(c -> tiredFor.getOrDefault(c, 0L)));
+            } else {
+                list.removeAll(tiredFor.keySet());
+            }
+        }
         for (Http2UpstreamConnection c : list) {
             boolean coalesced = !c.key.authority().equals(key.authority());
             ServerConnection stream = streamOn(c, coalesced, proxy, flow, hostAndPort, log, headRequest);
             if (stream != null) return stream;
         }
         return null;
+    }
+
+    /** The tired ones of {@code list}, and for how long each is. */
+    private static Map<Http2UpstreamConnection, Long> tiredFor(List<Http2UpstreamConnection> list) {
+        Map<Http2UpstreamConnection, Long> tiredFor = Map.of();
+        for (Http2UpstreamConnection c : list) {
+            long nanos = c.tiredFor();
+            if (nanos <= 0) continue;
+            if (tiredFor.isEmpty()) tiredFor = new HashMap<>();
+            tiredFor.put(c, nanos);
+        }
+        return tiredFor;
     }
 
     /**
@@ -592,7 +632,7 @@ final class Http2Origins {
                 for (Http2UpstreamConnection c : list) {
                     if (picked.contains(c)) first.add(c);
                 }
-                ServerConnection stream = reserve(first, key, null, flow, hostAndPort, log, headRequest);
+                ServerConnection stream = reserve(first, key, null, flow, hostAndPort, log, headRequest, false);
                 if (stream != null) return stream;
                 // One gone unusable since the pick (a GOAWAY read meanwhile), the avoided one too, is
                 // forgotten now, so a request that picks again sees the members without it.
@@ -601,8 +641,18 @@ final class Http2Origins {
                 }
                 if (preferred.retryAfterMiss(picked)) return null;
             }
-            ServerConnection stream = reserve(list, key, null, flow, hostAndPort, log, headRequest);
-            return stream != null ? stream : reserve(avoided, key, null, flow, hostAndPort, log, headRequest);
+            ServerConnection stream = reserve(list, key, null, flow, hostAndPort, log, headRequest, false);
+            return stream != null ? stream : reserve(avoided, key, null, flow, hostAndPort, log, headRequest, false);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Whether a connection that serves {@code key} is tired. */
+    boolean tired(Key key) {
+        lock.lock();
+        try {
+            return !tiredFor(served(key, false)).isEmpty();
         } finally {
             lock.unlock();
         }

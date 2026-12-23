@@ -11,4 +11,10 @@ public final class Http2OriginsProbe {
     public static int claims(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).http2Origins.claims();
     }
+
+    /** How many requests in progress count against the circuit breakers of {@code hostAndPort}, reached directly. */
+    public static int directRequests(HttpProxyServer proxy, String hostAndPort) {
+        return ((DefaultHttpProxyServer) proxy).circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.REQUESTS, null,
+                hostAndPort);
+    }
 }

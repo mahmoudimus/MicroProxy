@@ -123,6 +123,14 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     private static final System.Logger LOG = System.getLogger(Http2UpstreamConnection.class.getName());
 
+    /**
+     * Resets within {@link #RESETS_NANOS} that make the connection {@linkplain #tiredFor tired}: well
+     * below the servers' limits (Rapid Reset, CVE-2023-44487), such as MicroProxy's 100 in 10 seconds
+     * and Netty's 200 in 30.
+     */
+    static final int MANY_RESETS = 50;
+    static final long RESETS_NANOS = TimeUnit.SECONDS.toNanos(30);
+
     /** The request was never processed by the server (RFC 9113 section 8.7): it may be sent again. */
     static final class Unprocessed extends IOException {
         Unprocessed(String message) {
@@ -218,6 +226,10 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * were failed, and the streams reserved but not yet opened are refused ({@link Unprocessed}).
      */
     private boolean drained;
+    /** When the last {@link #MANY_RESETS} streams were reset ({@link #countReset}), oldest first. */
+    private final ArrayDeque<Long> resets = new ArrayDeque<>();
+    /** Until when no other connection is tried because this one is tired; null if none was. {@link Http2Origins}' lock guards it. */
+    private Long otherTriedUntil;
     /** Streams reserved over the connection's life, against the upstream max_requests_per_connection. */
     private int streamsTaken;
     /** Received bytes not yet credited back to the connection's receive window. */
@@ -1121,6 +1133,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             stateLock.unlock();
         }
         LOG.log(Level.DEBUG, logPrefix + "resetting stream " + id + ": " + cause.getMessage());
+        if (s != null) countReset(s);
         writeReset(s, id, code, s == null ? null : () -> cancelled(s, true));
     }
 
@@ -1172,6 +1185,45 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             if (flowContext.getClientContext() instanceof ClientFlowContext flow) flow.upstreamBytes(s.account);
         }
         return s;
+    }
+
+    /**
+     * Counts the RST_STREAM about to be sent for {@code s}: not for a response that has ended, which
+     * limits on rapid resets do not count; but for an open tunnel, as some servers count every one.
+     */
+    private void countReset(StreamState s) {
+        stateLock.lock();
+        try {
+            if (s.remoteClosed) return;
+            if (resets.size() == MANY_RESETS) resets.removeFirst();
+            resets.addLast(Http2Connection.rateClock.getAsLong());
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /**
+     * For how many nanoseconds the connection is tired: so many of its streams were reset that the
+     * server may soon close it, so new ones go elsewhere if they can ({@link Http2Origins}). 0 if it
+     * is not. Of no account on an agent's {@link #tunnel}, as the agent does not limit its users' resets.
+     */
+    long tiredFor() {
+        stateLock.lock();
+        try {
+            if (resets.size() < MANY_RESETS) return 0;
+            return Math.max(0, resets.peekFirst() + RESETS_NANOS - Http2Connection.rateClock.getAsLong());
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** A connection is about to be made because this one is tired: the only one until it has recovered from its resets so far. */
+    void otherTried() {
+        otherTriedUntil = Http2Connection.rateClock.getAsLong() + tiredFor();
+    }
+
+    boolean wasOtherTried() {
+        return otherTriedUntil != null && otherTriedUntil - Http2Connection.rateClock.getAsLong() > 0;
     }
 
     /**
@@ -1416,8 +1468,12 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /** Resets {@code s} if it is to be ({@code rst}). Its place is given back whatever the write throws. */
     private void cancel(StreamState s, boolean rst) {
-        if (rst) writeReset(s, s.id, ErrorCode.CANCEL, () -> cancelled(s, true));
-        else cancelled(s, false);
+        if (rst) {
+            countReset(s);
+            writeReset(s, s.id, ErrorCode.CANCEL, () -> cancelled(s, true));
+        } else {
+            cancelled(s, false);
+        }
     }
 
     /**

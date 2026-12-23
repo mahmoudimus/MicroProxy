@@ -259,6 +259,7 @@ java -jar microproxy.jar --upstream-proxy h2c://127.0.0.1:3128
   [a client's own proxy](#in-front-of-an-http-or-https-proxy). A WebSocket over plain HTTP still uses HTTP/1.1.
 - **Connections** are shared by all clients. A new one opens when all are at the proxy's `SETTINGS_MAX_CONCURRENT_STREAMS`. One
   without streams closes after the idle timeout.
+- After many resets, of tunnels too, new streams take another connection, as those [to servers](http2.md#http2-to-servers) do.
 - **Sharing depends on the proxy only**: its address, TLS, `SSLContext` instance, credentials and local address.
 - **ALPN.** Both `h2` and `http/1.1` are offered. The proxy's `configure` may change that.
 - **Credentials** go on every stream. A `407` to a plain request reaches the client without its challenge. A refused `CONNECT` is
