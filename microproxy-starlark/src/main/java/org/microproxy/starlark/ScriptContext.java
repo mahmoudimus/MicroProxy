@@ -7,6 +7,7 @@ import java.util.List;
 import org.microproxy.ClientHello;
 import org.microproxy.FlowContext;
 import org.microproxy.FlowTimings;
+import org.microproxy.HostNames;
 import org.microproxy.ResponseFlag;
 import org.microproxy.ScriptUsage;
 import org.microproxy.thirdparty.starlark.annot.Param;
@@ -123,7 +124,7 @@ public final class ScriptContext implements Structure {
                 yield hello == null ? Starlark.NONE : new ScriptClientHello(hello);
             }
             case "forwarded_via" -> flow == null ? Starlark.NONE
-                    : flow.forwardedVia().<Object>map(via -> via).orElse(Starlark.NONE);
+                    : flow.forwardedVia().<Object>map(HostNames::ofAuthority).orElse(Starlark.NONE);
             case "socks_version" -> flow == null || flow.socksVersion().isEmpty() ? Starlark.NONE
                     : StarlarkInt.of(flow.socksVersion().getAsInt());
             case "transparent_quic" -> flow != null && flow.isTransparentQuic();

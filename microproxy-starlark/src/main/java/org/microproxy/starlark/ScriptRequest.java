@@ -3,6 +3,7 @@ package org.microproxy.starlark;
 import com.google.common.collect.ImmutableList;
 import java.util.Locale;
 import org.microproxy.FlowContext;
+import org.microproxy.HostNames;
 import org.microproxy.extras.RequestMirror;
 import org.microproxy.http.HttpHeaderNames;
 import org.microproxy.http.HttpMethod;
@@ -19,7 +20,8 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
 /**
  * A request as scripts see it. {@code method}, {@code uri}, {@code body} and {@code text} can be
  * assigned; {@code url}, {@code scheme}, {@code host}, {@code port}, {@code path} and {@code
- * query} are derived from the request target and the {@code Host} header; an absolute target's
+ * query} are derived from the request target and the {@code Host} header, {@code host} in lower case
+ * and without a final dot, to compare ({@link HostNames#of}); an absolute target's
  * scheme stays after the proxy has made the request origin-form for its server, so the hooks that
  * run afterwards see {@code https} for an {@code https://} URI the proxy fetched over TLS. For
  * {@code CONNECT}, {@code url} is the {@code host:port} authority and {@code scheme} is empty.
@@ -255,7 +257,7 @@ public final class ScriptRequest extends ScriptMessage {
             if (t.host.startsWith("[") && t.host.endsWith("]")) {
                 t.host = t.host.substring(1, t.host.length() - 1);
             }
-            t.host = t.host.toLowerCase(Locale.ROOT);
+            t.host = HostNames.of(t.host);
             return t;
         }
 

@@ -9,4 +9,4 @@
 PRIVATE = ["example.com", "mybank.example"]
 
 def allow_mitm(req, ctx):
-    return req.host.rstrip(".") not in PRIVATE  # "example.com." is the same host
+    return req.host not in PRIVATE

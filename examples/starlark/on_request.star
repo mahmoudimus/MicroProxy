@@ -7,8 +7,7 @@
 BLOCKED = ["ads.example.com", "tracker.example.net"]
 
 def on_request(req, ctx):
-    host = req.host.rstrip(".")  # "ads.example.com." is the same host
     for name in BLOCKED:
-        if host == name or host.endswith("." + name):  # the host, and every name under it
-            return response(403, "blocked: %s\n" % host)
+        if req.host == name or req.host.endswith("." + name):  # the host, and every name under it
+            return response(403, "blocked: %s\n" % req.host)
     return None  # go on to the server

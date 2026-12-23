@@ -10,6 +10,6 @@
 OFFICE_PROXY = "http://127.0.0.1:9000"
 
 def upstream(req, ctx):
-    if req.host.rstrip(".").endswith(".office.example"):  # with or without a final dot
+    if req.host.endswith(".office.example"):
         return OFFICE_PROXY  # or [OFFICE_PROXY, "DIRECT"], to go direct when it is down
     return None  # the default route

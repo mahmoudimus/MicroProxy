@@ -19,10 +19,11 @@ Define only what you need. Every hook has a tested [example](starlark-examples.m
 | `buffer_response(req, res, ctx)` | before `on_response` | `True` to read the body into `res.body`. Without this hook, text is read, except `text/event-stream` | [example](starlark-examples.md#buffer_response) |
 | `on_failure(req, failure, ctx)` | when the proxy must answer itself ([failures](../guides/filters.md#failure-responses)) | `response(...)`, or `None` for the usual answer | [example](starlark-examples.md#on_failure) |
 
-> **Two things a rule must handle.** `req.host` keeps a trailing dot: `ads.example.com.` is the same host as
-> `ads.example.com`, so compare `req.host.rstrip(".")`. And a response over 10 MiB is not buffered: it goes to the client
-> as it is, and `res.body` is `None`. A script that hides data should check for that and answer with
-> `response(502, ...)`.
+> **Compare `req.host`, not `req.url`.** `ADS.example.com.` is the same host as `ads.example.com`, and `req.host` is
+> `ads.example.com` for both. `req.url` and `req.headers["host"]` keep the client's spelling.
+
+> **A rule must handle a large response.** One over 10 MiB is not buffered: it goes to the client as it is, and `res.body`
+> is `None`. A script that hides data should check for that and answer with `response(502, ...)`.
 
 ### Routing, HTTPS and access
 
@@ -93,7 +94,7 @@ Define only what you need. Every hook has a tested [example](starlark-examples.m
 
 | Field | |
 |---|---|
-| `url`, `scheme`, `host`, `port`, `path`, `query` | parts of the address, read-only |
+| `url`, `scheme`, `host`, `port`, `path`, `query` | parts of the address, read-only. `host` is a [name to compare](#host-names) |
 | `method` | to read and assign |
 | `uri` | assign it to change the path, or to send the request to another server |
 | `headers` | [headers](#headers), to read and change |
@@ -110,6 +111,24 @@ Define only what you need. Every hook has a tested [example](starlark-examples.m
 - The version towards the server can differ: see `http2_upstream` and `http3_upstream`.
 
 </details>
+
+### Host names
+
+A host that a script gets in a field of its own is in one spelling, to compare: `req.host`, `failure.host`, `hello.sni`,
+`ctx.forwarded_via`, and `ctx.host`, `ctx.server` and `ctx.sni` for frames, TCP, UDP and QUIC.
+
+- **A name** is in lower case and without its final dot. One dot goes: `x.example..` is not a valid name, and keeps one.
+- **An IPv6 address** is in its shortest form, `::1`, without brackets unless a port follows. One that stands for an IPv4
+  address (`::ffff:192.0.2.1`) is that address.
+- **`failure.host`** is the backend's name, as it is, for `no_tunnel_agent` and `unknown_backend`.
+
+`req.uri`, the `Host` header and `:authority` are as the client wrote them. `req.url` keeps the client's spelling of the host,
+but has a lower-case scheme and no user information or fragment. The server gets what the client wrote, unless the script
+assigns `req.uri` or changes the header.
+
+> **To refuse an address, use [`--deny-destination`](../security.md#which-servers-clients-can-reach-ssrf), not a script.** An
+> address has more spellings, such as `127.1` for `127.0.0.1`, and a name can lead to it. The destination policy judges the
+> address that the proxy connects to.
 
 ### res
 

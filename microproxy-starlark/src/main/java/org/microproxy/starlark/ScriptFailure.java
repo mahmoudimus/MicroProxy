@@ -2,6 +2,7 @@ package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
 import java.util.Locale;
+import org.microproxy.HostNames;
 import org.microproxy.ProxyFailure;
 import org.microproxy.thirdparty.starlark.annot.StarlarkBuiltin;
 import org.microproxy.thirdparty.starlark.eval.Printer;
@@ -91,14 +92,14 @@ public final class ScriptFailure implements Structure {
         };
     }
 
-    /** The host part of {@code host:port} (IPv6 literals without brackets), lower-cased. */
+    /** The host part of {@code host:port} (IPv6 literals without brackets), as scripts compare it. */
     static String host(String hostAndPort) {
         if (hostAndPort == null || hostAndPort.isEmpty()) return null;
         String host = hostAndPort;
         int colon = host.lastIndexOf(':');
         if (colon > host.lastIndexOf(']')) host = host.substring(0, colon);
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
-        return host.toLowerCase(Locale.ROOT);
+        return HostNames.of(host);
     }
 
     /** One line about the cause: its message, or its type when it has none. */
@@ -135,7 +136,10 @@ public final class ScriptFailure implements Structure {
             case "kind" -> kind(failure);
             case "status" -> StarlarkInt.of(failure.status().code());
             case "host" -> {
-                String host = host(hostAndPort(failure));
+                String named = hostAndPort(failure);
+                // (A backend's name is the relay's own, not a host's.)
+                String host = failure instanceof ProxyFailure.NoTunnelAgent || failure instanceof ProxyFailure.UnknownBackend
+                        ? named.toLowerCase(Locale.ROOT) : host(named);
                 yield host == null ? Starlark.NONE : host;
             }
             case "message" -> message(failure);
