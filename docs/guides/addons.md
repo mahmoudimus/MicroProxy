@@ -129,6 +129,8 @@ hold for every form:
 <summary>How URLs are normalized, and which operator binds first</summary>
 
 - Scheme and host are in lower case, without user info and without a dot at the end. `~d` drops that dot too.
+- An IPv6 address is in its shortest form, `[::1]`, and `[::ffff:192.0.2.1]` is `192.0.2.1`. A zone is written `%25eth0` in
+  the URL and `%eth0` in `~d`. A rule with the address as the client wrote it matches too.
 - The port is read as a number: `:080`, `:+80` and an empty `:` are 80. The scheme's usual port is dropped.
 - Escaped letters, digits and `-._~` are decoded. Other escapes stay, with capital hex digits.
 - `.` and `..` are removed, escaped or not: `/x/%2E%2E/admin` is `/admin`.

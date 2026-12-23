@@ -18,6 +18,10 @@ bootstrap.withFiltersSource(RewriteRules.builder()
 Rules can also change request headers. Only text responses that match are read whole; everything else streams through. On the
 command line, use [`--modify-body`](addons.md).
 
+A rule is tried on the URL as the client sent it, and on [the one spelling](addons.md#filter-expressions) that filter
+expressions see. So a rule for `https://example.com/admin` also matches `HTTPS://Example.com.:443/%61dmin` and
+`/x/../admin`.
+
 ## In a filter
 
 Ask for the whole body, then read and set it as text:

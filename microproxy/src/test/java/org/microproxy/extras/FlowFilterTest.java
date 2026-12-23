@@ -298,6 +298,30 @@ class FlowFilterTest {
         assertTrue(matches("!~u /public/", at("http://example.com/other/x")));
     }
 
+    /** An IPv6 address has one form for rules, and a rule with one written as the client writes it goes on matching. */
+    @Test
+    void ipv6Hosts() {
+        assertEquals("http://[::1]/", FlowFilter.normalizedUrl("http://[0:0:0:0:0:0:0:1]:80/"));
+        assertEquals("http://192.0.2.1:81/", FlowFilter.normalizedUrl("http://[::FFFF:192.0.2.1]:81/"));
+        assertEquals("http://[fe80::a%25Eth0]/", FlowFilter.normalizedUrl("http://[FE80:0::A%25Eth0]/"));
+        assertEquals("http://[fe80::a%25Eth0]/", FlowFilter.normalizedUrl("http://[FE80:0::A%Eth0]/"));
+        for (String url : List.of("http://[0:0:0:0:0:0:0:1]/a?q=%2F", "http://[::1]/a?q=%2F", "http://[0::1]:80/%61?q=%2F")) {
+            assertTrue(matches("~d ^::1$", at(url)), url);
+            assertTrue(matches("~u ^http://\\[::1\\]/a", at(url)), url);
+            assertFalse(matches("!~u ^http://\\[::1\\]/a", at(url)), url);
+            assertTrue(FlowFilter.queryDecoded(at(url)).stream().anyMatch(f -> matches("~u ^http://\\[::1\\]/a\\?q=/$", f)), url);
+        }
+        FlowFilter.Flow expanded = at("http://[0:0:0:0:0:0:0:1]/%61?q=%2F");
+        assertTrue(matches("~d ^0:0:0:0:0:0:0:1$", expanded));
+        assertTrue(matches("~u ^http://\\[0:0:0:0:0:0:0:1\\]/a", expanded));
+        assertTrue(FlowFilter.queryDecoded(expanded).stream()
+                .anyMatch(f -> matches("~u ^http://\\[0:0:0:0:0:0:0:1\\]/a\\?q=/$", f)));
+        assertTrue(matches("~d ^fe80::a%25eth0$", at("http://[fe80::a%25eth0]/")));
+        assertTrue(matches("~d ^fe80::a%eth0$", at("http://[fe80::a%25eth0]/")));
+        assertTrue(matches("~d ^192\\.0\\.2\\.1$", at("http://[::ffff:c000:201]/")));
+        assertFalse(matches("~d ^::2$", expanded));
+    }
+
     @Test
     void normalizedUrl() {
         assertEquals("https://example.com/ads/?q=%26#f", FlowFilter.normalizedUrl("HTTPS://EXAMPLE.com:443/%61ds/?q=%26#f"));
@@ -313,7 +337,7 @@ class FlowFilterTest {
         assertEquals("http://[::1]/", FlowFilter.normalizedUrl("http://[::1]/"));
         assertEquals("http://[::1]:8080/", FlowFilter.normalizedUrl("http://[::1]:08080/"));
         assertEquals("http://[fe80::1%25en0]/", FlowFilter.normalizedUrl("http://[fe80::1%25en0]:80/"));
-        assertEquals("http://[fe80::1%31]/", FlowFilter.normalizedUrl("http://[fe80::1%31]/"), "zone ids are not decoded");
+        assertEquals("http://[fe80::1%2531]/", FlowFilter.normalizedUrl("http://[fe80::1%31]/"), "zone ids are not decoded");
         // As URI.toASCIIString() hands them over: non-ASCII stays escaped, IDN hosts are punycode.
         assertEquals("https://xn--mnchen-3ya.example/stra%C3%9Fe/%C3%BC?q=%C3%BC",
                 FlowFilter.normalizedUrl("https://XN--MNCHEN-3YA.example/stra%c3%9fe/%c3%bc?q=%c3%bc"));

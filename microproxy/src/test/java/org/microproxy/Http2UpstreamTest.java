@@ -80,17 +80,24 @@ class Http2UpstreamTest {
         return origin;
     }
 
+    /** {@link #mitm()} for a server that is both {@code a.test} and {@code b.test}, on one connection. */
+    private HttpProxyServerBootstrap coalescing(H2TestOrigin.Handler handler) throws IOException {
+        origin = new H2TestOrigin(originCa.serverContext("a.test", "b.test"), handler);
+        return mitm().withHttp2Options(Http2Options.builder().coalesceConnections(true).build())
+                .withServerResolver((host, port) -> origin.address())
+                .withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true);
+    }
+
     /**
-     * Streams to one server spelled two ways ({@code localhost}, {@code LOCALHOST}) on one shared
-     * HTTP/2 connection: each one's outlier results count in its own spelling's stats.
+     * Streams for two names on one shared HTTP/2 connection: each one's outlier results count in its
+     * own name's stats, whose spelling ({@code B.TEST}) does not matter.
      */
     @Test
     void outlierResultsCountInTheStatsOfTheNameTheRequestGave() throws Exception {
-        origin(s -> s.respond(500, true));
         org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.builder().perHostClusters(true).build();
-        proxy = mitm().withStats(stats).withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
+        proxy = coalescing(s -> s.respond(500, true)).withStats(stats)
                 .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(0).build()).start();
-        for (String host : List.of("localhost", "LOCALHOST")) {
+        for (String host : List.of("a.test", "b.test", "B.TEST")) {
             try (H2TestClient c = H2TestClient.connect(proxy.getListenAddress(), host + ":" + origin.port(),
                     proxyCa.clientContext()).handshake()) {
                 c.headers(1, c.request("GET", "/"), true);
@@ -98,25 +105,22 @@ class Http2UpstreamTest {
             }
         }
         assertEquals(1, origin.accepts.get(), "one connection");
-        for (String host : List.of("localhost", "LOCALHOST")) {
-            String name = "cluster." + org.microproxy.stats.TagExtractor.sanitize(host + ":" + origin.port())
-                    + ".outlier_detection.ejections_detected_consecutive_5xx";
-            MetricsAssertions.awaitValue(stats, name, 1);
-        }
+        String detected = "_test_" + origin.port() + ".outlier_detection.ejections_detected_consecutive_5xx";
+        MetricsAssertions.awaitValue(stats, "cluster.a" + detected, 1);
+        MetricsAssertions.awaitValue(stats, "cluster.b" + detected, 2);
     }
 
     /**
-     * Streams for {@code LOCALHOST} on a connection made for {@code localhost}, in a table with
-     * room for one cluster (LRU): each request counts in {@code LOCALHOST}'s stats, which stay,
-     * not given up to the connection's at each request.
+     * Streams for {@code b.test} on a connection made for {@code a.test}, in a table with room for
+     * one cluster (LRU): each request counts in {@code b.test}'s stats, which stay, not given up to
+     * the connection's at each request.
      */
     @Test
-    void streamsForAnotherSpellingKeepTheirStatsInAFullTable() throws Exception {
-        origin(s -> s.respond(200, true));
+    void streamsForAnotherNameKeepTheirStatsInAFullTable() throws Exception {
         org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.builder().perHostClusters(true)
                 .maxClusters(1).clusterOverflow(org.microproxy.stats.StatsRegistry.Overflow.LRU).build();
-        proxy = mitm().withStats(stats).withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true).start();
-        for (String host : List.of("localhost", "LOCALHOST", "LOCALHOST", "LOCALHOST")) {
+        proxy = coalescing(s -> s.respond(200, true)).withStats(stats).start();
+        for (String host : List.of("a.test", "b.test", "B.TEST", "b.test")) {
             try (H2TestClient c = H2TestClient.connect(proxy.getListenAddress(), host + ":" + origin.port(),
                     proxyCa.clientContext()).handshake()) {
                 c.headers(1, c.request("GET", "/"), true);
@@ -124,8 +128,7 @@ class Http2UpstreamTest {
             }
         }
         assertEquals(1, origin.accepts.get(), "one connection");
-        MetricsAssertions.awaitValue(stats, "cluster." + org.microproxy.stats.TagExtractor.sanitize(
-                "LOCALHOST:" + origin.port()) + ".upstream_rq_total", 3);
+        MetricsAssertions.awaitValue(stats, "cluster.b_test_" + origin.port() + ".upstream_rq_total", 3);
     }
 
     /**

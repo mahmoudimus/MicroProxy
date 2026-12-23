@@ -117,6 +117,8 @@ get one, so that clients cannot fill the memory. The rest share the cluster `oth
 - `--stats-cluster-lru` (`clusterOverflow(Overflow.LRU)`) drops the least recently used cluster's stats instead of using
   `other`. They start from zero if it comes back.
 - `--stats-per-host` is `perHostClusters(true)` in Java.
+- The host in a cluster's name is in lower case, without a final dot, and an IPv6 address in its shortest form without a
+  zone: `x.example.` and `X.EXAMPLE` count as `x.example`.
 - A reverse proxy's clusters are always kept. HTTP/3 connections their requests open count in them too.
 
 </details>

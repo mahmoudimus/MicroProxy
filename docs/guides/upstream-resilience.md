@@ -235,7 +235,8 @@ MicroProxy.bootstrap().withCircuitBreakers(CircuitBreakers.of(limits)
 - **`max_retries`:** every retry the policy decides, until its attempt has an outcome. A filter's or script's policy counts
   too. It is charged to the upstream the failed attempt went to.
 - The proxy's own resends (a closed kept-alive connection, `GOAWAY`, `REFUSED_STREAM`, `421`) take no `max_retries` slot.
-- **Names:** the host in lower case, `[2001:db8::1]:443` for IPv6. A chained proxy is named as `getChainedProxyAddress()`
+- **Names:** the host in lower case and without a final dot, `[2001:db8::1]:443` for IPv6, a
+  chained proxy's without a zone. A chained proxy is named as `getChainedProxyAddress()`
   gives it.
 - **[Reverse-tunnel](reverse-tunnels.md#limits-and-upstream-resilience) backends** are upstreams named `tunnel:<backend>`,
   under the default thresholds. `max_connections` and `--circuit-breakers-for` do not apply to them. A relayed `CONNECT`

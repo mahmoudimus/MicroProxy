@@ -261,7 +261,7 @@ public final class CircuitBreakers {
      * @throws IllegalArgumentException if {@code hostAndPort} is not {@code host:port}
      */
     public CircuitBreakers forChainedProxy(String hostAndPort, Thresholds thresholds) {
-        return new CircuitBreakers(this.thresholds, hosts, with(chainedProxies, key(hostAndPort), thresholds), clusters);
+        return new CircuitBreakers(this.thresholds, hosts, with(chainedProxies, withoutZone(key(hostAndPort)), thresholds), clusters);
     }
 
     /**
@@ -340,7 +340,7 @@ public final class CircuitBreakers {
      * @return its thresholds
      */
     public Thresholds thresholdsForHost(String hostAndPort) {
-        return hosts.getOrDefault(hostAndPort.toLowerCase(Locale.ROOT), thresholds);
+        return hosts.getOrDefault(HostNames.ofAuthority(hostAndPort), thresholds);
     }
 
     /**
@@ -350,7 +350,7 @@ public final class CircuitBreakers {
      * @return its thresholds
      */
     public Thresholds thresholdsForChainedProxy(String hostAndPort) {
-        return chainedProxies.getOrDefault(hostAndPort.toLowerCase(Locale.ROOT), thresholds);
+        return chainedProxies.getOrDefault(withoutZone(HostNames.ofAuthority(hostAndPort)), thresholds);
     }
 
     /**
@@ -364,13 +364,19 @@ public final class CircuitBreakers {
                 && clusters.values().stream().allMatch(Thresholds::isUnlimited);
     }
 
+    /** An IPv6 authority without its zone, which a chained proxy's address may have or not. */
+    private static String withoutZone(String authority) {
+        int zone = authority.indexOf('%');
+        return zone < 0 || !authority.startsWith("[") ? authority : authority.substring(0, zone) + authority.substring(authority.lastIndexOf(']'));
+    }
+
     /**
-     * {@code hostAndPort} checked and in lower case: a host (or a bracketed IPv6 literal), a colon
+     * {@code hostAndPort} checked and in one spelling ({@link HostNames}): a host (or a bracketed IPv6 literal), a colon
      * and a port from 1 to 65535.
      */
     private static String key(String hostAndPort) {
         Objects.requireNonNull(hostAndPort, "hostAndPort");
-        String text = hostAndPort.strip().toLowerCase(Locale.ROOT);
+        String text = HostNames.ofAuthority(hostAndPort.strip());
         int colon = text.lastIndexOf(':');
         String host = colon > 0 ? text.substring(0, colon) : "";
         boolean bracketed = host.startsWith("[") && host.endsWith("]") && host.length() > 2;

@@ -7,11 +7,12 @@ package org.microproxy.impl;
 
 import java.util.List;
 import java.util.regex.Pattern;
+import org.microproxy.HostNames;
 
 /**
  * Hosts whose connections are relayed as raw TCP even when they look like HTTP: mitmproxy's
  * {@code tcp_hosts}. Each rule is a regular expression searched for (not matched whole),
- * ignoring case, in the target's host name and the client's SNI, without ports.
+ * ignoring case, in the target's host name and the client's SNI, without ports, with and without a final dot.
  */
 final class TcpHosts {
 
@@ -28,8 +29,15 @@ final class TcpHosts {
 
     /** Whether a connection to {@code host}, with {@code sni} (or null), is relayed as raw TCP. */
     boolean matches(String host, String sni) {
+        return matches(host) || matches(sni);
+    }
+
+    /** (As it was written too: a rule may have an IPv6 address in a longer form.) */
+    private boolean matches(String name) {
+        if (name == null) return false;
+        String compared = HostNames.of(name);
         for (Pattern p : patterns) {
-            if ((host != null && p.matcher(host).find()) || (sni != null && p.matcher(sni).find())) return true;
+            if (p.matcher(compared).find() || p.matcher(name).find()) return true;
         }
         return false;
     }

@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import org.microproxy.HostNames;
 import org.microproxy.http.FullHttpMessage;
 import org.microproxy.http.HttpBodies;
 import org.microproxy.http.HttpHeaderNames;
@@ -223,21 +224,35 @@ public final class FlowFilter {
      * @return the exchange with its query decoded for URL rules, one flow per distinct form
      */
     public static List<Flow> queryDecoded(Flow flow) {
-        String normalized = normalizedUrl(flow.url());
+        List<String> normalized = normalizedUrls(flow.url());
         List<Flow> forms = new ArrayList<>(8);
         List<String> seen = new ArrayList<>(5);
-        seen.add(normalized);
-        for (boolean keepDelimiters : new boolean[] {false, true}) {
-            for (boolean plusAsSpace : new boolean[] {false, true}) {
-                String decoded = decodeQuery(normalized, plusAsSpace, keepDelimiters);
-                if (!seen.contains(decoded)) {
-                    seen.add(decoded);
-                    forms.add(new QueryDecodedFlow(flow, decoded, true));
-                    if (hasLineTerminator(decoded)) forms.add(new QueryDecodedFlow(flow, decoded, false));
+        seen.addAll(normalized);
+        for (String url : normalized) {
+            for (boolean keepDelimiters : new boolean[] {false, true}) {
+                for (boolean plusAsSpace : new boolean[] {false, true}) {
+                    String decoded = decodeQuery(url, plusAsSpace, keepDelimiters);
+                    if (!seen.contains(decoded)) {
+                        seen.add(decoded);
+                        forms.add(new QueryDecodedFlow(flow, decoded, true));
+                        if (hasLineTerminator(decoded)) forms.add(new QueryDecodedFlow(flow, decoded, false));
+                    }
                 }
             }
         }
         return forms;
+    }
+
+    /**
+     * The URLs a rule is tried on: the {@linkplain #normalizedUrl normalized} one, and, for an IPv6
+     * address that the client wrote in another form than that one's, the same with it as written,
+     * so that a rule written in that form goes on matching.
+     */
+    private static List<String> normalizedUrls(String url) {
+        String normalized = normalizedUrl(url);
+        if (url.indexOf('[') < 0) return List.of(normalized);
+        String asSent = normalizedUrl(url, true);
+        return asSent.equals(normalized) ? List.of(normalized) : List.of(normalized, asSent);
     }
 
     /**
@@ -534,7 +549,10 @@ public final class FlowFilter {
         @Override
         public Tri eval(Flow f) {
             if (f instanceof QueryDecodedFlow q) return Tri.of((q.dotAll ? dotAll : lines).matcher(q.ruleUrl).find());
-            return Tri.of(dotAll.matcher(normalizedUrl(f.url())).find());
+            for (String url : normalizedUrls(f.url())) {
+                if (dotAll.matcher(url).find()) return Tri.YES;
+            }
+            return Tri.NO;
         }
 
         @Override
@@ -546,10 +564,17 @@ public final class FlowFilter {
     private record Domain(Pattern pattern) implements Node {
         @Override
         public Tri eval(Flow f) {
-            String host = urlHost(f.url());
             String hostHeader = f.request().headers().get(HttpHeaderNames.HOST);
-            return Tri.of(pattern.matcher(host).find()
-                    || (hostHeader != null && pattern.matcher(stripPort(hostHeader)).find()));
+            return Tri.of(finds(authority(f.url())) || hostHeader != null && finds(hostHeader));
+        }
+
+        private boolean finds(String authority) {
+            String host = stripPort(authority);
+            if (pattern.matcher(host).find()) return true;
+            // An IPv6 address as the client wrote it, for rules written so.
+            String a = authority.strip();
+            int close = a.startsWith("[") ? a.indexOf(']') : -1;
+            return close > 0 && pattern.matcher(a.substring(1, close)).find();
         }
     }
 
@@ -649,7 +674,8 @@ public final class FlowFilter {
      *
      * <ul>
      *   <li>the scheme and host in lower case, without user info (the proxy routes on the host
-     *       after the last {@code @}) and without a trailing {@code .} on the host;</li>
+     *       after the last {@code @}) and without a trailing {@code .} on the host; an IPv6 address
+     *       in its shortest form, or as the IPv4 address it stands for ({@link HostNames});</li>
      *   <li>the port as the proxy reads it: dropped when empty or the scheme's default ({@code
      *       80} for http and ws, {@code 443} for https and wss), otherwise in plain decimal, so
      *       {@code :080}, {@code :+80} and {@code :} are all port 80;</li>
@@ -670,6 +696,11 @@ public final class FlowFilter {
      * @return the normalized URL
      */
     static String normalizedUrl(String url) {
+        return normalizedUrl(url, false);
+    }
+
+    /** {@link #normalizedUrl(String)}; {@code addressAsSent} leaves an IPv6 address as it is, in lower case. */
+    private static String normalizedUrl(String url, boolean addressAsSent) {
         int sep = url.indexOf("://");
         if (sep <= 0 || !url.substring(0, sep).chars().allMatch(c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
                 || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) {
@@ -689,6 +720,9 @@ public final class FlowFilter {
         String host = colon >= 0 ? hostPort.substring(0, colon) : hostPort;
         String port = colon >= 0 ? hostPort.substring(colon + 1) : null;
         if (close < 0 && host.endsWith(".") && host.length() > 1) host = host.substring(0, host.length() - 1);
+        // (A zone's % is %25 in a URI.)
+        if (close > 0 && !addressAsSent) host = HostNames.ofAuthority(host).replace("%", "%25");
+        else host = asciiLowerCase(host);
         if (port != null) port = canonicalPort(port, switch (scheme) {
             case "http", "ws" -> 80;
             case "https", "wss" -> 443;
@@ -697,7 +731,7 @@ public final class FlowFilter {
         String rest = decodeUnreserved(url.substring(end));
         int pathEnd = 0;
         while (pathEnd < rest.length() && "?#".indexOf(rest.charAt(pathEnd)) < 0) pathEnd++;
-        return escapeRaw(scheme + "://" + asciiLowerCase(host) + (port == null ? "" : ":" + port)
+        return escapeRaw(scheme + "://" + host + (port == null ? "" : ":" + port)
                 + removeDotSegments(rest.substring(0, pathEnd)) + rest.substring(pathEnd));
     }
 
@@ -811,27 +845,30 @@ public final class FlowFilter {
         return -1;
     }
 
-    /** The host of an absolute URL, without port, brackets or user info. */
+    /** The host of an absolute URL, without port, brackets or user info, in one spelling ({@link HostNames}). */
     static String urlHost(String url) {
+        return stripPort(authority(url));
+    }
+
+    /** The authority of an absolute URL, without user info. */
+    private static String authority(String url) {
         int start = url.indexOf("://");
         start = start < 0 ? 0 : start + 3;
         int end = start;
         while (end < url.length() && "/?#".indexOf(url.charAt(end)) < 0) end++;
         String authority = url.substring(start, end);
         int at = authority.lastIndexOf('@');
-        return stripPort(at >= 0 ? authority.substring(at + 1) : authority);
+        return at >= 0 ? authority.substring(at + 1) : authority;
     }
 
     private static String stripPort(String authority) {
-        String a = authority.strip().toLowerCase(Locale.ROOT);
+        String a = authority.strip();
         if (a.startsWith("[")) {
             int close = a.indexOf(']');
-            return close > 0 ? a.substring(1, close) : a;
+            return close > 0 ? HostNames.of(a.substring(1, close)) : a;
         }
         int colon = a.lastIndexOf(':');
-        String host = colon >= 0 && a.indexOf(':') == colon ? a.substring(0, colon) : a;
-        // A trailing dot names the same host.
-        return host.length() > 1 && host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        return HostNames.of(colon >= 0 && a.indexOf(':') == colon ? a.substring(0, colon) : a);
     }
 
     // ---------------------------------------------------------------------------------------

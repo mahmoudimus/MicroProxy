@@ -14,6 +14,7 @@ import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyAdapter;
 import org.microproxy.ClientHello;
 import org.microproxy.FlowRecord;
+import org.microproxy.HostNames;
 import org.microproxy.HttpFiltersChain;
 import org.microproxy.HttpFiltersSource;
 import org.microproxy.ResponseFlag;
@@ -185,7 +186,8 @@ final class ProxyStats {
      * The cluster of a server connection through {@code proxy} (null or {@link
      * ChainedProxyAdapter#FALLBACK_TO_DIRECT_CONNECTION} for a direct one) to {@code hostAndPort}:
      * {@code direct}, the server ({@code host_port}) with {@link StatsRegistry#perHostClusters()},
-     * or the chained proxy ({@code host_port} of its address). Looked up once per connection, not
+     * or the chained proxy ({@code host_port} of its address), the host in the one spelling its
+     * circuit breaker goes by ({@link HostNames}). Looked up once per connection, not
      * per request.
      */
     ClusterStats cluster(ChainedProxy proxy, String hostAndPort) {
@@ -212,12 +214,13 @@ final class ProxyStats {
     private ClusterStats upstreamCluster(ChainedProxy proxy, String hostAndPort) {
         if (!enabled) return direct;
         if (proxy == null || proxy == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION) {
-            return registry.perHostClusters() && hostAndPort != null ? clusters.get(TagExtractor.sanitize(hostAndPort), HOST)
+            return registry.perHostClusters() && hostAndPort != null ? clusters.get(TagExtractor.sanitize(HostNames.ofAuthority(hostAndPort)), HOST)
                     : direct;
         }
         InetSocketAddress address = proxy.getChainedProxyAddress();
         if (address == null) return clusters.get("chained_proxy", CHAINED_PROXY);
-        return clusters.get(TagExtractor.sanitize(address.getHostString() + "_" + address.getPort()), CHAINED_PROXY);
+        String host = HostNames.of(UpstreamCircuitBreakers.withoutZone(address.getHostString()));
+        return clusters.get(TagExtractor.sanitize(host + "_" + address.getPort()), CHAINED_PROXY);
     }
 
     /**

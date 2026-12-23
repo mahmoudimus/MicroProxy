@@ -59,6 +59,7 @@ import org.microproxy.FlowTrace;
 import org.microproxy.FlowTracer;
 import org.microproxy.FullFlowContext;
 import org.microproxy.GeneratedResponses;
+import org.microproxy.HostNames;
 import org.microproxy.Http3Options;
 import org.microproxy.HeadersWithUnderscoresAction;
 import org.microproxy.HttpFilters;
@@ -9549,7 +9550,10 @@ final class ClientConnection implements Runnable {
     private ServerConnection lease(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode,
             int priorFailures, IOException prior, boolean reserved, boolean priorKnowledge, boolean fresh, Existing existing)
             throws IOException {
-        String hostKey = mode + "|" + hostAndPort;
+        // (One limit for a host, however it is written. Connections are kept by the name they were made
+        // for: with DNS search domains, "db" and "db." may be two servers.)
+        String hostKey = mode + "|" + HostNames.ofAuthority(hostAndPort);
+        String madeFor = mode + "|" + hostAndPort;
         String managerKey;
         String routeKey = null;
         ChainedProxy chosen = null;
@@ -9579,7 +9583,7 @@ final class ClientConnection implements Runnable {
             if (reserved) server.pool.cancel(hostKey);
             throw t;
         }
-        String poolKey = hostKey + "|" + routeKey + managerKey;
+        String poolKey = madeFor + "|" + routeKey + managerKey;
         int wait = Math.max(1000, server.getConnectTimeout());
         ServerConnection conn = null;
         // (With a tired connection to take a stream on instead, it does not wait for a place.)
@@ -9641,7 +9645,7 @@ final class ClientConnection implements Runnable {
                         ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION : conn.chainedProxy;
                 // (What it went through as it was made: the proxy's getters are not asked again.)
                 String actualKey = conn.routeIdentity != null ? conn.routeIdentity : routeKey(actual);
-                server.pool.register(conn, hostKey + "|" + actualKey + managerKey, hostKey);
+                server.pool.register(conn, madeFor + "|" + actualKey + managerKey, hostKey);
                 held = true;
             } finally {
                 if (!held) {
