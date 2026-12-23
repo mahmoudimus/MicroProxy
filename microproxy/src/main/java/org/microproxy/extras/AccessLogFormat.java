@@ -650,8 +650,9 @@ public final class AccessLogFormat {
                 case ":path" -> HttpMethod.CONNECT.equals(request.method()) ? null : path(uri);
                 case ":authority" -> {
                     if (HttpMethod.CONNECT.equals(request.method())) yield uri;
-                    String host = request.headers().get(HttpHeaderNames.HOST);
-                    yield host != null ? host : authority(uri);
+                    // (An absolute URI's, where the request goes, before the Host: RFC 9112 section 3.2.2.)
+                    String target = authority(uri);
+                    yield target != null ? target : request.headers().get(HttpHeaderNames.HOST);
                 }
                 case ":scheme" -> {
                     int colon = uri.indexOf("://");
@@ -682,12 +683,15 @@ public final class AccessLogFormat {
             return uri.substring(slash);
         }
 
+        /** An absolute URI's authority, without user information; null for any other target, or without one. */
         private static String authority(String uri) {
             int scheme = uri.indexOf("://");
-            if (scheme < 0) return null;
+            if (scheme < 0 || uri.startsWith("/")) return null;
             int end = scheme + 3;
             while (end < uri.length() && "/?#".indexOf(uri.charAt(end)) < 0) end++;
-            return uri.substring(scheme + 3, end);
+            String authority = uri.substring(scheme + 3, end);
+            authority = authority.substring(authority.lastIndexOf('@') + 1);
+            return authority.isEmpty() ? null : authority;
         }
 
         private static String protocol(FlowRecord record) {

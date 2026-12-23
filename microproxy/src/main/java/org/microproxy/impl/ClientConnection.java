@@ -2614,6 +2614,12 @@ final class ClientConnection implements Runnable {
 
     /** Handles one request, as {@link #handleRequest} says, with the decision log and the client address in place. */
     private boolean serveRequest(ClientChannel channel, HttpRequest request) throws IOException {
+        // First, for whatever judges or records it (trackers, filters, scripts, the access log): the
+        // Host of an absolute-form request is its target's. (One to refuse for its Host keeps it.)
+        if (ProxyUtils.oneHost(request.headers())
+                && (server.reverseProxy == null || ProxyUtils.reverseHostRefusal(request) == null)) {
+            ProxyUtils.hostFromTarget(request);
+        }
         if (server.proxyAuthenticator != null && mitmHostAndPort == null
                 && (channel.multiplexed() || mustAuthenticate(request, implicitConnect || socksConnect != 0))) {
             // To be authenticated: refused before that (its fields, its framing, its target, its
@@ -11889,11 +11895,8 @@ final class ClientConnection implements Runnable {
 
     private void modifyRequestHeadersToReflectProxying(HttpRequest request, boolean nextHopOrigin, boolean webSocket) {
         if (!ProxyUtils.isCONNECT(request) && ProxyUtils.isAbsoluteUri(request.uri())) {
-            // RFC 9112 3.2.2: the target URI's authority replaces any received Host.
-            String authority = ProxyUtils.parseHostAndPort(request.uri());
-            if (authority != null && !authority.isEmpty()) {
-                request.headers().set(HttpHeaderNames.HOST, authority);
-            }
+            // Again, as a filter may have changed either since the request came (serveRequest).
+            ProxyUtils.hostFromTarget(request);
             if (nextHopOrigin) {
                 request.setUri(ProxyUtils.serverTarget(request.method(), request.uri()));
             }
@@ -12371,10 +12374,12 @@ final class ClientConnection implements Runnable {
 
     /** The destination a request names (for the log of a decision made before it is routed), or null. */
     private static HostAndPort targetOf(HttpRequest request) {
-        String target = identifyHostAndPort(request);
+        // (A CONNECT's is its request-target, whatever its Host says.)
+        boolean connect = ProxyUtils.isCONNECT(request);
+        String target = connect ? request.uri() : identifyHostAndPort(request);
         if (target == null) return null;
         try {
-            return HostAndPort.parse(target, 80);
+            return HostAndPort.parse(target, connect ? 443 : 80);
         } catch (IllegalArgumentException e) {
             return null;
         }

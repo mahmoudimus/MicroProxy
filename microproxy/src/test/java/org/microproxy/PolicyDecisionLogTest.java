@@ -182,6 +182,20 @@ class PolicyDecisionLogTest {
     }
 
     @Test
+    void aConnectIsLoggedByItsTargetNotItsHost() throws Exception {
+        proxy = TestBootstrap.bootstrap().withPort(0).withProxyAlias("loopy")
+                .withProxyAuthenticator((user, password) -> "secret".equals(password)).start();
+        String fields = " HTTP/1.1\r\nHost: b.example:81\r\nConnection: close\r\n";
+        try (PolicyLines lines = new PolicyLines(false)) {
+            assertTrue(send("CONNECT a.example:444" + fields + "\r\n").startsWith("HTTP/1.1 407"));
+            assertEquals(1, lines.with("kind=auth", "host=a.example", "port=444").size(), lines.all().toString());
+            assertTrue(send("CONNECT a.example:444" + fields + basic("alice", "secret") + "\r\nVia: 1.1 loopy\r\n\r\n")
+                    .startsWith("HTTP/1.1 508"));
+            assertEquals(1, lines.with("kind=loop", "host=a.example", "port=444").size(), lines.all().toString());
+        }
+    }
+
+    @Test
     void aRequestInOriginFormIsRefusedAsALoopAndLogged() throws Exception {
         proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).start();
         try (PolicyLines lines = new PolicyLines(false)) {
