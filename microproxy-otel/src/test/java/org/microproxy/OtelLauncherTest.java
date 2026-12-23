@@ -88,6 +88,41 @@ class OtelLauncherTest {
     }
 
     @Test
+    void theRedactionOptionsKeepSecretsOutOfWhatIsExported() throws Exception {
+        for (String option : List.of("--otel-redact-query", "--otel-redact-query-params")) {
+            StringBuffer exported = new StringBuffer();
+            HttpServer collector = HttpServer.create(new InetSocketAddress(TestSupport.LOOPBACK, 0), 0);
+            collector.createContext("/", exchange -> {
+                exported.append(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                exchange.sendResponseHeaders(200, -1);
+                exchange.close();
+            });
+            collector.start();
+            HttpServer origin = TestSupport.origin(TestSupport.echo());
+            try {
+                List<String> args = new java.util.ArrayList<>(List.of("--allow-all-destinations", "--port", "0", "--otel",
+                        "--otel-endpoint", "http://127.0.0.1:" + collector.getAddress().getPort(),
+                        "--otel-protocol", "http/json", "--otel-signals", "traces", "--otel-redact-user-agent", option));
+                if (option.endsWith("params")) args.add("key, token");
+                HttpProxyServer proxy = Launcher.start(args.toArray(String[]::new), out());
+                try {
+                    TestSupport.send(TestSupport.client(proxy), java.net.http.HttpRequest.newBuilder(java.net.URI.create(
+                            TestSupport.url(origin, "/launched?token=s3cret"))).header("User-Agent", "s3cret-agent").build());
+                } finally {
+                    proxy.stop();
+                }
+                assertTrue(exported.indexOf("/launched") >= 0, option + ": " + exported);
+                assertEquals(-1, exported.indexOf("s3cret"), option + ": " + exported);
+            } finally {
+                origin.stop(0);
+                collector.stop(0);
+            }
+        }
+        assertThrows(IllegalArgumentException.class, () -> new OtelLauncherExtension(Map.of())
+                .parseOption("--otel-redact-query-params", new ArrayDeque<>(List.of(" ,"))));
+    }
+
+    @Test
     void theEnvironmentTurnsItOnAndOff() throws Exception {
         HttpProxyServerBootstrap bootstrap = TestBootstrap.bootstrap();
         new OtelLauncherExtension(Map.of()).configure(bootstrap, out());

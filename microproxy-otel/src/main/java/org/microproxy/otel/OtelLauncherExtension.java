@@ -60,6 +60,9 @@ public final class OtelLauncherExtension implements LauncherExtension {
                   --otel-when-stripped <mode>  with --strip-tracing-headers, send the proxy's own context
                                                (own, the default) or none
                   --otel-ignore-incoming       start a new trace per request, ignoring the clients' context
+                  --otel-redact-query          leave the query of URLs out of spans and log attributes
+                  --otel-redact-query-params <list>  replace the values of these query parameters there
+                  --otel-redact-user-agent     leave the User-Agent out of them
                   --otel-metric-interval <ms>  how often metrics are exported (60000)
                   --otel-log-format <format>   the body of exported access-log records: a preset or an
                                                Envoy format string (Envoy's default)
@@ -138,6 +141,16 @@ public final class OtelLauncherExtension implements LauncherExtension {
                 option(b -> b.whenStripped(mode));
             }
             case "--otel-ignore-incoming" -> option(b -> b.trustIncoming(false));
+            case "--otel-redact-query" -> option(b -> b.redactQuery(true));
+            case "--otel-redact-query-params" -> {
+                List<String> names = new ArrayList<>();
+                for (String s : value(option, args).split(",")) {
+                    if (!s.isBlank()) names.add(s.strip());
+                }
+                if (names.isEmpty()) throw new IllegalArgumentException(option + " needs the names of query parameters");
+                option(b -> b.redactQueryParams(names.toArray(String[]::new)));
+            }
+            case "--otel-redact-user-agent" -> option(b -> b.redactUserAgent(true));
             case "--otel-metric-interval" -> {
                 String v = value(option, args);
                 Duration interval;
