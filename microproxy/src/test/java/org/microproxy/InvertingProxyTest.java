@@ -225,7 +225,10 @@ class InvertingProxyTest {
         assertEquals(BACKEND, r.context().tunnelBackend().orElse(null));
     }
 
-    /** Both bodies at once, each larger than what is kept of it. */
+    /**
+     * Both bodies at once, each larger than what is kept of it: the user sends the rest of its request
+     * only once it has the answer to the first part.
+     */
     @ParameterizedTest
     @EnumSource(HttpClient.Version.class)
     void bodiesGoThroughAsTheyCome(HttpClient.Version version) throws Exception {
@@ -234,21 +237,27 @@ class InvertingProxyTest {
         CompletableFuture<HttpResponse<String>> poll = connected(agent);
         byte[] sent = new byte[3_000_000];
         new Random(7).nextBytes(sent);
+        int first = 10_000;
+        CompletableFuture<byte[]> firstBack = new CompletableFuture<>();
         CompletableFuture<byte[]> user = new CompletableFuture<>();
         Socket socket = new Socket(TestSupport.LOOPBACK, relay.getListenAddress().getPort());
         closing.add(socket);
         Thread.ofVirtual().start(() -> {
             try {
                 TestSupport.readUntil(socket.getInputStream(), "\r\n\r\n");
-                user.complete(socket.getInputStream().readNBytes(sent.length));
+                firstBack.complete(socket.getInputStream().readNBytes(first));
+                user.complete(socket.getInputStream().readNBytes(sent.length - first));
             } catch (IOException e) {
+                firstBack.completeExceptionally(e);
                 user.completeExceptionally(e);
             }
         });
         Thread.ofVirtual().start(() -> {
             try {
                 TestSupport.write(socket.getOutputStream(), "POST /up HTTP/1.1\r\nHost: a\r\nContent-Length: 3000000\r\n\r\n");
-                socket.getOutputStream().write(sent);
+                socket.getOutputStream().write(sent, 0, first);
+                firstBack.join();
+                socket.getOutputStream().write(sent, first, sent.length - first);
             } catch (IOException e) {
                 user.completeExceptionally(e);
             }
@@ -267,14 +276,19 @@ class InvertingProxyTest {
             try {
                 send(echo, "HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\n\r\n");
                 byte[] piece = new byte[16_384];
-                for (int n; (n = request.read(piece)) >= 0; ) echo.submit(ByteBuffer.wrap(Arrays.copyOf(piece, n)));
+                for (int n; (n = request.read(piece)) >= 0; ) {
+                    if (echo.offer(ByteBuffer.wrap(Arrays.copyOf(piece, n)), 30, TimeUnit.SECONDS, null) < 0) {
+                        throw new IOException("the client takes no more of the answer");
+                    }
+                }
                 echo.close();
             } catch (Throwable e) {
                 echo.closeExceptionally(e);
             }
         });
+        assertArrayEquals(Arrays.copyOf(sent, first), firstBack.get(20, TimeUnit.SECONDS), "the first part's echo");
         assertEquals(200, answering.get(60, TimeUnit.SECONDS).statusCode());
-        assertArrayEquals(sent, user.get(30, TimeUnit.SECONDS));
+        assertArrayEquals(Arrays.copyOfRange(sent, first, sent.length), user.get(30, TimeUnit.SECONDS));
     }
 
     /** What an agent of the protocol cannot mean is a 502, whose details say why. */
