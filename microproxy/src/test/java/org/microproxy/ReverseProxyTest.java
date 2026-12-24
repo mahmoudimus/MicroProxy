@@ -10,6 +10,9 @@ import static org.microproxy.TestSupport.echoedUri;
 
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsServer;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PrintStream;
 import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -19,12 +22,17 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.microproxy.http.HttpHeaderNames;
+import org.microproxy.impl.BootstrapView;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 import org.microproxy.tls.SelfSignedSslContextSource;
@@ -72,6 +80,103 @@ class ReverseProxyTest {
         assertThrows(IllegalArgumentException.class, () -> ReverseProxyMode.parse("quic://example.com"));
         assertThrows(IllegalArgumentException.class, () -> ReverseProxyMode.parse("http://example.com:99999"));
         assertThrows(IllegalArgumentException.class, () -> ReverseProxyMode.parseMode("upstream:http://proxy"));
+    }
+
+    /** Every form of a host and port that a specification may have. */
+    @ParameterizedTest
+    @CsvSource({
+        "example.com, https, example.com, 443",
+        "example.com:81, https, example.com, 81",
+        "example.com/, https, example.com, 443",
+        "' http://example.com:81/ ', http, example.com, 81",
+        "HTTP://Example.COM, http, Example.COM, 80",
+        "localhost:8080, https, localhost, 8080",
+        "http://note_book-1.internal., http, note_book-1.internal., 80",
+        "http://m\u00fcnchen.test:81, http, m\u00fcnchen.test, 81",
+        "http://xn--mnchen-3ya.test, http, xn--mnchen-3ya.test, 80",
+        "10.0.0.1, https, 10.0.0.1, 443",
+        "[::1], https, ::1, 443",
+        "http://[::1]/, http, ::1, 80",
+        "tcp://[2001:db8::1]:22, tcp, 2001:db8::1, 22",
+        "http://[::ffff:10.0.0.1]:81, http, ::ffff:10.0.0.1, 81",
+        "http://[fe80::1%eth0]:81, http, fe80::1%eth0, 81"})
+    void aSpecificationIsAHostAndPort(String spec, String scheme, String host, int port) throws Exception {
+        ReverseProxyMode mode = new ReverseProxyMode(scheme, host, port);
+        assertEquals(mode, ReverseProxyMode.parse(spec));
+        assertEquals(mode, ReverseProxyMode.parseMode("reverse:" + spec.strip()));
+        assertEquals(mode, BootstrapView.reverseProxy(launcher("--reverse", spec)));
+        assertEquals(mode, BootstrapView.reverseProxy(launcher("--mode", "reverse:" + spec.strip())));
+        Properties p = new Properties();
+        p.setProperty("mode", "reverse:" + spec.strip());
+        assertEquals(mode, BootstrapView.reverseProxy(BootstrapView.fromProperties(p)));
+        if (!scheme.equals("tcp")) {
+            assertEquals(mode, BootstrapView.agent(launcher("--mode", "agent:https://r.example", "--tunnel-backend", "b",
+                    "--tunnel-to", spec)).target());
+        }
+    }
+
+    /** Anything more or less is refused, by a message with no more of it than the scheme, host and port. */
+    @ParameterizedTest
+    @CsvSource({
+        "https://a.example?token=s3cret, https://a.example/...",
+        "a.example?token=s3cret, a.example/...",
+        "https://a.example:81?token=s3cret, https://a.example:81/...",
+        "https://a.example/?token=s3cret, https://a.example/...",
+        "https://a.example#s3cret, https://a.example/...",
+        "https://a.example/s3cret, https://a.example/...",
+        "https://a.example//, https://a.example/...",
+        "https://s3cret@a.example, https://***@a.example",
+        "s3cret@a.example, ***@a.example",
+        "https://al:s3cret@a.example, https://***@a.example",
+        "https://s3cret@[::1], https://***@[::1]",
+        "https://a.example:s3cret, https://a.example:***",
+        "https://a.example:, https://a.example:",
+        "https://a.example:+81, https://a.example:***",
+        "https://a.example:81:82, https://a.example:***",
+        "https://a b.example, https://a b.example",
+        "https:// a.example, https:// a.example",
+        "'https://a\tb', 'https://a\tb'",
+        "https://a\u00a0b.example, https://a\u00a0b.example",
+        "'https://a.example,b.example', 'https://a.example,b.example'",
+        "https://a\\b, https://a\\b",
+        "https://<host>, https://<host>",
+        "https://, https://",
+        "https:///, https://",
+        "'', ''",
+        "/, ''",
+        ":81, :81",
+        "https://:81, https://:81",
+        "https://., https://.",
+        "https://.a.example, https://.a.example",
+        "https://a..example, https://a..example",
+        "https://::1, https://:***",
+        "https://[], https://[]",
+        "https://[a.example], https://[a.example]",
+        "https://[10.0.0.1], https://[10.0.0.1]",
+        "https://[::1::2], https://[::1::2]",
+        "https://[::1%], https://[::1%]",
+        "https://[::1, https://[:***",
+        "https://[::1]81, https://[:***",
+        "https://[::1]:[::2], https://[::1]:***"})
+    void anythingElseIsRefused(String spec, String shown) {
+        String message = "invalid server specification: " + shown
+                + " (expected [scheme://]host[:port], without user information, a path, a query or white space)";
+        assertEquals(message, refusal(() -> ReverseProxyMode.parse(spec)));
+        assertEquals(message, refusal(() -> launcher("--reverse", spec)));
+        assertEquals(message, refusal(() -> launcher("--mode", "reverse:" + spec)));
+        assertEquals("--tunnel-to: " + message, refusal(() -> launcher("--mode", "agent:https://r.example",
+                "--tunnel-backend", "b", "--tunnel-to", spec)));
+        Properties p = new Properties();
+        p.setProperty("mode", "reverse:" + spec);
+        assertEquals(message, refusal(() -> BootstrapView.fromProperties(p)));
+    }
+
+    private static String refusal(Executable parsing) {
+        return assertThrows(IllegalArgumentException.class, parsing).getMessage();
+    }
+
+    private static HttpProxyServerBootstrap launcher(String... args) throws IOException {
+        return Launcher.parse(args, new PrintStream(OutputStream.nullOutputStream())).bootstrap();
     }
 
     @Test

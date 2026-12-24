@@ -103,9 +103,9 @@ class ConfigurationSecretsTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "reverse:https://al:s3cret@a.example:81   | invalid server specification: https://***@a.example:81",
-        "reverse:https://s3cret@a.example:9999999999 | invalid port in https://***@a.example:9999999999",
-        "reverse:tcp://s3cret@a.example           | port specification missing: tcp://***@a.example",
+        "reverse:https://al:s3cret@a.example:81   | invalid server specification: https://***@a.example:81 (expected [scheme://]host[:port], without user information, a path, a query or white space)",
+        "reverse:https://s3cret@a.example:9999999999 | invalid server specification: https://***@a.example:9999999999 (expected [scheme://]host[:port], without user information, a path, a query or white space)",
+        "reverse:tcp://s3cret@a.example           | invalid server specification: tcp://***@a.example (expected [scheme://]host[:port], without user information, a path, a query or white space)",
         "https://al:s3cret@a.example              | unsupported mode: https://***@a.example (expected regular, transparent, socks5, reverse:<scheme>://<host>[:<port>], relay or agent:<uri>[,<uri>...])"})
     void aModesServer(String mode, String message) {
         assertEquals(message, flags("--mode", mode));
@@ -125,9 +125,11 @@ class ConfigurationSecretsTest {
 
     @Test
     void anAgentsTarget() {
-        assertEquals("--tunnel-to: invalid server specification: https://***@a.example:81", flags("--mode", "agent:https://r.example",
+        assertEquals("--tunnel-to: invalid server specification: https://***@a.example:81"
+                + " (expected [scheme://]host[:port], without user information, a path, a query or white space)", flags("--mode", "agent:https://r.example",
                 "--tunnel-backend", "b", "--tunnel-to", "https://al:s3cret@a.example:81"));
-        assertEquals("invalid server specification: https://a.example/...", flags("--reverse", "https://a.example/?token=s3cret"));
+        assertEquals("invalid server specification: https://a.example/..."
+                + " (expected [scheme://]host[:port], without user information, a path, a query or white space)", flags("--reverse", "https://a.example/?token=s3cret"));
     }
 
     /** Named by the cluster and what is wrong where, without its text. */
