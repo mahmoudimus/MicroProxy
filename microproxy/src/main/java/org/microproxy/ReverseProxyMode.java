@@ -50,6 +50,10 @@ public record ReverseProxyMode(String scheme, String host, int port) {
     private static final Pattern SPEC = Pattern.compile(
             "^(?:(?<scheme>\\w+)://)?(?<host>[^:/]+|\\[.+])(?::(?<port>\\d+))?/?$");
 
+    /** Labels of letters, digits, {@code -} and {@code _}, or anything that is not ASCII, and a final dot or none. */
+    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_\\-[^\\x00-\\x7f]]+(\\.[A-Za-z0-9_\\-[^\\x00-\\x7f]]+)*\\.?");
+    private static final Pattern ADDRESS = Pattern.compile("\\[([0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)(?:%[A-Za-z0-9._~-]+)?]");
+
     /**
      * Checks the components.
      *
@@ -76,12 +80,15 @@ public record ReverseProxyMode(String scheme, String host, int port) {
      * @param spec the upstream, such as {@code https://example.com}, {@code http://10.0.0.1:8080} or
      *     {@code h2c://grpc.internal:50051}
      * @return the reverse proxy mode
-     * @throws IllegalArgumentException if the specification is invalid
+     * @throws IllegalArgumentException if the specification is invalid, also for anything besides those
+     *     (user information, a path other than {@code /}, a query)
      */
     public static ReverseProxyMode parse(String spec) {
         Matcher m = SPEC.matcher(spec.strip());
-        if (!m.matches()) throw new IllegalArgumentException("invalid server specification: "
-                + ProxyUtils.withoutSecrets(spec));
+        if (!m.matches() || !isHost(m.group("host"))) {
+            throw new IllegalArgumentException("invalid server specification: " + ProxyUtils.withoutSecrets(spec)
+                    + " (expected [scheme://]host[:port], without user information, a path, a query or white space)");
+        }
         String scheme = m.group("scheme") == null ? "https" : m.group("scheme").toLowerCase(Locale.ROOT);
         String host = m.group("host");
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
@@ -101,6 +108,19 @@ public record ReverseProxyMode(String scheme, String host, int port) {
             };
         }
         return new ReverseProxyMode(scheme, host, port);
+    }
+
+    /**
+     * Whether {@code host} is a name, which may be an internationalized one or have a {@code _}, an IPv4
+     * address, or an IPv6 one in brackets, with a zone or without.
+     */
+    private static boolean isHost(String host) {
+        if (!host.startsWith("[")) {
+            return NAME.matcher(host).matches()
+                    && host.codePoints().noneMatch(c -> Character.isSpaceChar(c) || Character.isISOControl(c));
+        }
+        Matcher address = ADDRESS.matcher(host);
+        return address.matches() && DestinationPolicy.parseLiteral(address.group(1)) != null;
     }
 
     /**

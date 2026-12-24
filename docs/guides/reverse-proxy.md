@@ -49,6 +49,8 @@ $ curl http://127.0.0.1:8080/
 | `h2c` | HTTP/2 without TLS, for [plain gRPC servers](http2.md#h2c-to-a-reverse-proxys-upstream) | 80 |
 | `tcp` | raw bytes, one connection for each client's | none: give one |
 
+The proxy does not start with anything more in it: a path, a query or user information.
+
 **The client never picks the server.** Whatever URL, `Host` or `:authority` a request names, it goes to the server you
 configured. A client cannot use the proxy to reach other hosts (SSRF). `CONNECT` gets `400`. Only your own filters and
 scripts can send a request elsewhere.

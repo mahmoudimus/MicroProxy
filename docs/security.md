@@ -795,8 +795,10 @@ The [timing review](security-timing-audit.md) lists the comparisons, advisories 
 - **Logged bodies are not redacted.** Header logs hide `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization`.
   With `BODY`, whatever is in a body is written as it is ([Request logging](observability/request-logging.md)).
 - **Logged URLs show their query**, tokens included, unless you name the parameters with `redactQueryParams(...)`.
-- **The proxy's own log lines leave out** a URL's user information and query. They name a request by its method and host,
-  and lines about a replay, a mapping, a recording, a mirror's copy, the concurrency limit or the cache by its path too.
+- **The proxy's own log lines leave out** a URL's user information and query. They name a request by its method and
+  host, and lines about a replay, a mapping, a recording, a mirror's copy, the concurrency limit or the cache by its
+  path too. Where the host itself might be part of a password (`http://a:b/c@d`, or a port and an `@` later in the URL),
+  they write `***` for it.
 - **OpenTelemetry spans show the query and the `User-Agent`**, unless you
   [leave them out](observability/opentelemetry.md#keep-secrets-out).
 - **Hiding data in responses needs the whole body.** In a script, return `True` from `buffer_response`: a body too large to
