@@ -395,7 +395,9 @@ class FaultInjectionTest {
             exchanges.add(filters);
             sleepers.add(Thread.ofVirtual().start(() -> filters.clientToProxyRequest(request)));
         }
-        eventually("both delays to be active", () -> faults.activeFaults() == 2);
+        // (Not activeFaults: a delay takes its place before it sets its flag, and counts itself last.)
+        eventually("both delays to have begun", () -> faults.delaysInjected() == 2);
+        assertEquals(2, faults.activeFaults());
         for (RecordingFlow flow : flows) assertEquals(EnumSet.of(ResponseFlag.DELAY_INJECTED), flow.responseFlags());
 
         Outcome third = run(faults);
