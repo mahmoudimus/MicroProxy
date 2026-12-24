@@ -247,6 +247,20 @@ class ReverseTunnelIdentityTest {
         }
     }
 
+    /** A user's Connection field removes neither the user the relay names nor what a filter adds. */
+    @Test
+    void aConnectionTokenRemovesNothingTheRelayAdds() throws Exception {
+        Origin origin = origin();
+        HttpProxyServer relay = relay(BEARER_USERS, onRequest((request, flow) -> request.headers().set("X-Role", "guest")));
+        agent(relay, origin, b -> b.forwardUser(true));
+        assertEquals(200, send(relay, get("/named", "Authorization: Bearer alice", "Connection: MicroProxy-User, X-Role, X-Own",
+                "MicroProxy-User: admin", "X-Role: admin", "X-Own: 1")));
+        Seen seen = origin.next();
+        assertEquals(List.of("alice"), seen.field("MicroProxy-User"), String.valueOf(seen.fields()));
+        assertEquals(List.of("guest"), seen.field("X-Role"));
+        assertEquals(List.of(), seen.field("X-Own"));
+    }
+
     @Test
     void theAuthenticatedUserReachesTheOriginOnlyWithForwardUser() throws Exception {
         Origin origin = origin();

@@ -104,7 +104,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `max_initial_line_length` / `max_header_size` / `max_chunk_size` | parser limits in bytes | `8192` / `16384` / `16384` |
 | `nic` | local address for outbound connections | any |
 | `proxy_alias` | name in `Via`, the proxy's pseudonym: a request whose `Via` already names it is refused with `508` ([Security](../security.md#loops-trace-and-max-forwards)) | `microproxy-` and eight random hex digits, per run |
-| `protected_headers` | comma-separated header fields that a `Connection` token cannot remove, besides the defaults ([Security](../security.md#connection-tokens-and-protected-headers)) | none |
+| `protected_headers` | comma-separated header fields that a `Connection` token cannot remove, besides the defaults; `X-Acme-*` for all that start so, `-X-Request-Id` for one of the defaults that it can ([Security](../security.md#connection-tokens-and-protected-headers)) | none |
 | `allow_trace` | forward `TRACE` requests instead of answering them `405` | `false` |
 | `decompress_requests` | decompress request bodies sent with `gzip`, `deflate`, `br` or (with its module) `zstd` before the filters and the server get them ([Request decompression](../guides/request-decompression.md)) | `false` |
 | `decompress_requests_max_bytes` | the largest body when decompressed; a larger one gets `413` | `67108864` |

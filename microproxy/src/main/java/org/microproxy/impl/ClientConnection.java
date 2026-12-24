@@ -2671,6 +2671,8 @@ final class ClientConnection implements Runnable {
 
     /** Handles one request, as {@link #handleRequest} says, with the decision log and the client address in place. */
     private boolean serveRequest(ClientChannel channel, HttpRequest request) throws IOException {
+        // Before anything is added to the request: the client's Connection field is about its own fields.
+        applyConnectionTokens(request);
         // First, for whatever judges or records it (trackers, filters, scripts, the access log): the
         // Host of an absolute-form request is its target's. (One to refuse for its Host keeps it.)
         if (ProxyUtils.oneHost(request.headers())
@@ -4557,6 +4559,7 @@ final class ClientConnection implements Runnable {
         HttpResponse shortCircuit;
         try {
             shortCircuit = requestHook(ex.filters, ex.request, true);
+            applyConnectionTokens(ex.request);
         } catch (RuntimeException | Error e) {
             giveBack(conn);
             throw e;
@@ -5311,6 +5314,7 @@ final class ClientConnection implements Runnable {
         String hostAndPort = agentTarget.toString();
         modifyRequestHeadersToReflectProxying(ex.request, false, false);
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(ex.request);
+        applyConnectionTokens(ex.request);
         if (shortCircuit != null) {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
@@ -6532,6 +6536,9 @@ final class ClientConnection implements Runnable {
                 // No retry may follow it, so the retry before, if any, is over (Envoy drops its
                 // retry state on a 1xx): its max_retries slot goes back now, not when the body ends.
                 releaseRetry(ex);
+                // (Its Connection field is about the connection to the server, as a final response's is.)
+                applyConnectionTokens(response);
+                if (!server.transparent) ProxyUtils.stripHopByHopHeaders(response.headers());
                 writeToClient(() -> ex.channel.writeInformational(response));
                 continue;
             }
@@ -6549,11 +6556,13 @@ final class ClientConnection implements Runnable {
                 ? response.headers().getAllElements(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS) : List.of();
         int upstreamStatus = conn.responseStatus(response);
         ex.flow.upstreamStatus(upstreamStatus);
-        server.trackers.fire(t -> t.responseReceivedFromServer(conn.flowContext, response));
         if (server.http3Origins != null && ex.upstreamTls && !(conn instanceof Http3UpstreamStream)) {
             // Before filters or the h3 stripping see it: the server may speak HTTP/3.
             server.http3Origins.learn(conn.hostAndPort, response.headers());
         }
+        // (As a request's: before anything sees the response, or adds to it.)
+        applyConnectionTokens(response);
+        server.trackers.fire(t -> t.responseReceivedFromServer(conn.flowContext, response));
         if (ex.forwarding != null && response.status().code() / 100 == 2) {
             // The intercepted proxy opened the tunnel: forwardConnect takes it from here.
             ex.tunnelOpened = response;
@@ -6669,9 +6678,10 @@ final class ClientConnection implements Runnable {
         // clients; and not when the response sets a cookie of that name itself, the server's being
         // the one the client keeps. On a copy: a filter (the cache among them) may give the response
         // it returns to other clients too.
+        HttpResponse acted = tokensApplied(hooked);
         HttpResponse finalResponse = ex.hashCookie == null
-                || RequestHash.sets(hooked.headers().getAll("Set-Cookie"), RequestHash.name(ex.hashCookie)) ? hooked
-                : withHeaders(hooked, hooked.headers().copy().add("Set-Cookie", ex.hashCookie));
+                || RequestHash.sets(acted.headers().getAll("Set-Cookie"), RequestHash.name(ex.hashCookie)) ? acted
+                : withHeaders(acted, acted.headers().copy().add("Set-Cookie", ex.hashCookie));
         if (finalResponse instanceof FullHttpMessage && body != null) {
             // Replaced by a complete response here too: the server's body must not follow it.
             serverKeepAlive = serverKeepAlive && conn.drain(body);
@@ -7152,6 +7162,7 @@ final class ClientConnection implements Runnable {
         if (route == null) return exhaustedEverywhere(ex, hostAndPort);
         modifyRequestHeadersToReflectProxying(request, false, false);
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(request);
+        applyConnectionTokens(request);
         if (shortCircuit != null) {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
@@ -7386,6 +7397,7 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
         }
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(ex.request);
+        applyConnectionTokens(ex.request);
         if (shortCircuit != null) {
             server.stats.masque.rejectedPolicy.inc();
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
@@ -8538,6 +8550,7 @@ final class ClientConnection implements Runnable {
         modifyRequestHeadersToReflectProxying(request, false, false);
         for (String credential : credentials) request.headers().add(HttpHeaderNames.PROXY_AUTHORIZATION, credential);
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(request);
+        applyConnectionTokens(request);
         if (shortCircuit != null) {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
@@ -8653,6 +8666,7 @@ final class ClientConnection implements Runnable {
                 closeAtLimit(conn);
                 return durationReachedUnsent(ex);
             }
+            applyConnectionTokens(response);
             ex.responseStarted = true;
             writeToClient(() -> ex.channel.writeHead(response, response.status().code() / 100 != 2));
             ResponseSource source = source(ResponseSource.SERVER, established, established.status().code(), response);
@@ -12255,6 +12269,39 @@ final class ClientConnection implements Runnable {
     // Rewriting
     // ---------------------------------------------------------------------------------------
 
+    /**
+     * Whether the tokens of a message's {@code Connection} field act as it arrives ({@link
+     * ProxyUtils#applyConnectionTokens}), and those a filter writes once the last filter is done. Not in
+     * a proxy that leaves headers alone ({@code --transparent}) and has nothing that could add a
+     * field, which the next hop would then be told to remove: no filters, tracer, chained proxies
+     * or tunnels.
+     */
+    private boolean appliesConnectionTokens() {
+        return !server.transparent || server.filtersSource.getClass() != HttpFiltersSourceAdapter.class
+                || server.tracer != FlowTracer.NOOP || server.chainProxyManager != null || server.relay != null
+                || server.agent != null;
+    }
+
+    private void applyConnectionTokens(HttpRequest request) {
+        if (!appliesConnectionTokens()) return;
+        int kept = ProxyUtils.applyConnectionTokens(request.headers(), server.protectedHeaders);
+        if (kept > 0) server.stats.http.rqProtectedHeaderKept.add(kept);
+    }
+
+    private void applyConnectionTokens(HttpResponse response) {
+        if (!appliesConnectionTokens()) return;
+        int kept = ProxyUtils.applyConnectionTokens(response.headers(), server.protectedHeaders);
+        if (kept > 0) server.stats.http.rsProtectedHeaderKept.add(kept);
+    }
+
+    /** {@code response} as the tokens a filter wrote leave it: a copy if they name a field, as others may be given the same response. */
+    private HttpResponse tokensApplied(HttpResponse response) {
+        if (!appliesConnectionTokens() || !ProxyUtils.namesFields(response.headers())) return response;
+        HttpResponse copy = withHeaders(response, response.headers().copy());
+        applyConnectionTokens(copy);
+        return copy;
+    }
+
     private void modifyRequestHeadersToReflectProxying(HttpRequest request, boolean nextHopOrigin, boolean webSocket) {
         if (!ProxyUtils.isCONNECT(request) && ProxyUtils.isAbsoluteUri(request.uri())) {
             // Again, as a filter may have changed either since the request came (serveRequest).
@@ -12517,6 +12564,7 @@ final class ClientConnection implements Runnable {
                 keepAlive &= HttpUtil.isKeepAlive(response);
             }
         }
+        applyConnectionTokens(res);
         if (rewriteHeaders) {
             modifyResponseHeadersToReflectProxying(res, false);
         }

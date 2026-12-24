@@ -1469,19 +1469,22 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withProxyAlias(String alias);
 
     /**
-     * Adds to the header fields that a {@code Connection} token cannot remove (RFC 9110 section
-     * 7.6.1) from requests and responses the proxy forwards: {@code Forwarded}, {@code
-     * X-Forwarded-For}, {@code -Host}, {@code -Proto}, {@code -Port}, {@code X-Real-IP}, {@code Via},
-     * {@code Date}, {@code X-Request-Id}, {@code traceparent}, {@code tracestate}, {@code
-     * Authorization}, {@code Proxy-Authorization}, {@code Cookie}, {@code Host}, {@code
-     * Content-Length} and {@code Transfer-Encoding} are always protected. A token that names a
-     * protected field is ignored and the field is forwarded; the default is not to refuse such a
-     * message, because the token may be honest (RFC 9110 lets a proxy remove the field, it does not
-     * ask it to). Add the names of fields that a hop in front of the proxy, or a filter, sets.
-     * Names are case-insensitive; they cannot be removed from the defaults.
+     * Changes which header fields a {@code Connection} token cannot remove (RFC 9110 section
+     * 7.6.1) from requests and responses the proxy forwards. Always protected are those the proxy
+     * itself goes by, such as {@code Host}, {@code Authorization}, {@code Cookie}, {@code
+     * Content-Length} and {@code Cache-Control}. Protected too are those that hops in front of a
+     * proxy commonly write about its client, such as {@code Forwarded}, {@code X-Forwarded-*},
+     * {@code X-Real-IP} and {@code traceparent}; the documentation has both lists (Security,
+     * "Connection tokens and protected headers"). A token that names a protected field is ignored
+     * and the field is forwarded; the default is not to refuse such a message, because the token
+     * may be honest (RFC 9110 lets a proxy remove the field, it does not ask it to). Add the names
+     * of other fields that a hop in front of the proxy sets. Those a filter or script sets need
+     * none of this: tokens act as a message arrives, before anything is added to it.
      *
-     * @param names the additional field names
+     * @param names field names, in any case; with a {@code *} at the end, all that start so; with a
+     *     {@code -} before it, a name that hops commonly write and that clients may remove all the same
      * @return this bootstrap
+     * @throws IllegalArgumentException if a name is none, or one with a {@code -} is always protected
      */
     default HttpProxyServerBootstrap plusProtectedHeaders(String... names) {
         throw new UnsupportedOperationException(getClass().getName() + " does not protect headers");

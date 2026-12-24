@@ -172,6 +172,7 @@ MicroProxy.bootstrap()
   the pool.
 - **`Connection` tokens** cannot remove [protected headers](security.md#connection-tokens-and-protected-headers), such as
   `X-Forwarded-For`. `Max-Forwards` is honored for `TRACE` and `OPTIONS`.
+- **Headers that `Connection` names** are removed before filters run, not after. A filter that sets one of them keeps it.
 - **`407`** challenges reach no filter, as in LittleProxy.
 - **Direct requests** to the proxy, without a host in the first line, get `400` as before. A filter can answer them, or use
   `--allow-requests-to-origin-server`.
