@@ -409,7 +409,7 @@ class Http2MasqueTest {
         assertEquals(503, other.open(other.connectUdp(wellKnown("127.0.0.1", udp.port())), false).status(),
                 "three in total");
         assertEquals(2, value(r, "masque.flow_rejected.limit"));
-        assertEquals(3, value(r, "masque.udp_flows_active"));
+        awaitValue(r, "masque.udp_flows_active", 3);
         // A flow that ends makes room on its connection by the time its client reads the end.
         second.end();
         assertNull(second.readCapsule());
