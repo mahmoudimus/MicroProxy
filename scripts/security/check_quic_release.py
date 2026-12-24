@@ -91,7 +91,7 @@ IMAGE_INPUTS = ('pom.xml', 'http2-codec/pom.xml', 'http3-codec/pom.xml', 'http3-
 # The quic-interop-runner commit whose functional test cases (TESTCASES_QUIC in testcases_quic.py;
 # not the goodput and crosstraffic measurements) a release matrix must cover. Pinning another
 # runner needs this list checked against it, so the gate rejects any other runner_commit.
-RUNNER_COMMIT = 'a1004d4b60a6894ea33736a555f294c663e54b22'
+RUNNER_COMMIT = '1458e18e271c55dae8acc972ee54714296b60c8f'
 FUNCTIONAL_CASES = ('handshake', 'transfer', 'longrtt', 'chacha20', 'multiplexing', 'retry', 'resumption',
                     'zerortt', 'http3', 'blackhole', 'keyupdate', 'ecn', 'amplificationlimit', 'handshakeloss',
                     'transferloss', 'handshakecorruption', 'transfercorruption', 'ipv6', 'v2', 'rebind-port',

@@ -115,8 +115,19 @@ its preferred address with a PATH_RESPONSE and sends its own PATH_CHALLENGE one 
 the runner wants the PATH_CHALLENGE in the first. The quic-go client receives the preferred address
 and stays on the original one; RFC 9000 section 9.6.1 recommends the move but does not require it.
 `:latest` was moved to this image before these runs.
-[2026-12-13 release](results/2026-12-13-release.json) is the picoquic run, 44 of 44 passed,
-that [`release.json`](release.json) binds. An attempt disturbed by another runner on the same host is
+[2026-12-13 release](results/2026-12-13-release.json) is that image's picoquic run, 44 of 44 passed.
+
+The current release has both fixes. It is built from source `3a4595a9` and published as
+`mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389`
+(tags `:3a4595a9d578` and `:latest`), and it ran with a newer runner (`1458e18e`, whose `v2` case also
+checks `version_information`) and the peer images of that day; only picoquic's was still the same.
+[2026-12-24 matrix](results/2026-12-24-matrix.json) holds the same 176 cells: 166 passed, 8 are
+unsupported by the peer, and the two `connectionmigration` cells above failed all three attempts, for
+the same reasons. [2026-12-24 release](results/2026-12-24-release.json) is the picoquic run, 44 of 44
+passed, that [`release.json`](release.json) binds. These runs came first; the image was then
+published unchanged from its OCI archive.
+
+An attempt disturbed by another runner on the same host is
 recorded as `invalid` (the runner's own label is kept in `runner_result`) and is
 not counted as a pass, failure or unsupported case. `test_result_manifests.py`
 checks every manifest in `results/` against the 2026-10-28 keys and types, and
@@ -135,7 +146,7 @@ From the repository root, with JDK 21 and Maven:
 ```sh
 mvn --batch-mode -Pinterop -pl quic-interop -am verify
 python3 -m unittest discover -s quic-interop -p 'test_*.py' -v
-docker build --platform linux/amd64 -f quic-interop/Dockerfile \
+docker build --platform linux/amd64 --provenance=false -f quic-interop/Dockerfile \
   --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" \
   -t mahmoudimus/microproxy-quic-interop:local .
 ```
@@ -242,7 +253,7 @@ manifest is an object with exactly these keys (`description` is optional):
 | `source_sha256` | sha256 over `path NUL sha256(content) LF` for every file under `source_paths` at `source_commit`, sorted by path |
 | `image` | `{"reference": ..., "digest": "sha256:..."}` |
 | `standards` | Exactly the baseline revisions of the coverage ledger |
-| `tools` | `runner_commit` (the runner the gate's functional case list comes from, `a1004d4b60a6894ea33736a555f294c663e54b22`) and `simulator` (image pinned by digest) |
+| `tools` | `runner_commit` (the runner the gate's functional case list comes from, `1458e18e271c55dae8acc972ee54714296b60c8f`) and `simulator` (image pinned by digest) |
 | `peers` | Peer name to image pinned by digest, for every peer the matrix names |
 | `coverage` | `{"path", "sha256"}` of the coverage ledger; the path must be `quic-interop/coverage.json` |
 | `results` | `{"path", "sha256"}` of each result file, in the format of [`results/`](results/); an `invalid` attempt (one that did not measure the pair) is no result; a case named in a file's `unsupported_endpoint_cases` (`"<case>"`, or `"<case> as client"` or `"<case> as server"` for one role, optionally followed by ` (<reason>)`) counts as unsupported in its roles against every peer of that file's runs where no run records the case; a recorded failure stays a failure, and a recorded success contradicts the declaration |

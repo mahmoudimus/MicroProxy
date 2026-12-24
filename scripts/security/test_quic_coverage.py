@@ -625,7 +625,7 @@ class CoverageCommandTest(unittest.TestCase):
 # functional cases (testcases_quic.TESTCASES_QUIC and testname(Perspective) at RUNNER_COMMIT, the
 # runner of the recorded results). A case can send the two roles different values: keyupdate gives
 # the server transfer, and connectionmigration gives the client transfer.
-RUNNER_COMMIT = 'a1004d4b60a6894ea33736a555f294c663e54b22'
+RUNNER_COMMIT = '1458e18e271c55dae8acc972ee54714296b60c8f'
 RUNNER_TESTCASES = {
     'amplificationlimit': ('transfer', 'transfer'),
     'blackhole': ('transfer', 'transfer'),
@@ -707,8 +707,10 @@ class CommittedRunnerRowsTest(unittest.TestCase):
                 yield RUNNER_CASE_ALIASES[row_id], row
 
     def test_the_table_is_the_runner_of_the_recorded_results(self):
-        results = json.loads((ROOT / 'quic-interop' / 'results' / '2026-10-28.json').read_text())
-        self.assertEqual(RUNNER_COMMIT, results['runner_commit'])
+        release = json.loads((ROOT / 'quic-interop' / 'release.json').read_text())
+        for entry in release['results']:
+            results = json.loads((ROOT / entry['path']).read_text())
+            self.assertEqual(RUNNER_COMMIT, results['runner_commit'])
         self.assertEqual(22, len(RUNNER_TESTCASES))
 
     def test_every_case_and_role_has_exactly_one_runner_row(self):
@@ -977,7 +979,8 @@ class CommittedRowsFollowTheCodeTest(unittest.TestCase):
         matrix = FEATURE_MATRIX.read_text(encoding='utf-8')
         for manifest in ('2026-10-28.json', '2026-12-11-baseline.json', '2026-12-11-connectionmigration.json',
                          '2026-12-11-v2.json', '2026-12-11-ecn.json', '2026-12-12-matrix.json',
-                         '2026-12-13-release.json', 'release.json'):
+                         '2026-12-13-release.json', '2026-12-24-matrix.json', '2026-12-24-release.json',
+                         'release.json'):
             self.assertIn(manifest, matrix)
         self.assertNotIn('Current main has not been run against the runner since', matrix)
         quic_readme = (ROOT / 'quic' / 'README.md').read_text(encoding='utf-8')

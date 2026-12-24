@@ -5,7 +5,7 @@
   "source_commit": "b5dc6eefe6763260b441890ccc7b3c8cc76d6cb6",
   "image": "mahmoudimus/microproxy-quic-interop:fixture",
   "image_digest": "sha256:d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
-  "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
+  "runner_commit": "1458e18e271c55dae8acc972ee54714296b60c8f",
   "peer_images": {
     "aioquic": "aiortc/aioquic-qns@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
     "quic-go": "martenseemann/quic-go-interop@sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",

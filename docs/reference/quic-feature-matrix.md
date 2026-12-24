@@ -225,6 +225,19 @@ handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-por
   gives the cause of each.
 - The
   [2026-12-13 release run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-13-release.json)
+  passed all 22 cases in both roles against picoquic (44 of 44).
+
+The current release image has the fixes for those seven failures (source `3a4595a9`, published as
+`mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389`).
+It ran with a newer runner, whose `v2` case also checks `version_information`, and newer peer images:
+
+- The
+  [2026-12-24 matrix](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-24-matrix.json)
+  ran the same 176 cells: 166 passed, 8 unsupported by the peer, 2 failed. The two are
+  `connectionmigration` against the ngtcp2 server and the quic-go client, all three attempts each, for
+  the same reasons as before.
+- The
+  [2026-12-24 release run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-24-release.json)
   passed all 22 cases in both roles against picoquic (44 of 44). The release manifest
   [`quic-interop/release.json`](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/release.json)
   binds it to the source and image; the `quic-release.yml` workflow checks it with
@@ -268,11 +281,17 @@ describes the adapter.
   `version_information` the default for v2-capable endpoints and fixed four runner failures a
   pre-release matrix found, from three causes (0-RTT coalescing for `zerortt` against quic-go,
   multi-token `PATH_RESPONSE` for `rebind-port` and `rebind-addr` against ngtcp2, sim readiness
-  polling for `rebind-addr` against picoquic). Its image was published as `:fc71d87c7bab` and
-  `:latest`
+  polling for `rebind-addr` against picoquic). Its image was published as `:fc71d87c7bab` and,
+  until the next release, `:latest`
   (`sha256:2c4c204222a4f6c50ded8d00cfb25fbe68bc7e8e53adaad8f8c35adb0fbcba82`) and measured in the 2026-12-12 matrix and the
   2026-12-13 release run. The runner registration on the fork branch
   [`diff/add-microproxy-quic`](https://github.com/mahmoudimus/quic-interop-runner/commit/c1e8d05a34959440cea1dbf1812722383d62516d) records that digest.
+- [PR #278](https://github.com/mahmoudimus/MicroProxy/pull/278) and
+  [PR #279](https://github.com/mahmoudimus/MicroProxy/pull/279) fixed the seven failures of the
+  2026-12-12 matrix that were the library's. The image of `3a4595a9`, published as
+  `:3a4595a9d578` and `:latest`
+  (`sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389`), has
+  them, and was measured in the 2026-12-24 matrix and release run.
 
 ## Checking the ledger
 

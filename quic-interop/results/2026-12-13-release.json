@@ -292,8 +292,8 @@
         1.85
       ],
       "other_containers_at_start": [
-        "knox-ba9f04a-test-ba9f04a-0",
-        "knox-ba9f04a-pg-ba9f04a-0"
+        "unrelated-2",
+        "unrelated-1"
       ],
       "attempt_window_epoch": [
         1797139517.485838,
@@ -481,8 +481,8 @@
         1.56
       ],
       "other_containers_at_start": [
-        "knox-ba9f04a-test-ba9f04a-0",
-        "knox-ba9f04a-pg-ba9f04a-0"
+        "unrelated-2",
+        "unrelated-1"
       ],
       "attempt_window_epoch": [
         1797139892.147309,

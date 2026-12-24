@@ -1,0 +1,640 @@
+{
+  "schema": 1,
+  "source_commit": "3a4595a9d578788db2cc150e09053c33615ea863",
+  "image": "mahmoudimus/microproxy-quic-interop:3a4595a9d578",
+  "image_reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+  "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+  "image_digest": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+  "image_digest_kind": "Digest of a single-platform linux/amd64 image manifest (built with --provenance=false --sbom=false), equal to the image ID on the run host and to the digest in the OCI archive the image was published from. The runs came first; the archive was then pushed unchanged as :3a4595a9d578 and :latest.",
+  "image_config": "sha256:0b52692cc733a68ae9dc7f8dd12d04573b46e782bd430fc952f5782dc33515b1",
+  "aioquic_tested_image_config": "sha256:0b52692cc733a68ae9dc7f8dd12d04573b46e782bd430fc952f5782dc33515b1",
+  "image_identity_check": "Every attempt ran mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389 (config sha256:0b52692cc733a68ae9dc7f8dd12d04573b46e782bd430fc952f5782dc33515b1, /opt/microproxy/quic-interop.jar sha256 af2391b6287ffcb2f77af65dc23a4e0e4ca678a2d1482626520b009ab9803a06). Before the runs, a push to a local registry and the image's OCI archive both gave that digest. After each runner invocation the sim, server and client containers left by its last case were inspected; their reference, image ID and creation time are each attempt's 'containers'. Earlier cases of an invocation ran from the same digest references passed with -r; their containers were replaced and are not separately inspected.",
+  "jar_sha256": "af2391b6287ffcb2f77af65dc23a4e0e4ca678a2d1482626520b009ab9803a06",
+  "runner_commit": "1458e18e271c55dae8acc972ee54714296b60c8f",
+  "runner_local_changes": "implementations_quic.json gains a 'microproxy' entry (role both) and docker-compose.yml names the simulator by digest instead of its tag; no other change (git diff sha256 0f1864f50412c7629a41ddb7906f1bd8366dd3d7b37092610f7e0f0da046dca3).",
+  "runner_invocation": "python run.py -d -s <server> -c <client> -t <cases> -r microproxy=<image_reference>,<peer>=<pin> -n <server>,<client> -f 1 -l <dir> -j <file>, one server and one client per invocation, as uid 1000 inside a pinned runner container. The 22 cases of a pair ran in two invocations, attempt_dir ...-a (17 cases) and ...-b (handshakeloss, handshakecorruption, rebind-port, rebind-addr, connectionmigration), each holding a lock that keeps other builds and tests off the host. -n has no effect with one server and one client (default at runner_commit): every result is the runner's own label.",
+  "unsupported_endpoint_cases": [],
+  "superseded_bringup": {
+    "source": "Single cells on 2026-12-23 against an unpublished image of 9638410a, whose QUIC and endpoint sources are the same, with the peer and simulator images of 2026-12-12. Excluded from every count here. A cell that ran several times is listed once for each attempt.",
+    "passed": [
+      "srv-aioquic/rebind-addr",
+      "srv-aioquic/rebind-addr",
+      "srv-aioquic/rebind-addr",
+      "srv-aioquic/rebind-addr",
+      "srv-aioquic/rebind-port",
+      "srv-aioquic/rebind-port",
+      "srv-aioquic/rebind-port",
+      "srv-aioquic/rebind-port",
+      "srv-aioquic/rebind-port",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-port",
+      "srv-ngtcp2/rebind-port",
+      "srv-ngtcp2/rebind-port",
+      "srv-ngtcp2/rebind-port",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-port",
+      "srv-picoquic/rebind-port",
+      "srv-picoquic/rebind-port",
+      "srv-picoquic/rebind-port",
+      "srv-picoquic/rebind-port",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-aioquic/v2",
+      "srv-aioquic/v2",
+      "srv-ngtcp2/v2",
+      "srv-picoquic/connectionmigration",
+      "srv-picoquic/v2",
+      "cli-ngtcp2/v2",
+      "cli-picoquic/v2"
+    ],
+    "unsupported": [],
+    "failed": [
+      "srv-ngtcp2/rebind-port",
+      "srv-quic-go/connectionmigration",
+      "cli-ngtcp2/connectionmigration"
+    ],
+    "resolution": "No change was needed. connectionmigration against the ngtcp2 server and the quic-go client fails in this file's runs too, see observed_failures. In the failed rebind-port attempt the download completed; the first rebinding had fallen inside the handshake, so the server's first packet to the new address was an Initial, which cannot carry the PATH_CHALLENGE the runner wants there."
+  },
+  "maven_java21": {
+    "command": "mvn --batch-mode -Pinterop verify",
+    "tests_reported": 8965,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 40,
+    "result": "BUILD SUCCESS",
+    "summary_lines_summed": 10,
+    "log": "verify-jdk21.log",
+    "log_sha256": "14839857bc08d9e5a5699c40de965b22a7e7746557925cb4e77783c1e488345a",
+    "source_tree": "git archive of source_commit, unpacked outside any worktree",
+    "jdk": "Temurin-21.0.13.1+2",
+    "host": "Linux x86_64"
+  },
+  "maven_java25": {
+    "command": "mvn --batch-mode -Pinterop verify",
+    "tests_reported": 8965,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 42,
+    "result": "BUILD SUCCESS",
+    "summary_lines_summed": 10,
+    "log": "verify-jdk25.log",
+    "log_sha256": "8832c74a4fee6f3c48fb3ccf59f9ab0a5c43928109446cdc63d146d344a1014c",
+    "source_tree": "git archive of source_commit, unpacked outside any worktree",
+    "jdk": "Temurin-25.0.5.1+2",
+    "host": "Linux x86_64"
+  },
+  "raw_evidence": {
+    "location": "The archive below (outside the repository): runner JSON, full -d logs, per-case client/server/sim logs, packet captures, key logs and qlogs, load samples, container records, the runner's local diff, the scripts, this file's generator, the OCI archive of the image and the Maven logs.",
+    "contains_test_secrets": true,
+    "retention": "Two checked copies on two hosts, readable by the maintainer only. Neither is public.",
+    "archive_sha256": "cd1c3447d043f437251003926e2c0934d75edd58995b424a0fb9c724aa4e321b",
+    "archive_bytes": 1980284915,
+    "copies": [
+      {
+        "host": "run host",
+        "path": "evidence/quic-interop-3a4595a9/2026-12-24-quic-interop-3a4595a9.tar.zst",
+        "sha256_checked": "cd1c3447d043f437251003926e2c0934d75edd58995b424a0fb9c724aa4e321b",
+        "bytes_checked": 1980284915,
+        "checked_at": "2026-12-24"
+      },
+      {
+        "host": "second host",
+        "path": "microproxy-evidence/quic-interop-3a4595a9/2026-12-24-quic-interop-3a4595a9.tar.zst",
+        "sha256_checked": "cd1c3447d043f437251003926e2c0934d75edd58995b424a0fb9c724aa4e321b",
+        "bytes_checked": 1980284915,
+        "checked_at": "2026-12-24"
+      }
+    ]
+  },
+  "peer_images": {
+    "aioquic": "aiortc/aioquic-qns@sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+    "ngtcp2": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+    "picoquic": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+    "quic-go": "martenseemann/quic-go-interop@sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+    "simulator": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1"
+  },
+  "date": "2026-12-24",
+  "scope": "The attempt bound by quic-interop/release.json: the pinned runner's 22 functional QUIC cases in both MicroProxy roles against pinned picoquic, run after the 4-peer matrix (2026-12-24-matrix.json) against the same image digest. The 1-minute load never exceeded 1.83 on 20 CPUs. The gate covers picoquic only; the matrix file holds every other result. Not a public-service result and not a security proof.",
+  "peer_images_note": "The same pins as the matrix file. Only picoquic and the simulator ran in this file's attempts.",
+  "passed_test_role_pairs": 44,
+  "baseline_result_counts": {
+    "succeeded": 44
+  },
+  "runs": [
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "release-gate-a",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T04:55:53Z",
+      "ended": "2026-12-24T04:57:59Z",
+      "loadavg_start": [
+        0.77,
+        0.88,
+        1.64
+      ],
+      "loadavg_end": [
+        0.95,
+        0.95,
+        1.57
+      ],
+      "loadavg_1m_max": 1.68,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798088153.377543,
+        1798088279.533275
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798088270.992453
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798088275.253858
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1798088275.252239
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798088153.58383,
+      "end_time": 1798088279.407884,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.376
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 13.22
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 8.819
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 6.976
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 8.02
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 4.315
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 4.415
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 4.42
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.501
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 15.923
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 7.382
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.594
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 9.165
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 9.891
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 9.702
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 4.236
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 4.25
+        }
+      ],
+      "raw_result_sha256": "9e2558c9f62409b133a5308da3e75e85d119f09c5567361f590e0c5bd7128f34"
+    },
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "release-gate-b",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T04:57:59Z",
+      "ended": "2026-12-24T05:00:36Z",
+      "loadavg_start": [
+        0.95,
+        0.95,
+        1.57
+      ],
+      "loadavg_end": [
+        1.25,
+        0.87,
+        1.43
+      ],
+      "loadavg_1m_max": 1.28,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798088279.580707,
+        1798088436.965979
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798088429.833427
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798088429.933512
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1798088429.930971
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798088279.774527,
+      "end_time": 1798088436.840875,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 55.908
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 64.006
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 14.15
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 14.362
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "succeeded",
+          "seconds": 7.073
+        }
+      ],
+      "raw_result_sha256": "0921918814092138fe2bf7b9cd9064d005bc8ff9a5e30442912011f2794e6d33"
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "release-gate-a",
+      "microproxy_role": "client",
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T05:02:27Z",
+      "ended": "2026-12-24T05:04:29Z",
+      "loadavg_start": [
+        1.04,
+        0.94,
+        1.39
+      ],
+      "loadavg_end": [
+        1.1,
+        0.95,
+        1.34
+      ],
+      "loadavg_1m_max": 1.36,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798088547.10958,
+        1798088669.543371
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798088660.611905
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1798088665.161926
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798088665.156312
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798088547.319405,
+      "end_time": 1798088669.428603,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.592
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 14.763
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 7.618
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 7.457
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 5.048
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 4.374
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 4.367
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 4.377
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.755
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 18.962
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 7.831
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.807
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 7.051
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 7.913
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 7.664
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 4.518
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 4.367
+        }
+      ],
+      "raw_result_sha256": "73808f97ddacb89b8ba3fd71603c22f27e17d9739f19657d1fcc7916a0bad2b1",
+      "zero_rtt_sizes": {
+        "zero_rtt": 10472,
+        "one_rtt": 2435
+      }
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "release-gate-b",
+      "microproxy_role": "client",
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T05:04:29Z",
+      "ended": "2026-12-24T05:07:09Z",
+      "loadavg_start": [
+        1.1,
+        0.95,
+        1.34
+      ],
+      "loadavg_end": [
+        1.68,
+        1.05,
+        1.3
+      ],
+      "loadavg_1m_max": 1.83,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798088669.595853,
+        1798088829.111415
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798088820.916531
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1798088821.034452
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798088821.036317
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798088669.794064,
+      "end_time": 1798088828.98077,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 63.141
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 50.363
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 17.888
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 18.117
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "succeeded",
+          "seconds": 8.135
+        }
+      ],
+      "raw_result_sha256": "4ed17400354cbc55324f899c6131fb2ceea58c8eb7521eb23f45994b9490ef70"
+    }
+  ],
+  "zero_rtt_client_payload_bytes": {
+    "zero_rtt": 10472,
+    "one_rtt": 2435,
+    "one_rtt_limit": 5000,
+    "source": "The MicroProxy-client zerortt attempt in release-gate. Headline: release-gate-a/cli-picoquic, the attempt with the largest 1-RTT payload. Sizes are the runner's debug '0-RTT size'/'1-RTT size' lines.",
+    "per_run": [
+      {
+        "run": "cli-picoquic",
+        "attempt_dir": "release-gate-a",
+        "result": "succeeded",
+        "zero_rtt": 10472,
+        "one_rtt": 2435
+      }
+    ]
+  }
+}
