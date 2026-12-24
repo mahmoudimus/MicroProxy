@@ -172,6 +172,14 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
         return server.get() == CANCELLED;
     }
 
+    /** A write that the client's STOP_SENDING ended is often the first to tell of it. */
+    @Override
+    public void clientFailed(IOException e) {
+        // (Not asked of e, which may be about the server's stream.)
+        long code = writer.stoppedWith();
+        if (code >= 0) reader.peerStopped(code);
+    }
+
     @Override
     public MessageBody requestBody(HttpRequest request) {
         return reader.body();

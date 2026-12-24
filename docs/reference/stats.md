@@ -139,7 +139,7 @@ each of which ends the connection.
 | `http2.<dir>.stream_flow_control_blocked`, `connection_flow_control_blocked` | counter | MicroProxy's: times DATA waited for a stream's, or the connection's, send window |
 | `http2.upstream.coalesced_streams` | counter | MicroProxy's: streams opened on a connection made for another server name ([connection coalescing](../guides/http2.md#connection-coalescing)) |
 | `http2.upstream.misdirected_421_retry` | counter | MicroProxy's: requests a coalesced connection answered `421 Misdirected Request`, sent again on a connection of their own |
-| `http3.<dir>.rx_reset`, `tx_reset` | counter | request streams the peer reset / the proxy reset |
+| `http3.<dir>.rx_reset`, `tx_reset` | counter | request streams the peer reset, or a client stopped (`STOP_SENDING`) before the response ended / the proxy reset |
 | `http3.<dir>.goaway_sent`, `goaway_received`, `streams_active` | counter, gauge | GOAWAY, and request streams open |
 | `http3.<dir>.qpack_blocked_streams`, `qpack_decoder_errors` | counter | field sections that waited for the QPACK encoder stream / that QPACK could not decode |
 | `http3.<dir>.unknown_frames`, `unknown_stream_types` | counter | frames of unknown types (and empty DATA) / unidirectional streams of unknown types received |

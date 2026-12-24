@@ -38,7 +38,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | an HTTP/1 request with more than one `Host` field, or one holding a list (`h, h`), equal values included (RFC 9112 section 3.2), refused (`400`) before any other answer (overload, path normalization, a tunnel listener's `404` or `405`). (HTTP/2 and HTTP/3 requests with two `host` fields are malformed: a stream error.) Any comma in `Host` is refused, though the URI grammar allows one in a host name | `DPE` | `invalid_host_header` |
 | the client left before the response was complete. An HTTP/1 client that ends its output while its request waits for the server counts as gone after a second or two, unless the proxy [keeps half-closed clients](properties.md) (`half_closed_clients`) | `DC` | `downstream_remote_disconnect` |
 | the client of an intercepted `CONNECT` did not complete the TLS handshake with the proxy: it rejected the certificate or left (`TlsFailed`; the status stays the `200` sent, and a failure of the server's before it stays the failure) / stopped until the handshake timeout or the idle timeout | `DC` / `SI` | `downstream_tls_failed` |
-| the client reset its HTTP/2 or HTTP/3 stream | `DR` | `downstream_remote_reset` |
+| the client reset its HTTP/2 or HTTP/3 stream, or stopped an HTTP/3 one (`STOP_SENDING`) before the response ended | `DR` | `downstream_remote_reset` |
 | a `ConcurrencyLimiter` refused it | `RL` | `concurrency_limited` |
 | a `LocalRateLimiter` refused it (not in shadow mode) | `RL` | `local_rate_limited` |
 | a [`FaultInjection`](../guides/fault-injection.md) filter delayed it (`--fault-delay`) | `DI` | as the rest of the exchange (`via_upstream`, ...) |

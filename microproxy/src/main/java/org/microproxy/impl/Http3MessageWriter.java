@@ -4,6 +4,8 @@ import io.github.mahmoudimus.http3.HeaderField;
 import io.github.mahmoudimus.http3.Http3ErrorCode;
 import io.github.mahmoudimus.http3.Http3FrameWriter;
 import io.github.mahmoudimus.quic.QuicStream;
+import io.github.mahmoudimus.quic.QuicStreamException;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.SocketException;
@@ -42,8 +44,46 @@ final class Http3MessageWriter {
     private final Http3Frames.State[] state = {Http3Frames.State.HEADERS};
     /** The message has ended (FIN) or the stream was reset: nothing more is written. */
     private volatile boolean ended;
-    /** The message has ended with the FIN: it was sent whole. */
+    /** The message has ended with the FIN: it was sent whole (or is about to be, until that fails). */
     private volatile boolean finished;
+
+    /** {@link #stoppedWith()}. */
+    private volatile long stoppedWith = -1;
+
+    /** The stream's output, which notes that the client stopped it. */
+    private final class Stoppable extends FilterOutputStream {
+        Stoppable(OutputStream out) {
+            super(out);
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            write(new byte[] {(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            try {
+                out.write(b, off, len);
+            } catch (QuicStreamException e) {
+                throw noted(e);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                out.close();
+            } catch (QuicStreamException e) {
+                throw noted(e);
+            }
+        }
+
+        private QuicStreamException noted(QuicStreamException e) {
+            if (e.kind() == QuicStreamException.Kind.STOPPED) stoppedWith = e.errorCode();
+            return e;
+        }
+    }
 
     /** The exchange the stream carries, for the interceptor. */
     volatile FlowContext flow;
@@ -63,8 +103,14 @@ final class Http3MessageWriter {
         OutputStream os = stream.getOutputStream();
         // (To a server: only its connection would time out, and other streams keep that from idling.)
         if (!response) os = new BoundedOutput(os, () -> reset(Http3ErrorCode.H3_REQUEST_CANCELLED));
+        if (response) os = new Stoppable(os);
         this.out = onBytes == null ? os : CountingStreams.counting(os, onBytes);
         this.writer = new Http3FrameWriter(out);
+    }
+
+    /** The code of the client's STOP_SENDING that a write of its response failed with, or -1. */
+    long stoppedWith() {
+        return stoppedWith;
     }
 
     /** Whether the message has ended, or the stream was reset. */
@@ -200,10 +246,25 @@ final class Http3MessageWriter {
         if (ended) throw new SocketException("stream " + id + "'s output has ended");
     }
 
+    /** Run as the FIN of a client's response is about to be given to QUIC, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable finSending;
+    /** Run once a client's response has been given to QUIC with its FIN, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable finSent;
+
     /** Sends the FIN; holds lock. */
     private void finish() throws IOException {
         ended = true;
-        out.close();
+        // Said first: with the FIN sent, the client may stop the stream, and that cancels nothing.
         finished = true;
+        Runnable ending = finSending;
+        if (Tls.TEST_HOOKS && response && ending != null) ending.run();
+        try {
+            out.close();
+        } catch (IOException | RuntimeException e) {
+            finished = false;
+            throw e;
+        }
+        Runnable hook = finSent;
+        if (Tls.TEST_HOOKS && response && hook != null) hook.run();
     }
 }

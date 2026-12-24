@@ -89,6 +89,13 @@ interface ClientChannel {
         return false;
     }
 
+    /**
+     * The exchange failed for its client with {@code e}: if that is the client's cancel, which the
+     * transport may not have noticed otherwise yet, it has been handled as one when this returns.
+     */
+    default void clientFailed(IOException e) {
+    }
+
     // ---------------------------------------------------------------------------------------
     // The request
     // ---------------------------------------------------------------------------------------
