@@ -1,0 +1,2429 @@
+{
+  "schema": 1,
+  "source_commit": "3a4595a9d578788db2cc150e09053c33615ea863",
+  "image": "mahmoudimus/microproxy-quic-interop:3a4595a9d578",
+  "image_reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+  "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+  "image_digest": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+  "image_digest_kind": "Digest of a single-platform linux/amd64 image manifest (built with --provenance=false --sbom=false), equal to the image ID on the run host and to the digest in the OCI archive the image was published from. The runs came first; the archive was then pushed unchanged as :3a4595a9d578 and :latest.",
+  "image_config": "sha256:0b52692cc733a68ae9dc7f8dd12d04573b46e782bd430fc952f5782dc33515b1",
+  "aioquic_tested_image_config": "sha256:0b52692cc733a68ae9dc7f8dd12d04573b46e782bd430fc952f5782dc33515b1",
+  "image_identity_check": "Every attempt ran mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389 (config sha256:0b52692cc733a68ae9dc7f8dd12d04573b46e782bd430fc952f5782dc33515b1, /opt/microproxy/quic-interop.jar sha256 af2391b6287ffcb2f77af65dc23a4e0e4ca678a2d1482626520b009ab9803a06). Before the runs, a push to a local registry and the image's OCI archive both gave that digest. After each runner invocation the sim, server and client containers left by its last case were inspected; their reference, image ID and creation time are each attempt's 'containers'. Earlier cases of an invocation ran from the same digest references passed with -r; their containers were replaced and are not separately inspected.",
+  "jar_sha256": "af2391b6287ffcb2f77af65dc23a4e0e4ca678a2d1482626520b009ab9803a06",
+  "runner_commit": "1458e18e271c55dae8acc972ee54714296b60c8f",
+  "runner_local_changes": "implementations_quic.json gains a 'microproxy' entry (role both) and docker-compose.yml names the simulator by digest instead of its tag; no other change (git diff sha256 0f1864f50412c7629a41ddb7906f1bd8366dd3d7b37092610f7e0f0da046dca3).",
+  "runner_invocation": "python run.py -d -s <server> -c <client> -t <cases> -r microproxy=<image_reference>,<peer>=<pin> -n <server>,<client> -f 1 -l <dir> -j <file>, one server and one client per invocation, as uid 1000 inside a pinned runner container. The 22 cases of a pair ran in two invocations, attempt_dir ...-a (17 cases) and ...-b (handshakeloss, handshakecorruption, rebind-port, rebind-addr, connectionmigration), each holding a lock that keeps other builds and tests off the host. -n has no effect with one server and one client (default at runner_commit): every result is the runner's own label.",
+  "unsupported_endpoint_cases": [],
+  "superseded_bringup": {
+    "source": "Single cells on 2026-12-23 against an unpublished image of 9638410a, whose QUIC and endpoint sources are the same, with the peer and simulator images of 2026-12-12. Excluded from every count here. A cell that ran several times is listed once for each attempt.",
+    "passed": [
+      "srv-aioquic/rebind-addr",
+      "srv-aioquic/rebind-addr",
+      "srv-aioquic/rebind-addr",
+      "srv-aioquic/rebind-addr",
+      "srv-aioquic/rebind-port",
+      "srv-aioquic/rebind-port",
+      "srv-aioquic/rebind-port",
+      "srv-aioquic/rebind-port",
+      "srv-aioquic/rebind-port",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-addr",
+      "srv-ngtcp2/rebind-port",
+      "srv-ngtcp2/rebind-port",
+      "srv-ngtcp2/rebind-port",
+      "srv-ngtcp2/rebind-port",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-addr",
+      "srv-picoquic/rebind-port",
+      "srv-picoquic/rebind-port",
+      "srv-picoquic/rebind-port",
+      "srv-picoquic/rebind-port",
+      "srv-picoquic/rebind-port",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-quic-go/handshakeloss",
+      "cli-aioquic/v2",
+      "srv-aioquic/v2",
+      "srv-ngtcp2/v2",
+      "srv-picoquic/connectionmigration",
+      "srv-picoquic/v2",
+      "cli-ngtcp2/v2",
+      "cli-picoquic/v2"
+    ],
+    "unsupported": [],
+    "failed": [
+      "srv-ngtcp2/rebind-port",
+      "srv-quic-go/connectionmigration",
+      "cli-ngtcp2/connectionmigration"
+    ],
+    "resolution": "No change was needed. connectionmigration against the ngtcp2 server and the quic-go client fails in this file's runs too, see observed_failures. In the failed rebind-port attempt the download completed; the first rebinding had fallen inside the handshake, so the server's first packet to the new address was an Initial, which cannot carry the PATH_CHALLENGE the runner wants there."
+  },
+  "maven_java21": {
+    "command": "mvn --batch-mode -Pinterop verify",
+    "tests_reported": 8965,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 40,
+    "result": "BUILD SUCCESS",
+    "summary_lines_summed": 10,
+    "log": "verify-jdk21.log",
+    "log_sha256": "14839857bc08d9e5a5699c40de965b22a7e7746557925cb4e77783c1e488345a",
+    "source_tree": "git archive of source_commit, unpacked outside any worktree",
+    "jdk": "Temurin-21.0.13.1+2",
+    "host": "Linux x86_64"
+  },
+  "maven_java25": {
+    "command": "mvn --batch-mode -Pinterop verify",
+    "tests_reported": 8965,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 42,
+    "result": "BUILD SUCCESS",
+    "summary_lines_summed": 10,
+    "log": "verify-jdk25.log",
+    "log_sha256": "8832c74a4fee6f3c48fb3ccf59f9ab0a5c43928109446cdc63d146d344a1014c",
+    "source_tree": "git archive of source_commit, unpacked outside any worktree",
+    "jdk": "Temurin-25.0.5.1+2",
+    "host": "Linux x86_64"
+  },
+  "raw_evidence": {
+    "location": "The archive below (outside the repository): runner JSON, full -d logs, per-case client/server/sim logs, packet captures, key logs and qlogs, load samples, container records, the runner's local diff, the scripts, this file's generator, the OCI archive of the image and the Maven logs.",
+    "contains_test_secrets": true,
+    "retention": "Two checked copies on two hosts, readable by the maintainer only. Neither is public.",
+    "archive_sha256": "cd1c3447d043f437251003926e2c0934d75edd58995b424a0fb9c724aa4e321b",
+    "archive_bytes": 1980284915,
+    "copies": [
+      {
+        "host": "run host",
+        "path": "evidence/quic-interop-3a4595a9/2026-12-24-quic-interop-3a4595a9.tar.zst",
+        "sha256_checked": "cd1c3447d043f437251003926e2c0934d75edd58995b424a0fb9c724aa4e321b",
+        "bytes_checked": 1980284915,
+        "checked_at": "2026-12-24"
+      },
+      {
+        "host": "second host",
+        "path": "microproxy-evidence/quic-interop-3a4595a9/2026-12-24-quic-interop-3a4595a9.tar.zst",
+        "sha256_checked": "cd1c3447d043f437251003926e2c0934d75edd58995b424a0fb9c724aa4e321b",
+        "bytes_checked": 1980284915,
+        "checked_at": "2026-12-24"
+      }
+    ]
+  },
+  "peer_images": {
+    "aioquic": "aiortc/aioquic-qns@sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+    "ngtcp2": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+    "picoquic": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+    "quic-go": "martenseemann/quic-go-interop@sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+    "simulator": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1"
+  },
+  "date": "2026-12-24",
+  "scope": "The pinned runner's 22 functional QUIC cases in both MicroProxy roles against pinned picoquic, ngtcp2, aioquic and quic-go (176 cells), plus two more attempts of every failure, all against one image digest. Linux amd64 containers on a 20-CPU host; the 1-minute load, sampled every 5 s, never exceeded 3.04 (each attempt's loadavg_1m_max). Not a public-service result and not a security proof. The CI release gate checks 2026-12-24-release.json, not this file.",
+  "passed_test_role_pairs": 166,
+  "baseline_result_counts": {
+    "succeeded": 166,
+    "failed": 2,
+    "unsupported": 8
+  },
+  "repetition_policy": "Every cell that failed in release-p1 ran twice more (release-p2 and -p3) with the same images, runner and arguments except -t, which named only that pair's failed cases: 3 attempts each. Unsupported cells (the peer exits 127) ran once. The runner has no seed parameter at runner_commit. observed_failures gives what each failed attempt shows.",
+  "observed_failures": [
+    {
+      "run": "cli-ngtcp2",
+      "test": "connectionmigration",
+      "attempt_dir": "release-p1-b",
+      "observation": "Not a fault of the endpoint. The ngtcp2 server answers the client's PATH_CHALLENGE on its preferred address with a PATH_RESPONSE and sends its own PATH_CHALLENGE in its next packet from there; the runner wants the PATH_CHALLENGE in the first. RFC 9000 section 9.6.2 requires both and sets no order. Failed all 3 attempts."
+    },
+    {
+      "run": "srv-quic-go",
+      "test": "connectionmigration",
+      "attempt_dir": "release-p1-b",
+      "observation": "Not a fault of the endpoint. The quic-go client receives the server's preferred address (its qlog shows the transport parameter) and stays on the original one, so the runner 'saw only a single path in use'. RFC 9000 section 9.6.1 recommends the move but does not require it. Failed all 3 attempts."
+    }
+  ],
+  "runs": [
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-a",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T01:34:56Z",
+      "ended": "2026-12-24T01:37:02Z",
+      "loadavg_start": [
+        0.26,
+        0.6,
+        2.93
+      ],
+      "loadavg_end": [
+        0.98,
+        0.81,
+        2.71
+      ],
+      "loadavg_1m_max": 1.14,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798076096.435814,
+        1798076222.186604
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798076213.632392
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798076217.988867
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1798076217.987056
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798076096.67858,
+      "end_time": 1798076222.066452,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.49
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 13.2
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 8.952
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 7.0
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 8.074
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 4.152
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 4.056
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 4.287
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.456
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 17.401
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 7.37
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.633
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 9.267
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 8.665
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 9.31
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 4.331
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 4.138
+        }
+      ],
+      "raw_result_sha256": "99ab6d30af1f0f629271df9aa85793b4a7cacb5fdf38ff64c3c9e8df40717c35"
+    },
+    {
+      "name": "srv-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-b",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "picoquic"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T02:02:18Z",
+      "ended": "2026-12-24T02:04:54Z",
+      "loadavg_start": [
+        0.66,
+        1.69,
+        2.73
+      ],
+      "loadavg_end": [
+        0.41,
+        1.14,
+        2.36
+      ],
+      "loadavg_1m_max": 0.66,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798077738.645406,
+        1798077894.499429
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798077887.308402
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798077887.407887
+        },
+        "client": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1798077887.403648
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798077738.914066,
+      "end_time": 1798077894.381052,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 64.096
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 53.965
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 14.174
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 14.429
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "succeeded",
+          "seconds": 7.109
+        }
+      ],
+      "raw_result_sha256": "56902e809c2263bebe26e5a63b3ced82fb55c19075bedbde1d22b5c0a8194509"
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-a",
+      "microproxy_role": "client",
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T02:17:01Z",
+      "ended": "2026-12-24T02:19:02Z",
+      "loadavg_start": [
+        1.98,
+        4.98,
+        4.47
+      ],
+      "loadavg_end": [
+        1.19,
+        3.62,
+        4.03
+      ],
+      "loadavg_1m_max": 1.98,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798078621.170928,
+        1798078742.768288
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798078733.808461
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1798078738.336929
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798078738.339908
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798078621.374227,
+      "end_time": 1798078742.641692,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.717
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 14.914
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 7.559
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 7.255
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 4.877
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 4.334
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 4.342
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 4.357
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.787
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 18.935
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 7.742
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.778
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 6.901
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 7.722
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 7.543
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 4.511
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 4.367
+        }
+      ],
+      "raw_result_sha256": "7aa8336ce771bbaad164fe7a16f6cca7d5f000f9b3160ccf38ff0812dc7b2078",
+      "zero_rtt_sizes": {
+        "zero_rtt": 10420,
+        "one_rtt": 2458
+      }
+    },
+    {
+      "name": "cli-picoquic",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-b",
+      "microproxy_role": "client",
+      "servers": [
+        "picoquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T02:19:02Z",
+      "ended": "2026-12-24T02:21:23Z",
+      "loadavg_start": [
+        1.19,
+        3.62,
+        4.03
+      ],
+      "loadavg_end": [
+        0.75,
+        2.46,
+        3.53
+      ],
+      "loadavg_1m_max": 1.32,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798078742.82289,
+        1798078883.345301
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798078875.221969
+        },
+        "server": {
+          "reference": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "image_id": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce",
+          "created_epoch": 1798078875.322679
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798078875.325174
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798078743.033717,
+      "end_time": 1798078883.202328,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 42.368
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 52.419
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 17.818
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 17.981
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "succeeded",
+          "seconds": 8.027
+        }
+      ],
+      "raw_result_sha256": "8848221f83cefb12a2676db3b26968347e738ca2682e35df5b0bcb761fe3a17a"
+    },
+    {
+      "name": "srv-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-a",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "ngtcp2"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T02:45:50Z",
+      "ended": "2026-12-24T02:47:54Z",
+      "loadavg_start": [
+        0.25,
+        0.32,
+        1.39
+      ],
+      "loadavg_end": [
+        1.12,
+        0.61,
+        1.36
+      ],
+      "loadavg_1m_max": 1.07,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798080350.284617,
+        1798080474.357565
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798080465.542584
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798080469.950963
+        },
+        "client": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "image_id": "sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "created_epoch": 1798080469.953862
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798080350.497045,
+      "end_time": 1798080474.234112,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.357
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 13.329
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 7.34
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 6.982
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 5.667
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 4.224
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 4.191
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 4.316
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.651
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 16.23
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 7.485
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.605
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 10.123
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 10.117
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 9.743
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 4.383
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 4.355
+        }
+      ],
+      "raw_result_sha256": "ee5f0837afe9defcad18275f0c0b4799564b93a761e0c1447509863b940ec96f"
+    },
+    {
+      "name": "srv-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-b",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "ngtcp2"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T02:47:54Z",
+      "ended": "2026-12-24T02:50:44Z",
+      "loadavg_start": [
+        1.12,
+        0.61,
+        1.36
+      ],
+      "loadavg_end": [
+        0.48,
+        0.46,
+        1.17
+      ],
+      "loadavg_1m_max": 1.12,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798080474.41141,
+        1798080644.688738
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798080637.269024
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798080637.375403
+        },
+        "client": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "image_id": "sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "created_epoch": 1798080637.379589
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798080474.615042,
+      "end_time": 1798080644.558821,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 66.445
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 65.523
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 14.433
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 14.647
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "succeeded",
+          "seconds": 7.338
+        }
+      ],
+      "raw_result_sha256": "9b2de59a25ceb33085dffa07f0dc5b1bb798c224cf4698df79375052e73b6ef1"
+    },
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-a",
+      "microproxy_role": "client",
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T03:14:18Z",
+      "ended": "2026-12-24T03:16:21Z",
+      "loadavg_start": [
+        0.11,
+        0.4,
+        0.86
+      ],
+      "loadavg_end": [
+        1.29,
+        0.95,
+        1.01
+      ],
+      "loadavg_1m_max": 2.99,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798082058.189473,
+        1798082181.103829
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798082172.048684
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "image_id": "sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "created_epoch": 1798082176.626513
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798082176.623628
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798082058.394773,
+      "end_time": 1798082180.981115,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.568
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 14.458
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 7.442
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 7.143
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 5.929
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 4.204
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 4.268
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 4.325
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.598
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 20.099
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 7.657
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "succeeded",
+          "seconds": 4.692
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 7.236
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 7.771
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 7.627
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 4.545
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 4.452
+        }
+      ],
+      "raw_result_sha256": "310b7bdda3281052c3ba88a2c0cd112e087786b22c0ad0e5bdd93dcf8d608ef3",
+      "zero_rtt_sizes": {
+        "zero_rtt": 10077,
+        "one_rtt": 2380
+      }
+    },
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-b",
+      "microproxy_role": "client",
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 1,
+      "started": "2026-12-24T03:16:21Z",
+      "ended": "2026-12-24T03:18:58Z",
+      "loadavg_start": [
+        1.29,
+        0.95,
+        1.01
+      ],
+      "loadavg_end": [
+        0.35,
+        0.67,
+        0.89
+      ],
+      "loadavg_1m_max": 1.51,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798082181.153967,
+        1798082338.483382
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798082330.686611
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "image_id": "sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "created_epoch": 1798082330.818203
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798082330.812801
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798082181.353924,
+      "end_time": 1798082338.333418,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 61.915
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 50.619
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 17.444
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 17.728
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "failed",
+          "seconds": 7.715,
+          "runner_failure": [
+            "First server packet on new path (('193.167.100.100', 4433), ('193.167.0.100', 58957)) did not contain a PATH_CHALLENGE frame"
+          ]
+        }
+      ],
+      "raw_result_sha256": "5755a2c5401edba43870327fef377e1f576ef28d081d3790bface6ea5078a37f"
+    },
+    {
+      "name": "srv-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-a",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T03:20:30Z",
+      "ended": "2026-12-24T03:23:04Z",
+      "loadavg_start": [
+        0.44,
+        0.63,
+        0.85
+      ],
+      "loadavg_end": [
+        1.4,
+        0.83,
+        0.89
+      ],
+      "loadavg_1m_max": 0.99,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798082430.609113,
+        1798082584.597586
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798082572.777702
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798082578.769801
+        },
+        "client": {
+          "reference": "aiortc/aioquic-qns@sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+          "image_id": "sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+          "created_epoch": 1798082578.773973
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798082430.828016,
+      "end_time": 1798082584.428831,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 5.764
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 13.857
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 21.135
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 7.415
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 6.194
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 5.416
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 6.144
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 6.047
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.94
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 16.695
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 8.359
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 11.107
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 7.009
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 9.63
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 10.498
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 5.976
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 5.752
+        }
+      ],
+      "raw_result_sha256": "7dd6257c10d6b2446214a398c4f9d9212b6529433c5ebd4793525c9f090c281e"
+    },
+    {
+      "name": "srv-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-b",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "aioquic"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T03:23:04Z",
+      "ended": "2026-12-24T03:26:22Z",
+      "loadavg_start": [
+        1.4,
+        0.83,
+        0.89
+      ],
+      "loadavg_end": [
+        0.67,
+        0.64,
+        0.79
+      ],
+      "loadavg_1m_max": 1.4,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798082584.649078,
+        1798082782.406744
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798082774.683642
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798082774.780442
+        },
+        "client": {
+          "reference": "aiortc/aioquic-qns@sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+          "image_id": "sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+          "created_epoch": 1798082774.78416
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798082584.884721,
+      "end_time": 1798082782.287511,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 74.7
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 83.163
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 15.08
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 15.223
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "succeeded",
+          "seconds": 7.674
+        }
+      ],
+      "raw_result_sha256": "39c80eb57f542ca01ed3e5356b61d4dbc1ac3ba23b48cc429aa54baabf4cc7f4"
+    },
+    {
+      "name": "cli-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-a",
+      "microproxy_role": "client",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T03:27:54Z",
+      "ended": "2026-12-24T03:30:10Z",
+      "loadavg_start": [
+        0.23,
+        0.49,
+        0.72
+      ],
+      "loadavg_end": [
+        0.79,
+        0.64,
+        0.74
+      ],
+      "loadavg_1m_max": 0.94,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798082874.393675,
+        1798083010.12636
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798083000.895033
+        },
+        "server": {
+          "reference": "aiortc/aioquic-qns@sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+          "image_id": "sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+          "created_epoch": 1798083005.502786
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798083005.498213
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798082874.593849,
+      "end_time": 1798083009.998251,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.574
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 14.335
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 7.537
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 7.139
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 6.238
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 4.288
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 4.294
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 4.369
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.675
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 20.323
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 7.645
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 11.108
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 7.012
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 10.911
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 10.228
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 4.567
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "succeeded",
+          "seconds": 4.595
+        }
+      ],
+      "raw_result_sha256": "51d7bde5bc5829c30bd283391b6b6dadb617ee5fa7627c452fbac9f3f168aa5a",
+      "zero_rtt_sizes": {
+        "zero_rtt": 10413,
+        "one_rtt": 2533
+      }
+    },
+    {
+      "name": "cli-aioquic",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-b",
+      "microproxy_role": "client",
+      "servers": [
+        "aioquic"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T03:30:10Z",
+      "ended": "2026-12-24T03:32:26Z",
+      "loadavg_start": [
+        0.79,
+        0.64,
+        0.74
+      ],
+      "loadavg_end": [
+        0.41,
+        0.51,
+        0.68
+      ],
+      "loadavg_1m_max": 0.79,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798083010.175783,
+        1798083146.625538
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798083135.386815
+        },
+        "server": {
+          "reference": "aiortc/aioquic-qns@sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+          "image_id": "sha256:74dd1f22a418a0aaded8bfea7b280dd2eaf6f973b33e9764be9a1bbb889b96b4",
+          "created_epoch": 1798083135.487476
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798083135.482711
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798083010.418561,
+      "end_time": 1798083146.509171,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 41.35
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 46.485
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 17.524
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 17.838
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "unsupported",
+          "seconds": 11.198
+        }
+      ],
+      "raw_result_sha256": "71868350549ae93b68d637a48ae4d0bdef4b8f6fe2a504a5d91dcaf2b5bc5eb9"
+    },
+    {
+      "name": "srv-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-a",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T03:56:20Z",
+      "ended": "2026-12-24T03:58:16Z",
+      "loadavg_start": [
+        0.14,
+        0.31,
+        0.5
+      ],
+      "loadavg_end": [
+        0.28,
+        0.33,
+        0.48
+      ],
+      "loadavg_1m_max": 0.54,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798084580.6497,
+        1798084696.033897
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798084688.225982
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798084692.532846
+        },
+        "client": {
+          "reference": "martenseemann/quic-go-interop@sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "image_id": "sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "created_epoch": 1798084692.543847
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798084580.864651,
+      "end_time": 1798084695.920687,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.376
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 13.264
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 7.451
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 7.013
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 5.734
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 4.178
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 4.068
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 4.127
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.479
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 16.044
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 7.447
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 3.486
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 6.325
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 8.425
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 9.331
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 4.276
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 3.484
+        }
+      ],
+      "raw_result_sha256": "0e6a6f9b99f1e235ea5d44cbe69f9bafb717a44a136efbd96cf33e98ec534f37"
+    },
+    {
+      "name": "srv-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-b",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 1,
+      "started": "2026-12-24T03:58:16Z",
+      "ended": "2026-12-24T04:00:38Z",
+      "loadavg_start": [
+        0.28,
+        0.33,
+        0.48
+      ],
+      "loadavg_end": [
+        0.53,
+        0.44,
+        0.5
+      ],
+      "loadavg_1m_max": 1.07,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798084696.081581,
+        1798084838.24232
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798084831.322323
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798084831.422608
+        },
+        "client": {
+          "reference": "martenseemann/quic-go-interop@sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "image_id": "sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "created_epoch": 1798084831.435983
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798084696.28032,
+      "end_time": 1798084838.100802,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 42.4
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 62.071
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 14.314
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 14.596
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "failed",
+          "seconds": 6.849,
+          "runner_failure": [
+            "Server saw only a single path in use; test broken?"
+          ]
+        }
+      ],
+      "raw_result_sha256": "b277405665f06d34087eecd497994b12f3dd44637ae12aa9149b5189f97c70bf"
+    },
+    {
+      "name": "cli-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-a",
+      "microproxy_role": "client",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T04:02:30Z",
+      "ended": "2026-12-24T04:04:47Z",
+      "loadavg_start": [
+        1.58,
+        1.11,
+        0.76
+      ],
+      "loadavg_end": [
+        1.92,
+        1.46,
+        0.94
+      ],
+      "loadavg_1m_max": 3.04,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798084950.548754,
+        1798085087.897142
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798085072.281931
+        },
+        "server": {
+          "reference": "martenseemann/quic-go-interop@sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "image_id": "sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "created_epoch": 1798085076.819492
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798085076.805042
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798084950.763993,
+      "end_time": 1798085087.771246,
+      "results": [
+        {
+          "abbr": "H",
+          "name": "handshake",
+          "result": "succeeded",
+          "seconds": 4.49
+        },
+        {
+          "abbr": "DC",
+          "name": "transfer",
+          "result": "succeeded",
+          "seconds": 14.103
+        },
+        {
+          "abbr": "LR",
+          "name": "longrtt",
+          "result": "succeeded",
+          "seconds": 7.512
+        },
+        {
+          "abbr": "C20",
+          "name": "chacha20",
+          "result": "succeeded",
+          "seconds": 7.095
+        },
+        {
+          "abbr": "M",
+          "name": "multiplexing",
+          "result": "succeeded",
+          "seconds": 5.805
+        },
+        {
+          "abbr": "S",
+          "name": "retry",
+          "result": "succeeded",
+          "seconds": 4.46
+        },
+        {
+          "abbr": "R",
+          "name": "resumption",
+          "result": "succeeded",
+          "seconds": 4.397
+        },
+        {
+          "abbr": "Z",
+          "name": "zerortt",
+          "result": "succeeded",
+          "seconds": 4.432
+        },
+        {
+          "abbr": "3",
+          "name": "http3",
+          "result": "succeeded",
+          "seconds": 4.766
+        },
+        {
+          "abbr": "B",
+          "name": "blackhole",
+          "result": "succeeded",
+          "seconds": 19.84
+        },
+        {
+          "abbr": "U",
+          "name": "keyupdate",
+          "result": "succeeded",
+          "seconds": 7.617
+        },
+        {
+          "abbr": "E",
+          "name": "ecn",
+          "result": "unsupported",
+          "seconds": 11.1
+        },
+        {
+          "abbr": "A",
+          "name": "amplificationlimit",
+          "result": "succeeded",
+          "seconds": 7.056
+        },
+        {
+          "abbr": "L2",
+          "name": "transferloss",
+          "result": "succeeded",
+          "seconds": 8.48
+        },
+        {
+          "abbr": "C2",
+          "name": "transfercorruption",
+          "result": "succeeded",
+          "seconds": 8.657
+        },
+        {
+          "abbr": "6",
+          "name": "ipv6",
+          "result": "succeeded",
+          "seconds": 4.497
+        },
+        {
+          "abbr": "V2",
+          "name": "v2",
+          "result": "unsupported",
+          "seconds": 11.062
+        }
+      ],
+      "raw_result_sha256": "cb285be5485b07ff84b3f16554a3cf5eef4ce880d56cd30851ee06a02fef49ca",
+      "zero_rtt_sizes": {
+        "zero_rtt": 10084,
+        "one_rtt": 4711
+      }
+    },
+    {
+      "name": "cli-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "release-p1-b",
+      "microproxy_role": "client",
+      "servers": [
+        "quic-go"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 0,
+      "started": "2026-12-24T04:04:47Z",
+      "ended": "2026-12-24T04:07:07Z",
+      "loadavg_start": [
+        1.92,
+        1.46,
+        0.94
+      ],
+      "loadavg_end": [
+        0.56,
+        1.05,
+        0.85
+      ],
+      "loadavg_1m_max": 1.93,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798085087.951088,
+        1798085227.121358
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798085215.90184
+        },
+        "server": {
+          "reference": "martenseemann/quic-go-interop@sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "image_id": "sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "created_epoch": 1798085216.011506
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798085216.003558
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798085088.142074,
+      "end_time": 1798085227.006498,
+      "results": [
+        {
+          "abbr": "L1",
+          "name": "handshakeloss",
+          "result": "succeeded",
+          "seconds": 42.749
+        },
+        {
+          "abbr": "C1",
+          "name": "handshakecorruption",
+          "result": "succeeded",
+          "seconds": 48.619
+        },
+        {
+          "abbr": "BP",
+          "name": "rebind-port",
+          "result": "succeeded",
+          "seconds": 17.3
+        },
+        {
+          "abbr": "BA",
+          "name": "rebind-addr",
+          "result": "succeeded",
+          "seconds": 17.422
+        },
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "unsupported",
+          "seconds": 11.175
+        }
+      ],
+      "raw_result_sha256": "1b5177386ecd535c990715a12b862fafed7f328acc4ae163e36e86232d141469"
+    }
+  ],
+  "repetition_runs": [
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "release-p2-b",
+      "microproxy_role": "client",
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 1,
+      "started": "2026-12-24T04:53:43Z",
+      "ended": "2026-12-24T04:53:53Z",
+      "loadavg_start": [
+        0.96,
+        0.81,
+        1.73
+      ],
+      "loadavg_end": [
+        0.96,
+        0.82,
+        1.72
+      ],
+      "loadavg_1m_max": 1.04,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798088023.279431,
+        1798088033.452863
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798088025.169512
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "image_id": "sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "created_epoch": 1798088025.262594
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798088025.258384
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798088023.50163,
+      "end_time": 1798088033.314474,
+      "results": [
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "failed",
+          "seconds": 8.215,
+          "runner_failure": [
+            "First server packet on new path (('193.167.100.100', 4433), ('193.167.0.100', 51698)) did not contain a PATH_CHALLENGE frame"
+          ]
+        }
+      ],
+      "raw_result_sha256": "20057bffdaf029ff3566990006d0865a98613e1192a7be47f2ce5799fdd284fa"
+    },
+    {
+      "name": "srv-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "release-p2-b",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 1,
+      "started": "2026-12-24T04:53:53Z",
+      "ended": "2026-12-24T04:54:02Z",
+      "loadavg_start": [
+        0.96,
+        0.82,
+        1.72
+      ],
+      "loadavg_end": [
+        1.1,
+        0.85,
+        1.73
+      ],
+      "loadavg_1m_max": 1.2,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798088033.505623,
+        1798088042.931415
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798088035.53083
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798088035.647214
+        },
+        "client": {
+          "reference": "martenseemann/quic-go-interop@sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "image_id": "sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "created_epoch": 1798088035.658823
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798088033.753891,
+      "end_time": 1798088042.789626,
+      "results": [
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "failed",
+          "seconds": 7.329,
+          "runner_failure": [
+            "Server saw only a single path in use; test broken?"
+          ]
+        }
+      ],
+      "raw_result_sha256": "0b717903ca747a29d6092400a8ff1ac53976ea6ede172c4df03cb93cb0c36998"
+    },
+    {
+      "name": "cli-ngtcp2",
+      "condition": "baseline",
+      "attempt_dir": "release-p3-b",
+      "microproxy_role": "client",
+      "servers": [
+        "ngtcp2"
+      ],
+      "clients": [
+        "microproxy"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 1,
+      "started": "2026-12-24T04:54:02Z",
+      "ended": "2026-12-24T04:54:13Z",
+      "loadavg_start": [
+        1.1,
+        0.85,
+        1.73
+      ],
+      "loadavg_end": [
+        1.01,
+        0.84,
+        1.71
+      ],
+      "loadavg_1m_max": 1.1,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798088042.980779,
+        1798088053.007454
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798088044.952879
+        },
+        "server": {
+          "reference": "ghcr.io/ngtcp2/ngtcp2-interop@sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "image_id": "sha256:734bc5067b877033e300d091d0b42d093226558ef4354d0cfccd17fa49fb84bf",
+          "created_epoch": 1798088045.066431
+        },
+        "client": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798088045.062046
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798088043.201683,
+      "end_time": 1798088052.889215,
+      "results": [
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "failed",
+          "seconds": 8.005,
+          "runner_failure": [
+            "First server packet on new path (('193.167.100.100', 4433), ('193.167.0.100', 40476)) did not contain a PATH_CHALLENGE frame"
+          ]
+        }
+      ],
+      "raw_result_sha256": "f0e39b3fdb9486e12fba319c4e882ac510159e4594ed516aae0fdf81bd2f2111"
+    },
+    {
+      "name": "srv-quic-go",
+      "condition": "baseline",
+      "attempt_dir": "release-p3-b",
+      "microproxy_role": "server",
+      "servers": [
+        "microproxy"
+      ],
+      "clients": [
+        "quic-go"
+      ],
+      "runner_uid": 1000,
+      "runner_exit": 1,
+      "started": "2026-12-24T04:54:13Z",
+      "ended": "2026-12-24T04:54:22Z",
+      "loadavg_start": [
+        1.01,
+        0.84,
+        1.71
+      ],
+      "loadavg_end": [
+        1.01,
+        0.85,
+        1.7
+      ],
+      "loadavg_1m_max": 1.01,
+      "other_containers_at_start": [],
+      "attempt_window_epoch": [
+        1798088053.061773,
+        1798088062.122435
+      ],
+      "containers": {
+        "sim": {
+          "reference": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "image_id": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1",
+          "created_epoch": 1798088054.946495
+        },
+        "server": {
+          "reference": "mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "image_id": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389",
+          "created_epoch": 1798088055.042622
+        },
+        "client": {
+          "reference": "martenseemann/quic-go-interop@sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "image_id": "sha256:4dce3753b48965072ab837c9b9056d046810618f5687874cdd684e10f7eb2452",
+          "created_epoch": 1798088055.055477
+        }
+      },
+      "quic_version": "0x1",
+      "start_time": 1798088053.264139,
+      "end_time": 1798088062.002087,
+      "results": [
+        {
+          "abbr": "CM",
+          "name": "connectionmigration",
+          "result": "failed",
+          "seconds": 7.127,
+          "runner_failure": [
+            "Server saw only a single path in use; test broken?"
+          ]
+        }
+      ],
+      "raw_result_sha256": "b914e3a118eff87cc1a893891693435b853c97aae448afdaf014a4879dfaca12"
+    }
+  ],
+  "repetition_summary": [
+    {
+      "condition": "baseline",
+      "run": "cli-ngtcp2",
+      "test": "connectionmigration",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 0,
+      "failed": 3,
+      "unsupported": 0,
+      "invalid": 0
+    },
+    {
+      "condition": "baseline",
+      "run": "srv-quic-go",
+      "test": "connectionmigration",
+      "attempts": 3,
+      "valid_attempts": 3,
+      "succeeded": 0,
+      "failed": 3,
+      "unsupported": 0,
+      "invalid": 0
+    }
+  ],
+  "zero_rtt_client_payload_bytes": {
+    "zero_rtt": 10084,
+    "one_rtt": 4711,
+    "one_rtt_limit": 5000,
+    "source": "MicroProxy-client zerortt attempts in release-p1. Headline: release-p1-a/cli-quic-go, the attempt with the largest 1-RTT payload. Sizes are the runner's debug '0-RTT size'/'1-RTT size' lines.",
+    "per_run": [
+      {
+        "run": "cli-picoquic",
+        "attempt_dir": "release-p1-a",
+        "result": "succeeded",
+        "zero_rtt": 10420,
+        "one_rtt": 2458
+      },
+      {
+        "run": "cli-ngtcp2",
+        "attempt_dir": "release-p1-a",
+        "result": "succeeded",
+        "zero_rtt": 10077,
+        "one_rtt": 2380
+      },
+      {
+        "run": "cli-aioquic",
+        "attempt_dir": "release-p1-a",
+        "result": "succeeded",
+        "zero_rtt": 10413,
+        "one_rtt": 2533
+      },
+      {
+        "run": "cli-quic-go",
+        "attempt_dir": "release-p1-a",
+        "result": "succeeded",
+        "zero_rtt": 10084,
+        "one_rtt": 4711
+      }
+    ]
+  }
+}

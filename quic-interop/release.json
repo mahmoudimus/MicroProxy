@@ -1,7 +1,7 @@
 {
   "schema": "microproxy.quic-release/1",
-  "description": "QUIC interop release manifest for #258 (split from #116 F7): binds MicroProxy source commit fc71d87c7bab992e00bcd750b890aef32e13f36c to the published image mahmoudimus/microproxy-quic-interop@sha256:2c4c204222a4f6c50ded8d00cfb25fbe68bc7e8e53adaad8f8c35adb0fbcba82 and to its picoquic client and server run of every functional runner case. The 4-peer matrix, including the peers' own failures, is recorded in quic-interop/results/2026-12-12-matrix.json and is not part of this gate.",
-  "source_commit": "fc71d87c7bab992e00bcd750b890aef32e13f36c",
+  "description": "QUIC interop release manifest: binds MicroProxy source commit 3a4595a9d578788db2cc150e09053c33615ea863 to the published image mahmoudimus/microproxy-quic-interop@sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389 and to its picoquic client and server run of every functional runner case. The 4-peer matrix, including the failures that are not the endpoint's, is recorded in quic-interop/results/2026-12-24-matrix.json and is not part of this gate.",
+  "source_commit": "3a4595a9d578788db2cc150e09053c33615ea863",
   "source_paths": [
     "pom.xml",
     "http2-codec/pom.xml",
@@ -17,12 +17,13 @@
     "quic-interop/pom.xml",
     "quic-interop/run_endpoint.sh",
     "quic-interop/src/main",
-    "zstd-decoder/pom.xml"
+    "zstd-decoder/pom.xml",
+    "zstd-encoder/pom.xml"
   ],
-  "source_sha256": "8657dfbcf8710498035fe06661a5df3cc6bb60f3beab5f256487ab2a01822290",
+  "source_sha256": "3d17ff288c7ca8f181a23cb050b20c241ecd2da203a6f2c9c2ea6880d75fd4b2",
   "image": {
-    "reference": "mahmoudimus/microproxy-quic-interop:fc71d87c7bab",
-    "digest": "sha256:2c4c204222a4f6c50ded8d00cfb25fbe68bc7e8e53adaad8f8c35adb0fbcba82"
+    "reference": "mahmoudimus/microproxy-quic-interop:3a4595a9d578",
+    "digest": "sha256:f5081b0eaad04fd689ca29e0925ed0e10ba32d3e5390d5b2d2b5c0ff41eb2389"
   },
   "standards": [
     "RFC9000",
@@ -34,20 +35,20 @@
     "draft-ietf-quic-reliable-stream-reset-11"
   ],
   "tools": {
-    "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
-    "simulator": "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9"
+    "runner_commit": "1458e18e271c55dae8acc972ee54714296b60c8f",
+    "simulator": "martenseemann/quic-network-simulator@sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1"
   },
   "peers": {
     "picoquic": "privateoctopus/picoquic@sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce"
   },
   "coverage": {
     "path": "quic-interop/coverage.json",
-    "sha256": "de292adc54aa1c2e36bedcf0339fd7f7f00a396bc5601cc2d90e544ff20c0d36"
+    "sha256": "cc4ce9c4ecc76b1b5721a2cf8259aa1623126f7d45686a4d59cf437f9ae15e4f"
   },
   "results": [
     {
-      "path": "quic-interop/results/2026-12-13-release.json",
-      "sha256": "892c39b694c8dc445b62cf7dc5390cf999d6aebab6382584ad4f71f11e8ad76f"
+      "path": "quic-interop/results/2026-12-24-release.json",
+      "sha256": "867880676edb192814f1e26dc6266959aaf4d86f66c7cd923c5eb6a461866376"
     }
   ],
   "matrix": [

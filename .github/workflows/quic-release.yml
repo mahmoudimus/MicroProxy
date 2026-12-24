@@ -7,10 +7,10 @@ name: QUIC release manifest
 on:
   push:
     branches: [main]
-    paths: ['quic-interop/release.json', 'quic-interop/results/2026-12-13-release.json',
+    paths: ['quic-interop/release.json', 'quic-interop/results/2026-12-24-release.json',
             '.github/workflows/quic-release.yml']
   pull_request:
-    paths: ['quic-interop/release.json', 'quic-interop/results/2026-12-13-release.json',
+    paths: ['quic-interop/release.json', 'quic-interop/results/2026-12-24-release.json',
             '.github/workflows/quic-release.yml']
 
 concurrency:

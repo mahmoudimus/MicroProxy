@@ -10,7 +10,7 @@
   },
   "standards": ["RFC9000", "RFC9001", "RFC9002", "RFC9368", "RFC9369", "RFC9221", "draft-ietf-quic-reliable-stream-reset-11"],
   "tools": {
-    "runner_commit": "a1004d4b60a6894ea33736a555f294c663e54b22",
+    "runner_commit": "1458e18e271c55dae8acc972ee54714296b60c8f",
     "simulator": "martenseemann/quic-network-simulator@sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
   },
   "peers": {
@@ -22,7 +22,7 @@
     "sha256": "129fa2f1af91d807e81dfcd0eb1dc8528063fb81a3a3aa2f9c55856940263f2a"
   },
   "results": [
-    {"path": "quic-interop/results/missing.json", "sha256": "4b73e458826b66ee750efafdb9e4fe54033a494e7ddafce10599d01b155b0f1f"}
+    {"path": "quic-interop/results/missing.json", "sha256": "b8aa70d7f6a1d6fe56b23bfc7b53169b906512c417f5ea24a7cbc08c64efaae4"}
   ],
   "matrix": [
     {"case": "handshake", "role": "client", "peer": "aioquic", "expect": "succeeded"},

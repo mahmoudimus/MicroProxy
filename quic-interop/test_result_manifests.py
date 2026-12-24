@@ -220,7 +220,7 @@ class ResultManifestTest(unittest.TestCase):
                 self.assertEqual(sorted(unrepeated), sorted(exempt))
 
     def test_runner_invocation_does_not_credit_n_with_unhiding_failures(self):
-        # At the pinned runner (a1004d4) the failure-to-unsupported rewrite needs more than one server or client
+        # At the pinned runners (a1004d4, 1458e18) the failure-to-unsupported rewrite needs more than one server or client
         # (interop.py _postprocess_results), and run.py already exempts a lone server and client. With one pair per
         # invocation -n therefore changes nothing; a manifest must not say it prevents hidden failures.
         for path in manifests():
