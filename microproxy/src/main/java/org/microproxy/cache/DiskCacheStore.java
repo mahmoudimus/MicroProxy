@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.locks.ReentrantLock;
+import org.microproxy.extras.HttpLogger;
 import org.microproxy.http.HttpHeaders;
 
 /**
@@ -147,7 +148,7 @@ public final class DiskCacheStore implements CacheStore {
                 lock.unlock();
             }
         } catch (IOException e) {
-            LOG.log(Level.WARNING, "cannot store " + response.key() + ": " + e.getMessage());
+            LOG.log(Level.WARNING, "cannot store " + HttpLogger.loggedUrl(response.key()) + ": " + e.getMessage());
             try {
                 Files.deleteIfExists(tmp);
             } catch (IOException ignored) {

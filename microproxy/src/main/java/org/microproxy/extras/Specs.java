@@ -198,10 +198,11 @@ final class Specs {
      * query, which may hold secrets, and without control characters.
      */
     static String logged(HttpRequest request) {
-        String authority = HttpMethod.CONNECT.equals(request.method()) ? request.uri()
+        if (HttpLogger.hidesHost(request.uri())) return request.method() + " ***";
+        String authority = HttpMethod.CONNECT.equals(request.method()) ? HttpLogger.loggedUrl(request.uri())
                 : ExternalAuthorization.authority(request.uri(), request);
         return request.method() + " " + (authority == null ? "-"
-                : authority.substring(authority.lastIndexOf('@') + 1).replaceAll("\\p{Cntrl}", "?"));
+                : HttpLogger.printable(authority.substring(authority.lastIndexOf('@') + 1)));
     }
 
     /** The scheme of an absolute URL, lower case. */

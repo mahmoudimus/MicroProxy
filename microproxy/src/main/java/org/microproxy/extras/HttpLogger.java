@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import org.microproxy.FlowContext;
 import org.microproxy.FlowTimings;
 import org.microproxy.HttpFiltersBuilder;
@@ -49,6 +50,7 @@ import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
 import org.microproxy.http.LastHttpContent;
 import org.microproxy.http.WebSocketFrame;
+import org.microproxy.impl.ProxyUtils;
 
 /**
  * Logs whole requests and responses for debugging and audits, like OkHttp's {@code
@@ -932,6 +934,51 @@ public final class HttpLogger implements HttpFiltersSource {
             }
         }
         return sb.append(uri, end, uri.length()).toString();
+    }
+
+    /**
+     * {@code url} for a log line: without its user information, query and fragment, which may hold
+     * secrets, and with {@code ?} for each control character and line separator. When a {@code /},
+     * {@code ?} or {@code #} in it may be part of a password ({@link ProxyUtils#hidesUserInformation}),
+     * all but the scheme is {@code ***}.
+     *
+     * @param url a URL or a request target
+     * @return what of it can be logged
+     */
+    public static String loggedUrl(String url) {
+        int start = authorityStart(url);
+        if (start < 0) return printable(url.substring(0, indexOfAny(url, "?#", 0)));
+        if (hidesHost(url)) return printable(url.substring(0, start)) + "***";
+        int host = Math.max(start, url.lastIndexOf('@', indexOfAny(url, "/?#", start) - 1) + 1);
+        return printable(url.substring(0, start) + url.substring(host, indexOfAny(url, "?#", host)));
+    }
+
+    /** Whether {@code url} has a host that may be part of a password instead ({@link ProxyUtils#hidesUserInformation}). */
+    static boolean hidesHost(String url) {
+        int start = authorityStart(url);
+        int end = indexOfAny(url, "/?#", Math.max(start, 0));
+        return start >= 0 && ProxyUtils.hidesUserInformation(url.substring(start, end), url.substring(end));
+    }
+
+    /** Where the authority of {@code url} starts, or -1 for a path. */
+    private static int authorityStart(String url) {
+        if (url.startsWith("/")) return url.startsWith("//") ? 2 : -1;
+        int sep = url.indexOf("://");
+        return sep >= 0 && indexOfAny(url, "/?#", 0) > sep ? sep + 3 : 0;
+    }
+
+    /** {@code text} with {@code ?} for each control character (C0, C1) and Unicode line separator. */
+    static String printable(String text) {
+        return UNPRINTABLE.matcher(text).replaceAll("?");
+    }
+
+    private static final Pattern UNPRINTABLE = Pattern.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]");
+
+    /** The first index of one of {@code chars} in {@code s}, from {@code from} on, or its length. */
+    private static int indexOfAny(String s, String chars, int from) {
+        int i = from;
+        while (i < s.length() && chars.indexOf(s.charAt(i)) < 0) i++;
+        return i;
     }
 
     private static String decode(String name) {

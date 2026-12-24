@@ -411,7 +411,7 @@ public final class ConcurrencyLimiter implements HttpFiltersSource, StatsSource 
      */
     Permit acquire(String key, HttpRequest request, FlowContext flow) {
         sweep(System.nanoTime(), false);
-        String description = request.method() + " " + request.uri();
+        String description = request.method() + " " + HttpLogger.loggedUrl(request.uri());
         boolean over = false;
         Permit permit = null;
         while (true) {
