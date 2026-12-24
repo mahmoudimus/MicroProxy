@@ -44,6 +44,27 @@ class ProxyUtilsTest {
         assertEquals("/?q", ProxyUtils.stripHost("http://h?q"));
     }
 
+    /** The URI's port is judged for itself, whatever the {@code Host} says. */
+    @Test
+    void aTargetsPortIsDigitsOrNothing() {
+        for (String authority : List.of("a.example", "a.example:", "a.example:1", "a.example:0080", "[::1]", "[::1]:", "[::1]:65535")) {
+            assertNull(refusalOf("http://" + authority + "/:+80"), authority);
+        }
+        for (String authority : List.of("a.example:+80", "a.example:0", "a.example:65536", "[::1]:-1", "[::1]80", "[::1]x:80",
+                "[::1]:bad:80", "[::1]:80:80")) {
+            assertEquals("the request target's port is not valid", refusalOf("http://" + authority + "/"), authority);
+        }
+        // An IPv6 address without brackets has none to judge.
+        assertTrue(ProxyUtils.validPort("fe80::abcd"));
+        assertFalse(ProxyUtils.validPort("fe80::abcd:+80"));
+    }
+
+    private static String refusalOf(String uri) {
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri);
+        request.headers().set("Host", "b.example");
+        return ProxyUtils.clientTargetRefusal(request);
+    }
+
     @Test
     void hopByHopStrippingIsCaseInsensitive() {
         HttpHeaders h = new HttpHeaders();

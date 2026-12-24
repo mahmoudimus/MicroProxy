@@ -50,6 +50,13 @@ class TunnelRouterTest {
         return r;
     }
 
+    /** Clients' ports are judged before the filters: one that a filter wrote is routed by the host. */
+    @Test
+    void aHostsPortIsNotJudged() {
+        TunnelRouter r = router(RelayOptions.builder().authenticator(TOKENS).route(Route.host("a.example", "admin")));
+        assertEquals("admin", assertInstanceOf(TunnelRouter.Backend.class, route(r, request("/", "a.example:+80"))).backend());
+    }
+
     private static TunnelRouter.Decision route(TunnelRouter router, HttpRequest request) {
         return router.route(request, NONE_CONNECTED);
     }

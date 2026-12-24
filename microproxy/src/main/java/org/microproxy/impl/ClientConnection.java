@@ -2709,7 +2709,7 @@ final class ClientConnection implements Runnable {
         // Before the health check, routing, authentication, filters and scripts see the path (the
         // trackers' snapshot above keeps it as sent), and before the exchange keeps its URI.
         // (A target that is refused is so before normalization could answer it with a redirect.)
-        String badTarget = ProxyUtils.targetRefusal(request);
+        String badTarget = ProxyUtils.clientTargetRefusal(request);
         PathNormalizer.Result pathResult = badTarget == null ? normalizePath(request) : null;
         Exchange ex = new Exchange(channel, request, body, keepAlive,
                 server.policy(channel.flowContext().getHttpVersion().majorVersion()));
@@ -2733,7 +2733,7 @@ final class ClientConnection implements Runnable {
         if (pathResult != null && pathResult.verdict() != PathNormalizer.Verdict.FORWARD) {
             return answerPathNormalization(ex, pathResult);
         }
-        if (badTarget == null) badTarget = ProxyUtils.targetRefusal(request);
+        if (badTarget == null) badTarget = ProxyUtils.clientTargetRefusal(request);
         // (Not on an agent's tunnel, which refuses what is not its own, nor an extended CONNECT of a
         // protocol the proxy does not know, which is none to a host and port.)
         if (ProxyUtils.isCONNECT(request) && agentTcp == null && channel.tunnelProtocol() == null
@@ -3043,7 +3043,7 @@ final class ClientConnection implements Runnable {
 
     /**
      * Answers {@code 400} to a request whose target is in no form the proxy takes ({@link
-     * ProxyUtils#targetRefusal}), before authentication, the filters, the cache and the routes, all
+     * ProxyUtils#clientTargetRefusal}), before authentication, the filters, the cache and the routes, all
      * of which judge requests by their URL, see it.
      */
     private boolean refuseTarget(Exchange ex, String reason) throws IOException {
