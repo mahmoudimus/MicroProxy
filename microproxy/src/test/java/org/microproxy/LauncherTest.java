@@ -628,6 +628,24 @@ class LauncherTest {
     }
 
     @Test
+    void twoConfigFilesAreRefused(@TempDir Path dir) throws IOException {
+        // The file with the login must not be dropped for the one without, whichever comes first
+        Path users = Files.writeString(dir.resolve("users"), "me:secret\n");
+        java.util.Properties settings = new java.util.Properties();
+        settings.setProperty("proxy_auth_file", users.toString());
+        String login = dir.resolve("login.properties").toString();
+        try (var out = Files.newOutputStream(Path.of(login))) {
+            settings.store(out, null);
+        }
+        String other = Files.writeString(dir.resolve("other.properties"), "port = 1111\n").toString();
+        for (String[] args : new String[][] {{"--config", login, "--config", other}, {"--config", other, "--config", login}}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> parse(args));
+            assertEquals("--config was given twice, " + args[1] + " and " + args[3] + ": put all settings in one file",
+                    e.getMessage());
+        }
+    }
+
+    @Test
     void outOfRangePortsFailToStart() {
         assertThrows(IllegalArgumentException.class, () -> launch("--port", "-1"));
         assertThrows(IllegalArgumentException.class, () -> launch("--port", "999999"));
