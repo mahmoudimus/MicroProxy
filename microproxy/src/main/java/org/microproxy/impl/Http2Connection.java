@@ -1534,7 +1534,7 @@ final class Http2Connection extends Http2Endpoint {
                 try (DecisionLog.Scope serving = server.decisions.enter(s.flowContext())) {
                     server.hosts.mismatch(client.hostMismatchWhere(), s.request.headers().get(HttpHeaderNames.HOST), String.valueOf(target), "421");
                 }
-                LOG.log(Level.DEBUG, s.logPrefix() + "421 for " + s.request.headers().get(HttpHeaderNames.HOST)
+                LOG.log(Level.DEBUG, s.logPrefix() + "421 for " + org.microproxy.extras.HttpLogger.loggedUrl(s.request.headers().get(HttpHeaderNames.HOST))
                         + ": this connection reaches " + target);
                 FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
                         HttpResponseStatus.valueOf(421), "Misdirected Request");

@@ -184,6 +184,13 @@ class TransparentQuicTest {
                     new io.github.mahmoudimus.http3.HeaderField(":authority", "other.test"),
                     new io.github.mahmoudimus.http3.HeaderField(":path", "/hello"));
             assertEquals(421, client.readResponse(client.send(other, true)).status());
+            // A password in a Host without :authority does not get into the log.
+            try (LogLines log = new LogLines("org.microproxy.impl.Http3Connection")) {
+                List<io.github.mahmoudimus.http3.HeaderField> host = List.of(other.get(0), other.get(1), other.get(3),
+                        new io.github.mahmoudimus.http3.HeaderField("host", "alice:s3cret@other.test"));
+                assertEquals(421, client.readResponse(client.send(host, true)).status());
+                assertEquals("421 for other.test: this connection reaches " + HOST + ":" + origin.port(), log.await("421 for"));
+            }
             // The same host on any port is the intercepted server: the port is the one redirected.
             assertEquals("hello over h3", client.get("/hello").text());
         }

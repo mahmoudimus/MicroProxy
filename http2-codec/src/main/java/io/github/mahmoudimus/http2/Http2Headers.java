@@ -103,7 +103,7 @@ public final class Http2Headers {
         if (!isToken(method)) throw malformed(streamId, "invalid :method " + printable(method));
         if (scheme != null && !isScheme(scheme)) throw malformed(streamId, "invalid :scheme " + printable(scheme));
         if (path != null && hasSpaceOrControl(path)) {
-            throw malformed(streamId, "space or control character in :path " + printable(path));
+            throw malformed(streamId, "space or control character in :path");
         }
         if (protocol != null && !method.equals("CONNECT")) {
             throw malformed(streamId, "pseudo-header field :protocol is not allowed in a request without CONNECT");
@@ -122,7 +122,7 @@ public final class Http2Headers {
             boolean httpScheme = scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https");
             if (httpScheme) {
                 if (!path.startsWith("/") && !(path.equals("*") && method.equals("OPTIONS"))) {
-                    throw malformed(streamId, ":path must start with / (or be * for OPTIONS), got " + path);
+                    throw malformed(streamId, ":path must start with / (or be * for OPTIONS)");
                 }
                 if (authority == null && host == null) throw malformed(streamId, "no :authority or host");
                 if (host != null && host.isEmpty()) throw malformed(streamId, "empty host");
@@ -132,7 +132,7 @@ public final class Http2Headers {
             if (authority.isEmpty()) throw malformed(streamId, "empty :authority");
             if (authority.indexOf('@') >= 0) throw malformed(streamId, ":authority includes userinfo");
             if (host != null && !host.equalsIgnoreCase(authority)) {
-                throw malformed(streamId, "host " + host + " differs from :authority " + authority);
+                throw malformed(streamId, "host differs from :authority");
             }
         }
         if (protocol != null && (authority == null || authority.isEmpty())) {
@@ -336,7 +336,7 @@ public final class Http2Headers {
         if (problem != null) throw malformed(streamId, problem);
         if (CONNECTION_SPECIFIC.contains(name)) throw malformed(streamId, "connection-specific field " + name);
         if (name.equals("te") && !f.value().equalsIgnoreCase("trailers")) {
-            throw malformed(streamId, "te other than trailers: " + f.value());
+            throw malformed(streamId, "te other than trailers: " + printable(f.value()));
         }
     }
 
@@ -405,7 +405,7 @@ public final class Http2Headers {
         for (String part : value.split(",", -1)) {
             // Spaces and tabs only (RFC 9110 section 5.6.3): a vertical tab is not whitespace.
             String v = trimOws(part);
-            if (v.isEmpty() || v.length() > 18 || !isDigits(v)) throw malformed(streamId, "invalid content-length " + value);
+            if (v.isEmpty() || v.length() > 18 || !isDigits(v)) throw malformed(streamId, "invalid content-length " + printable(value));
             long n = Long.parseLong(v);
             if (result >= 0 && result != n) throw malformed(streamId, "conflicting content-length values");
             result = n;
