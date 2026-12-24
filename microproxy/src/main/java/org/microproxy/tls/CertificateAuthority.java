@@ -1,8 +1,8 @@
 package org.microproxy.tls;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.Enumeration;
 import java.util.List;
 import javax.net.ssl.SSLContext;
+import org.microproxy.impl.KeyFiles;
 
 /**
  * A certificate authority that issues server certificates on the fly. Install its certificate
@@ -69,14 +70,20 @@ public final class CertificateAuthority {
     }
 
     /**
-     * Loads the first key entry of a PKCS#12 (or JKS) key store.
+     * Loads the first key entry of a PKCS#12 (or JKS) key store. Where files have POSIX modes, only a file that is
+     * private is loaded: whoever can read it can pose as any site to the clients that trust the CA, and whoever wrote
+     * it may know its key. It must belong to the user this runs as, or to root, and be closed to all others ({@code
+     * chmod 600}).
      *
      * @param keyStore the key-store file
      * @param password the key-store password
      * @return the loaded certificate authority
-     * @throws IOException if the key store cannot be read or contains no usable CA key entry
+     * @throws IOException if the key store cannot be read, contains no usable CA key entry, or is not private
      */
     public static CertificateAuthority load(Path keyStore, char[] password) throws IOException {
+        String problem = KeyFiles.problem(keyStore);
+        if (problem != null) throw new IOException(problem);
+        KeyFiles.warnIfFolderOpen(keyStore);
         try (InputStream in = Files.newInputStream(keyStore)) {
             KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
             store.load(in, password);
@@ -117,7 +124,7 @@ public final class CertificateAuthority {
     }
 
     /**
-     * Saves key and certificate as PKCS#12.
+     * Saves key and certificate as PKCS#12, in a file that only its owner can read.
      *
      * @param keyStore the key-store file
      * @param password the key-store password
@@ -128,11 +135,10 @@ public final class CertificateAuthority {
             KeyStore store = KeyStore.getInstance("PKCS12");
             store.load(null, null);
             store.setKeyEntry(ALIAS, privateKey, password, new Certificate[] {certificate});
-            Path parent = keyStore.toAbsolutePath().getParent();
-            if (parent != null) Files.createDirectories(parent);
-            try (OutputStream out = Files.newOutputStream(keyStore)) {
-                store.store(out, password);
-            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            store.store(out, password);
+            KeyFiles.writeSecret(keyStore, out.toByteArray());
+            KeyFiles.warnIfFolderOpen(keyStore);
         } catch (GeneralSecurityException e) {
             throw new IOException("unable to save " + keyStore, e);
         }
@@ -160,13 +166,13 @@ public final class CertificateAuthority {
     }
 
     /**
-     * Writes the CA certificate in PEM format.
+     * Writes the CA certificate in PEM format, for clients to trust. A file that holds it already is left as it is.
      *
      * @param file the destination PEM file
      * @throws IOException if the certificate file cannot be written
      */
     public void writeCertificatePem(Path file) throws IOException {
-        Files.writeString(file, getCertificatePem(), StandardCharsets.US_ASCII);
+        KeyFiles.writePublic(file, getCertificatePem().getBytes(StandardCharsets.US_ASCII));
     }
 
     /**

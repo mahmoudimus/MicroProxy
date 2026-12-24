@@ -46,8 +46,13 @@ curl -x http://127.0.0.1:8080 --cacert microproxy-ca.pem https://example.com/
 | `--mitm-ca-password-file <file>` | the same, from the first line of a file, which keeps it out of the process list |
 | `--mitm-trust-all` | does not check servers' certificates, with `--mitm` |
 
-**Protect the CA.** Whoever has its key can pose as any site to every client that trusts it. Set your own password and
-keep the `.p12` file private. Install the certificate only on clients you control.
+**Protect the CA.** Whoever has its key can pose as any site to every client that trusts it. Install the certificate only
+on clients you control. The default password is public, so what protects the key is who can read its file:
+
+- The proxy creates the `.p12` file for its own user only (mode `600`).
+- It refuses to start with one that other users can read or change, or that belongs to somebody else. `chmod 600` it. If
+  others could read it on a shared machine, make a new CA.
+- Start the proxy in a folder that only you can write to, or name one with `--mitm-ca`.
 
 **Use `--mitm-trust-all` only for tests.** With it, anyone between the proxy and the server can pose as the server.
 
@@ -63,6 +68,16 @@ files and start again to get a P-384 one. Then install the new certificate in yo
   ECDSA-SHA256.
 - Each host gets its own certificate when first visited. Its names are copied from the server's.
 - `CertificateAuthority.generate(commonName)` makes a CA in memory only.
+- **In a Kubernetes secret** the files have mode `0644` unless you say otherwise, which is refused. Set
+  `defaultMode: 0440` on the volume and `fsGroup` on the pod. A file of root's may be readable by its group.
+- If the `.pem` next to it is there and right, nothing is written, so both can be on a read-only volume.
+- In a folder where every user can write (without the sticky bit of `/tmp`), somebody could swap the file between the
+  check and its use. The proxy logs a warning.
+- Only the owner and the mode are judged, not access control lists.
+- `CertificateAuthority.load` and `loadOrCreate` refuse the same files, with an `IOException`.
+- Where files have no POSIX modes (Windows), the proxy cannot check them and logs a warning.
+- For the other private keys it reads (`--listener-keystore`, `--tunnel-client-cert`, `--tunnel-client-key`) it logs a
+  warning when others can read the file.
 - P-256 is offered last for key exchange, as [curl does](https://github.com/curl/curl/pull/24326), for TLS over TCP and
   for QUIC (`TlsConfig`: X25519, P-384, P-256). Over TCP the JDK's other groups keep their order
   (`org.microproxy.tls.NamedGroups`). Browser profiles keep the browser's order.

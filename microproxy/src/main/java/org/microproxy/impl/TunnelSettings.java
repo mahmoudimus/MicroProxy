@@ -709,6 +709,7 @@ public final class TunnelSettings {
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException(names.key("tunnel_client_key") + ": " + e.getMessage(), e);
             }
+            KeyFiles.warnIfExposed(keyPath);
             if (!keyMatchesCertificate(privateKey, chain.getFirst())) {
                 throw new IllegalArgumentException(names.key("tunnel_client_key") + ": private key in " + keyPath
                         + " does not match certificate in " + certPath);
@@ -739,6 +740,7 @@ public final class TunnelSettings {
                     throw new IllegalArgumentException("private key in " + certPath + " does not match its certificate");
                 }
                 a.clientKeyMaterial(new KeyMaterial(chain, privateKey));
+                KeyFiles.warnIfExposed(certPath);
                 return;
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": " + e.getMessage(), e);
@@ -748,6 +750,7 @@ public final class TunnelSettings {
         try {
             KeyStore store = KeyStore.getInstance(certPath.toFile(), pw);
             a.clientKeyMaterial(KeyMaterial.fromKeyStore(store, null, pw));
+            KeyFiles.warnIfExposed(certPath);
         } catch (IOException | GeneralSecurityException e) {
             throw new IllegalArgumentException(names.key("tunnel_client_cert") + ": cannot load key store " + certPath
                     + " (for PEM certificates, pass " + names.keyLike("tunnel_client_key", "tunnel_client_cert")

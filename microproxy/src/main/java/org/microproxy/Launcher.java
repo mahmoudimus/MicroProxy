@@ -48,6 +48,7 @@ import org.microproxy.extras.RequestMirror;
 import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
+import org.microproxy.impl.KeyFiles;
 import org.microproxy.impl.ProxyUtils;
 import org.microproxy.impl.RouteSettings;
 import org.microproxy.impl.TunnelSettings;
@@ -1318,9 +1319,16 @@ public final class Launcher {
                     : DnssecHostResolver.builder().resolver(dnssecResolver).build());
         }
         if (mitm) {
-            CertificateAuthority ca = CertificateAuthority.loadOrCreate(caPath, caPassword.toCharArray(), "MicroProxy CA");
+            CertificateAuthority ca;
             Path pem = caPath.resolveSibling(stripExtension(caPath.getFileName().toString()) + ".pem");
-            ca.writeCertificatePem(pem);
+            try {
+                ca = CertificateAuthority.loadOrCreate(caPath, caPassword.toCharArray(), "MicroProxy CA");
+                ca.writeCertificatePem(pem);
+            } catch (IOException e) {
+                throw new IllegalArgumentException("--mitm-ca: " + (e instanceof java.nio.file.FileSystemException
+                        ? "cannot use " + caPath.toAbsolutePath() + ": " + e : e.getMessage()), e);
+            }
+            KeyFiles.warnIfExposed(caPath);
             console.println("MITM enabled; trust the CA certificate in " + pem.toAbsolutePath());
             bootstrap.withManInTheMiddle(mitmTrustAll
                     ? new CertificateAuthorityMitmManager(ca, SslContexts.trustAll())

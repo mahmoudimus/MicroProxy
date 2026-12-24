@@ -202,7 +202,7 @@ class LauncherTest {
         for (String[] flags : new String[][] {{"--mitm-ca-password-file", password.toString(), "--mitm-ca-password", "other"},
             {"--mitm-ca-password", "other", "--mitm-ca-password-file", password.toString()}}) {
             String[] args = {"--mitm", "--mitm-ca", ca.toString(), flags[0], flags[1], flags[2], flags[3]};
-            if (flags[3].equals("other")) assertThrows(IOException.class, () -> parse(args));
+            if (flags[3].equals("other")) assertThrows(IllegalArgumentException.class, () -> parse(args));
             else parse(args);
         }
         // The line as it is, spaces and all, but for an editor's byte order mark.
