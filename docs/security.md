@@ -19,7 +19,7 @@ before you listen beyond your own machine.
    `--proxy-protocol-trusted-sources`, so that [the client's address](#who-the-client-is) is right.
 7. **Normalize paths** if a filter, script or route allows or refuses by path. [Without it](#paths-that-hide-from-your-rules),
    a client can get around the rule.
-8. **Guard the interception CA** if you use `--mitm`: set `--mitm-ca-password` and keep the key file private.
+8. **Guard the interception CA** if you use `--mitm`: set `--mitm-ca-password-file` and keep the key file private.
    [Every client that trusts it](#trust-settings) accepts what it signs.
 9. **Keep the admin API private.** It can stop the proxy. Leave it on loopback, or give it a token with
    `--admin-token-file`.
@@ -33,8 +33,8 @@ java -jar microproxy.jar --server --listener-keystore proxy.p12 \
     --normalize-path --merge-slashes --path-with-escaped-slashes reject
 ```
 
-The numbers are examples: choose yours by your file descriptor limit and your clients. If the key store has a password, add
-`--listener-keystore-password`.
+The numbers are examples: choose yours by your file descriptor limit and your clients. If the key store has a password, put
+it in a file and add `--listener-keystore-password-file`.
 
 ## What is safe by default
 
@@ -761,8 +761,8 @@ A connection over a limit is closed at once, before anything is read. Filters an
 - **`--mitm-trust-all` (`SslContexts.trustAll()`) turns off certificate checks. Use it only for tests.** For a private CA,
   use `SslContexts.systemDefaultPlus(caCert)`. The default is the JDK's trust store, or the MITM manager's own context.
 - **The interception CA can impersonate any site** to a client that trusts it. `--mitm` keeps its key in
-  `microproxy-ca.p12`, with the password `microproxy`. Set your own with `--mitm-ca-password`, keep the file private, and
-  trust its certificate only on clients you control.
+  `microproxy-ca.p12`, with the password `microproxy`. Set your own with `--mitm-ca-password-file`, keep both files private,
+  and trust its certificate only on clients you control.
 - **0-RTT can be replayed.** With `--http3-0rtt`, methods that are not safe to repeat get `425 Too Early`. A `GET` with side
   effects does not ([0-RTT](guides/http3.md#0-rtt-to-the-proxy)).
 - **Server names prove nothing.** Retrying without SNI (`--tls-retry-without-sni`, on with LittleProxy compatibility) or
@@ -803,8 +803,10 @@ The [timing review](security-timing-audit.md) lists the comparisons, advisories 
   `RewriteRules`) and scripts without that hook let one over 10 MiB pass as it is.
 - **HAR and WARC files are complete**, passwords and cookies included ([HAR](guides/addons.md#har-files),
   [WARC](guides/warc.md)).
-- **Other users of the machine can read your command line** (`ps`). Use `--admin-token-file` and `--script-var-file` instead
-  of `--admin-token` and `--script-var`. Key store passwords given as flags show too.
+- **Other users of the machine can read your command line** (`ps`). Use the options that take a file:
+  `--admin-token-file`, `--mitm-ca-password-file`, `--listener-keystore-password-file`, `--tunnel-token-file`,
+  `--tunnel-client-key-password-file` and `--script-var-file`. For the password of a chained proxy, use `--env-proxy` or
+  `upstream_proxy` in a [properties file](reference/properties.md).
 - **Tracing headers** go on to servers. `--strip-tracing-headers` [removes
   them](guides/forward-proxy.md#removing-tracing-headers), and `--otel-ignore-incoming` ignores those of
   [clients](observability/opentelemetry.md#propagation).

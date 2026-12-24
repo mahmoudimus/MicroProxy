@@ -194,6 +194,7 @@ public final class Launcher {
                                            PKCS#8, SEC1 EC or PKCS#1 RSA) for --tunnel-client-cert
               --tunnel-client-key-password <pw>  with --mode agent:, password for an encrypted
                                            --tunnel-client-key or PKCS#12/JKS --tunnel-client-cert
+              --tunnel-client-key-password-file <file>  the same, the file's first line as it is
               --tunnel-via <url|env|off>   with --mode agent:, outbound HTTP/HTTPS proxy for CONNECT
                                            to relays (http(s)://[user:pw@]host[:port]), env for
                                            HTTPS_PROXY/NO_PROXY, or off/direct
@@ -509,6 +510,7 @@ public final class Launcher {
               --mitm-ca <file.p12>         CA key store for --mitm (created if missing;
                                            default ./microproxy-ca.p12)
               --mitm-ca-password <pw>      key store password (default "microproxy")
+              --mitm-ca-password-file <file>  the same, the file's first line as it is
               --mitm-trust-all             do not validate upstream server certificates
               --ignore-hosts <regex>       tunnel TLS to matching host:port names (CONNECT target or
                                            SNI) untouched; repeatable
@@ -599,6 +601,7 @@ public final class Launcher {
                                            store's first key entry (HTTPS, HTTP/2, and the
                                            certificate --http3 presents)
               --listener-keystore-password <pw>  the key store's password (default empty)
+              --listener-keystore-password-file <file>  the same, the file's first line as it is
 
               Addons, as in mitmproxy (repeatable; a spec starts with its separator, here |):
               --map-local <spec>           answer from local files: [|filter]|url-regex|file-or-dir
@@ -915,6 +918,8 @@ public final class Launcher {
                         "--tunnel-client-key", "--tunnel-client-key-password", "--tunnel-via",
                         "--tunnel-no-proxy", "--tunnel-health-check", "--tunnel-tcp-ports" ->
                         tunnel.set(arg.substring(2).replace('-', '_'), value(queue, arg));
+                case "--tunnel-client-key-password-file" ->
+                        tunnel.set("tunnel_client_key_password", password(Path.of(value(queue, arg)), arg));
                 case "--tunnel-routes", "--tunnel-backends" ->
                         tunnel.add(arg.substring(2).replace('-', '_'), value(queue, arg), ",");
                 case "--tunnel-backend-access" ->
@@ -1190,6 +1195,7 @@ public final class Launcher {
                 case "--mitm" -> mitm = true;
                 case "--mitm-ca" -> caPath = Path.of(value(queue, arg));
                 case "--mitm-ca-password" -> caPassword = value(queue, arg);
+                case "--mitm-ca-password-file" -> caPassword = password(Path.of(value(queue, arg)), arg);
                 case "--mitm-trust-all" -> mitmTrustAll = true;
                 case "--ignore-hosts" -> ignoreHosts.add(value(queue, arg));
                 case "--allow-hosts" -> allowHosts.add(value(queue, arg));
@@ -1229,6 +1235,8 @@ public final class Launcher {
                 case "--qlog-max-files" -> qlogMaxFiles = intValue(queue, arg);
                 case "--listener-keystore" -> listenerKeystore = Path.of(value(queue, arg));
                 case "--listener-keystore-password" -> listenerKeystorePassword = value(queue, arg);
+                case "--listener-keystore-password-file" ->
+                        listenerKeystorePassword = password(Path.of(value(queue, arg)), arg);
                 default -> {
                     if (extensions.stream().noneMatch(e -> e.parseOption(arg, queue))) {
                         throw new IllegalArgumentException("unknown option: " + arg + "\n\n" + usage);
@@ -1559,6 +1567,16 @@ public final class Launcher {
         try (var lines = java.nio.file.Files.lines(file)) {
             String line = lines.findFirst().orElse("").strip();
             if (line.isEmpty()) throw new IllegalArgumentException(option + ": " + file + " is empty");
+            return line;
+        }
+    }
+
+    /** The first line of {@code file} as it is, with the spaces a password may have, but for a byte order mark. */
+    private static String password(Path file, String option) throws IOException {
+        try (var lines = java.nio.file.Files.newBufferedReader(file)) {
+            String line = lines.readLine();
+            if (line != null && line.startsWith("\uFEFF")) line = line.substring(1);
+            if (line == null || line.isEmpty()) throw new IllegalArgumentException(option + ": " + file + " is empty");
             return line;
         }
     }

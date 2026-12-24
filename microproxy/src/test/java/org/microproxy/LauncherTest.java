@@ -23,6 +23,7 @@ import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -33,6 +34,8 @@ import java.util.Queue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -146,13 +149,13 @@ class LauncherTest {
                 "--access-log-json", "--access-log-filter", "--metrics", "--statsd", "--dogstatsd", "--stats-prefix",
                 "--stats-max-clusters", "--stats-cluster-lru", "--stats-per-host", "--log-http", "--log-http-json",
                 "--log-http-view", "--proto-descriptors", "--shared-pool", "--max-concurrent-per-client", "--cache-dir", "--cache-size", "--cache-memory", "--offline", "--warc-dir", "--mitm", "--mitm-ca",
-                "--mitm-ca-password", "--mitm-trust-all", "--http2", "--http2-upstream", "--http2-cleartext",
+                "--mitm-ca-password", "--mitm-ca-password-file", "--mitm-trust-all", "--http2", "--http2-upstream", "--http2-cleartext",
                 "--http2-max-streams", "--http3", "--http3-upstream", "--http3-upstream-hosts", "--http3-max-streams",
                 "--no-http3-alt-svc", "--http3-retry", "--http3-0rtt", "--no-http3-upstream-0rtt", "--quic-congestion",
                 "--qlog-dir", "--qlog-max-files", "--masque", "--masque-udp-template", "--masque-udp-idle-timeout",
                 "--masque-max-udp-flows", "--masque-max-udp-flows-per-connection", "--masque-release-wait",
                 "--masque-intercept-quic", "--masque-quic-ports", "--quic-hosts", "--quic-framing", "--quic-max-message-size",
-                "--quic-message-error-code", "--listener-keystore", "--listener-keystore-password", "--ignore-hosts", "--allow-hosts", "--tcp-hosts", "--transparent-tls-port",
+                "--quic-message-error-code", "--listener-keystore", "--listener-keystore-password", "--listener-keystore-password-file", "--ignore-hosts", "--allow-hosts", "--tcp-hosts", "--transparent-tls-port",
                 "--transparent-quic-port", "--transparent-quic-relay-idle-timeout", "--mode", "--socks",
                 "--reverse", "--reverse-cluster", "--reverse-route",
                 "--keep-host-header", "--allow-requests-to-origin-server", "--no-originate-tls", "--originate-tls",
@@ -163,7 +166,7 @@ class LauncherTest {
                 "--tunnel-token", "--tunnel-token-file", "--tunnel-token-env", "--tunnel-allow-plaintext",
                 "--tunnel-same-listener", "--tunnel-tcp-ports", "--tunnel-backends", "--tunnel-agent-ca",
                 "--tunnel-user-auth", "--tunnel-backend-access", "--tunnel-client-cert", "--tunnel-client-key",
-                "--tunnel-client-key-password", "--tunnel-via", "--tunnel-no-proxy", "--tunnel-health-check",
+                "--tunnel-client-key-password", "--tunnel-client-key-password-file", "--tunnel-via", "--tunnel-no-proxy", "--tunnel-health-check",
                 "--tunnel-http2", "--tunnel-forward-user", "--tunnel-strip-authorization", "--tunnel-hash-policy",
                 "--tunnel-instance",
                 "--tunnel-max-tunnels", "--tunnel-max-tunnels-per-agent", "--tunnel-inverting-proxy-port",
@@ -173,6 +176,46 @@ class LauncherTest {
         console.reset();
         assertNull(Launcher.parse(new String[] {"--port", "0", "-h"}, out()), "-h also only prints help");
         assertTrue(console.toString(StandardCharsets.UTF_8).startsWith("Usage:"));
+    }
+
+    /** Key store passwords, from the first line of a file: they stay out of the process list. */
+    @Test
+    void passwordsFromFiles(@TempDir Path dir) throws Exception {
+        Path password = Files.writeString(dir.resolve("password"), "s3cret\r\nignored\n");
+        Path ca = dir.resolve("ca.p12");
+        parse("--mitm", "--mitm-ca", ca.toString(), "--mitm-ca-password-file", password.toString());
+        assertEquals("CN=MicroProxy CA", CertificateAuthority.loadOrCreate(ca, "s3cret".toCharArray(), "another")
+                .getCertificate().getSubjectX500Principal().getName().replaceFirst(",.*", ""));
+        // The last one counts, of the file and the password itself.
+        for (String[] flags : new String[][] {{"--mitm-ca-password-file", password.toString(), "--mitm-ca-password", "other"},
+            {"--mitm-ca-password", "other", "--mitm-ca-password-file", password.toString()}}) {
+            String[] args = {"--mitm", "--mitm-ca", ca.toString(), flags[0], flags[1], flags[2], flags[3]};
+            if (flags[3].equals("other")) assertThrows(IOException.class, () -> parse(args));
+            else parse(args);
+        }
+        // The line as it is, spaces and all, but for an editor's byte order mark.
+        for (String[] file : new String[][] {{" s3cret  ", " s3cret  "}, {"\ufeff s3cret \r\nx", " s3cret "}, {" \n", " "}}) {
+            Path spaced = Files.writeString(dir.resolve("spaced"), file[0]);
+            Path its = dir.resolve(file[1].hashCode() + file[0].length() + ".p12");
+            parse("--mitm", "--mitm-ca", its.toString(), "--mitm-ca-password-file", spaced.toString());
+            CertificateAuthority.loadOrCreate(its, file[1].toCharArray(), "another");
+            parse("--listener-keystore", its.toString(), "--listener-keystore-password-file", spaced.toString());
+        }
+
+        HttpProxyServer proxy = launch("--port", "0", "--listener-keystore", ca.toString(),
+                "--listener-keystore-password-file", password.toString());
+        SSLContext trust = CertificateAuthority.loadOrCreate(ca, "s3cret".toCharArray(), "another").clientContext();
+        try (SSLSocket s = (SSLSocket) trust.getSocketFactory().createSocket(TestSupport.LOOPBACK,
+                proxy.getListenAddress().getPort())) {
+            s.startHandshake();
+        }
+
+        for (String flag : List.of("--mitm-ca-password-file", "--listener-keystore-password-file", "--tunnel-client-key-password-file")) {
+            assertThrows(NoSuchFileException.class, () -> parse(flag, dir.resolve("none").toString()), flag);
+            Path empty = Files.writeString(dir.resolve("empty"), "\n");
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> parse(flag, empty.toString()), flag);
+            assertEquals(flag + ": " + empty + " is empty", e.getMessage());
+        }
     }
 
     @Test
@@ -2467,6 +2510,10 @@ class LauncherTest {
         AgentOptions fromCombinedEnc = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
                 "--tunnel-client-cert", combinedEnc.toString(), "--tunnel-client-key-password", keyPw).bootstrap());
         assertEquals(ec.getPrivate(), fromCombinedEnc.clientKeyMaterial().privateKey());
+        AgentOptions fromPasswordFile = BootstrapView.agent(parse("--mode", relay, "--tunnel-backend", "notebooks",
+                "--tunnel-client-cert", combinedEnc.toString(), "--tunnel-client-key-password-file",
+                file(dir, "key-password", "\ufeff" + keyPw + "\r\n").toString()).bootstrap());
+        assertEquals(ec.getPrivate(), fromPasswordFile.clientKeyMaterial().privateKey());
 
         // 3c. PKCS#1 RSA PEM key and SEC1 EC PEM key (with EC PARAMETERS).
         byte[][] rsaParts = unwrapPkcs8(rsa.getPrivate().getEncoded());
