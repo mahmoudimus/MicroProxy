@@ -17,6 +17,7 @@ import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.http.WebSocketMessage;
 
 class HttpFiltersChainTest {
 
@@ -60,6 +61,30 @@ class HttpFiltersChainTest {
     }
 
     private static final HttpRequest REQUEST = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+
+    /** A chain in a chain is a filter of its own to the outer one: each message goes through all of it before the next. */
+    @Test
+    void aMessageGoesThroughAChainInAChainBeforeTheNext() {
+        HttpFiltersSource two = (request, flow) -> new HttpFilters() {
+            @Override
+            public List<WebSocketMessage> filterWebSocketMessages(WebSocketMessage message, boolean fromClient) {
+                return List.of(WebSocketMessage.text("A", fromClient), WebSocketMessage.text("B", fromClient));
+            }
+        };
+        HttpFiltersSource inner = (request, flow) -> HttpFiltersChain.of(messages("X"), messages("Y")).filterRequest(request, flow);
+        HttpFiltersChain.of(two, inner).filterRequest(REQUEST, null).filterWebSocketMessages(WebSocketMessage.text("", true), true);
+        assertEquals(List.of("X(A)", "Y(A)", "X(B)", "Y(B)"), calls);
+    }
+
+    private HttpFiltersSource messages(String name) {
+        return (request, flow) -> new HttpFilters() {
+            @Override
+            public List<WebSocketMessage> filterWebSocketMessages(WebSocketMessage message, boolean fromClient) {
+                calls.add(name + "(" + message.text() + ")");
+                return List.of(message);
+            }
+        };
+    }
 
     @Test
     void filtersRunAsAPipeline() {

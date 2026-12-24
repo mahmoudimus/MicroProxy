@@ -4,12 +4,18 @@ import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
+import org.microproxy.http.HttpHeaderNames;
+import org.microproxy.http.HttpHeaders;
+import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.WebSocketFrame;
 import org.microproxy.http.WebSocketMessage;
+import org.microproxy.impl.ProxyUtils;
 
 /**
  * Runs several filters sources as one, in order. For each request every source may contribute
@@ -18,7 +24,10 @@ import org.microproxy.http.WebSocketMessage;
  * <ul>
  *   <li>Request hooks run first to last; the first short-circuit response wins and later filters
  *       do not see the request. {@code proxyToServerFailure} works the same way: the first
- *       response wins.
+ *       response wins. When one gives the request an absolute URI of another server, later filters
+ *       see that server's {@code Host} in {@code clientToProxyRequest}, unless it wrote another
+ *       {@code Host} itself. (Writing the same one again counts as writing none, and a chain that a
+ *       filter runs inside itself shows its own members only.)
  *   <li>Response hooks ({@code serverToProxyResponse}, {@code proxyToClientResponse}), {@code
  *       filterWebSocketFrame} and {@code filterWebSocketMessage} also run first to last, each
  *       receiving the previous one's result; {@code null} aborts (or drops the frame or message).
@@ -102,8 +111,12 @@ public final class HttpFiltersChain implements HttpFiltersSource {
         /** The members that asked to buffer the response: only they may refuse one too large. */
         private List<HttpFilters> buffering = List.of();
 
+        /** The members, with those of a chain among them in its place: for the request's head, and the {@code Host} they see. */
+        private final List<HttpFilters> flat;
+
         Chained(List<HttpFilters> members) {
             this.members = members;
+            this.flat = members.stream().flatMap(f -> f instanceof Chained c ? c.flat.stream() : Stream.of(f)).toList();
         }
 
         /** {@return the member filters, in order} */
@@ -120,11 +133,56 @@ public final class HttpFiltersChain implements HttpFiltersSource {
 
         @Override
         public HttpResponse clientToProxyRequest(HttpObject httpObject) {
+            if (httpObject instanceof HttpRequest request && !HttpMethod.CONNECT.equals(request.method())) {
+                return clientToProxyHead(request);
+            }
             for (HttpFilters f : members) {
                 HttpResponse r = f.clientToProxyRequest(httpObject);
                 if (r != null) return r;
             }
             return null;
+        }
+
+        /**
+         * The request's head: when a member sends it to another server by its URI, the later ones see
+         * that server's {@code Host}, so that none judges it by a server it does not go to. After
+         * them the {@code Host} is again what the client or a member wrote: what goes on from here
+         * is up to the proxy.
+         */
+        private HttpResponse clientToProxyHead(HttpRequest request) {
+            HttpHeaders headers = request.headers();
+            String uri = request.uri();
+            // (All of them: a member may have added one.)
+            List<String> written = headers.getAll(HttpHeaderNames.HOST);
+            List<String> shown = written;
+            try {
+                for (HttpFilters f : flat) {
+                    HttpResponse r = f.clientToProxyRequest(request);
+                    if (r != null) return r;
+                    List<String> now = headers.getAll(HttpHeaderNames.HOST);
+                    if (!now.equals(shown)) {
+                        // The member's own choice, for the members after it.
+                        shown = written = now;
+                    } else if (!uri.equals(request.uri())) {
+                        String host = written.isEmpty() ? null : written.getFirst();
+                        String its = ProxyUtils.hostAfterFilter(request.uri(), host);
+                        shown = Objects.equals(its, host) ? written : List.of(its);
+                        hosts(headers, shown);
+                    }
+                    uri = request.uri();
+                }
+                return null;
+            } finally {
+                // (Unless the last member that ran wrote one.)
+                if (headers.getAll(HttpHeaderNames.HOST).equals(shown)) hosts(headers, written);
+            }
+        }
+
+        private static void hosts(HttpHeaders headers, List<String> hosts) {
+            if (headers.getAll(HttpHeaderNames.HOST).equals(hosts)) return;
+            // (One stays where it was among the fields.)
+            if (hosts.size() == 1) headers.set(HttpHeaderNames.HOST, hosts.getFirst());
+            else headers.set(HttpHeaderNames.HOST, hosts);
         }
 
         @Override
