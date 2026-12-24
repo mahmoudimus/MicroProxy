@@ -131,6 +131,18 @@ class LauncherTest {
     }
 
     @Test
+    void helpSaysWhatTheDestinationFlagsNeverOpen() throws IOException {
+        assertNull(Launcher.start(new String[] {"--help"}, out()));
+        String usage = console.toString(StandardCharsets.UTF_8).replaceAll("\\s+", " ");
+        assertTrue(usage.contains("--allow-all-destinations judge no destination by its address: the proxy may reach internal"
+                + " services and instance metadata, but never its own ports or what --deny-destination names. What CONNECT may"
+                + " ask for stays limited (--connect-port, --connect-ip-literals)"), usage);
+        assertTrue(usage.contains("a name never opens instance metadata"), usage);
+        assertTrue(usage.contains("--allow-all-destinations included. Only the proxy's own"
+                + " connection to a server it is configured with is exempt, never what a client, filter or script asks for"), usage);
+    }
+
+    @Test
     void helpListsEveryOptionAndStartsNothing() throws IOException {
         assertNull(Launcher.start(new String[] {"--help"}, out()));
         String usage = console.toString(StandardCharsets.UTF_8);

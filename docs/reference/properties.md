@@ -197,7 +197,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `qlog_dir` / `qlog_max_files` | write a qlog file per QUIC connection into this directory (see [qlog](../observability/qlog.md#qlog-files)) / how many it keeps | off / `1000` |
 | `listener_keystore` / `listener_keystore_password` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2 unless `http2=false`, and the certificate `http3` presents) | none / empty |
 | `allow_internal` | addresses, CIDR blocks and host names the proxy may connect to although they are [denied by default](../security.md#which-servers-clients-can-reach-ssrf) (comma-separated: `10.0.0.0/8,api.internal`) | none |
-| `allow_all_destinations` | do not judge destinations at all | `false` |
+| `allow_all_destinations` | judge no destination by its address, as `--allow-all-destinations` | `false` |
 | `deny_destination` | addresses, CIDR blocks, host names and suffixes (`*.api.example.com`, `.api.example.com`) the proxy never connects to, whatever else is allowed (comma-separated) | none |
 | `connect_port` | ports and ranges `CONNECT` may go to besides `443` (comma-separated: `8443,8000-8100`) | none |
 | `connect_any_port` | allow `CONNECT` to every port | `false` |
