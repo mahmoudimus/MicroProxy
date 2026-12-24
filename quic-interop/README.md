@@ -97,9 +97,24 @@ holds all 22 functional cases in both roles against picoquic, ngtcp2, aioquic an
 (176 cells: 159 passed, 8 unsupported by the peer, 9 failed), with two more attempts of
 each failure. Seven of those failures passed both repeats: the server's `rebind-port` and
 `rebind-addr` against picoquic, ngtcp2 and aioquic, and the client's `handshakeloss` against quic-go.
-Their cause is not diagnosed; the file's `observed_failures` gives what each attempt shows. The
-other two are peer behaviour and failed all three attempts: `connectionmigration` against the
-ngtcp2 server and the quic-go client. `:latest` was moved to this image before these runs.
+They were faults of the library, fixed after this image was built. The file's `observed_failures`
+predates the diagnosis:
+
+- `rebind-port` and `rebind-addr`: the simulator's first rebinding, one second in, came after the
+  client's first Initial and before the server's first flight reached the client. The server ignored
+  the client's new address until its handshake ended, so the connection stalled (fixed in #279). The
+  runner can still fail such an attempt though the download completes: it wants a PATH_CHALLENGE in
+  the server's first packet to the new address, which is then an Initial, where the frame is not
+  allowed.
+- `handshakeloss`: each probe timeout sent the client's Finished once, and the simulator dropped the
+  three copies sent before the server gave up on the handshake (fixed in #278: each sends it twice).
+
+The other two failed all three attempts, `connectionmigration` against the ngtcp2 server and the
+quic-go client, and are not faults of the endpoint. The ngtcp2 server answers the client's probe of
+its preferred address with a PATH_RESPONSE and sends its own PATH_CHALLENGE one packet later, while
+the runner wants the PATH_CHALLENGE in the first. The quic-go client receives the preferred address
+and stays on the original one; RFC 9000 section 9.6.1 recommends the move but does not require it.
+`:latest` was moved to this image before these runs.
 [2026-12-13 release](results/2026-12-13-release.json) is the picoquic run, 44 of 44 passed,
 that [`release.json`](release.json) binds. An attempt disturbed by another runner on the same host is
 recorded as `invalid` (the runner's own label is kept in `runner_result`) and is

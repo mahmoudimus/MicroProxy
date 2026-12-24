@@ -216,11 +216,13 @@ handshakeloss, transferloss, handshakecorruption, transfercorruption, rebind-por
   ran all 22 functional cases in both roles against picoquic, ngtcp2, aioquic and quic-go (176
   cells: 159 passed, 8 unsupported by the peer, 9 failed), with two more attempts of each
   failure. Seven failures passed both repeats: the server's `rebind-port` and `rebind-addr`
-  against picoquic, ngtcp2 and aioquic, and the client's `handshakeloss` against quic-go. Their
-  cause is not diagnosed; the file's `observed_failures` gives what each attempt shows, and the
-  repeats ran the failed cases alone. The other two failed
-  all three attempts and are the peers' own behaviour, as in the 2026-12-11 connectionmigration
-  run: `connectionmigration` against the ngtcp2 server and the quic-go client.
+  against picoquic, ngtcp2 and aioquic, and the client's `handshakeloss` against quic-go. They
+  were faults of the library, fixed after that image was built (#278, #279); the repeats ran the
+  failed cases alone. The other two failed
+  all three attempts and are not faults of the endpoint, as in the 2026-12-11 connectionmigration
+  run: `connectionmigration` against the ngtcp2 server and the quic-go client. The
+  [endpoint's README](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/README.md#recorded-local-runner-results)
+  gives the cause of each.
 - The
   [2026-12-13 release run](https://github.com/mahmoudimus/MicroProxy/blob/main/quic-interop/results/2026-12-13-release.json)
   passed all 22 cases in both roles against picoquic (44 of 44). The release manifest
