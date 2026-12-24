@@ -71,7 +71,7 @@ final class Http3UpstreamStream extends ServerConnection {
     private volatile boolean webSocket;
     private String webSocketKey;
     /** The server's actual status for an accepted WebSocket, shown to the exchange as a 101; else 0. */
-    private int tunnelStatus;
+    private volatile int tunnelStatus;
     /** The request went out as 0-RTT data, which the proxy chose to send early. */
     private boolean sentEarly;
 
@@ -483,7 +483,10 @@ final class Http3UpstreamStream extends ServerConnection {
         releaseCircuitBreakerSlot();
         if (!done.compareAndSet(false, true)) return;
         if (!writer.ended()) writer.reset(Http3ErrorCode.H3_REQUEST_CANCELLED);
-        if (!reader.ended()) reader.abort(Http3ErrorCode.H3_REQUEST_CANCELLED);
+        // (An answered request read its response to its end. An open WebSocket is no request given up.)
+        if (!reader.ended() && reader.abort(Http3ErrorCode.H3_REQUEST_CANCELLED) && tunnelStatus == 0) {
+            connection.countCancel();
+        }
         connection.streamDone(this);
     }
 

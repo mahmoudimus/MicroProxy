@@ -80,6 +80,8 @@ final class Http3Origins {
     /** Signalled when a connection is made, or making one ended. */
     private final Condition changed = lock.newCondition();
     private final Map<String, Http3UpstreamConnection> open = new HashMap<>();
+    /** Connections that gave their place in {@link #open} to another, tired, and that are open for the streams they have. */
+    private final List<Http3UpstreamConnection> replaced = new ArrayList<>();
     /** Keys a connection is being made for, and by which thread. */
     private final Map<String, Thread> connecting = new HashMap<>();
     /** Keys whose QUIC handshake failed, until when they stay on TCP. */
@@ -263,9 +265,13 @@ final class Http3Origins {
             boolean made = false;
             if (c == null) {
                 if (!claimed(connectionKey)) return tcpFallback(left);
-                c = connect(connectionKey, hostAndPort, port, trust, resolve, log, replaySafe, routed, left);
+                // (One that takes a working one's place has its handshake done first: no 0-RTT data.)
+                c = connect(connectionKey, hostAndPort, port, trust, resolve, log,
+                        replaySafe && usable(connectionKey) == null, routed, left);
+                made = c != null;
+                // (If it was to replace a tired one, that one goes on.)
+                if (c == null) c = usable(connectionKey);
                 if (c == null) return tcpFallback(left);
-                made = true;
             }
             try {
                 Http3UpstreamStream stream = c.open(flow, log, headRequest, replaySafe, left);
@@ -301,7 +307,9 @@ final class Http3Origins {
     /**
      * The usable connection for {@code key}, waiting (once, up to the handshake timeout) for one
      * another exchange is making; null when there is none, after claiming the making of one for
-     * the calling thread unless the key is broken or another thread kept the claim.
+     * the calling thread unless the key is broken or another thread kept the claim. So too when
+     * the one there is {@linkplain Http3UpstreamConnection#tired tired}, but one thread at a time
+     * and up to {@link Http2Origins#MAX_TIRED} connections: it serves the others.
      */
     private Http3UpstreamConnection find(String key, LongSupplier left) throws IOException {
         long deadline = System.nanoTime() + within(options.upstreamHandshakeTimeout().plusMillis(100), left).toNanos();
@@ -311,10 +319,14 @@ final class Http3Origins {
             while (true) {
                 if (closed) throw new IOException("the proxy is stopping");
                 Http3UpstreamConnection c = open.get(key);
-                if (c != null && c.usable()) return c;
-                if (c != null) open.remove(key);
-                if (broken(key)) return null;
+                if (c != null && !c.usable()) {
+                    open.remove(key);
+                    c = null;
+                }
+                if (c != null && !c.tired()) return c;
+                if (broken(key)) return c;
                 Thread maker = connecting.get(key);
+                if (c != null && (maker != null && maker.isAlive() || !mayReplace(key))) return c;
                 if (maker == null || !maker.isAlive()) {
                     connecting.put(key, Thread.currentThread());
                     return null;
@@ -329,6 +341,22 @@ final class Http3Origins {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("interrupted waiting for an HTTP/3 connection");
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Whether {@code key}'s tired connection may give its place to another: not when many have. Holds lock. */
+    private boolean mayReplace(String key) {
+        return replaced.stream().filter(c -> c.key.equals(key)).count() < Http2Origins.MAX_TIRED - 1;
+    }
+
+    /** The connection for {@code key}, if there is one that takes new streams; null if not. */
+    private Http3UpstreamConnection usable(String key) {
+        lock.lock();
+        try {
+            Http3UpstreamConnection c = open.get(key);
+            return c != null && c.usable() ? c : null;
         } finally {
             lock.unlock();
         }
@@ -385,6 +413,9 @@ final class Http3Origins {
             }
             LOG.log(Level.DEBUG, log + "HTTP/3 to " + hostAndPort + " (" + remote + ")"
                     + (quic.isZeroRtt() ? ", sending 0-RTT data" : quic.isResumed() ? ", resumed" : ""));
+            java.util.function.Consumer<Http3UpstreamConnection> hook = made;
+            if (Tls.TEST_HOOKS && hook != null) hook.accept(c);
+            if (!publish(key, c)) throw new IOException("it takes no streams already");
             return c;
         } catch (IOException | RuntimeException e) {
             // (Cut short by the exchange's own limit, it says nothing of the server.)
@@ -404,19 +435,43 @@ final class Http3Origins {
             }
             return null;
         } finally {
-            boolean late;
             lock.lock();
             try {
-                late = closed;
-                if (c != null && !late) open.put(key, c);
                 if (connecting.get(key) == Thread.currentThread()) connecting.remove(key);
                 changed.signalAll();
             } finally {
                 lock.unlock();
             }
-            if (late && c != null) c.shutdown("the proxy is stopping");
         }
     }
+
+    /**
+     * Lets exchanges find {@code c}, in place of the tired connection for {@code key} if there is
+     * one. False if that one works and {@code c} does not (it ended, or the server's GOAWAY came).
+     */
+    private boolean publish(String key, Http3UpstreamConnection c) {
+        Http3UpstreamConnection tired = null;
+        boolean late;
+        lock.lock();
+        try {
+            late = closed;
+            if (!late) {
+                tired = open.get(key);
+                if (tired != null && tired.usable() && !c.usable()) return false;
+                open.put(key, c);
+                if (tired != null) replaced.add(tired);
+            }
+        } finally {
+            lock.unlock();
+        }
+        // (It ends once its streams have.)
+        if (tired != null) tired.retire(UpstreamConnectionLimits.Reason.CANCELS);
+        if (late) c.shutdown("the proxy is stopping");
+        return true;
+    }
+
+    /** Told of each connection that has started, before exchanges can find it, with {@link Tls#TEST_HOOKS}. */
+    static volatile java.util.function.Consumer<Http3UpstreamConnection> made;
 
     /** The QUIC client endpoint for {@code trust} and an address family, made on first use. */
     private QuicClient client(X509TrustManager trust, boolean ipv6) throws IOException {
@@ -487,6 +542,7 @@ final class Http3Origins {
         lock.lock();
         try {
             open.remove(c.key, c);
+            if (c.closed) replaced.remove(c);
         } finally {
             lock.unlock();
         }
@@ -500,6 +556,7 @@ final class Http3Origins {
         try {
             closed = true;
             all = new ArrayList<>(open.values());
+            all.addAll(replaced);
             open.clear();
             endpoints = new ArrayList<>(clients.values());
             clients.clear();
@@ -509,6 +566,16 @@ final class Http3Origins {
         }
         all.forEach(c -> c.shutdown("the proxy is stopping"));
         endpoints.forEach(QuicClient::close);
+    }
+
+    /** How many connections that gave their place to another are still open (for tests). */
+    int replacedOpen() {
+        lock.lock();
+        try {
+            return replaced.size();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** The open connections (for tests). */

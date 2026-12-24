@@ -204,6 +204,9 @@ java -jar microproxy.jar --port 8080 --mitm --http3-upstream \
 
 - **It falls back to TCP** when QUIC does not connect within a second, and stays there for five minutes.
 - **One connection per server** is shared by all clients.
+- **Many cancelled requests:** some servers close a connection for them. So after 50 requests on a connection were
+  cancelled before their response ended, in 30 seconds, new ones go to a new connection. The old one keeps its requests
+  and closes when they are done. It goes on instead if no new one can be made, or if two such old ones are still open.
 - **Certificates are checked** as for TLS: with the MITM manager's trust, or the JDK's without one.
 - **Only direct connections** use HTTP/3. Requests through chained proxies, or with a PROXY protocol header, stay on
   TCP.

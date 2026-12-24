@@ -653,12 +653,14 @@ final class Http3StreamReader {
     /**
      * Stops reading the stream: the peer is asked to stop sending ({@code STOP_SENDING} with
      * {@code code}) unless it has sent everything, and what is queued is dropped.
+     *
+     * @return whether the peer was asked
      */
-    void abort(Http3ErrorCode code) {
+    boolean abort(Http3ErrorCode code) {
         boolean stop;
         lock.lock();
         try {
-            if (aborted) return;
+            if (aborted) return false;
             aborted = true;
             stop = !ended && failure == null;
             events.clear();
@@ -674,6 +676,7 @@ final class Http3StreamReader {
                 // finished meanwhile
             }
         }
+        return stop;
     }
 
     /**

@@ -36,6 +36,20 @@ public final class Http3Probe {
         Http3StreamReader.frameRead = hook;
     }
 
+    /** Has each HTTP/3 connection to a server that starts from now on end before exchanges can find it; or not. */
+    public static void endNewConnections(boolean end, Runnable told) {
+        Http3Origins.made = !end ? null : c -> {
+            told.run();
+            c.quic.close(0, "");
+            org.microproxy.TestSupport.eventually("the connection's end seen", () -> !c.usable());
+        };
+    }
+
+    /** How many of the proxy's HTTP/3 connections to servers are open but for the requests they have. */
+    public static int replacedConnections(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).http3Origins.replacedOpen();
+    }
+
     /** How many of the proxy's HTTP/3 connections to servers take new streams now. */
     public static int usableConnections(HttpProxyServer proxy) {
         Http3Origins origins = ((DefaultHttpProxyServer) proxy).http3Origins;
