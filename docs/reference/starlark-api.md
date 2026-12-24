@@ -45,6 +45,10 @@ What happens to a larger one depends on how it was asked for:
 - The log has a warning with the server and the limit.
 - If `buffer_request` or `buffer_response` itself fails, the client gets a `500` and nothing of the body goes on, as when
   `on_request` or `on_response` fails.
+- If a [retry policy](../guides/upstream-resilience.md#retry-policy) or another filter holds the request's body, that
+  `500`, and any answer from `on_request`, waits for it, and a client that stalls gets a `408` first. A retry policy
+  stops reading once the body is over `retry_max_replay_bytes`, and reads nothing of one declared larger. A filter that
+  needs the whole body answers one over its limit with `413`.
 - A response whose `Content-Length` is over the limit is refused before its body is read. Any other is held until it ends or
   is too large, so the client gets nothing before that. The connection to the server is closed.
 - Every true value but `"if_fits"` counts as `True`.
