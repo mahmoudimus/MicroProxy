@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -83,6 +84,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     private int streamsTaken;
     /** Why the upstream limits retired the connection, or null while it takes new streams. */
     private UpstreamConnectionLimits.Reason retired;
+    /** When the last {@link Http2UpstreamConnection#MANY_RESETS} streams were cancelled ({@link #countCancel}), oldest first. */
+    private final ArrayDeque<Long> cancels = new ArrayDeque<>();
 
     /** Retires the connection at the upstream max_connection_duration; null without one. */
     private volatile ScheduledFuture<?> lifetime;
@@ -156,6 +159,33 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         stateLock.lock();
         try {
             return peerGoAway < 0 && retired == null;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** A stream was cancelled before its response ended; not a WebSocket that was open. */
+    void countCancel() {
+        stateLock.lock();
+        try {
+            if (cancels.size() == Http2UpstreamConnection.MANY_RESETS) cancels.removeFirst();
+            cancels.addLast(Http2Connection.rateClock.getAsLong());
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /**
+     * Whether so many of its streams were cancelled lately that the server may soon close it, as
+     * servers limit them (Rapid Reset, RFC 9114 section 10.5), and with it every stream on it: new
+     * ones go to another connection if they can ({@link Http3Origins}). As over HTTP/2
+     * ({@link Http2UpstreamConnection#tiredFor}).
+     */
+    boolean tired() {
+        stateLock.lock();
+        try {
+            return cancels.size() == Http2UpstreamConnection.MANY_RESETS && cancels.peekFirst()
+                    + Http2UpstreamConnection.RESETS_NANOS - Http2Connection.rateClock.getAsLong() > 0;
         } finally {
             stateLock.unlock();
         }

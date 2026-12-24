@@ -26,6 +26,8 @@ final class UdpDelayRelay implements AutoCloseable {
     private volatile boolean closed;
     /** Whether what clients send goes nowhere, as to a server that is not there. */
     volatile boolean dropping;
+    /** Whether packets that belong to no established connection (QUIC's long headers) go nowhere: no new one is answered. */
+    volatile boolean refusing;
     /** Whether what the target answers goes nowhere. */
     volatile boolean mute;
     /** Counted down once something went nowhere. */
@@ -53,6 +55,7 @@ final class UdpDelayRelay implements AutoCloseable {
             DatagramPacket p = new DatagramPacket(buf, buf.length);
             try {
                 front.receive(p);
+                if (refusing && (p.getData()[p.getOffset()] & 0x80) != 0) continue;
                 if (dropping) {
                     dropped.countDown();
                     continue;
