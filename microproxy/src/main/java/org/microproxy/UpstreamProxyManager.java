@@ -12,6 +12,7 @@ import javax.net.ssl.SSLContext;
 import org.microproxy.http.HttpHeaderNames;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpRequest;
+import org.microproxy.impl.ProxyUtils;
 import org.microproxy.tls.SslContexts;
 
 /**
@@ -66,11 +67,8 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
      * @param env the environment variable map
      */
     public static UpstreamProxyManager fromEnvironment(Map<String, String> env) {
-        String all = first(env, "all_proxy", "ALL_PROXY");
-        String http = first(env, "http_proxy");
-        String https = first(env, "https_proxy", "HTTPS_PROXY");
-        if (http == null) http = all;
-        if (https == null) https = all;
+        String http = proxyUrl(env, "http_proxy", "all_proxy", "ALL_PROXY");
+        String https = proxyUrl(env, "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY");
         if (http == null && https == null) return null;
         return new UpstreamProxyManager(http, https, NoProxyRules.parse(first(env, "no_proxy", "NO_PROXY")));
     }
@@ -158,6 +156,15 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
         return new Target(host, port, secure);
     }
 
+    /** The first of the variables {@code names} that is set, which an error names. */
+    private static String proxyUrl(Map<String, String> env, String... names) {
+        for (String name : names) {
+            String v = first(env, name);
+            if (v != null) return ProxyUtils.chainedProxyUrl(name, v);
+        }
+        return null;
+    }
+
     private static String first(Map<String, String> env, String... names) {
         for (String name : names) {
             String v = env.get(name);
@@ -175,7 +182,7 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
     public static ChainedProxy proxy(String url) {
         String text = url.strip();
         if (!text.contains("://")) text = "http://" + text;
-        URI uri = URI.create(text);
+        URI uri = ProxyUtils.configuredUri("the proxy's URL", text);
         String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
         ChainedProxyType type = switch (scheme) {
             case "http", "https", "h2", "h2c" -> ChainedProxyType.HTTP;
@@ -183,7 +190,8 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
             case "socks5", "socks5h", "socks" -> ChainedProxyType.SOCKS5;
             default -> throw new IllegalArgumentException("unsupported proxy scheme: " + scheme);
         };
-        if (uri.getHost() == null) throw new IllegalArgumentException("proxy URL has no host: " + url);
+        if (uri.getHost() == null) throw new IllegalArgumentException("the proxy's URL has no host, or an invalid port: "
+                + ProxyUtils.withoutSecrets(text));
         boolean tls = scheme.equals("https") || scheme.equals("h2");
         int port = uri.getPort() >= 0 ? uri.getPort()
                 : scheme.equals("http") || scheme.equals("h2c") ? 80 : tls ? 443 : 1080;

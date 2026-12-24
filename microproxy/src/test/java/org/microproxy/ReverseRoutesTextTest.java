@@ -204,6 +204,12 @@ class ReverseRoutesTextTest {
                 .dnsFamily(UpstreamCluster.DnsFamily.AUTO).build(), "and its family");
     }
 
+    /** Any white space may be around the scheme, as around the rest. */
+    @Test
+    void whiteSpaceAroundAClustersScheme() {
+        assertEquals(UpstreamCluster.parse("api=http://a.test:80"), UpstreamCluster.parse("api =\u2003 http\u2003://a.test:80"));
+    }
+
     @Test
     void aRefreshIntervalIsWholeMilliseconds() {
         UpstreamCluster.Builder b = UpstreamCluster.builder("c", "http").endpoint("x.test", 1)
@@ -224,50 +230,50 @@ class ReverseRoutesTextTest {
         ".api=http://a:80                | a cluster's name is",
         "api=tcp://a:80                  | unsupported scheme for the cluster api: tcp",
         "api=http://                     | an endpoint is <host>:<port>",
-        "api=http://a                    | an endpoint is <host>:<port>, with an IPv6 address in brackets: \"a\"",
-        "api=http://a:80,                | an endpoint is <host>:<port>, with an IPv6 address in brackets: \"\"",
+        "api=http://a                    | endpoint 1: an endpoint is <host>:<port>, with an IPv6 address in brackets",
+        "api=http://a:80,                | endpoint 2: an endpoint is <host>:<port>, with an IPv6 address in brackets",
         "api=http://a:80,,b:80           | an endpoint is <host>:<port>",
         "api=http://:80                  | an endpoint's host is",
-        "api=http://::1:80               | an IPv6 address, and nothing else, is in brackets: \"::1:80\"",
-        "api=http://[a]:80               | an IPv6 address, and nothing else, is in brackets: \"[a]:80\"",
-        "api=http://[foo:bar:baz]:80     | not an IPv6 address: \"foo:bar:baz\"",
-        "api=http://[::1::2]:80          | not an IPv6 address: \"::1::2\"",
-        "api=http://[::1%]:80            | an endpoint cannot carry an IPv6 zone: \"::1%\"",
-        "api=http://[fe80::1%eth0]:80    | an endpoint cannot carry an IPv6 zone: \"fe80::1%eth0\"",
-        "api=http://[1.2.3.4%::]:80      | an endpoint cannot carry an IPv6 zone: \"1.2.3.4%::\"",
+        "api=http://::1:80               | an IPv6 address, and nothing else, is in brackets",
+        "api=http://[a]:80               | an IPv6 address, and nothing else, is in brackets",
+        "api=http://[foo:bar:baz]:80     | not an IPv6 address",
+        "api=http://[::1::2]:80          | not an IPv6 address",
+        "api=http://[::1%]:80            | an endpoint cannot carry an IPv6 zone",
+        "api=http://[fe80::1%eth0]:80    | an endpoint cannot carry an IPv6 zone",
+        "api=http://[1.2.3.4%::]:80      | an endpoint cannot carry an IPv6 zone",
         "api=http://[%eth0]:80           | an IPv6 address, and nothing else, is in brackets",
-        "api=http://a%eth0:80            | an endpoint cannot carry an IPv6 zone: \"a%eth0\"",
+        "api=http://a%eth0:80            | an endpoint cannot carry an IPv6 zone",
         "api=http://[::1]                | an endpoint is <host>:<port>",
         "api=http://[::1]80              | an endpoint is <host>:<port>",
         "api=http://[::1:80              | an endpoint is <host>:<port>",
-        "api=http://a:80/x               | invalid port: \"80/x\"",
-        "api=http://a:+80                | invalid port: \"+80\"",
+        "api=http://a:80/x               | invalid port",
+        "api=http://a:+80                | invalid port",
         "api=http://a:0                  | invalid endpoint port: 0",
         "api=http://a:65536              | invalid endpoint port: 65536",
-        "api=http://a:99999999999        | invalid port: \"99999999999\"",
-        "api=http://a:80*                | invalid weight: \"\"",
+        "api=http://a:99999999999        | invalid port",
+        "api=http://a:80*                | invalid weight",
         "api=http://a:80*0               | an endpoint's weight is 1 to 1000000: 0",
         "api=http://a:80*1000001         | an endpoint's weight is 1 to 1000000: 1000001",
-        "api=http://a:80*2*3             | invalid weight: \"2*3\"",
+        "api=http://a:80*2*3             | invalid weight",
         "api=http://a:80,A:80            | has the endpoint A:80 twice",
-        "api=http://a:80,http://b:80     | the scheme is given once, before the first endpoint: \"http://b:80\"",
-        "api=http://a:80 b:80            | \"b:80\" is not an option",
-        "api=http://a:80 balance:        | unknown balance: \"\"",
-        "api=http://a:80 balance:hash    | unknown balance: \"hash\" (expected round_robin, least_request, random, ring_hash or maglev)",
+        "api=http://a:80,http://b:80     | the scheme is given once, before the first endpoint",
+        "api=http://a:80 b:80            | option 1: not an option",
+        "api=http://a:80 balance:        | unknown balance",
+        "api=http://a:80 balance:hash    | unknown balance (expected round_robin, least_request, random, ring_hash or maglev)",
         "api=http://a:80 balance:random balance:random | balance is given twice",
-        "api=http://a:80 balance        | \"balance\" is not an option",
-        "api=http://a:80 discovery:eds  | unknown discovery: \"eds\" (expected static or strict_dns)",
+        "api=http://a:80 balance        | option 1: not an option",
+        "api=http://a:80 discovery:eds  | unknown discovery (expected static or strict_dns)",
         "api=http://a:80 discovery:strict_dns discovery:static | discovery is given twice",
         "api=http://a:80 dns_refresh_ms:1000 | the cluster api has a DNS refresh interval or family, which only a cluster with discovery strict_dns has",
         "api=http://a:80 discovery:static dns_family:all | the cluster api has a DNS refresh interval or family",
         "api=http://a:80 discovery:strict_dns dns_refresh_ms:499 | a cluster's DNS refresh interval is 500 ms to 24 hours: 499 ms",
         "api=http://a:80 discovery:strict_dns dns_refresh_ms:86400001 | a cluster's DNS refresh interval is 500 ms to 24 hours: 86400001 ms",
-        "api=http://a:80 discovery:strict_dns dns_refresh_ms:1.5 | invalid dns_refresh_ms: \"1.5\"",
-        "api=http://a:80 discovery:strict_dns dns_refresh_ms:-5 | invalid dns_refresh_ms: \"-5\"",
-        "api=http://a:80 discovery:strict_dns dns_family:v5 | unknown dns_family: \"v5\" (expected v4_preferred, auto, v4_only, v6_only or all)",
+        "api=http://a:80 discovery:strict_dns dns_refresh_ms:1.5 | invalid dns_refresh_ms",
+        "api=http://a:80 discovery:strict_dns dns_refresh_ms:-5 | invalid dns_refresh_ms",
+        "api=http://a:80 discovery:strict_dns dns_family:v5 | unknown dns_family (expected v4_preferred, auto, v4_only, v6_only or all)",
     })
     void aClustersMistakesAreNamed(String text, String problem) {
-        refused(() -> UpstreamCluster.parse(text), "the cluster \"" + text + "\": ", problem);
+        refused(() -> UpstreamCluster.parse(text), "the cluster" + (text.startsWith("api=") ? " api: " : ": "), problem);
     }
 
     @ParameterizedTest
@@ -289,7 +295,7 @@ class ReverseRoutesTextTest {
     void theNamesOfTheProxysOwnStatsClustersAreRefused(String name) {
         refused(() -> UpstreamCluster.builder(name, "http"), "the cluster name \"" + name + "\" is reserved",
                 "cluster.direct, cluster.cache, cluster.replay, cluster.chained_proxy, cluster.other");
-        refused(() -> UpstreamCluster.parse(name + "=http://a.test:80"), "the cluster \"" + name, "is reserved");
+        refused(() -> UpstreamCluster.parse(name + "=http://a.test:80"), "the cluster " + name + ": the cluster name is reserved", "");
         // Names that only start or end like them are names like any other.
         UpstreamCluster.builder(name + "2", "http");
         UpstreamCluster.builder("x" + name, "http");

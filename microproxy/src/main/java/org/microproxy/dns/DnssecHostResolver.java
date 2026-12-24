@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import org.microproxy.HostResolver;
+import org.microproxy.impl.ProxyUtils;
 
 /**
  * A {@link HostResolver} that validates answers with DNSSEC, the replacement for LittleProxy's
@@ -353,7 +354,7 @@ public final class DnssecHostResolver implements HostResolver {
         public Builder resolver(String spec) {
             String s = spec.strip();
             if (s.regionMatches(true, 0, "https://", 0, 8)) {
-                return transport(DnsTransport.https(URI.create(s), timeout.multipliedBy(3)));
+                return transport(DnsTransport.https(ProxyUtils.configuredUri("the DNS resolver's URL", s), timeout.multipliedBy(3)));
             }
             List<InetSocketAddress> list = new ArrayList<>();
             for (String part : s.split(",")) {
@@ -361,9 +362,15 @@ public final class DnssecHostResolver implements HostResolver {
                 int colon = p.lastIndexOf(':');
                 boolean hasPort = colon > 0 && p.indexOf(':') == colon;
                 String host = hasPort ? p.substring(0, colon) : p.replace("[", "").replace("]", "");
-                int port = hasPort ? Integer.parseInt(p.substring(colon + 1)) : 53;
-                if (!isIpLiteral(host.toLowerCase(Locale.ROOT))) {
-                    throw new IllegalArgumentException("DNS resolver must be an IP address or https URL: " + p);
+                int port;
+                try {
+                    port = hasPort ? Integer.parseInt(p.substring(colon + 1)) : 53;
+                } catch (NumberFormatException e) {
+                    port = -1;
+                }
+                if (port < 0 || !isIpLiteral(host.toLowerCase(Locale.ROOT)) || p.indexOf('/') >= 0) {
+                    throw new IllegalArgumentException("DNS resolver must be an IP address or https URL: "
+                            + ProxyUtils.withoutSecrets(p));
                 }
                 try {
                     list.add(new InetSocketAddress(InetAddress.getByName(host), port));

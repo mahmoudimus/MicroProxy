@@ -109,7 +109,7 @@ public final class ModifyHeaders implements HttpFiltersSource {
          */
         public static Rule parse(String spec) {
             Specs.Spec s = Specs.parse(spec, 2, "modify_headers");
-            if (s.parts().get(0).isEmpty()) throw new IllegalArgumentException("modify_headers spec without a header name: " + spec);
+            if (s.parts().get(0).isEmpty()) throw new IllegalArgumentException("modify_headers spec without a header name");
             try {
                 return new Rule(s.filter(), s.parts().get(0), Specs.replacementSource(s.parts().get(1)));
             } catch (java.io.UncheckedIOException e) {

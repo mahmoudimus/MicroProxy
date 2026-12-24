@@ -30,6 +30,36 @@ class TelemetryConfigTest {
         return r;
     }
 
+    private static String error(org.junit.jupiter.api.function.Executable e) {
+        String message = assertThrows(IllegalArgumentException.class, e).getMessage();
+        assertFalse(message.contains("s3"), message);
+        return message;
+    }
+
+    /** What is refused is named, without what may be a password or a token. */
+    @Test
+    void errorsAndTheDescriptionHaveNoSecrets() {
+        String header = "--otel-header";
+        assertEquals("--otel-header: entry 1 is not key=value", error(() -> new OtelLauncherExtension(Map.of())
+                .parseOption(header, new java.util.ArrayDeque<>(List.of("Authorization: Bearer s3cret")))));
+        assertEquals("OTEL_EXPORTER_OTLP_HEADERS: entry 2 is not key=value",
+                error(() -> Telemetry.fromEnvironment(Map.of("OTEL_EXPORTER_OTLP_HEADERS", "a=b,Bearer s3cret"))));
+        assertEquals("the OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT, --otel-endpoint) is not an http(s) URL with a host and"
+                + " a port that is a number, if any",
+                error(() -> Telemetry.fromEnvironment(Map.of("OTEL_EXPORTER_OTLP_ENDPOINT", "http://al:s3cret@collector.example:x"))));
+        assertEquals("the OTLP endpoint for logs (OTEL_EXPORTER_OTLP_LOGS_ENDPOINT) is invalid: Illegal character in authority"
+                + " at index 13",
+                error(() -> Telemetry.fromEnvironment(Map.of("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "https://al:s3 cret@logs.example/x"))));
+
+        try (Telemetry t = Telemetry.builder().endpoint("http://al:s3cret@127.0.0.1:9")
+                .logsEndpoint("http://127.0.0.1:9/logs?key=s3cret").build()) {
+            assertFalse(t.description().contains("s3"), t.description());
+            assertTrue(t.description().startsWith("traces to http://127.0.0.1:9/v1/traces, metrics to http://127.0.0.1:9/v1/metrics every"),
+                    t.description());
+            assertTrue(t.description().contains("access logs to http://127.0.0.1:9/logs ("), t.description());
+        }
+    }
+
     @Test
     void theEnvironmentConfiguresEverything() {
         Map<String, String> env = Map.ofEntries(

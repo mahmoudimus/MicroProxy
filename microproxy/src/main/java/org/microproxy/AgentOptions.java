@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
+import org.microproxy.impl.ProxyUtils;
 import org.microproxy.tls.SslContexts;
 
 /**
@@ -944,16 +945,18 @@ public final class AgentOptions {
             Objects.requireNonNull(relay, "relay");
             String scheme = relay.getScheme() == null ? "" : relay.getScheme().toLowerCase(Locale.ROOT);
             if (!scheme.equals("https") && !scheme.equals("http")) {
-                throw new IllegalArgumentException("a relay is an https:// URI: " + relay);
+                throw new IllegalArgumentException("a relay is an https:// URI: " + ProxyUtils.withoutSecrets(relay.toString()));
             }
             if (relay.getHost() == null || relay.getHost().isEmpty()) {
-                throw new IllegalArgumentException("the relay " + relay + " has no host");
+                throw new IllegalArgumentException("the relay " + ProxyUtils.withoutSecrets(relay.toString())
+                        + " has no host, or an invalid port");
             }
             if (relay.getRawUserInfo() != null) {
                 throw new IllegalArgumentException("a relay URI carries no user information; use the token");
             }
             if (relay.getRawQuery() != null || relay.getRawFragment() != null) {
-                throw new IllegalArgumentException("the relay " + relay + " has a query or fragment");
+                throw new IllegalArgumentException("the relay " + ProxyUtils.withoutSecrets(relay.toString())
+                        + " has a query or fragment");
             }
             if (!portInRange(relay.getPort())) {
                 throw new IllegalArgumentException("the relay " + relay + " has a port that is not 1 to 65535");

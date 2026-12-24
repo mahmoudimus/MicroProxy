@@ -130,7 +130,7 @@ class ReverseRoutesConfigTest {
         assertNull(flags("--config", file, "--reverse", "http://b.test"));
         assertEquals("ReverseRoutes[any -> a]",
                 flags("--config", file, "--reverse-cluster", "a=http://ok.test:80").toString());
-        assertTrue(error(() -> flags("--config", file)).startsWith("reverse_cluster.a: the cluster \"a=not a cluster\""));
+        assertTrue(error(() -> flags("--config", file)).startsWith("reverse_cluster.a: the cluster a: expected"));
     }
 
     @ParameterizedTest
@@ -202,14 +202,14 @@ class ReverseRoutesConfigTest {
     void aFlagsMistakeIsNamed() {
         assertEquals("--reverse-route: the route \"any -> a\": no cluster is named \"a\" (there are none)",
                 error(() -> flags("--reverse-route", "any -> a")));
-        assertTrue(error(() -> flags("--reverse-cluster", "a=b")).startsWith("--reverse-cluster: the cluster \"a=b\": expected "));
+        assertTrue(error(() -> flags("--reverse-cluster", "a=b")).startsWith("--reverse-cluster: the cluster a: expected "));
         assertEquals("--reverse-cluster: the cluster A is given twice", error(() -> flags("--reverse-cluster",
                 "a=http://a.test:80", "--reverse-cluster", "A=http://a.test:81")));
     }
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "reverse_cluster.b=a.test:80      | reverse_cluster.b: the cluster \"b=a.test:80\": expected <name>",
+        "reverse_cluster.b=a.test:80      | reverse_cluster.b: the cluster b: expected <name>",
         "reverse_cluster.=http://a.test:80 | reverse_cluster.: a cluster's name is",
         "reverse_cluster.A=http://b.test:80 | reverse_cluster.a: the cluster a is given twice",
         "reverse_cluster.a=http://b.test:80 | reverse_cluster.a is given twice",

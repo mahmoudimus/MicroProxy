@@ -1076,11 +1076,7 @@ public final class TunnelSettings {
         List<URI> relays = new ArrayList<>();
         for (String uri : uris.split(",")) {
             if (uri.isBlank()) continue;
-            try {
-                relays.add(new URI(uri.strip()));
-            } catch (java.net.URISyntaxException e) {
-                throw new IllegalArgumentException("not a relay URI: " + e.getMessage(), e);
-            }
+            relays.add(ProxyUtils.configuredUri("the relay's URI", uri.strip()));
         }
         if (relays.isEmpty()) throw new IllegalArgumentException("an agent needs at least one relay URI, such as"
                 + " agent:https://relay.example.com");

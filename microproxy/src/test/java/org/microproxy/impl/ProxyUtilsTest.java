@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.microproxy.SecretUrls;
 import org.microproxy.http.DefaultFullHttpRequest;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.DefaultHttpRequest;
@@ -63,6 +64,25 @@ class ProxyUtilsTest {
         HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri);
         request.headers().set("Host", "b.example");
         return ProxyUtils.clientTargetRefusal(request);
+    }
+
+    @Test
+    void aConfiguredUrlWithoutItsSecrets() {
+        String[][] shown = {
+            {"http://a.example:81", "http://a.example:81"}, {" http://a.example/ ", "http://a.example"},
+            {"http://u:p@a.example:81", "http://***@a.example:81"}, {"u:p@a.example", "***@a.example"},
+            {"http://u:p@ss@a.example", "http://***@a.example"}, {"http://u:p/w@a.example/x", "http://***"},
+            {"http://u:p?w#@a.example?x", "http://***"}, {"http://u:p://w@a.example", "http://***"},
+            {"http://a.example/check?user=a@b&t=s", "http://a.example/..."}, {"http://a.example:81/check?user=a@b&t=s", "http://***"},
+            {"http://a.example#a@b&t=s", "http://a.example/..."}, {"http://a.example/a@b/x", "http://***"},
+            {"http://@a.example", "http://***@a.example"}, {"http://u:pw", "http://u:***"}, {"http://u:pw/x", "http://u:***/..."},
+            {"http://[::1]:81", "http://[::1]:81"}, {"http://[::1]:x", "http://[::1]:***"}, {"http://u:p@[::1]", "http://***@[::1]"},
+            {"reverse:http://u:p@a.example", "reverse:http://***@a.example"}, {"a.example:", "a.example:"}, {"", ""}, {"@", "***@"}};
+        for (String[] s : shown) assertEquals(s[1], ProxyUtils.withoutSecrets(s[0]), s[0]);
+        for (String url : SecretUrls.some()) {
+            String printed = ProxyUtils.withoutSecrets(url);
+            assertFalse(printed.contains(SecretUrls.SECRET), url + " was printed as " + printed);
+        }
     }
 
     @Test

@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.lang.System.Logger.Level;
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -226,9 +227,9 @@ public final class Telemetry implements FlowTracer {
             d.append("disabled");
         } else {
             List<String> signals = new ArrayList<>();
-            if (traces) signals.add("traces to " + tracesUri);
-            if (metrics) signals.add("metrics to " + metricsUri + " every " + metricInterval.toMillis() / 1000.0 + " s");
-            if (logs) signals.add("access logs to " + logsUri);
+            if (traces) signals.add("traces to " + HttpLogger.loggedUrl(tracesUri.toString()));
+            if (metrics) signals.add("metrics to " + HttpLogger.loggedUrl(metricsUri.toString()) + " every " + metricInterval.toMillis() / 1000.0 + " s");
+            if (logs) signals.add("access logs to " + HttpLogger.loggedUrl(logsUri.toString()));
             d.append(signals.isEmpty() ? "propagation only" : String.join(", ", signals))
                     .append(" (").append(protocol.id()).append(b.gzip ? ", gzip" : "").append(")")
                     .append("; service ").append(resource.get("service.name"))
@@ -380,10 +381,13 @@ public final class Telemetry implements FlowTracer {
      */
     static Map<String, String> parseList(String list, String what) {
         Map<String, String> out = new LinkedHashMap<>();
+        int entry = 0;
         for (String member : list.split(",")) {
+            entry++;
             if (member.isBlank()) continue;
             int eq = member.indexOf('=');
-            if (eq <= 0) throw new IllegalArgumentException(what + ": not key=value: " + member.strip());
+            // (Not the entry, which may be a header's value.)
+            if (eq <= 0) throw new IllegalArgumentException(what + ": entry " + entry + " is not key=value");
             String key = member.substring(0, eq).strip();
             String value = member.substring(eq + 1).strip();
             try {
@@ -837,7 +841,7 @@ public final class Telemetry implements FlowTracer {
          * @return this builder
          */
         public Builder endpoint(String endpoint) {
-            this.endpoint = checkUrl(endpoint);
+            this.endpoint = checkUrl(endpoint, "the OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT, --otel-endpoint)");
             return this;
         }
 
@@ -848,7 +852,7 @@ public final class Telemetry implements FlowTracer {
          * @return this builder
          */
         public Builder tracesEndpoint(String url) {
-            this.tracesEndpoint = checkUrl(url);
+            this.tracesEndpoint = checkUrl(url, "the OTLP endpoint for traces (OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)");
             return this;
         }
 
@@ -859,7 +863,7 @@ public final class Telemetry implements FlowTracer {
          * @return this builder
          */
         public Builder metricsEndpoint(String url) {
-            this.metricsEndpoint = checkUrl(url);
+            this.metricsEndpoint = checkUrl(url, "the OTLP endpoint for metrics (OTEL_EXPORTER_OTLP_METRICS_ENDPOINT)");
             return this;
         }
 
@@ -870,14 +874,21 @@ public final class Telemetry implements FlowTracer {
          * @return this builder
          */
         public Builder logsEndpoint(String url) {
-            this.logsEndpoint = checkUrl(url);
+            this.logsEndpoint = checkUrl(url, "the OTLP endpoint for logs (OTEL_EXPORTER_OTLP_LOGS_ENDPOINT)");
             return this;
         }
 
-        private static String checkUrl(String url) {
-            URI uri = URI.create(url.strip());
+        private static String checkUrl(String url, String what) {
+            URI uri;
+            try {
+                uri = new URI(url.strip());
+            } catch (URISyntaxException e) {
+                // (Neither the URL nor the exception, whose message repeats it: it may carry a password.)
+                throw new IllegalArgumentException(what + " is invalid: " + e.getReason()
+                        + (e.getIndex() >= 0 ? " at index " + e.getIndex() : ""));
+            }
             if (!"http".equals(uri.getScheme()) && !"https".equals(uri.getScheme()) || uri.getHost() == null) {
-                throw new IllegalArgumentException("not an http(s) URL: " + url);
+                throw new IllegalArgumentException(what + " is not an http(s) URL with a host and a port that is a number, if any");
             }
             return uri.toString();
         }

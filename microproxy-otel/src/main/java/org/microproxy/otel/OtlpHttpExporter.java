@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPOutputStream;
+import org.microproxy.extras.HttpLogger;
 
 /**
  * Sends OTLP export requests to one signal's endpoint ({@code /v1/traces}, {@code /v1/metrics},
@@ -36,6 +37,8 @@ final class OtlpHttpExporter {
 
     private final HttpClient client;
     private final URI endpoint;
+    /** The endpoint for log lines. */
+    private final String shown;
     private final String contentType;
     private final Map<String, String> headers;
     private final boolean gzip;
@@ -52,6 +55,7 @@ final class OtlpHttpExporter {
             Duration timeout, int maxAttempts, Duration initialBackoff, Duration maxBackoff, String userAgent) {
         this.client = client;
         this.endpoint = endpoint;
+        this.shown = HttpLogger.loggedUrl(endpoint.toString());
         this.contentType = contentType;
         this.headers = Map.copyOf(headers);
         this.gzip = gzip;
@@ -107,7 +111,7 @@ final class OtlpHttpExporter {
                 return false;
             }
             retries.incrementAndGet();
-            LOG.log(Level.DEBUG, "OTLP export to {0} failed ({1}); retrying in {2} ms", endpoint, why, wait / 1_000_000);
+            LOG.log(Level.DEBUG, "OTLP export to {0} failed ({1}); retrying in {2} ms", shown, why, wait / 1_000_000);
             try {
                 Thread.sleep(Duration.ofNanos(wait));
             } catch (InterruptedException e) {
@@ -149,9 +153,9 @@ final class OtlpHttpExporter {
         long now = System.nanoTime();
         if (now - lastWarning >= WARN_INTERVAL_NANOS) {
             lastWarning = now;
-            LOG.log(Level.WARNING, "OTLP export to {0} failed: {1}", endpoint, why);
+            LOG.log(Level.WARNING, "OTLP export to {0} failed: {1}", shown, why);
         } else {
-            LOG.log(Level.DEBUG, "OTLP export to {0} failed: {1}", endpoint, why);
+            LOG.log(Level.DEBUG, "OTLP export to {0} failed: {1}", shown, why);
         }
     }
 
@@ -167,6 +171,6 @@ final class OtlpHttpExporter {
 
     @Override
     public String toString() {
-        return "OtlpHttpExporter[" + endpoint + " " + contentType + (gzip ? " gzip" : "") + "]";
+        return "OtlpHttpExporter[" + shown + " " + contentType + (gzip ? " gzip" : "") + "]";
     }
 }
