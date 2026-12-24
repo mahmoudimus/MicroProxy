@@ -14,7 +14,8 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--config <file>` | properties file (docs/reference/properties.md); flags override it |  |
 | `--port <port>` | listen port (default 8080) | `port` |
 | `--address <host:port>` | listen address | `address` |
-| `--server` | listen on all interfaces, not just loopback | `allow_local_only=false` |
+| `--server` | listen on all interfaces, not just loopback; a forward proxy then needs a login ([Who can use the proxy](../security.md#exposure-who-can-use-the-proxy)) | `allow_local_only=false` |
+| `--allow-open-proxy` | start without that login: anyone who can connect may use the proxy (logs a warning) | `allow_open_proxy` |
 | `--name <name>` | server name for logs and threads | `name` |
 | `--idle-timeout <seconds>` | idle connection timeout (default 70, 0 = none) | `idle_connection_timeout` |
 | `--connect-timeout <millis>` | outbound connect timeout (default 40000) | `connect_timeout` |

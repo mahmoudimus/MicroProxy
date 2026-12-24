@@ -237,4 +237,70 @@ class LauncherScriptTest {
                 () -> Launcher.start(new String[] {"--allow-all-destinations", "--connect-any-port", "--connect-ip-literals", "--port", "0", "--script", script.toString()}, System.out));
         assertTrue(e.getMessage().contains("bad.star"), e.getMessage());
     }
+
+    @Test
+    void aScriptThatAuthenticatesIsALoginAlsoAfterAReloadWithoutIt(@TempDir Path dir) throws Exception {
+        Path script = dir.resolve("login.star");
+        String answer = "def on_request(req, ctx):\n    return response(200, \"served\")\n";
+        Files.writeString(script, answer);
+        String[] args = {"--server", "--port", "0", "--script", script.toString()};
+        PrintStream console = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> Launcher.start(args, console));
+        assertTrue(e.getMessage().contains("--allow-open-proxy"), e.getMessage());
+
+        Files.writeString(script, answer + "def authenticate(req, ctx):\n    return \"me\"\n");
+        HttpProxyServer proxy = Launcher.start(args, console);
+        try {
+            assertTrue(ask(proxy).startsWith("HTTP/1.1 200"));
+            Files.writeString(script, answer);
+            Files.setLastModifiedTime(script, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5000));
+            String response;
+            do {
+                response = ask(proxy);
+                Thread.sleep(20);
+            } while (response.startsWith("HTTP/1.1 200"));
+            assertTrue(response.startsWith("HTTP/1.1 407"), response);
+        } finally {
+            proxy.abort();
+        }
+    }
+
+    @Test
+    void aScriptThatCanTurnExternalAuthorizationOffIsNamedInAWarning(@TempDir Path dir) throws Exception {
+        List<String> records = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                if (record.getMessage().contains("can turn --ext-authz off")) records.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger("org.microproxy.starlark");
+        logger.addHandler(handler);
+        try {
+            Path script = Files.writeString(dir.resolve("off.star"),
+                    "def filter_config(req, ctx):\n    return {\"ext_authz\": False}\n");
+            PrintStream console = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+            Launcher.parse(new String[] {"--script", script.toString()}, console);
+            assertEquals(List.of(), records, "nothing to turn off");
+            Launcher.parse(new String[] {"--ext-authz", "http://127.0.0.1:9/", "--script", script.toString()}, console);
+            assertEquals(1, records.size(), records.toString());
+            assertTrue(records.getFirst().contains(script.toString()), records.toString());
+        } finally {
+            logger.removeHandler(handler);
+        }
+    }
+
+    private static String ask(HttpProxyServer proxy) throws Exception {
+        try (Socket s = new Socket(java.net.InetAddress.getLoopbackAddress(), proxy.getListenAddress().getPort())) {
+            s.setSoTimeout(20_000);
+            TestSupport.write(s.getOutputStream(), "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n");
+            return TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+        }
+    }
 }

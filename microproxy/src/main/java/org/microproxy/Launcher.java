@@ -63,13 +63,18 @@ import org.microproxy.warc.WarcRecorder;
 /** Command-line entry point. Run with {@code --help} for options. */
 public final class Launcher {
 
+    private static final System.Logger LOG = System.getLogger(Launcher.class.getName());
+
     private static final String USAGE = """
             Usage: java -jar microproxy.jar [options]
 
               --config <file>              properties file (docs/reference/properties.md); flags override it
               --port <port>                listen port (default 8080)
               --address <host:port>        listen address
-              --server                     listen on all interfaces, not just loopback
+              --server                     listen on all interfaces, not just loopback; needs a login
+                                           (--proxy-auth-file, or --ext-authz that fails closed)
+              --allow-open-proxy           start without one: anyone who can connect may use the
+                                           proxy (logs a warning)
               --name <name>                server name for logs and threads
               --transparent                do not add Via / strip hop-by-hop headers, and route TLS
                                            that arrives without CONNECT by its SNI
@@ -715,6 +720,7 @@ public final class Launcher {
     static HttpProxyServer start(String[] args, PrintStream console) throws IOException {
         Parsed parsed = parse(args, console);
         if (parsed == null) return null;
+        judged(parsed.bootstrap()).refuseOpenProxy().forEach(warning -> LOG.log(System.Logger.Level.WARNING, warning));
         HttpProxyServer server = parsed.bootstrap().start();
         // Closed after the server's connections finish, so in-flight records are written.
         parsed.resources().forEach(server::closeOnStop);
@@ -732,6 +738,12 @@ public final class Launcher {
             clientReplay(server, parsed.clientReplay(), console);
         }
         return server;
+    }
+
+    /** The settings as {@link org.microproxy.impl.DefaultHttpProxyServerBootstrap#refuseOpenProxy()} can judge them. */
+    static org.microproxy.impl.DefaultHttpProxyServerBootstrap judged(HttpProxyServerBootstrap bootstrap) {
+        if (bootstrap instanceof org.microproxy.impl.DefaultHttpProxyServerBootstrap settings) return settings;
+        throw new IllegalStateException("cannot tell whether this would be an open proxy: " + bootstrap.getClass().getName());
     }
 
     /** Replays recorded requests through {@code server}, then stops it unless asked to keep serving. */
@@ -899,6 +911,7 @@ public final class Launcher {
                     bootstrap.withAddress(new InetSocketAddress(parts[0], parts.length > 1 ? Integer.parseInt(parts[1]) : 8080));
                 }
                 case "--server" -> bootstrap.withAllowLocalOnly(false);
+                case "--allow-open-proxy" -> judged(bootstrap).allowOpenProxy(true);
                 case "--name" -> bootstrap.withName(value(queue, arg));
                 case "--transparent" -> bootstrap.withTransparent(true);
                 case "--transparent-tls-port" -> bootstrap.withTransparentTlsPort(intValue(queue, arg));

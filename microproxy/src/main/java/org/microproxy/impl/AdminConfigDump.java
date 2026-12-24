@@ -186,6 +186,7 @@ final class AdminConfigDump {
         pathNormalization.put("merge_slashes", b.mergeSlashes);
         pathNormalization.put("path_with_escaped_slashes_action", b.pathWithEscapedSlashesAction.shortName());
         boot.put("path_normalization", pathNormalization);
+        boot.put("allow_open_proxy", b.allowOpenProxy);
         boot.put("transparent", b.transparent);
         boot.put("transparent_tls_port", b.transparentTlsPort);
         boot.put("transparent_quic_port", b.transparentQuicPort < 0 ? null : b.transparentQuicPort);

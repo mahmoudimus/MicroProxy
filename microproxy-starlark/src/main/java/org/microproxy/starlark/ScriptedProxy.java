@@ -1461,6 +1461,11 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         return script().defines("authenticate");
     }
 
+    /** Whether the script in use defines {@code filter_config}, which can turn filters off for a request. */
+    boolean definesFilterConfig() {
+        return script().defines("filter_config");
+    }
+
     /** Not used: {@link #authenticate(HttpRequest, FlowContext)} asks the script instead. */
     @Override
     public boolean authenticate(String userName, String password) {

@@ -13,6 +13,7 @@ Command-line flags override values from the file.
 # proxy.properties
 port = 8080
 allow_local_only = false
+proxy_auth_file = users.txt
 http2_cleartext = true
 access_log = -
 metrics = true
@@ -35,7 +36,8 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 |---|---|---|
 | `name` | thread / log name | `MicroProxy` |
 | `port` / `address` | listen port / `host:port` | `8080` |
-| `allow_local_only` | listen on loopback only | `true` |
+| `allow_local_only` | listen on loopback only; with `false` a forward proxy needs a login, or the next key | `true` |
+| `allow_open_proxy` | start a forward proxy that anyone who can connect may use without a login (see [Who can use the proxy](../security.md#exposure-who-can-use-the-proxy)) | `false` |
 | `transparent` | don't add `Via` or strip hop-by-hop headers, and route TLS that arrives without `CONNECT` by its SNI (see [Transparent mode](../guides/transparent-mode.md)) | `false` |
 | `transparent_tls_port` | the port SNI-routed transparent TLS (and QUIC) goes to | `443` |
 | `transparent_quic_port` | with `transparent`, a UDP port for redirected QUIC, intercepted or relayed by its SNI (see [Transparent QUIC](../guides/transparent-mode.md#transparent-quic)) | none |

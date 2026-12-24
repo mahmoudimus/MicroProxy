@@ -206,7 +206,7 @@ MicroProxy.bootstrap()
 | `./run.bash`, `org.littleshoot.proxy.Launcher` | `java -jar microproxy.jar`, `org.microproxy.Launcher`. Flags have dashes, and switches take no value |
 | `--config`, `--port`, `--address`, `--name`, `--help` | the same |
 | `--server` | leave it out. MicroProxy always keeps running, and its `--server` listens on every interface |
-| `--allow_local_only false` | `--server`. Loopback only is the default in both |
+| `--allow_local_only false` | `--server`, with a login or `--allow-open-proxy`, else it does not start. Loopback only is the default in both |
 | `--mitm` | `--mitm`, with a CA in `microproxy-ca.p12` ([MITM](guides/mitm.md)) |
 | `--proxy_alias` | `--proxy-alias` |
 | `--dnssec true` | `--dnssec` ([DNSSEC](guides/dnssec.md)) |

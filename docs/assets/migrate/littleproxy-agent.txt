@@ -200,7 +200,7 @@ LittleProxy is started with `./run.bash` or the class `org.littleshoot.proxy.Lau
 | `--config`, `--port`, `--address`, `--name`, `--mitm` | the same |
 | `--server` | **delete it.** It kept LittleProxy running. MicroProxy always does, and there `--server` listens on every network interface |
 | `--allow_local_only true` | nothing, it is the default |
-| `--allow_local_only false` | `--server`: ask, question 2 |
+| `--allow_local_only false` | `--server`: ask, question 2. Without a login it does not start, unless `--allow-open-proxy` says that a firewall protects it |
 | `--proxy_alias x` | `--proxy-alias x` |
 | `--dnssec true`, `--transparent true` | `--dnssec`, `--transparent` |
 | `--allow_requests_to_origin_server true` | `--allow-requests-to-origin-server` |

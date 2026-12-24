@@ -371,6 +371,8 @@
         by(n).disabled = by("reverse").checked;
         if (by(n).disabled) by(n).checked = false;
       });
+      // A forward proxy for other machines does not start without a login.
+      if (by("server").checked && !by("reverse").checked) by("auth").checked = by("auth").disabled = true;
       pre.textContent = "java -jar microproxy.jar";
       var scheme = "http";
       box.querySelectorAll("input:checked").forEach(function (i) {
