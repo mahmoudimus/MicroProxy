@@ -97,7 +97,9 @@ MicroProxy.bootstrap()
 
 - The file is a PKCS#12 or JKS key store. Its first key is used. The properties are `listener_keystore` and
   `listener_keystore_password`.
-- `withAuthenticateSslClients(true)` asks clients for a certificate too.
+- `withAuthenticateSslClients(true)` requires a certificate from clients, over HTTP/3 too. It is checked as the
+  `SSLContext` checks its peers. `KeyStoreSslContextSource` uses the JDK's trust store, so a certificate from any
+  public CA passes. For your own CA, make the context with `SslContexts.withKey`.
 - `--no-http2` turns HTTP/2 off. `--http3` adds [HTTP/3](http3.md#an-http3-forward-proxy-listener).
 
 <a id="proxy-protocol"></a>

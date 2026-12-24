@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.TestSupport.eventually;
 
@@ -12,6 +13,9 @@ import io.github.mahmoudimus.quic.QuicClient;
 import io.github.mahmoudimus.quic.QuicConnection;
 import io.github.mahmoudimus.quic.QuicStream;
 import io.github.mahmoudimus.quic.connection.ClientConfig;
+import io.github.mahmoudimus.quic.connection.SessionCache;
+import io.github.mahmoudimus.quic.tls.ClientSessionStore;
+import io.github.mahmoudimus.quic.tls.SessionTicket;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -23,11 +27,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.frames.FrameDirection;
 import org.microproxy.frames.Http3Frame;
 import org.microproxy.http.HttpObject;
@@ -107,7 +114,7 @@ class MasqueQuicTest {
     private Flow connectUdp(String host, int port) throws IOException {
         H3TestClient masque = H3TestClient.connect(
                 new InetSocketAddress(TestSupport.LOOPBACK, proxy.getListenAddress().getPort()), "localhost",
-                TLS.getCertificate());
+                TLS.getCertificate(), presenting());
         closeables.add(masque);
         List<HeaderField> request = H3TestClient.extendedConnect("connect-udp", "https",
                 "localhost:" + proxy.getListenAddress().getPort(), "/.well-known/masque/udp/" + host + "/" + port + "/",
@@ -115,6 +122,13 @@ class MasqueQuicTest {
         H3TestClient.Tunnel tunnel = masque.open(request);
         assertEquals(200, tunnel.status);
         return new Flow(masque, tunnel);
+    }
+
+    /** A MASQUE client presents a certificate the proxy trusts, if it is asked for one. */
+    private static H3TestClient.Options presenting() {
+        H3TestClient.Options options = new H3TestClient.Options();
+        options.certificate = TLS.getKeyMaterial(null);
+        return options;
     }
 
     /** A MASQUE client's flow to {@code host:port}, bridged to a local UDP socket. */
@@ -158,6 +172,58 @@ class MasqueQuicTest {
         assertTrue(filtered.contains("CONNECT " + HOST + ":" + origin.port() + " HTTP/1.1"), filtered.toString());
         assertTrue(frames.contains("/hello quic=true"), frames.toString());
         assertEquals(3, origin.requests.get());
+    }
+
+    /**
+     * The tickets of intercepted sessions are sealed with the same key as the HTTP/3 listener's: a
+     * client that got one there, without a certificate, does not get past a listener that requires one.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTicketOfAnInterceptedSessionIsNoClientCertificate(boolean required) throws Exception {
+        H3TestOrigin origin = new H3TestOrigin(originCa);
+        closeables.add(origin);
+        proxy = forwardProxy().withAuthenticateSslClients(required).withHttp3Options(Http3Options.builder().zeroRtt(true)
+                .connectUdpInterceptQuic(true).connectUdpQuicPorts().build()).start();
+        MasqueBridge bridge = flowTo(HOST, origin.port());
+        H3TestClient.Options options = new H3TestClient.Options();
+        SessionCache memory = SessionCache.memory();
+        CountDownLatch ticket = new CountDownLatch(1);
+        options.sessions = new SessionCache(new ClientSessionStore() {
+            @Override
+            public void put(String key, SessionTicket t) {
+                memory.tickets().put(key, t);
+                ticket.countDown();
+            }
+
+            @Override
+            public SessionTicket take(String key) {
+                return memory.tickets().take(key);
+            }
+        }, memory.tokens());
+        InetSocketAddress listener = new InetSocketAddress(TestSupport.LOOPBACK, proxy.getListenAddress().getPort());
+        try (H3TestClient inner = H3TestClient.connect(bridge.address(), HOST, proxyCa.getCertificate(), options)) {
+            assertEquals("hello over h3", inner.get("/hello").text());
+            assertTrue(ticket.await(30, TimeUnit.SECONDS), "a ticket came");
+        }
+        options.earlyData = true;
+        options.authority = HOST + ":" + origin.port();
+        int before = origin.requests.get();
+        if (required) {
+            // (A client that takes any certificate: only its own is missing.)
+            IOException e = assertThrows(IOException.class, () -> {
+                try (H3TestClient direct = H3TestClient.connect(listener, HOST, null, options)) {
+                    direct.get("/hello");
+                }
+            });
+            assertTrue(e.toString().contains("certificate_required"), e.toString());
+            assertEquals(before, origin.requests.get());
+        } else {
+            // The ticket is good there otherwise: the listener's own certificate is not one of proxyCa's.
+            try (H3TestClient direct = H3TestClient.connect(listener, HOST, proxyCa.getCertificate(), options)) {
+                assertEquals("hello over h3", direct.get("/hello").text());
+            }
+        }
     }
 
     /** A flow to an IP address reaches it by the SNI's name: the server's certificate names that. */

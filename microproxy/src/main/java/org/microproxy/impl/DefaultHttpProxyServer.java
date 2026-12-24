@@ -9,6 +9,8 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.file.Path;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.Deque;
 import java.util.Map;
@@ -27,6 +29,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.X509TrustManager;
 import org.microproxy.ChainedProxyManager;
 import org.microproxy.DrainStrategy;
 import org.microproxy.FailureResponder;
@@ -58,6 +63,7 @@ import org.microproxy.quic.QuicInterceptor;
 import org.microproxy.tcp.TcpInterceptor;
 import org.microproxy.udp.UdpInterceptor;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
+import org.microproxy.tls.SslContexts;
 
 /**
  * The proxy server. A platform thread accepts connections and hands each to its own virtual
@@ -265,6 +271,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final Http3Options http3Options;
     /** The certificate the HTTP/3 listener presents for a server name; null without {@link #http3}. */
     private final Function<String, KeyMaterial> http3Keys;
+    /** What the HTTP/3 listener verifies the certificates it requires of clients with; null when it requires none. */
+    final X509TrustManager http3ClientTrust;
     /** The HTTP/3 listener, once started; null without {@link #http3}. */
     private volatile Http3Listener http3Listener;
     /** The Alt-Svc value that advertises the HTTP/3 listener on TCP responses; null for none. */
@@ -403,6 +411,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " transparent_quic_port) needs transparent mode (withTransparent, --transparent), and no reverse proxy"
                     + (b.reverseRoutes == null ? "" : " routes (withReverseRoutes, " + RouteSettings.ROUTE_NAMES + ")"));
         }
+        if (b.transparentQuicPort >= 0 && b.sslContextSource != null && b.authenticateSslClients) {
+            throw new IllegalStateException("the listener requires client certificates (withAuthenticateSslClients), which"
+                    + " the clients of transparent QUIC (withTransparentQuicPort, --transparent-quic-port,"
+                    + " transparent_quic_port) cannot be asked for: they would be served without one");
+        }
         if (b.http3 && b.reverseProxy != null && b.reverseProxy.rawTcp()) {
             throw new IllegalStateException("HTTP/3 (withHttp3, --http3, http3) is served by a reverse proxy only for an"
                     + " http:// or https:// upstream (--mode reverse:https://host), not a tcp:// one");
@@ -415,6 +428,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " whose clients' QUIC goes to --transparent-quic-port");
         }
         checkTunnels(b);
+        checkClientCertificates(b);
+        this.http3Keys = b.http3 ? http3Keys(b) : null;
+        this.http3ClientTrust = b.http3 && b.authenticateSslClients && b.sslContextSource != null
+                ? http3ClientTrust(b.sslContextSource) : null;
         this.config = b;
         this.name = b.name;
         // The admin listener shows the stats: it turns them on.
@@ -539,9 +556,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.maxWebSocketMessageSize = b.maxWebSocketMessageSize;
         this.upstreamLimits = UpstreamConnectionLimits.of(b.upstreamMaxRequestsPerConnection,
                 b.upstreamMaxConnectionDuration, b.upstreamDrainTimeout);
-        this.pool = b.sharedServerConnectionPool
-                ? new SharedConnectionPool(b.maxConnectionsPerHost, b.maxConnections, b.poolIdleTimeout, upstreamLimits)
-                : null;
         this.poolSharedMitmConnections = b.poolSharedMitmConnections;
         checkClusterBreakers(b.circuitBreakers, b.reverseRoutes);
         this.circuitBreakers = new UpstreamCircuitBreakers(b.circuitBreakers, stats.breakersOpen,
@@ -597,7 +611,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.http2Proxies = Http2Support.available() ? Http2Origins.forChainedProxies(this) : null;
         this.http3 = b.http3;
         this.http3Options = b.http3Options;
-        this.http3Keys = b.http3 ? http3Keys(b) : null;
         // Created only when enabled: the class needs the quic module.
         this.http3Origins = b.http3Upstream ? new Http3Origins(this, b.http3UpstreamHosts) : null;
         this.drainTime = b.drainTime;
@@ -611,6 +624,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
         this.tunnel = tunnelService(b);
         this.tunnels = tunnel instanceof TunnelListener listener ? listener.registry() : null;
+        // Last: it may start a thread, which a start refused above would leave behind.
+        this.pool = b.sharedServerConnectionPool
+                ? new SharedConnectionPool(b.maxConnectionsPerHost, b.maxConnections, b.poolIdleTimeout, upstreamLimits)
+                : null;
     }
 
     /**
@@ -954,6 +971,72 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         throw new IllegalStateException("HTTP/3 needs a certificate: a TLS listener (withSslContextSource, or"
                 + " --listener-keystore) whose SslContextSource provides its key material, or a"
                 + " CertificateAuthorityMitmManager (--mitm) to issue one");
+    }
+
+    /**
+     * Refuses QUIC next to a TLS listener whose source requires client certificates by itself
+     * ({@link SslContextSource#configure}), which only its TCP clients would then need, or may do so;
+     * and warns of a requirement that any certificate meets.
+     */
+    private static void checkClientCertificates(DefaultHttpProxyServerBootstrap b) {
+        if (b.sslContextSource == null) return;
+        SSLContext context = b.sslContextSource.getSslContext();
+        if (b.authenticateSslClients && SslContexts.trustsAll(SslContexts.trustManagerOf(context))) {
+            LOG.log(Level.WARNING, "the listener requires client certificates (withAuthenticateSslClients), but its"
+                    + " SSLContext trusts every certificate: any client can make one that is let in");
+        }
+        if (!b.http3 && b.transparentQuicPort < 0 || b.authenticateSslClients) return;
+        String configure = b.sslContextSource.getClass().getName() + ".configure";
+        String instead = ": clients over QUIC (HTTP/3: withHttp3, --http3, http3; transparent QUIC:"
+                + " withTransparentQuicPort, --transparent-quic-port, transparent_quic_port) would be served without one."
+                + " Require them with withAuthenticateSslClients(true), or turn QUIC off";
+        boolean required;
+        try (SSLSocket probe = (SSLSocket) context.getSocketFactory().createSocket()) {
+            probe.setUseClientMode(false);
+            b.sslContextSource.configure(probe, false);
+            required = probe.getNeedClientAuth();
+        } catch (IOException | RuntimeException e) {
+            throw new IllegalStateException(configure + " failed for a socket that is not connected (" + e + "), so whether"
+                    + " it requires client certificates, of TCP clients only, is not known" + instead, e);
+        }
+        if (required) {
+            throw new IllegalStateException(configure + " requires client certificates of TCP clients only" + instead);
+        }
+    }
+
+    /**
+     * What a client's certificate is verified with over HTTP/3: the trust manager of the TLS
+     * listener's context, asked for at each handshake as the context is for each TCP client. It
+     * checks the chain without the connection ({@link X509TrustManager#checkClientTrusted}): the
+     * JDK's then applies the algorithms disabled for certificates, not also those disabled for TLS.
+     *
+     * @throws IllegalStateException if the context's trust manager is not known
+     */
+    private static X509TrustManager http3ClientTrust(SslContextSource source) {
+        if (SslContexts.trustManagerOf(source.getSslContext()) == null) {
+            throw new IllegalStateException("the listener requires client certificates (withAuthenticateSslClients), and"
+                    + " HTTP/3 (withHttp3, --http3, http3) cannot verify them: how the SSLContext of "
+                    + source.getClass().getName() + " does is not known; make the context with SslContexts, or turn"
+                    + " HTTP/3 off");
+        }
+        return new X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                X509TrustManager trust = SslContexts.trustManagerOf(source.getSslContext());
+                if (trust == null) throw new CertificateException("the SSLContext's trust manager is not known");
+                trust.checkClientTrusted(chain, authType);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                throw new CertificateException("for clients' certificates only");
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return new X509Certificate[0];
+            }
+        };
     }
 
     /**

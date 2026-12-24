@@ -83,6 +83,16 @@ Requests reach the upstream in whichever version it speaks. WebSockets [work too
   host a route names, or else the first endpoint's.
 - With neither, the proxy fails at startup.
 
+**Client certificates**
+
+- `withAuthenticateSslClients(true)` on the TLS listener holds for HTTP/3 clients too.
+- The proxy needs to know what the listener's `SSLContext` trusts. A context from `SslContexts` or one of the sources
+  above tells it. With another one, the proxy fails at startup.
+- The proxy also fails at startup if the source's `configure` requires client certificates by itself, or fails when it
+  is tried: that would hold for TCP clients only.
+- Every connection presents its certificate. There are no session tickets, and so no 0-RTT.
+- Next to `--transparent-quic-port`, whose clients cannot be asked for one, the proxy fails at startup.
+
 **The header** is `Alt-Svc: h3=":<port>"; ma=86400`.
 
 - `Http3Options.altSvcMaxAge` sets `ma`. `altSvc(false)` or `http3_alt_svc=false` turns the header off.
