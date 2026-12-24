@@ -48,6 +48,18 @@ public final class Http2OriginsProbe {
         return Stream.of(p.http2Origins, p.http2Proxies);
     }
 
+    /** How many HTTP/2 connections to servers and chained proxies take requests now. */
+    public static int open(HttpProxyServer proxy) {
+        return origins(proxy).mapToInt(o -> o.connections().size()).sum();
+    }
+
+    /** Has the proxy measure by {@code clock} how long ago a limit interrupted the making of a shared connection. */
+    public static void clock(HttpProxyServer proxy, java.util.function.LongSupplier clock) {
+        origins(proxy).forEach(o -> o.clock = clock);
+        Http3Origins http3 = ((DefaultHttpProxyServer) proxy).http3Origins;
+        if (http3 != null) http3.clock = clock;
+    }
+
     /** How many requests wait for an HTTP/2 connection to a server that another request makes. */
     public static int waiting(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).http2Origins.waiting();

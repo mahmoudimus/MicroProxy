@@ -2,6 +2,7 @@ package org.microproxy.impl;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -17,6 +18,7 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import org.microproxy.ChainedProxy;
@@ -70,6 +72,11 @@ import org.microproxy.FullFlowContext;
  * Http2UpstreamConnection#tiredFor}): with only tired ones to take a stream on, an exchange makes a
  * connection, until there are {@link #MAX_TIRED}. It is the only one to try while they are tired:
  * others share them meanwhile, and so does it if it fails.
+ *
+ * <p>A connection whose making is interrupted by its exchange's duration limit is closed, though others
+ * may wait for it. The next exchange to make one for the key, if it comes soon, makes it to the end
+ * ({@link #toTheEnd}), whatever its own limit: with limits shorter than a server takes to connect, there
+ * would never be one.
  *
  * <p>All state is guarded by {@link #lock}, which may be held while taking a connection's state
  * lock (or its {@link Http2Coalescing.Peer}'s), never the other way round.
@@ -158,6 +165,15 @@ final class Http2Origins {
             return size() > MAX_HTTP1_KEYS;
         }
     };
+    /** Keys the making of whose last connection a duration limit interrupted, and when ({@link #clock}). */
+    private final Map<Key, Long> cutShort = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Key, Long> eldest) {
+            return size() > MAX_HTTP1_KEYS;
+        }
+    };
+    /** The clock for {@link #cutShort}; replaceable by tests. */
+    volatile LongSupplier clock = System::nanoTime;
     private boolean closed;
     /** The threads that read or close the connections, listed here or not. */
     final ClosingThreads closing = new ClosingThreads();
@@ -505,11 +521,30 @@ final class Http2Origins {
      */
     ServerConnection adopt(ServerConnection carrier, Key lookupKey, Key key, Object owner, ClientFlowContext flow,
             String hostAndPort, String log, boolean headRequest, long limitNanos) throws IOException {
+        return adopt(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest, limitNanos, () -> Long.MAX_VALUE);
+    }
+
+    /** The exchange's limit was up once its connection was made: it gets no stream, and others have the connection. */
+    static final class TooLate extends SocketTimeoutException {
+        TooLate() {
+            super("max_stream_duration reached as the connection was made");
+        }
+    }
+
+    /**
+     * As {@link #adopt(ServerConnection, Key, Key, Object, ClientFlowContext, String, String, boolean, long)},
+     * for an exchange whose duration limit leaves it {@code left} nanoseconds, which bound the start only
+     * as {@code limitNanos} says.
+     *
+     * @throws TooLate if none are left once HTTP/2 has started: the connection is kept
+     */
+    ServerConnection adopt(ServerConnection carrier, Key lookupKey, Key key, Object owner, ClientFlowContext flow,
+            String hostAndPort, String log, boolean headRequest, long limitNanos, LongSupplier left) throws IOException {
         // (Before closed is looked at: a stopping proxy, which sets it first, waits for this thread, or
         // this starts nothing.)
         boolean added = closing.add(Thread.currentThread());
         try {
-            return adopting(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest, limitNanos);
+            return adopting(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest, limitNanos, left);
         } finally {
             if (added) closing.remove(Thread.currentThread());
         }
@@ -525,8 +560,8 @@ final class Http2Origins {
     }
 
     private ServerConnection adopting(ServerConnection carrier, Key lookupKey, Key key, Object owner,
-            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest, long limitNanos)
-            throws IOException {
+            ClientFlowContext flow, String hostAndPort, String log, boolean headRequest, long limitNanos,
+            LongSupplier left) throws IOException {
         Http2UpstreamConnection c = null;
         try {
             if (isClosed()) throw new IOException("the proxy is stopping");
@@ -538,21 +573,25 @@ final class Http2Origins {
         } catch (IOException | RuntimeException | Error e) {
             // However it fails, an Error too: no exchange waits for the connection, and the carrier
             // (which start closes) is closed, so that what it holds is given back.
-            connectFailed(lookupKey);
+            connectFailed(lookupKey, key.equals(lookupKey) ? limitNanos > 0 && left.getAsLong() <= 0 : null);
             if (c == null) carrier.close();
             throw e;
         }
         ServerConnection first = null;
         boolean late = false;
         boolean kept = false;
+        boolean tooLate = false;
         lock.lock();
         try {
-            if (flow != null) first = streamOn(c, false, null, flow, hostAndPort, log, headRequest);
+            // (Looked at here: a stream reserved in vain would count against the connection's limits.)
+            tooLate = flow != null && left.getAsLong() <= 0;
+            if (flow != null && !tooLate) first = streamOn(c, false, null, flow, hostAndPort, log, headRequest);
             late = closed;
             if (!late) {
                 index(c, key.authority());
                 http1Only.remove(key);
                 http1Only.remove(lookupKey);
+                cutShort.remove(lookupKey);
             }
             kept = true;
         } finally {
@@ -569,6 +608,7 @@ final class Http2Origins {
         if (!late && member != null && !member.test(carrier.hostAndPort)) {
             c.retire(UpstreamConnectionLimits.Reason.REMOVED);
         }
+        if (tooLate) throw new TooLate();
         if (flow != null && first == null) {
             throw new IOException("the server allows no HTTP/2 streams (SETTINGS_MAX_CONCURRENT_STREAMS 0)");
         }
@@ -699,6 +739,7 @@ final class Http2Origins {
         lock.lock();
         try {
             http1Only.put(lookupKey, Boolean.TRUE);
+            cutShort.remove(lookupKey);
             release(lookupKey);
         } finally {
             lock.unlock();
@@ -732,9 +773,44 @@ final class Http2Origins {
 
     /** Making a connection for {@code lookupKey} failed (or was given up); others may try. */
     void connectFailed(Key lookupKey) {
+        connectFailed(lookupKey, null);
+    }
+
+    /**
+     * As {@link #connectFailed(Key)}; {@code cut} says whether the exchange's duration limit interrupted the
+     * attempt, so that the next is made {@link #toTheEnd}, or it failed by itself; null if there was none.
+     */
+    void connectFailed(Key lookupKey, Boolean cut) {
         lock.lock();
         try {
+            if (connecting.get(lookupKey) == Thread.currentThread()) {
+                if (Boolean.TRUE.equals(cut)) cutShort.put(lookupKey, clock.getAsLong());
+                else if (cut != null) cutShort.remove(lookupKey);
+            }
             release(lookupKey);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** How long an attempt to connect may take: the connect timeout and {@code handshake}; without one of them, for ever. */
+    static long attemptNanos(DefaultHttpProxyServer server, Duration handshake) {
+        int connect = server.getConnectTimeout();
+        return connect <= 0 || !handshake.isPositive() ? Long.MAX_VALUE
+                : TimeUnit.MILLISECONDS.toNanos(connect) + ByteReader.nanos(handshake);
+    }
+
+    /**
+     * Whether the calling thread, which claimed the making of {@code key}'s connection, makes it to the
+     * end whatever its exchange's duration limit: that of the last one to try interrupted it, not longer
+     * ago than an attempt may take.
+     */
+    boolean toTheEnd(Key key) {
+        lock.lock();
+        try {
+            Long cut = cutShort.get(key);
+            return cut != null && connecting.get(key) == Thread.currentThread()
+                    && clock.getAsLong() - cut <= attemptNanos(server, server.tlsHandshakeTimeout);
         } finally {
             lock.unlock();
         }

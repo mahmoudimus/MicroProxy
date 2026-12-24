@@ -931,6 +931,14 @@ final class ClientConnection implements Runnable {
         volatile boolean durationExceeded;
         /** The limit armed, in nanoseconds from {@link #durationStart}; 0 for none. Guarded by {@link #durationLock}. */
         long durationNanos;
+        /** Its thread makes a connection to the end, whatever the limit ({@link #connecting}), which holds again after. */
+        volatile boolean connectingToTheEnd;
+        /** The last attempt was made so and failed: the upstream's failure, not the limit's doing. */
+        boolean failedToTheEnd;
+        /** The last attempt got as far as the server, or its chained proxy, before the limit. */
+        boolean attemptBegun;
+        /** The HTTP/2 connection to a server that the exchange claimed to make, while it does; null for none. */
+        Making making;
         /** The exchange's thread has ended it for {@link #durationExceeded}: counted, flagged, answered. */
         boolean durationHandled;
         /**
@@ -994,6 +1002,11 @@ final class ClientConnection implements Runnable {
          * without one, or once its response has started.
          */
         long durationLeft() {
+            return connectingToTheEnd ? Long.MAX_VALUE : limitLeft();
+        }
+
+        /** {@link #durationLeft}, also while a connection is made to the end. */
+        long limitLeft() {
             durationLock.lock();
             try {
                 if (durationNanos <= 0 || durationDisarmed || responseStarted) return Long.MAX_VALUE;
@@ -1016,6 +1029,7 @@ final class ClientConnection implements Runnable {
         }
 
         boolean durationUp() {
+            if (connectingToTheEnd) return false;
             ServerConnection taken = null;
             durationLock.lock();
             try {
@@ -4789,6 +4803,7 @@ final class ClientConnection implements Runnable {
             if (conn == null) {
                 // (Making a connection for an HTTP/2 key is reported back, so others stop waiting for it.)
                 boolean reported = http2Key == null;
+                ex.making = making(http2Key, route.getFirst());
                 try {
                     try {
                         // (A plain proxy request needs a way to the session's server itself: a
@@ -4796,10 +4811,14 @@ final class ClientConnection implements Runnable {
                         // (So does HTTP/2 with prior knowledge, which a chained HTTP proxy would
                         // take for requests of its own.)
                         // (A pool that gave several closed ones may go on so: a new one then.)
-                        conn = pooled ? lease(hostAndPort, ex, route, mode, priorKnowledge,
-                                        foundClosed >= MAX_FOUND_CLOSED, existing)
-                                : connect(hostAndPort, ex, route, throughTunnel || priorKnowledge
-                                        ? Mode.TUNNEL : mode, via, 0, null, existing);
+                        try {
+                            conn = pooled ? lease(hostAndPort, ex, route, mode, priorKnowledge,
+                                            foundClosed >= MAX_FOUND_CLOSED, existing)
+                                    : connect(hostAndPort, ex, route, throughTunnel || priorKnowledge
+                                            ? Mode.TUNNEL : mode, via, 0, null, existing);
+                        } finally {
+                            if (conn == null) madeNone(ex, http2Key);
+                        }
                     } catch (SharedConnectionPool.PoolExhaustedException e) {
                         LOG.log(Level.DEBUG, ex.log + e.getMessage());
                         if (ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
@@ -4871,6 +4890,7 @@ final class ClientConnection implements Runnable {
                         }
                     }
                 } finally {
+                    ex.making = null;
                     if (!reported) server.http2Origins.connectFailed(http2Key);
                 }
             }
@@ -7155,14 +7175,18 @@ final class ClientConnection implements Runnable {
         ServerConnection conn = null;
         // (Making a connection for an HTTP/2 key is reported back, so others stop waiting for it.)
         boolean reported = http2Key == null || serverSession != null;
+        // (With TLS after the answer, nobody else gets what the limit is on.)
+        ex.making = reported || ex.deferServerTls ? null : making(http2Key, route.getFirst());
         try {
             if (serverSession == null) {
                 List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
                 if (healthy == null) {
+                    madeNone(ex, http2Key);
                     return respondFailure(ex, new ProxyFailure.NoHealthyUpstream(hostAndPort), false);
                 }
                 List<ChainedProxy> admitted = admitRoute(ex, healthy, hostAndPort, false);
                 if (admitted == null) {
+                    madeNone(ex, http2Key);
                     return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                 }
                 route = admitted;
@@ -7178,6 +7202,8 @@ final class ClientConnection implements Runnable {
                         mode = Mode.TUNNEL;
                         ex.serverHandshake = null;
                         conn = connect(hostAndPort, ex, route, mode);
+                    } finally {
+                        if (conn == null) madeNone(ex, http2Key);
                     }
                 } catch (SharedConnectionPool.PoolExhaustedException e) {
                     LOG.log(Level.DEBUG, ex.log + e.getMessage());
@@ -7222,6 +7248,7 @@ final class ClientConnection implements Runnable {
                 reported = true;
             }
         } finally {
+            ex.making = null;
             if (!reported) server.http2Origins.connectFailed(http2Key);
         }
         if (inspect && !mitm && conn != null) {
@@ -7515,6 +7542,68 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /**
+     * This exchange made no HTTP/2 connection for {@code key} (null for none): told before its client is
+     * answered, as others wait for it, and a client may take its time to read the answer and to close.
+     */
+    private void madeNone(Exchange ex, Http2Origins.Key key) {
+        if (key != null) server.http2Origins.connectFailed(key, ex.making == null ? null : ex.making.cut);
+    }
+
+    /** The making of a connection an exchange claimed ({@link Http2Origins}). */
+    private static final class Making {
+        final Http2Origins origins;
+        final Http2Origins.Key key;
+        /** The candidate the key was made for. */
+        final ChainedProxy by;
+        /** Whether it is made {@link Http2Origins#toTheEnd}; null until the first attempt. */
+        Boolean toTheEnd;
+        /** Whether the exchange's duration limit interrupted the last attempt, or it failed by itself; null if none began. */
+        Boolean cut;
+
+        Making(Http2Origins origins, Http2Origins.Key key, ChainedProxy by) {
+            this.origins = origins;
+            this.key = key;
+            this.by = by;
+        }
+    }
+
+    /** The making of {@code key}'s connection to a server; null for none, or through a hop, whose connections are one client's. */
+    private Making making(Http2Origins.Key key, ChainedProxy by) {
+        return key == null || via != null ? null : new Making(server.http2Origins, key, by);
+    }
+
+    /**
+     * Runs {@code step} of {@code making} (null for a connection nobody else waits for): to the end,
+     * whatever {@code ex}'s duration limit, if that of the last exchange to try interrupted it ({@link
+     * Http2Origins#toTheEnd}). The exchange is still answered {@code 408} then, once the step is over.
+     */
+    private static <T> T connecting(Exchange ex, Making making, Attempt<T> step) throws IOException {
+        if (making == null) return step.run();
+        ex.failedToTheEnd = ex.attemptBegun = false;
+        if (ex.durationLeft() != Long.MAX_VALUE && making.toTheEnd == null) {
+            making.toTheEnd = making.origins.toTheEnd(making.key);
+        }
+        if (!Boolean.TRUE.equals(making.toTheEnd)) {
+            try {
+                return step.run();
+            } catch (IOException e) {
+                if (ex.attemptBegun) making.cut = !ex.failedToTheEnd && ex.durationUp();
+                throw e;
+            }
+        }
+        ex.connectingToTheEnd = true;
+        try (RateLimiter.Bound none = RateLimiter.unbounded()) {
+            return step.run();
+        } catch (IOException e) {
+            ex.failedToTheEnd = !(e instanceof Http2Origins.TooLate);
+            making.cut = false;
+            throw e;
+        } finally {
+            ex.connectingToTheEnd = false;
+        }
+    }
+
     /** Ends {@code ex}'s claim to make an HTTP/2 connection, if it still holds one: others may make it. */
     private void releaseHttp2Claim(Exchange ex) {
         if (ex.http2Claim != null) {
@@ -7685,8 +7774,8 @@ final class ClientConnection implements Runnable {
         serverConnections.remove(carrier.key, carrier);
         try (RateLimiter.Bound bound = boundByLimit(ex)) {
             Http2Origins.Key key = adoptionKey(ex, mode, hostAndPort, carrier, via, ex.proxyForm, http2Key);
-            server.http2Origins.adopt(carrier, http2Key, key, http2Owner(mode, via, ex.proxyForm), null, hostAndPort, ex.log, false,
-                    startLimit(ex));
+            connecting(ex, key.equals(http2Key) ? ex.making : null, () -> server.http2Origins.adopt(carrier, http2Key, key,
+                    http2Owner(mode, via, ex.proxyForm), null, hostAndPort, ex.log, false, startLimit(ex), ex::limitLeft));
         } catch (IOException e) {
             LOG.log(Level.DEBUG, ex.log + "HTTP/2 with " + hostAndPort + " failed: " + e.getMessage()
                     + "; its requests will connect again");
@@ -9956,8 +10045,9 @@ final class ClientConnection implements Runnable {
         LOG.log(Level.DEBUG, ex.log + "HTTP/2 to " + hostAndPort + (carrier.priorKnowledge ? " (prior knowledge)" : " (ALPN h2)"));
         Http2Origins.Key key = adoptionKey(ex, mode, hostAndPort, carrier, via, ex.proxyForm, lookupKey);
         try (RateLimiter.Bound bound = boundByLimit(ex)) {
-            return server.http2Origins.adopt(carrier, lookupKey, key, http2Owner(mode, via, ex.proxyForm),
-                    ex.flow, hostAndPort, ex.log, ProxyUtils.isHEAD(ex.request), startLimit(ex));
+            return connecting(ex, key.equals(lookupKey) ? ex.making : null, () -> server.http2Origins.adopt(carrier,
+                    lookupKey, key, http2Owner(mode, via, ex.proxyForm), ex.flow, hostAndPort, ex.log,
+                    ProxyUtils.isHEAD(ex.request), startLimit(ex), ex::limitLeft));
         }
     }
 
@@ -10485,13 +10575,17 @@ final class ClientConnection implements Runnable {
             }
             ServerConnection conn = null;
             ex.attemptOutlierKey = null;
+            ex.failedToTheEnd = false;
+            // (Another candidate's connection is not the one others wait for.)
+            Making making = ex.making != null && ex.making.by == candidate ? ex.making : null;
             try {
                 try {
-                    conn = connectVia(hostAndPort, ex, proxy, mode);
+                    conn = connecting(ex, making, () -> connectVia(hostAndPort, ex, proxy, mode));
                 } catch (SniRejected rejected) {
                     // The route works, the server just rejects its name: the same route again, without SNI.
                     ex.attemptOutlierKey = null;
-                    conn = retryWithoutSni(ex, hostAndPort, rejected, () -> connectVia(hostAndPort, ex, proxy, mode));
+                    conn = retryWithoutSni(ex, hostAndPort, rejected,
+                            () -> connecting(ex, making, () -> connectVia(hostAndPort, ex, proxy, mode)));
                 }
                 conn.holdCircuitBreakerSlot(connectionSlot);
                 slotHeld = true;
@@ -10539,12 +10633,16 @@ final class ClientConnection implements Runnable {
                 // A name that did not resolve never got as far as connecting.
                 connecting |= !(e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy);
                 // (Told of its own failures only: a client's short limit is none of them.)
-                if (proxy != null && !durationCut) {
+                boolean cut = durationCut && !ex.failedToTheEnd;
+                if (proxy != null && !cut) {
                     proxy.connectionFailed(cause);
+                } else if (proxy != null && e instanceof Http2Origins.TooLate) {
+                    // (The connection to it is there, for others.)
+                    proxy.connectionSucceeded();
                 }
                 // (A name that did not resolve, or a client that left, is no failure of the upstream;
                 // nor is the server's TLS handshake through a chained proxy one of the proxy.)
-                if (!(durationCut || e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
+                if (!(cut || e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
                         || e instanceof ClientFailure || serverTlsThroughProxy(proxy, e))) {
                     outlierResult(ex, proxy, hostAndPort, connectFailureStatus(cause), ex.attemptOutlierKey);
                 }
@@ -11244,6 +11342,7 @@ final class ClientConnection implements Runnable {
             long connectStart = cluster.enabled ? ClientFlowContext.now() : 0;
             // The address connected to, not the name: judged right here (a chained proxy's was, resolved).
             if (proxy == null) server.destinations.verifyConnect(remote, target.host());
+            ex.attemptBegun = ex.limitLeft() > 0;
             try {
                 plain.connect(remote, ex.within(connectTimeoutMillis(ex)));
             } catch (java.net.SocketException e) {
@@ -11663,16 +11762,18 @@ final class ClientConnection implements Runnable {
             } else {
                 // (Making a connection for the key is reported back, so others stop waiting for it.)
                 boolean reported = false;
+                Making making = new Making(server.http2Proxies, proxyKey, proxy);
                 try {
-                    ServerConnection conn = connectVia(hostAndPort, ex, proxy, mode, proxyKey);
+                    ServerConnection conn = connecting(ex, making,
+                            () -> connectVia(hostAndPort, ex, proxy, mode, proxyKey));
                     reported = true;
                     if (!conn.http2) {
                         server.http2Proxies.negotiatedHttp1(proxyKey);
                         return conn;
                     }
                     LOG.log(Level.DEBUG, ex.log + "HTTP/2 to chained proxy " + proxyKey.authority());
-                    stream = server.http2Proxies.adopt(conn, proxyKey, proxyKey, null, ex.flow, hostAndPort, ex.log,
-                            headRequest, startLimit(ex));
+                    stream = connecting(ex, making, () -> server.http2Proxies.adopt(conn, proxyKey, proxyKey, null, ex.flow,
+                            hostAndPort, ex.log, headRequest, startLimit(ex), ex::limitLeft));
                 } catch (IOException e) {
                     // (On a tired connection, then, if there is one with room.)
                     if (e instanceof ClientFailure || ex.durationUp()) throw e;
@@ -11680,7 +11781,7 @@ final class ClientConnection implements Runnable {
                             headRequest, 0, null, false, true);
                     if (stream == null) throw e;
                 } finally {
-                    if (!reported) server.http2Proxies.connectFailed(proxyKey);
+                    if (!reported) server.http2Proxies.connectFailed(proxyKey, making.cut);
                 }
             }
             ex.attempt = stream.flowContext;
@@ -11740,6 +11841,7 @@ final class ClientConnection implements Runnable {
             stripRequestHeaders(connect.headers());
             traceUpstream(ex, connect.headers());
             HttpResponse reply;
+            ex.attemptBegun = ex.limitLeft() > 0;
             try {
                 stream.writeRequestHead(connect, false, false);
                 reply = connectAnswer(stream, ex.within(server.idleTimeoutMillis()), server.limits);

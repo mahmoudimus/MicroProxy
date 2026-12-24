@@ -80,6 +80,24 @@ class RateLimiterDeadlineTest {
         assertEquals(0, RateLimiter.turnBy());
     }
 
+    /** A connection made to the end waits as if there were no deadline around it, which holds again after. */
+    @Test
+    void noBoundWhileUnbounded() throws IOException {
+        long past = System.nanoTime() - 1;
+        java.util.List<Long> waits = new java.util.ArrayList<>();
+        RateLimiter.sleeper = waits::add;
+        try (RateLimiter.Bound limit = RateLimiter.boundTurns(past)) {
+            try (RateLimiter.Bound none = RateLimiter.unbounded()) {
+                assertEquals(0, RateLimiter.turnBy());
+                new RateLimiter(1).wrap(new ByteArrayOutputStream()).write(new byte[10_000], 0, 10_000);
+                assertTrue(waits.getLast() > Duration.ofSeconds(9_000).toNanos(), waits::toString);
+            }
+            assertEquals(past, RateLimiter.turnBy());
+        } finally {
+            RateLimiter.sleeper = java.util.concurrent.TimeUnit.NANOSECONDS::sleep;
+        }
+    }
+
     /** A write that would wait past the deadline fails; on a connection others share it goes on whole. */
     @Test
     void aWritePastTheDeadline() throws IOException {
