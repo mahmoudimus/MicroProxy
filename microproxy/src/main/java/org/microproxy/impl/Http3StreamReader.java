@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 import org.microproxy.FlowContext;
 import org.microproxy.frames.FrameDirection;
@@ -84,17 +86,38 @@ final class Http3StreamReader {
      * Told when the peer resets the stream (a client cancelling its request), before readers
      * waiting on the stream are.
      */
-    private final Runnable onReset;
+    private final OnReset onReset;
     /**
      * Told when the peer's FIN has been read, everything before it queued (a client ending its
      * request), before the exchange can read the end.
      */
     private final Runnable onEnd;
 
+    /** What a client's reset means to its exchange. */
+    interface OnReset {
+        /**
+         * The peer reset the stream, or, if {@code cancels}, stopped a response that has not ended.
+         *
+         * @return what is left to do, that nobody need wait for; null if the exchange goes on: its
+         *     response had ended, or was about to, which may fail yet
+         */
+        Runnable reset(boolean cancels);
+    }
+
     /** Told before this endpoint resets the stream itself; null for nobody. Set before {@link #start}. */
     volatile Runnable onResetHere;
     /** Told after it has; as {@link #onResetHere}. */
     volatile Runnable onResetDone;
+    /**
+     * Whether a peer that has sent its whole message and now wants nothing sent (STOP_SENDING)
+     * cancels the exchange, asked when it does so; null not to wait for that. Set before {@link #start}.
+     */
+    volatile BooleanSupplier stopCancels;
+
+    /** Held while the peer's reset is handled ({@link #peerReset}); taken before {@link #lock}. */
+    private final ReentrantLock resetLock = new ReentrantLock();
+    private boolean resetHandled;
+    private boolean resetCounted;
 
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
@@ -152,11 +175,11 @@ final class Http3StreamReader {
 
     private final Body body = new Body();
 
-    Http3StreamReader(Http3Endpoint endpoint, QuicStream stream, boolean response, IntConsumer onBytes, Runnable onReset) {
+    Http3StreamReader(Http3Endpoint endpoint, QuicStream stream, boolean response, IntConsumer onBytes, OnReset onReset) {
         this(endpoint, stream, response, onBytes, onReset, null);
     }
 
-    Http3StreamReader(Http3Endpoint endpoint, QuicStream stream, boolean response, IntConsumer onBytes, Runnable onReset,
+    Http3StreamReader(Http3Endpoint endpoint, QuicStream stream, boolean response, IntConsumer onBytes, OnReset onReset,
             Runnable onEnd) {
         this.endpoint = endpoint;
         this.stream = stream;
@@ -198,6 +221,8 @@ final class Http3StreamReader {
             Http3FrameReader reader = new Http3FrameReader(in);
             reader.setMaxFramePayloadSize(endpoint.maxFramePayload);
             for (io.github.mahmoudimus.http3.Http3Frame frame; (frame = reader.readFrame()) != null; ) {
+                Runnable hook = frameRead;
+                if (Tls.TEST_HOOKS && response && hook != null) hook.run();
                 if (stopped()) return;
                 rules.onFrame(frame);
                 onFrame(frame);
@@ -214,6 +239,7 @@ final class Http3StreamReader {
             } finally {
                 lock.unlock();
             }
+            awaitStopped();
         } catch (Http3Exception e) {
             if (e.isConnectionError()) {
                 endpoint.connectionError(e.errorCode(), e.getMessage());
@@ -223,17 +249,7 @@ final class Http3StreamReader {
             }
             fail(e);
         } catch (QuicStreamException e) {
-            lock.lock();
-            try {
-                resetByPeer = !aborted;
-            } finally {
-                lock.unlock();
-            }
-            endpoint.stats.rxReset.inc();
-            // Before the stream's exchange learns of the reset: it may then finish, and its stream
-            // be forgotten, before the reset is seen as the client's.
-            if (onReset != null) onReset.run();
-            fail(e);
+            peerReset(e, false);
         } catch (QuicConnectionException e) {
             fail(e);
         } catch (IOException e) {
@@ -246,6 +262,81 @@ final class Http3StreamReader {
         } finally {
             if (!clean) endpoint.cancelDecoding(id);
         }
+    }
+
+    /**
+     * The peer sent its whole message. A client cancels its request from here on with STOP_SENDING
+     * alone (RFC 9114 section 4.1.1): it has nothing left to reset. This thread, which has nothing
+     * left to read, waits for that until the response has ended.
+     */
+    private void awaitStopped() throws IOException {
+        if (stopCancels == null) return;
+        long code = stream.awaitStopped();
+        if (code >= 0) {
+            stopping(Stopping.SEEN);
+            peerStopped(code);
+        }
+        stopping(Stopping.DONE);
+    }
+
+    /**
+     * The peer wants nothing sent any more, as this thread found: a cancel, unless it changes nothing
+     * ({@link #stopCancels}). It has been handled, by this thread or another, when this returns.
+     */
+    void peerStopped(long code) {
+        BooleanSupplier cancels = stopCancels;
+        if (cancels != null && cancels.getAsBoolean()) {
+            peerReset(new QuicStreamException(QuicStreamException.Kind.STOPPED, code), true);
+        }
+    }
+
+    /**
+     * The wait for a client's STOP_SENDING, for tests: seen; being handled as a cancel, as a reset is;
+     * that done; over, with or without one.
+     */
+    enum Stopping { SEEN, HANDLED, LEFT, DONE }
+
+    /** Told of those, with {@link Tls#TEST_HOOKS}. */
+    static volatile BiConsumer<Http3StreamReader, Stopping> stoppingHook;
+
+    /** Run as a frame of a server's response has been read, before anything is made of it, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable frameRead;
+
+    /** Whether a thread waits for another's handling of the peer's reset (for tests). */
+    boolean resetAwaited() {
+        return resetLock.hasQueuedThreads();
+    }
+
+    private void stopping(Stopping at) {
+        BiConsumer<Http3StreamReader, Stopping> hook = stoppingHook;
+        if (Tls.TEST_HOOKS && hook != null) hook.accept(this, at);
+    }
+
+    /** The peer reset the stream, or stopped its response ({@code cancels}): handled once, whoever finds it. */
+    private void peerReset(IOException e, boolean cancels) {
+        Runnable rest = null;
+        resetLock.lock();
+        try {
+            if (resetHandled) return;
+            stopping(Stopping.HANDLED);
+            lock.lock();
+            try {
+                resetByPeer = !aborted;
+            } finally {
+                lock.unlock();
+            }
+            if (!resetCounted) endpoint.stats.rxReset.inc();
+            resetCounted = true;
+            // Before the stream's exchange learns of the reset: it may then finish, and its stream
+            // be forgotten, before the reset is seen as the client's.
+            if (onReset != null) rest = onReset.reset(cancels);
+            resetHandled = onReset == null || rest != null;
+            fail(e);
+        } finally {
+            resetLock.unlock();
+        }
+        stopping(Stopping.LEFT);
+        if (rest != null) rest.run();
     }
 
     private void onFrame(io.github.mahmoudimus.http3.Http3Frame frame) throws IOException {
@@ -405,7 +496,8 @@ final class Http3StreamReader {
     private void fail(IOException e) {
         lock.lock();
         try {
-            if (failure == null && !ended) failure = e;
+            // (Of a message that ended, what is queued is still read: its failure comes after it.)
+            if (failure == null) failure = e;
             changed.signalAll();
         } finally {
             lock.unlock();
@@ -452,6 +544,8 @@ final class Http3StreamReader {
                 if (first instanceof Head) return true;
                 if (first != null) throw new IOException("stream " + id + ": no header section where one was expected");
                 if (failure != null) throw failure;
+                // (Its reader may end without a failure, and what it had read is dropped.)
+                if (aborted) throw new IOException("stream " + id + " was closed");
                 if (endpoint.closed) throw new IOException("the HTTP/3 connection closed");
                 if (remaining <= 0) return false;
                 remaining = changed.awaitNanos(remaining);
@@ -484,7 +578,7 @@ final class Http3StreamReader {
         lock.lock();
         try {
             long remaining = nanos;
-            while (events.isEmpty() && failure == null && !endpoint.closed && remaining > 0) {
+            while (events.isEmpty() && failure == null && !aborted && !endpoint.closed && remaining > 0) {
                 remaining = changed.awaitNanos(remaining);
             }
         } catch (InterruptedException e) {
@@ -542,10 +636,12 @@ final class Http3StreamReader {
         lock.lock();
         try {
             long remaining;
-            while (failure == null && !endpoint.closed && (remaining = deadline - System.nanoTime()) > 0) {
+            while (failure == null && !aborted && !endpoint.closed && (remaining = deadline - System.nanoTime()) > 0) {
                 changed.awaitNanos(remaining);
             }
-            return failure != null ? failure : endpoint.closed ? new IOException("the HTTP/3 connection closed") : null;
+            if (failure != null) return failure;
+            if (aborted) return new IOException("stream " + id + " was closed");
+            return endpoint.closed ? new IOException("the HTTP/3 connection closed") : null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("interrupted while waiting");

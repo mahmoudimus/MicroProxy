@@ -3320,7 +3320,9 @@ final class ClientConnection implements Runnable {
      * idle timeout when its read timed out. A reset stream has said so already ({@code DR}).
      */
     private static void clientFailed(Exchange ex, IOException e) {
-        if (ex.completed || ex.flow.hasResponseFlag(ResponseFlag.DOWNSTREAM_REMOTE_RESET)) return;
+        if (ex.completed) return;
+        ex.channel.clientFailed(e);
+        if (ex.flow.hasResponseFlag(ResponseFlag.DOWNSTREAM_REMOTE_RESET)) return;
         // Refused trailers are not a disconnect: the flow already says why (DPE).
         if (HeaderNameRules.refused(ex.body)) return;
         boolean timedOut = false;

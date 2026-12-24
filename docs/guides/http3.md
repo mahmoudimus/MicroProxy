@@ -394,7 +394,7 @@ A window is 10 seconds (`rateWindow`).
 | Streams blocked on the peer's QPACK encoder stream | 16, each for at most `idle_connection_timeout` | `QPACK_DECOMPRESSION_FAILED`, or the stream is rejected | `qpackBlockedStreams` |
 | Frames of unknown and reserved types (`PRIORITY_UPDATE` is one), and empty DATA frames, beyond 10 for each request stream | 1000 per window | `H3_EXCESSIVE_LOAD` | `maxUnknownFrames` |
 | Unidirectional streams of unknown and reserved types | 100 per window, each abandoned with `STOP_SENDING` | `H3_EXCESSIVE_LOAD` | `maxUnknownStreams` |
-| Requests reset by the client before their response completed (Rapid Reset) | 100 per window | `H3_EXCESSIVE_LOAD` | `maxRapidResets` |
+| Requests the client reset, or stopped with `STOP_SENDING`, before their response completed (Rapid Reset) | 100 per window | `H3_EXCESSIVE_LOAD` | `maxRapidResets` |
 | A connection with nothing to do | `idle_connection_timeout` (70 s), [sooner under pressure](overload-manager.md#timeouts-that-reduce_timeouts-scales) | QUIC's idle timeout closes it | `withIdleConnectionTimeout` |
 | A request stream waiting for request data | `stream_idle_timeout`. Unset: `idle_connection_timeout` | `408` (`SI`) before the response, else the stream is reset | `withStreamIdleTimeout`, [`stream_idle_timeout`](protocol-policies.md#request-and-stream-timeouts) |
 | A whole request, head and body, from the stream's opening | `request_timeout`, off by default | `408` before the response, else the stream is reset | `withRequestTimeout`, [`request_timeout`](protocol-policies.md#request-and-stream-timeouts) |

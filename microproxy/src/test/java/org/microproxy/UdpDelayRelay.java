@@ -26,6 +26,8 @@ final class UdpDelayRelay implements AutoCloseable {
     private volatile boolean closed;
     /** Whether what clients send goes nowhere, as to a server that is not there. */
     volatile boolean dropping;
+    /** Whether what the target answers goes nowhere. */
+    volatile boolean mute;
     /** Counted down once something went nowhere. */
     final java.util.concurrent.CountDownLatch dropped = new java.util.concurrent.CountDownLatch(1);
 
@@ -85,6 +87,7 @@ final class UdpDelayRelay implements AutoCloseable {
             DatagramPacket p = new DatagramPacket(buf, buf.length);
             try {
                 back.receive(p);
+                if (mute) continue;
                 queue.add(new Delayed(System.nanoTime() + delayNanos, Arrays.copyOf(p.getData(), p.getLength())));
             } catch (IOException e) {
                 if (closed) return;

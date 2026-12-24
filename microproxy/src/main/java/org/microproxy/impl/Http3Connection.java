@@ -383,7 +383,7 @@ final class Http3Connection extends Http3Endpoint {
                     // (The stream's reading thread reports what it read.)
                     tracked.drain();
                 },
-                () -> clientReset(channel[0]), () -> udpFlowEnded(id));
+                cancels -> clientReset(channel[0], cancels), () -> udpFlowEnded(id));
         Http3MessageWriter writer = new Http3MessageWriter(this, s, true,
                 account == null ? null : n -> account.count(false, n));
         if (tracked != null) writer.afterWrite = tracked::drain;
@@ -391,6 +391,8 @@ final class Http3Connection extends Http3Endpoint {
         channel[0] = stream;
         reader.onResetHere = () -> stream.endedByProxy = true;
         reader.onResetDone = stream::tellEnded;
+        // (Not a tunnel's: its client closed it as a socket is closed, and what it sent may be on its way.)
+        reader.stopCancels = () -> !stream.tunnelOpen && !stream.responseEnded();
         stateLock.lock();
         try {
             streams.put(id, stream);
@@ -439,6 +441,8 @@ final class Http3Connection extends Http3Endpoint {
             if (request != null) client.handleStream(s, request);
         } catch (IOException e) {
             failure = e;
+            // (Maybe an answer of the proxy's own that the client stopped, before finishStream forgets the stream.)
+            s.clientFailed(e);
             LOG.log(Level.DEBUG, s.logPrefix() + "stream failed: " + e);
         } catch (RuntimeException e) {
             failure = e;
@@ -611,38 +615,39 @@ final class Http3Connection extends Http3Endpoint {
     }
 
     /**
-     * The client reset its request stream: a CONNECT-UDP flow's places go back, and the exchange
-     * stops waiting on its server.
+     * The client reset its request stream, or stopped it with its request sent whole: a
+     * CONNECT-UDP flow's places go back, and the exchange stops waiting on its server ({@link
+     * Http3StreamReader.OnReset}). That a stop {@code cancels} is known: the response may say that it
+     * has ended as its end is being sent, which fails then.
      */
-    private void clientReset(Http3StreamChannel s) {
-        if (s == null) return;
+    private Runnable clientReset(Http3StreamChannel s, boolean cancels) {
+        if (s == null) return () -> { };
         udpFlowEnded(s.id);
-        ServerConnection serverConnection = null;
         boolean early;
         stateLock.lock();
         try {
-            early = !s.responseEnded() && streams.get(s.id) == s;
+            early = (cancels || !s.responseEnded()) && streams.get(s.id) == s;
         } finally {
             stateLock.unlock();
         }
-        if (early) {
-            LOG.log(Level.DEBUG, s.logPrefix() + (s.tunnelOpen ? "client ended the tunnel with a reset"
-                    : "client reset the stream"));
-            if (!s.tunnelOpen) {
-                s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_REMOTE_RESET);
-                s.flowContext().defaultResponseCodeDetails("downstream_remote_reset");
-            }
-            serverConnection = s.cancelServer();
-        }
-        if (serverConnection != null) serverConnection.close();
+        if (!early) return null;
         // A reset that ends an open tunnel is how tunnels end, not a request given up on.
-        if (early && !s.tunnelOpen) {
+        boolean tunnel = s.tunnelOpen;
+        LOG.log(Level.DEBUG, s.logPrefix() + (tunnel ? "client ended the tunnel with a reset" : "client reset the stream"));
+        if (!tunnel) {
+            s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_REMOTE_RESET);
+            s.flowContext().defaultResponseCodeDetails("downstream_remote_reset");
+        }
+        ServerConnection serverConnection = s.cancelServer();
+        return () -> {
+            if (serverConnection != null) serverConnection.close();
+            if (tunnel) return;
             try {
                 count(RAPID_RESET);
             } catch (Http3Exception e) {
                 connectionError(e.errorCode(), e.getMessage());
             }
-        }
+        };
     }
 
     /** The stream's thread is done: ends what is still open of the stream, and forgets it. */
