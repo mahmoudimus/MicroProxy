@@ -69,7 +69,8 @@ sudo -u proxy java -jar microproxy.jar --port 8080 --transparent \
 - Filters see a `CONNECT` that the proxy made up from the SNI. It has no answer on the wire. Host rules and hooks work
   as for a real one.
 - The proxy adds no `Via` and keeps hop-by-hop headers. A `Connection` header still cannot name a
-  [protected header](../security.md#connection-tokens-and-protected-headers).
+  [protected header](../security.md#connection-tokens-and-protected-headers). With filters, tracing or
+  chained proxies, headers that `Connection` names are removed as a request arrives.
 - `--transparent-tls-port` (`transparent_tls_port`) changes port 443.
 - The properties are `transparent=true` or `mode=transparent`, and `allow_requests_to_origin_server=true`.
 - TLS without SNI gets an `unrecognized_name` alert, and `ActivityTracker.connectionExceptionCaught` hears of it.

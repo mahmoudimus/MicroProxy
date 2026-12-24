@@ -151,7 +151,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** Fetch clients' own {@code https://} requests over TLS (forward proxy). */
     boolean tlsOrigination = true;
     String proxyAlias;
-    /** Fields a Connection token cannot remove, besides {@link ProtectedHeaders#DEFAULTS}; lower-cased name to name as given. */
+    /** Changes of the fields a Connection token cannot remove ({@link ProtectedHeaders#check}); lower-cased name to name as given. */
     final java.util.LinkedHashMap<String, String> protectedHeaders = new java.util.LinkedHashMap<>();
     boolean allowTrace;
     org.microproxy.RequestDecompression requestDecompression;
@@ -1780,9 +1780,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         for (String name : names) {
             String n = Objects.requireNonNull(name, "header name").strip();
             if (n.isEmpty()) continue;
-            if (!n.chars().allMatch(c -> c > ' ' && c < 127 && "\"(),/:;<=>?@[\\]{}".indexOf(c) < 0)) {
-                throw new IllegalArgumentException("not a header name: " + n);
-            }
+            ProtectedHeaders.check(n);
             protectedHeaders.putIfAbsent(n.toLowerCase(Locale.ROOT), n);
         }
         return this;

@@ -578,24 +578,45 @@ name never sees. `--headers-with-underscores` (`headers_with_underscores_action`
 
 ### Connection tokens and protected headers
 
-A `Connection` header tells the next hop which headers to remove. A client could use it to erase what your load balancer
-added, such as `X-Forwarded-For`. MicroProxy ignores it for protected headers, and forwards them.
+A `Connection` header tells the next hop which headers to remove. MicroProxy does so as a request arrives, before anything
+is added to it. So a client cannot remove a header that a filter, a script or [external
+authorization](guides/external-authorization.md) adds. Nor can a server remove one that a filter adds to its response,
+such as `Strict-Transport-Security`.
 
-**List the headers your own filters add**, with `--protected-headers <list>` (`protected_headers`,
-`plusProtectedHeaders(...)`). The proxy cannot tell them from ones a client sent.
+A client could also erase what your load balancer said about it, such as `X-Forwarded-For`. `Connection` is ignored for the
+headers that load balancers and login proxies commonly write. **If yours writes others, name them** with
+`--protected-headers <list>` (`protected_headers`, `plusProtectedHeaders(...)`). The proxy cannot tell them from ones a
+client sent.
 
 <details markdown>
 <summary>The protected headers, and what happens to a token</summary>
 
-Always protected, in requests and responses: `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`,
-`X-Forwarded-Port`, `X-Real-IP`, `Via`, `Date`, `X-Request-Id`, `traceparent`, `tracestate`, `Authorization`,
-`Proxy-Authorization`, `Cookie`, `Host`, `Content-Length`, `Transfer-Encoding`.
+| Always protected, in requests and responses | Why |
+|---|---|
+| `Via`, `Date` | the proxy writes them |
+| `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` | logins |
+| `Host`, `Content-Length`, `Transfer-Encoding`, `Expect` | where a message goes and where it ends |
+| `Content-Type`, `Content-Encoding`, `Content-Range` | what the body is |
+| `Cache-Control`, `Pragma`, `Expires`, `Age`, `Vary` | what a cache may keep, and for whom |
 
+| Protected unless you say otherwise | Why |
+|---|---|
+| `Forwarded`, `X-Forwarded-*`, `X-Original-Forwarded-For`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `Fastly-Client-IP`, `X-Envoy-*`, `X-Azure-*`, `CF-*` | the client's address and what it asked for |
+| `Client-Cert`, `Client-Cert-Chain`, `X-Client-Cert*`, `X-ARR-ClientCert`, `SSL-Client-*`, `X-SSL-*` | its certificate |
+| `X-Amzn-*`, `X-Goog-*`, `X-MS-Client-Principal*`, `X-MS-Token-*`, `X-Auth-Request-*`, `Remote-User`, `Remote-Groups`, `Remote-Name`, `Remote-Email`, `X-Remote-*` | the user a proxy in front logged in |
+| `X-Request-Id`, `X-Correlation-Id`, `traceparent`, `tracestate`, `baggage`, `b3`, `X-B3-*`, `X-Cloud-Trace-Context` | traces and logs |
+
+- **To add** names, list them. A `*` at the end stands for whatever follows: `--protected-headers X-Account,X-Acme-*`.
+- **To let clients remove** one of the second table again, put a `-` before it: `--protected-headers -X-Request-Id`.
 - `Proxy-Connection` is read the same way. Other headers that either names are removed.
+- Filters, scripts and logs do not see the removed headers, nor the names in `Connection`. `close`, `keep-alive`, `Upgrade`
+  and the like stay there for them.
+- A name that a filter itself writes into `Connection` acts once the last filter has run.
+- `Connection` acts in interim answers (`103`) too. Trailers are not looked at.
 - The message goes on, without its `Connection` header. `http.<name>.downstream_rq_protected_header_kept` and
   `downstream_rs_protected_header_kept` count each ignored token.
-- With `--transparent`, only the tokens that name a protected header are removed. Nothing else changes, and no `Via` is
-  added.
+- With `--transparent` alone, only the tokens that name a protected header are removed. Nothing else changes. With filters,
+  tracing or chained proxies, the headers and their names go as above. No `Via` is added in either case.
 - HTTP/2 and HTTP/3 clients cannot send `Connection`.
 
 </details>

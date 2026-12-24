@@ -114,8 +114,10 @@ class MessageFramingGuardsTest {
         assertEquals(1, ProxyUtils.stripConnectionTokens(custom, new ProtectedHeaders(List.of("X-ACCOUNT"))));
         assertTrue(custom.contains("X-Account"));
         assertFalse(new ProtectedHeaders(List.of()).contains("x-account"));
-        for (String name : ProtectedHeaders.DEFAULTS) {
-            assertTrue(ProtectedHeaders.DEFAULT.contains(name.toUpperCase(java.util.Locale.ROOT)), name);
+        for (List<String> names : List.of(ProtectedHeaders.ALWAYS, ProtectedHeaders.HOPS)) {
+            for (String name : names) {
+                assertTrue(ProtectedHeaders.DEFAULT.contains(name.replace("*", "-x").toUpperCase(java.util.Locale.ROOT)), name);
+            }
         }
     }
 

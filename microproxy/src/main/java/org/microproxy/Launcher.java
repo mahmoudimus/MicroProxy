@@ -286,7 +286,8 @@ public final class Launcher {
                                            request whose Via already has it is refused with 508
               --protected-headers <list>   also keep these comma-separated headers when a Connection
                                            token names them (X-Forwarded-For, Via, Authorization
-                                           and others always are)
+                                           and many others are); X-Acme-* for all that start so,
+                                           -X-Request-Id for one of those that is not to be
               --allow-trace                forward TRACE requests (refused with 405 by default)
               --decompress-requests        decompress request bodies (gzip, deflate, br; zstd with its
                                            module) before the filters and the server get them

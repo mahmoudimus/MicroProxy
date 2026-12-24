@@ -44,7 +44,7 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--http2-policy <field=value,...>` | the same for HTTP/2 clients only | `policy.http2.<field>` |
 | `--http3-policy <field=value,...>` | the same for HTTP/3 clients only | `policy.http3.<field>` |
 | `--proxy-alias <alias>` | name used in Via headers, the proxy's pseudonym: a request whose Via already names it is refused with `508`; default `microproxy-` and random hex, per run | `proxy_alias` |
-| `--protected-headers <list>` | also keep these comma-separated headers when a `Connection` token names them; `X-Forwarded-For`, `Via`, `Authorization` and others always are ([Security](../security.md#connection-tokens-and-protected-headers)) | `protected_headers` |
+| `--protected-headers <list>` | also keep these comma-separated headers when a `Connection` token names them; `X-Forwarded-For`, `Via`, `Authorization` and many others are. `X-Acme-*` stands for all that start so, and `-X-Request-Id` takes one that load balancers write off the list ([Security](../security.md#connection-tokens-and-protected-headers)) | `protected_headers` |
 | `--allow-trace` | forward `TRACE` requests, which are refused with `405` by default ([Security](../security.md#loops-trace-and-max-forwards)) | `allow_trace` |
 | `--decompress-requests` | decompress request bodies sent with `gzip`, `deflate`, `br` or (with its module) `zstd` before the filters and the server get them ([Request decompression](../guides/request-decompression.md)) | `decompress_requests` |
 | `--decompress-requests-max-bytes <n>` | the largest body when decompressed (default 67108864); a larger one gets `413` | `decompress_requests_max_bytes` |

@@ -565,7 +565,7 @@ public final class ProxyUtils {
 
     /**
      * Removes headers named as connection options in {@code Connection} (RFC 9110 7.6.1) or in the
-     * non-standard {@code Proxy-Connection}, except the {@linkplain ProtectedHeaders#DEFAULTS
+     * non-standard {@code Proxy-Connection}, except the {@linkplain ProtectedHeaders
      * protected} fields ({@code Transfer-Encoding}, {@code X-Forwarded-For}, {@code Via}, ...),
      * which a token cannot remove.
      *
@@ -601,6 +601,55 @@ public final class ProxyUtils {
             }
         }
         return ignored;
+    }
+
+    /**
+     * Does what a message's sender asks for in {@code Connection} and {@code Proxy-Connection}, as
+     * the message arrives: the fields named there are removed, except those in {@code keep}, and so
+     * are the tokens, which can then name nothing that is added to the message later. What is
+     * about the connection itself stays for whoever reads it: {@code close}, {@code keep-alive},
+     * {@code Upgrade} and the other {@linkplain #shouldRemoveHopByHopHeader fixed} hop-by-hop fields.
+     *
+     * @param headers the headers of the message
+     * @param keep the fields no token removes
+     * @return how many tokens named a protected field that the message has, and were ignored
+     */
+    static int applyConnectionTokens(HttpHeaders headers, ProtectedHeaders keep) {
+        int ignored = 0;
+        for (String field : new String[] {HttpHeaderNames.CONNECTION, HttpHeaderNames.PROXY_CONNECTION}) {
+            if (!headers.contains(field)) continue;
+            List<String> tokens = headers.getAllElements(field);
+            List<String> kept = new ArrayList<>(tokens.size());
+            for (String token : tokens) {
+                if (isConnectionOption(token)) {
+                    kept.add(token);
+                } else if (keep.contains(token)) {
+                    if (headers.contains(token)) ignored++;
+                } else {
+                    headers.remove(token);
+                }
+            }
+            if (kept.size() == tokens.size()) continue;
+            headers.remove(field);
+            if (!kept.isEmpty()) headers.set(field, String.join(", ", kept));
+        }
+        return ignored;
+    }
+
+    /** Whether {@code headers} have a {@code Connection} or {@code Proxy-Connection} token that names a field ({@link #applyConnectionTokens}). */
+    static boolean namesFields(HttpHeaders headers) {
+        for (String field : new String[] {HttpHeaderNames.CONNECTION, HttpHeaderNames.PROXY_CONNECTION}) {
+            if (!headers.contains(field)) continue;
+            for (String token : headers.getAllElements(field)) {
+                if (!isConnectionOption(token)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isConnectionOption(String token) {
+        return token.equalsIgnoreCase("close") || token.equalsIgnoreCase("http2-settings")
+                || shouldRemoveHopByHopHeader(token) && !token.equalsIgnoreCase(HttpHeaderNames.PROXY_AUTHORIZATION);
     }
 
     /**
