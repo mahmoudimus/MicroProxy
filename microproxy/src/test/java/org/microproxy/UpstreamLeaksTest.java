@@ -621,11 +621,13 @@ class UpstreamLeaksTest {
         AtomicInteger requests = new AtomicInteger();
         CountDownLatch held = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
+        RecordedFlows flows = new RecordedFlows();
         try (java.net.ServerSocket origin = tlsOrigin(accepted, open)) {
             String target = "127.0.0.1:" + origin.getLocalPort();
             // The client connection's age retires it, and its drain timeout closes it on the timer's
             // thread, while the filter holds the exchange.
             HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withManInTheMiddle(mitm())
+                    .plusActivityTracker(flows)
                     .withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
                     .withMaxConnectionDuration(Duration.ofSeconds(3)).withDrainTimeout(Duration.ofMillis(10))
                     .withFiltersSource(new HttpFiltersSourceAdapter() {
@@ -661,6 +663,10 @@ class UpstreamLeaksTest {
             } finally {
                 release.countDown();
             }
+            // Its client is gone: the request goes nowhere, and no other connection is made for it.
+            FlowRecord record = flows.await("/2", x -> x.request() != null && x.request().uri().endsWith("/2"));
+            assertEquals(java.util.EnumSet.of(ResponseFlag.DURATION_TIMEOUT, ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION),
+                    record.responseFlags());
             assertEquals(1, accepted.get());
         }
     }
