@@ -1,8 +1,12 @@
 package org.microproxy;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpsServer;
+import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -43,6 +47,26 @@ class TestSupportTest {
         } finally {
             for (SSLSocket s : sockets) s.close();
             for (HttpsServer s : servers) s.stop(0);
+        }
+    }
+
+    /** A test that closes its server to see what the proxy does without one must not find it there still. */
+    @Test
+    void aClosedRawServerRefusesConnectionsAtOnce() throws Exception {
+        for (int i = 0; i < 300; i++) {
+            TestSupport.RawServer server = TestSupport.rawServer(s -> { });
+            InetSocketAddress address = server.address();
+            try (Socket s = new Socket()) {
+                s.connect(address);
+            }
+            server.close();
+            assertThrows(ConnectException.class, () -> {
+                try (Socket s = new Socket()) {
+                    s.connect(address, 1000);
+                    // (A free port may be given to the client itself, which then finds itself there.)
+                    if (s.getLocalPort() == address.getPort()) throw new ConnectException("connected to itself");
+                }
+            }, "server " + i);
         }
     }
 }

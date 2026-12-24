@@ -233,6 +233,7 @@ public final class TestSupport {
     /** A tiny socket server for wire-level origin behaviour. */
     public static final class RawServer implements AutoCloseable {
         private final ServerSocket serverSocket;
+        private final Thread acceptor;
 
         RawServer(RawHandler handler) {
             try {
@@ -240,7 +241,7 @@ public final class TestSupport {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            Thread.ofVirtual().start(() -> {
+            acceptor = Thread.ofVirtual().start(() -> {
                 while (!serverSocket.isClosed()) {
                     try {
                         Socket s = serverSocket.accept();
@@ -266,9 +267,18 @@ public final class TestSupport {
             return new InetSocketAddress(LOOPBACK, port());
         }
 
+        /**
+         * Closes the server. Connections are refused once this returns: the JDK leaves the port open
+         * until the thread in {@code accept} has woken up, and lets connections in for that long.
+         */
         @Override
         public void close() throws IOException {
             serverSocket.close();
+            try {
+                if (!acceptor.join(java.time.Duration.ofSeconds(20))) throw new IOException("the server still accepts");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
