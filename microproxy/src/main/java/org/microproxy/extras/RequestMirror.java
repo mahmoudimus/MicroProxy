@@ -11,7 +11,6 @@ import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Locale;
@@ -46,6 +45,7 @@ import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.LastHttpContent;
+import org.microproxy.impl.ProxyUtils;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsSource;
 
@@ -203,7 +203,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             try {
                 b.percent(Double.parseDouble(share));
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("mirror percentage is not a number: " + share, e);
+                throw new IllegalArgumentException("mirror percentage is not a number (expected <url>[,<percent>])");
             }
         }
         if (s.isEmpty()) throw new IllegalArgumentException("mirror needs a target: <url>[,<percent>]");
@@ -831,15 +831,18 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         static Endpoint of(URI target) {
             Objects.requireNonNull(target, "target");
             if (!"http".equalsIgnoreCase(target.getScheme())) {
-                throw new IllegalArgumentException("mirror target must be an http:// URL: " + target);
+                throw new IllegalArgumentException("mirror target must be an http:// URL: "
+                        + ProxyUtils.withoutSecrets(target.toString()));
             }
             if (target.getHost() == null || target.getHost().isEmpty()) {
-                throw new IllegalArgumentException("mirror target has no host: " + target);
+                throw new IllegalArgumentException("mirror target has no host, or an invalid port: "
+                        + ProxyUtils.withoutSecrets(target.toString()));
             }
             if (target.getRawUserInfo() != null || target.getRawQuery() != null || target.getRawFragment() != null
                     || (target.getRawPath() != null && !target.getRawPath().isEmpty()
                             && !target.getRawPath().equals("/"))) {
-                throw new IllegalArgumentException("mirror target is a host and port only: " + target);
+                throw new IllegalArgumentException("mirror target is a host and port only: "
+                        + ProxyUtils.withoutSecrets(target.toString()));
             }
             String host = target.getHost();
             if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
@@ -853,15 +856,12 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             if (!t.contains("://")) {
                 int colon = t.lastIndexOf(':');
                 if (colon <= 0 || colon < t.lastIndexOf(']')) {
-                    throw new IllegalArgumentException("mirror target needs a port, or a URL: " + target);
+                    throw new IllegalArgumentException("mirror target needs a port, or a URL: "
+                            + ProxyUtils.withoutSecrets(target));
                 }
                 t = "http://" + t;
             }
-            try {
-                return of(new URI(t));
-            } catch (URISyntaxException e) {
-                throw new IllegalArgumentException("bad mirror target: " + target, e);
-            }
+            return of(ProxyUtils.configuredUri("the mirror target", t));
         }
 
         /** {@return {@code host:port}, {@code [v6]:port} for an IPv6 address} */

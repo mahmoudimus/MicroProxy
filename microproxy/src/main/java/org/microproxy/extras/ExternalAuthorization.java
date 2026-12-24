@@ -51,6 +51,7 @@ import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.ProxyUtils;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsSource;
 
@@ -1026,14 +1027,15 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             if (scheme == null || !List.of("http", "https", "grpc", "grpcs").contains(scheme.toLowerCase(Locale.ROOT))
                     || service.getHost() == null) {
                 throw new IllegalArgumentException("ext_authz service must be an http, https, grpc or grpcs URI with a host: "
-                        + service);
+                        + ProxyUtils.withoutSecrets(service.toString()));
             }
             if (service.getRawQuery() != null || service.getRawFragment() != null) {
                 throw new IllegalArgumentException("ext_authz service URI may not have a query or fragment: "
-                        + service);
+                        + ProxyUtils.withoutSecrets(service.toString()));
             }
             if (isGrpc(service) && (service.getRawUserInfo() != null || !List.of("", "/").contains(service.getRawPath()))) {
-                throw new IllegalArgumentException("a gRPC ext_authz service URI has a host and a port only: " + service);
+                throw new IllegalArgumentException("a gRPC ext_authz service URI has a host and a port only: "
+                        + ProxyUtils.withoutSecrets(service.toString()));
             }
             this.service = service;
             return this;
@@ -1216,7 +1218,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             String v = Objects.requireNonNull(value, key).strip();
             try {
                 switch (name) {
-                    case "service" -> service(URI.create(v));
+                    case "service" -> service(ProxyUtils.configuredUri("the service's URI", v));
                     case "timeout" -> timeout(Duration.ofMillis(Long.parseLong(v)));
                     case "failure_mode_allow" -> failureModeAllow(bool(v));
                     case "allowed_headers" -> allowedRequestHeaders(list(v));
@@ -1227,7 +1229,8 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                     default -> throw new IllegalArgumentException("unknown setting");
                 }
             } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException(key + "=" + v + ": " + e.getMessage(), e);
+                throw new IllegalArgumentException(key + "=" + (name.equals("service") ? ProxyUtils.withoutSecrets(v) : v) + ": "
+                        + e.getMessage(), e);
             }
             return this;
         }

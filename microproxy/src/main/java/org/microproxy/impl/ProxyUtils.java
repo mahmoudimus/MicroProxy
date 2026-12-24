@@ -2,6 +2,8 @@ package org.microproxy.impl;
 
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -10,7 +12,10 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.microproxy.DestinationPolicy;
+import org.microproxy.UpstreamProxyManager;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.FullHttpResponse;
 import org.microproxy.http.HttpHeaderNames;
@@ -391,6 +396,71 @@ public final class ProxyUtils {
         if (authority == null || authority.isEmpty() || authority.startsWith("[]")) return true;
         // A port alone (":80"); an unbracketed IPv6 address ("::1") is a host, if not a valid one.
         return authority.startsWith(":") && authority.indexOf(':', 1) < 0;
+    }
+
+    private static final Pattern CONFIGURED_SCHEME = Pattern.compile("(?:(?:reverse|agent):)?[A-Za-z][A-Za-z0-9+.-]*://");
+    private static final Pattern CONFIGURED_AUTHORITY = Pattern.compile("(\\[[^\\]]*]|[^:]*)(:.*)?", Pattern.DOTALL);
+
+    /**
+     * {@code url}, a value from the configuration that may be malformed, for an error message: its scheme
+     * and host. User information is {@code ***}, and so is a port that is not a number: it may be a
+     * password whose {@code @} is missing. A path or query is {@code /...}. When the host may be part of a
+     * password ({@link #hidesUserInformation}), all but the scheme is {@code ***}.
+     *
+     * @param url the value
+     * @return what of it can be printed
+     */
+    public static String withoutSecrets(String url) {
+        String text = url.strip();
+        Matcher scheme = CONFIGURED_SCHEME.matcher(text);
+        String shown = scheme.lookingAt() ? scheme.group() : "";
+        text = text.substring(shown.length());
+        int end = indexOfPathStart(text);
+        String authority = end < 0 ? text : text.substring(0, end);
+        String rest = end < 0 ? "" : text.substring(end);
+        if (hidesUserInformation(authority, rest)) return shown + "***";
+        int at = authority.lastIndexOf('@');
+        Matcher host = CONFIGURED_AUTHORITY.matcher(authority.substring(at + 1));
+        host.matches();
+        String port = host.group(2) == null ? "" : host.group(2);
+        return shown + (at < 0 ? "" : "***@") + host.group(1) + (port.matches("(:[0-9]*)?") ? port : ":***")
+                + (rest.isEmpty() || rest.equals("/") ? "" : "/...");
+    }
+
+    /**
+     * The URI a setting gives.
+     *
+     * @param what what it is, for the message
+     * @param text the value
+     * @return the URI
+     * @throws IllegalArgumentException if it is none; the message has it {@linkplain #withoutSecrets without secrets}
+     */
+    public static URI configuredUri(String what, String text) {
+        try {
+            return new URI(text);
+        } catch (URISyntaxException e) {
+            // (Not the exception, whose message repeats the value.)
+            throw new IllegalArgumentException(what + " is invalid: " + e.getReason()
+                    + (e.getIndex() >= 0 ? " at index " + e.getIndex() : "") + ": " + withoutSecrets(text));
+        }
+    }
+
+    /**
+     * Checks the URL of a chained proxy that a setting gives.
+     *
+     * @param setting the option, property or environment variable, which the message names
+     * @param url its value, or null
+     * @return {@code url}
+     * @throws IllegalArgumentException if it is no such URL
+     */
+    public static String chainedProxyUrl(String setting, String url) {
+        if (url == null || url.isBlank()) return url;
+        try {
+            UpstreamProxyManager.proxy(url);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(setting + ": " + e.getMessage(), e);
+        }
+        return url;
     }
 
     /**

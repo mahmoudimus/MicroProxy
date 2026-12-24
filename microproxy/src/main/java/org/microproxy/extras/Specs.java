@@ -45,7 +45,7 @@ final class Specs {
      */
     static Spec parse(String option, int parts, String what) {
         if (option == null || option.length() < 2) {
-            throw new IllegalArgumentException("invalid " + what + " spec: " + option);
+            throw new IllegalArgumentException("invalid " + what + " spec: it has nothing after its separator");
         }
         String sep = option.substring(0, 1);
         String[] split = option.substring(1).split(Pattern.quote(sep), parts + 1);
@@ -55,8 +55,9 @@ final class Specs {
         if (split.length == parts + 1) {
             return new Spec(FlowFilter.parse(split[0]), List.of(split).subList(1, split.length));
         }
-        throw new IllegalArgumentException("invalid " + what + " spec " + option + ": expected "
-                + parts + " or " + (parts + 1) + " parts separated by '" + sep + "'");
+        // (Not the spec, which may hold a header's value, or the password or query of a URL.)
+        throw new IllegalArgumentException("invalid " + what + " spec: expected " + parts + " or " + (parts + 1)
+                + " parts separated by '" + sep + "', got " + split.length);
     }
 
     /** Compiles a regular expression from a spec, naming the spec in the error. */
@@ -64,8 +65,9 @@ final class Specs {
         try {
             return Pattern.compile(regex, flags);
         } catch (PatternSyntaxException e) {
-            throw new IllegalArgumentException("invalid regular expression in " + what + " spec: " + regex
-                    + " (" + e.getDescription() + ")", e);
+            // (Neither the expression, which may hold what a spec may, nor the cause, whose message has it.)
+            throw new IllegalArgumentException("invalid regular expression in " + what + " spec: "
+                    + e.getDescription() + (e.getIndex() < 0 ? "" : " near index " + e.getIndex()));
         }
     }
 
@@ -141,11 +143,11 @@ final class Specs {
                 case '\'' -> out.write('\'');
                 case '"' -> out.write('"');
                 case 'x' -> {
-                    if (i + 2 > s.length()) throw new IllegalArgumentException("invalid \\x escape in " + s);
+                    if (i + 2 > s.length()) throw new IllegalArgumentException("invalid \\x escape at index " + (i - 2) + " of the replacement");
                     try {
                         out.write(Integer.parseInt(s.substring(i, i + 2), 16));
                     } catch (NumberFormatException ex) {
-                        throw new IllegalArgumentException("invalid \\x escape in " + s, ex);
+                        throw new IllegalArgumentException("invalid \\x escape at index " + (i - 2) + " of the replacement");
                     }
                     i += 2;
                 }

@@ -618,8 +618,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             withPoolPerRequestInMitm(bool(p, "pool_per_request_in_mitm"));
         }
         if (p.containsKey("upstream_proxy") || p.containsKey("upstream_https_proxy")) {
-            withChainProxyManager(new UpstreamProxyManager(p.getProperty("upstream_proxy"),
-                    p.getProperty("upstream_https_proxy"), NoProxyRules.parse(p.getProperty("no_proxy")))
+            withChainProxyManager(new UpstreamProxyManager(
+                    ProxyUtils.chainedProxyUrl("upstream_proxy", p.getProperty("upstream_proxy")),
+                    ProxyUtils.chainedProxyUrl("upstream_https_proxy", p.getProperty("upstream_https_proxy")), NoProxyRules.parse(p.getProperty("no_proxy")))
                     .withFallbackToDirect(bool(p, "upstream_fallback_to_direct")));
         } else if (bool(p, "use_env_proxy")) {
             UpstreamProxyManager fromEnv = UpstreamProxyManager.fromEnvironment(System.getenv());

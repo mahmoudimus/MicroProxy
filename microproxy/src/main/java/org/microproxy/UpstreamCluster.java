@@ -326,14 +326,27 @@ public final class UpstreamCluster {
         try {
             return parseStripped(t);
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("the cluster \"" + t + "\": " + e.getMessage(), e);
+            // (Neither its text nor the cause: a password or token in it, of a URL or a health check's path, stays out.)
+            int eq = t.indexOf('=');
+            String name = eq < 0 ? "" : t.substring(0, eq).strip();
+            throw new IllegalArgumentException("the cluster" + (NAME.matcher(name).matches() ? " " + name : "") + ": "
+                    + unquoted(e.getMessage()));
         }
+    }
+
+    /** {@code message} without what it quotes, which is always a part of the text. */
+    private static String unquoted(String message) {
+        int from = message.indexOf('"');
+        if (from < 0) return message;
+        String before = message.substring(0, from).stripTrailing();
+        return (before.endsWith(":") ? before.substring(0, before.length() - 1) : before)
+                + message.substring(message.lastIndexOf('"') + 1);
     }
 
     private static UpstreamCluster parseStripped(String text) {
         int eq = text.indexOf('=');
         int scheme = text.indexOf("://", eq + 1);
-        if (eq < 0 || scheme < 0) {
+        if (eq < 0 || scheme < 0 || !SCHEME.matcher(text.substring(eq + 1, scheme).strip()).matches()) {
             throw new IllegalArgumentException("expected <name>=<scheme>://<host>:<port>[*<weight>][,...]"
                     + " [balance:<policy>] [discovery:<discovery>] [dns_refresh_ms:<ms>] [dns_family:<family>]"
                     + " [connect_timeout_ms:<ms>] [health_check:<check>] [healthy_panic_threshold:<percent>]"
@@ -341,40 +354,55 @@ public final class UpstreamCluster {
         }
         Builder b = builder(text.substring(0, eq).strip(), text.substring(eq + 1, scheme).strip());
         String[] parts = text.substring(scheme + 3).replaceAll("\\s*,\\s*", ",").split("\\s+");
-        for (String endpoint : parts[0].split(",", -1)) parseEndpoint(b, endpoint);
+        String[] endpoints = parts[0].split(",", -1);
+        for (int i = 0; i < endpoints.length; i++) {
+            try {
+                parseEndpoint(b, endpoints[i]);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("endpoint " + (i + 1) + ": " + e.getMessage(), e);
+            }
+        }
         Set<String> given = new HashSet<>();
         for (int i = 1; i < parts.length; i++) {
-            int colon = parts[i].indexOf(':');
-            String option = colon < 0 ? parts[i] : parts[i].substring(0, colon);
-            String value = colon < 0 ? "" : parts[i].substring(colon + 1);
-            if (!OPTIONS.contains(option) || colon < 0) {
-                throw new IllegalArgumentException("\"" + parts[i] + "\" is not an option (expected balance:<policy>,"
-                        + " discovery:<discovery>, dns_refresh_ms:<ms>, dns_family:<family>, connect_timeout_ms:<ms>,"
-                        + " health_check:<check>, healthy_panic_threshold:<percent>, minimum_ring_size:<n>,"
-                        + " maximum_ring_size:<n> or maglev_table_size:<n>; commas separate endpoints)");
-            }
-            if (!given.add(option)) throw new IllegalArgumentException(option + " is given twice");
-            switch (option) {
-                case "balance" -> b.loadBalancing(parsePolicy(value));
-                case "discovery" -> b.discovery(parseEnum(Discovery.class, value, "discovery", "static or strict_dns"));
-                case "dns_refresh_ms" -> b.dnsRefresh(java.time.Duration.ofMillis(number(value, "dns_refresh_ms")));
-                case "connect_timeout_ms" -> {
-                    if (!value.matches("[0-9]{1,10}")) {
-                        throw new IllegalArgumentException("connect_timeout_ms is a whole number of milliseconds: \""
-                                + value + "\"");
-                    }
-                    b.connectTimeout(java.time.Duration.ofMillis(Long.parseLong(value)));
-                }
-                case "health_check" -> b.healthCheck(HealthCheck.parse(value));
-                case "healthy_panic_threshold" -> b.healthyPanicThreshold(number(value, "healthy_panic_threshold"));
-                case "minimum_ring_size" -> b.ringSize(number(value, "minimum_ring_size"), b.maximumRingSize);
-                case "maximum_ring_size" -> b.ringSize(b.minimumRingSize, number(value, "maximum_ring_size"));
-                case "maglev_table_size" -> b.maglevTableSize(number(value, "maglev_table_size"));
-                default -> b.dnsFamily(parseEnum(DnsFamily.class, value, "dns_family",
-                        "v4_preferred, auto, v4_only, v6_only or all"));
+            try {
+                parseOption(b, parts[i], given);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("option " + i + ": " + e.getMessage(), e);
             }
         }
         return b.build();
+    }
+
+    private static void parseOption(Builder b, String text, Set<String> given) {
+        int colon = text.indexOf(':');
+        String option = colon < 0 ? text : text.substring(0, colon);
+        String value = colon < 0 ? "" : text.substring(colon + 1);
+        if (!OPTIONS.contains(option) || colon < 0) {
+            throw new IllegalArgumentException("not an option: \"" + text + "\" (expected balance:<policy>,"
+                    + " discovery:<discovery>, dns_refresh_ms:<ms>, dns_family:<family>, connect_timeout_ms:<ms>,"
+                    + " health_check:<check>, healthy_panic_threshold:<percent>, minimum_ring_size:<n>,"
+                    + " maximum_ring_size:<n> or maglev_table_size:<n>; commas separate endpoints)");
+        }
+        if (!given.add(option)) throw new IllegalArgumentException(option + " is given twice");
+        switch (option) {
+            case "balance" -> b.loadBalancing(parsePolicy(value));
+            case "discovery" -> b.discovery(parseEnum(Discovery.class, value, "discovery", "static or strict_dns"));
+            case "dns_refresh_ms" -> b.dnsRefresh(java.time.Duration.ofMillis(number(value, "dns_refresh_ms")));
+            case "connect_timeout_ms" -> {
+                if (!value.matches("[0-9]{1,10}")) {
+                    throw new IllegalArgumentException("connect_timeout_ms is a whole number of milliseconds: \""
+                            + value + "\"");
+                }
+                b.connectTimeout(java.time.Duration.ofMillis(Long.parseLong(value)));
+            }
+            case "health_check" -> b.healthCheck(HealthCheck.parse(value));
+            case "healthy_panic_threshold" -> b.healthyPanicThreshold(number(value, "healthy_panic_threshold"));
+            case "minimum_ring_size" -> b.ringSize(number(value, "minimum_ring_size"), b.maximumRingSize);
+            case "maximum_ring_size" -> b.ringSize(b.minimumRingSize, number(value, "maximum_ring_size"));
+            case "maglev_table_size" -> b.maglevTableSize(number(value, "maglev_table_size"));
+            default -> b.dnsFamily(parseEnum(DnsFamily.class, value, "dns_family",
+                    "v4_preferred, auto, v4_only, v6_only or all"));
+        }
     }
 
     /** The options of a cluster's text. */
@@ -397,7 +425,13 @@ public final class UpstreamCluster {
                 + "\" (expected round_robin, least_request, random, ring_hash or maglev)");
     }
 
+    /** The scheme of a cluster's text. */
+    private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*");
+
     private static void parseEndpoint(Builder b, String text) {
+        if (text.indexOf('@') >= 0) {
+            throw new IllegalArgumentException("an endpoint is <host>:<port>, without user information");
+        }
         if (text.contains("://")) {
             throw new IllegalArgumentException("the scheme is given once, before the first endpoint: \"" + text + "\"");
         }
@@ -1091,7 +1125,8 @@ public final class UpstreamCluster {
                 }
                 String key = pairs[i].substring(0, eq);
                 if (given.put(key, pairs[i].substring(eq + 1)) != null) {
-                    throw new IllegalArgumentException("the health check's " + key + " is given twice");
+                    throw new IllegalArgumentException(SETTINGS.contains(key) ? "the health check's " + key + " is given twice"
+                            : "a health check's setting is given twice: \"" + key + "\"");
                 }
             }
             String type = pairs[0].substring(5);
@@ -1134,14 +1169,17 @@ public final class UpstreamCluster {
                         }
                         yield check.withUneject(Boolean.parseBoolean(v));
                     }
-                    default -> throw new IllegalArgumentException("\"" + e.getKey() + "\" is not a health check's"
-                            + " setting (expected path, host, expected_statuses, interval_ms, timeout_ms,"
+                    default -> throw new IllegalArgumentException("not a health check's setting: \"" + e.getKey()
+                            + "\" (expected path, host, expected_statuses, interval_ms, timeout_ms,"
                             + " unhealthy_threshold, healthy_threshold, send, receive, uneject, sni, service_name or"
                             + " authority)");
                 };
             }
             return check;
         }
+
+        private static final Set<String> SETTINGS = Set.of("path", "host", "expected_statuses", "interval_ms", "timeout_ms",
+                "unhealthy_threshold", "healthy_threshold", "send", "receive", "uneject", "sni", "service_name", "authority");
 
         private static List<StatusRange> statuses(String text) {
             List<StatusRange> ranges = new ArrayList<>();

@@ -8,6 +8,7 @@ package org.microproxy;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.microproxy.impl.ProxyUtils;
 
 /**
  * Reverse proxy mode: every request on the listener goes to one fixed upstream server, whatever
@@ -79,7 +80,8 @@ public record ReverseProxyMode(String scheme, String host, int port) {
      */
     public static ReverseProxyMode parse(String spec) {
         Matcher m = SPEC.matcher(spec.strip());
-        if (!m.matches()) throw new IllegalArgumentException("invalid server specification: " + spec);
+        if (!m.matches()) throw new IllegalArgumentException("invalid server specification: "
+                + ProxyUtils.withoutSecrets(spec));
         String scheme = m.group("scheme") == null ? "https" : m.group("scheme").toLowerCase(Locale.ROOT);
         String host = m.group("host");
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
@@ -88,13 +90,14 @@ public record ReverseProxyMode(String scheme, String host, int port) {
             try {
                 port = Integer.parseInt(m.group("port"));
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("invalid port in " + spec);
+                throw new IllegalArgumentException("invalid port in " + ProxyUtils.withoutSecrets(spec));
             }
         } else {
             port = switch (scheme) {
                 case "https" -> 443;
                 case "http", "h2c" -> 80;
-                default -> throw new IllegalArgumentException("port specification missing: " + spec);
+                default -> throw new IllegalArgumentException("port specification missing: "
+                        + ProxyUtils.withoutSecrets(spec));
             };
         }
         return new ReverseProxyMode(scheme, host, port);
@@ -116,7 +119,7 @@ public record ReverseProxyMode(String scheme, String host, int port) {
         String m = mode.strip();
         if (m.equals("regular") || m.equals("transparent") || m.equals("socks5")) return null;
         if (m.startsWith("reverse:")) return parse(m.substring("reverse:".length()));
-        throw new IllegalArgumentException("unsupported mode: " + mode
+        throw new IllegalArgumentException("unsupported mode: " + ProxyUtils.withoutSecrets(mode)
                 + " (expected regular, transparent, socks5, reverse:<scheme>://<host>[:<port>], relay or"
                 + " agent:<uri>[,<uri>...])");
     }

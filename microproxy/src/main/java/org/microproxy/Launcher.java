@@ -16,6 +16,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.microproxy.cache.DiskCacheStore;
 import org.microproxy.cache.HttpCache;
 import org.microproxy.cache.MemoryCacheStore;
@@ -46,6 +48,7 @@ import org.microproxy.extras.RequestMirror;
 import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
+import org.microproxy.impl.ProxyUtils;
 import org.microproxy.impl.RouteSettings;
 import org.microproxy.impl.TunnelSettings;
 import org.microproxy.simd.Simd;
@@ -640,6 +643,9 @@ public final class Launcher {
 
               --help                       show this help
             """;
+
+    /** What looks like an option, with a value that is no argument of its own. */
+    private static final Pattern OPTION = Pattern.compile("(--[a-z0-9-]+)(=.*)?", Pattern.DOTALL);
 
     private static final String EXTENSION_HEADER = "\n  Options from extensions:\n";
 
@@ -1245,7 +1251,12 @@ public final class Launcher {
                         listenerKeystorePassword = password(Path.of(value(queue, arg)), arg);
                 default -> {
                     if (extensions.stream().noneMatch(e -> e.parseOption(arg, queue))) {
-                        throw new IllegalArgumentException("unknown option: " + arg + "\n\n" + usage);
+                        // (Not a value, which may be a secret: what follows a "=", or an argument that is no option.)
+                        Matcher option = OPTION.matcher(arg);
+                        throw new IllegalArgumentException((option.matches()
+                                ? "unknown option: " + option.group(1) + (option.group(2) == null ? "" : "=...")
+                                : "argument " + (args.length - queue.size()) + " is not an option (a value with spaces goes in quotes)")
+                                + "\n\n" + usage);
                     }
                 }
             }
@@ -1270,7 +1281,8 @@ public final class Launcher {
         if (!quicHosts.isEmpty()) bootstrap.withQuicHosts(quicHosts.toArray(String[]::new));
         if (upstream != null || upstreamHttps != null) {
             bootstrap.withChainProxyManager(
-                    new UpstreamProxyManager(upstream, upstreamHttps, NoProxyRules.parse(noProxy)));
+                    new UpstreamProxyManager(ProxyUtils.chainedProxyUrl("--upstream-proxy", upstream),
+                            ProxyUtils.chainedProxyUrl("--upstream-https-proxy", upstreamHttps), NoProxyRules.parse(noProxy)));
         } else if (envProxy) {
             UpstreamProxyManager fromEnv = UpstreamProxyManager.fromEnvironment(System.getenv());
             if (fromEnv != null) bootstrap.withChainProxyManager(fromEnv);
