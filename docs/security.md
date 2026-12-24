@@ -469,8 +469,10 @@ A binding only narrows what the [policy](#which-servers-clients-can-reach-ssrf) 
 
 - **Any bound credential makes every request need its password.** One without gets `407`. The same holds for requests from a
   `--trusted-proxies` hop.
-- **On a server connection that is already open**, only the name and port are judged. The address it was opened to may differ
-  from what the name resolves to now.
+- **A credential bound to addresses shares server connections** only with credentials that have the same `upstream=` list. A
+  connection already open for another may go to an address of the name that this one may not reach.
+- **Through a chained proxy, that proxy looks the name up itself.** The binding judges the address this proxy finds. Whoever
+  runs the name's DNS can answer the two differently: bind to names there, or let the chained proxy decide.
 - **An upstream list says nothing about a relay's requests**, which go down its agents' tunnels. Source blocks do apply
   there. A relay has [settings of its own](guides/reverse-tunnels.md).
 - **Transparent QUIC flows carry no credentials.**

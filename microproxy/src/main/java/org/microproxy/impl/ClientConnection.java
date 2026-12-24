@@ -739,7 +739,10 @@ final class ClientConnection implements Runnable {
         TlsServerIdentity tlsIdentity;
         /** Extra destination CIDR blocks for this exchange ({@link HttpFilters#destinationAllowance()}). */
         DestinationPolicy.Allowance destinationAllowance = DestinationPolicy.Allowance.NONE;
-        /** Key suffix isolating upstream connections opened under {@link #destinationAllowance}; empty when none. */
+        /**
+         * Key suffix isolating upstream connections opened under {@link #destinationAllowance}, or for a
+         * credential bound to addresses; empty when neither.
+         */
         String destinationAllowanceKey = "";
         /** The exchange's next TLS handshake with a server sends no SNI: it was rejected ({@link #retryWithoutSni}). */
         boolean omitSni;
@@ -3734,7 +3737,8 @@ final class ClientConnection implements Runnable {
         }
 
         ex.destinationAllowance = destinationAllowance(ex.filters, ex.log);
-        ex.destinationAllowanceKey = destinationAllowanceKey(ex.destinationAllowance);
+        ex.destinationAllowanceKey = destinationAllowanceKey(ex.destinationAllowance)
+                + bindingKey(server.destinations.binding());
         ex.flow.destinationAllowance(ex.destinationAllowance);
         try (DestinationGuard.Scope allowed = server.destinations.allowance(ex.destinationAllowance);
                 TimedLookups.Scope timed = server.lookups.within(ex::durationLeft)) {
@@ -12085,8 +12089,21 @@ final class ClientConnection implements Runnable {
      * without the exact same set of allowed CIDR blocks; empty when no allowance is active.
      */
     private static String destinationAllowanceKey(DestinationPolicy.Allowance allowance) {
-        if (allowance == null || allowance.isEmpty()) return "";
-        List<String> sorted = new ArrayList<>(allowance.cidrs());
+        return allowance == null || allowance.isEmpty() ? "" : "|allow=" + listKey(allowance.cidrs());
+    }
+
+    /**
+     * Pool/connection key part keeping connections made for a credential bound to upstream addresses
+     * apart: another credential's to the same name may go to an address that this one may not reach.
+     * Empty for a binding (or null) without addresses, whose names and ports each request is judged by.
+     */
+    private static String bindingKey(org.microproxy.CredentialBinding binding) {
+        return binding == null || !binding.upstream().hasAddresses() ? "" : "|bound=" + listKey(binding.upstream().upstreams());
+    }
+
+    /** What tells {@code entries} from another list of them, whatever their order. */
+    private static String listKey(List<String> entries) {
+        List<String> sorted = new ArrayList<>(entries);
         sorted.sort(String::compareTo);
         try {
             java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
@@ -12094,7 +12111,7 @@ final class ClientConnection implements Runnable {
                 if (i > 0) sha.update((byte) ',');
                 sha.update(sorted.get(i).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             }
-            return "|allow=" + java.util.HexFormat.of().formatHex(sha.digest());
+            return java.util.HexFormat.of().formatHex(sha.digest());
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
