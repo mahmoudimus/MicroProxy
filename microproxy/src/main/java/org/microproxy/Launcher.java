@@ -325,17 +325,23 @@ public final class Launcher {
               --allow-internal <cidr|host> allow connections to an internal destination that is
                                            denied by default (repeatable): an address or CIDR block
                                            (10.0.0.0/8, fd00::/8) or a host name (api.internal,
-                                           *.corp.example). Loopback, link-local (instance
-                                           metadata), private, reserved and multicast addresses,
-                                           and IPv6 forms of them, are denied otherwise (403)
-              --allow-all-destinations     do not judge destinations at all (the proxy may reach
-                                           internal services, instance metadata and itself)
+                                           *.corp.example; a name never opens instance metadata).
+                                           Loopback, link-local (instance metadata), private,
+                                           reserved and multicast addresses, and IPv6 forms of
+                                           them, are denied otherwise (403)
+              --allow-all-destinations     judge no destination by its address: the proxy may reach
+                                           internal services and instance metadata, but never its
+                                           own ports or what --deny-destination names. What CONNECT
+                                           may ask for stays limited (--connect-port,
+                                           --connect-ip-literals)
               --deny-destination <cidr|host> never connect to the platform's own hosts (repeatable):
                                            an address or CIDR block (10.0.0.0/8), a host name
                                            (auth.example) or a suffix (*.example or .example: the
                                            domain and everything under it). Names are judged before
                                            they are resolved, addresses after; it beats every
-                                           allowance, --allow-all-destinations included
+                                           allowance, --allow-all-destinations included. Only the
+                                           proxy's own connection to a server it is configured with
+                                           is exempt, never what a client, filter or script asks for
               --connect-port <port|range>  also allow CONNECT (and SOCKS CONNECT) to this port or
                                            range, 8443 or 8000-8100 (repeatable); 443 only otherwise
               --connect-any-port           allow CONNECT to every port
