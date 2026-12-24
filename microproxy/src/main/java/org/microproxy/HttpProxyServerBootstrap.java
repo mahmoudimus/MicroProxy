@@ -566,7 +566,8 @@ public interface HttpProxyServerBootstrap {
      * for every client protocol (Envoy's {@code max_stream_duration}). Zero, the default (Envoy's
      * too), for no limit. A protocol policy ({@link ProtocolPolicy.Builder#maxStreamDuration}) and
      * a request's filters ({@link HttpFilters#maxStreamDuration()}) may override it. An exchange
-     * that takes longer is answered {@code 408}, or reset once its response has started.
+     * that takes longer is answered {@code 408}, or reset once its response has started. A {@code
+     * CONNECT} or an upgrade is under it until it is answered, its tunnel is not.
      *
      * @param duration the longest an exchange may take; zero for no limit
      * @return this bootstrap

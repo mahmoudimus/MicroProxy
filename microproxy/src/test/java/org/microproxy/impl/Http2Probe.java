@@ -81,7 +81,10 @@ public final class Http2Probe {
 
     /** Has another thread take the writer of the HTTP/2 connection to a chained proxy, until {@code release} counts down. */
     public static void takeWriter(HttpProxyServer proxy, java.util.concurrent.CountDownLatch release) {
-        Http2UpstreamConnection connection = ((DefaultHttpProxyServer) proxy).http2Proxies.connections().iterator().next();
+        takeWriter(((DefaultHttpProxyServer) proxy).http2Proxies.connections().iterator().next(), release);
+    }
+
+    static void takeWriter(Http2UpstreamConnection connection, java.util.concurrent.CountDownLatch release) {
         java.util.concurrent.CountDownLatch taken = new java.util.concurrent.CountDownLatch(1);
         Thread.ofVirtual().start(() -> {
             connection.writeLock.lock();

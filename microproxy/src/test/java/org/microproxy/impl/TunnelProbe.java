@@ -127,6 +127,12 @@ public final class TunnelProbe {
         return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).registry().tunnels(backend).size();
     }
 
+    /** Has another thread take the writer of {@code backend}'s one tunnel, until {@code release} counts down. */
+    public static void takeWriter(HttpProxyServer relay, String backend, java.util.concurrent.CountDownLatch release) {
+        Http2Probe.takeWriter(((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).registry().tunnels(backend).getFirst(),
+                release);
+    }
+
     /** {@return whether {@code relay}'s tunnels take new agents: false once it drains or its listeners stop} */
     public static boolean accepting(HttpProxyServer relay) {
         return ((TunnelListener) ((DefaultHttpProxyServer) relay).tunnel).accepting();

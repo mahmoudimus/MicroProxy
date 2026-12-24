@@ -2,7 +2,6 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -42,7 +41,8 @@ import org.microproxy.tls.SelfSignedSslContextSource;
  * {@code max_stream_duration} while an exchange's server connection is being set up: it ends at its
  * limit wherever it waits, with the {@code 408} of the limit, the connection it was making closed.
  * What it held of the pool and the circuit breakers (one of each here) goes back, so that the
- * request after it gets through. Every other timeout is far longer than the limit.
+ * request after it gets through. Every other timeout is far longer than the limit. A {@code CONNECT}'s
+ * set-up is {@link MaxStreamDurationConnectTest}'s.
  */
 @Timeout(60)
 class MaxStreamDurationSetupTest {
@@ -1232,16 +1232,5 @@ class MaxStreamDurationSetupTest {
         assertEquals(0, toServer("retry"));
         assertEquals(1, connections.get());
         assertAnswered("http://localhost/");
-    }
-
-    /** A {@code CONNECT} is never timed, its setup neither: the idle timeout ends this one. */
-    @Test
-    void aConnectIsNotTimed() throws Exception {
-        Silent chained = new Silent(MaxStreamDurationSetupTest::ok);
-        proxy = bootstrap().withIdleConnectionTimeout(Duration.ofMillis(3 * LIMIT_MILLIS))
-                .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(chained.server.address()))).start();
-        RawProxyClient.Response response = RawProxyClient.connect(client(), "localhost:443", LIMITED.strip());
-        assertNotEquals(408, response.status());
-        assertEquals(0, counter("downstream_rq_max_duration_reached"));
     }
 }

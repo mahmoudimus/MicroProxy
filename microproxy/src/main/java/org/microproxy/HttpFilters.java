@@ -324,7 +324,8 @@ public interface HttpFilters {
      * instead of what the {@link ProtocolPolicy} of the client's protocol says ({@link
      * ProtocolPolicy#maxStreamDuration()}), as Envoy's per-route {@code max_stream_duration}.
      * {@code null} (the default) keeps the policy's; {@link java.time.Duration#ZERO} turns the
-     * limit off for this exchange. In a {@link HttpFiltersChain} the first filter that returns a
+     * limit off for this exchange. A {@code CONNECT} or an upgrade is under it until it is answered,
+     * its tunnel is not. In a {@link HttpFiltersChain} the first filter that returns a
      * duration wins. The proxy asks once the filters are made; the limit still counts from the
      * request's start.
      *

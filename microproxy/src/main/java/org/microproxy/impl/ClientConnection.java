@@ -1093,6 +1093,24 @@ final class ClientConnection implements Runnable {
             }
         }
 
+        /**
+         * A {@code CONNECT} is answered now, which ends its limit: what comes after is the tunnel's.
+         * Returns false if the limit was up before: the answer is its {@code 408} then.
+         */
+        boolean answerConnect() {
+            ServerConnection taken = null;
+            durationLock.lock();
+            try {
+                taken = elapsed();
+                if (durationExceeded && !durationHandled) return false;
+                disarmDuration();
+                return true;
+            } finally {
+                durationLock.unlock();
+                if (taken != null) closeAtLimit(taken);
+            }
+        }
+
         /** Whether the request can be sent again, its body (if any) with it: kept whole so far. */
         boolean bodyReplayable() {
             return request instanceof FullHttpRequest || !body.hasBody()
@@ -3089,9 +3107,10 @@ final class ClientConnection implements Runnable {
      * HttpFilters#maxStreamDuration()}), else the policy's, once the filters are made. Zero turns
      * it off. The reads of the request body are under the same deadline ({@link
      * ClientChannel#maxDurationDeadline}), so an exchange whose client stops sending its body ends
-     * at it too. A {@code CONNECT} tunnel is never armed. An upgrade (an HTTP/1 {@code Upgrade}, a
-     * WebSocket or CONNECT-UDP over HTTP/2 or HTTP/3, which arrive as a {@code GET}) is timed
-     * until its {@code 101} (or {@code 200}) is relayed, then its timer stops.
+     * at it too. A {@code CONNECT}, one the proxy made up too, is timed until it is answered
+     * ({@link Exchange#answerConnect}). An upgrade (an HTTP/1 {@code Upgrade}, a WebSocket or
+     * CONNECT-UDP over HTTP/2 or HTTP/3, which arrive as a {@code GET}) is timed until its {@code
+     * 101} (or {@code 200}) is relayed. Then the timer stops.
      */
     private void armDuration(Exchange ex, java.time.Duration limit) {
         java.util.concurrent.ScheduledFuture<?> previous = ex.durationTimer;
@@ -3100,7 +3119,7 @@ final class ClientConnection implements Runnable {
             previous.cancel(false);
         }
         int arming;
-        long nanos = limit == null || ProxyUtils.isCONNECT(ex.request) || ex.durationDisarmed ? 0 : ByteReader.nanos(limit);
+        long nanos = limit == null || ex.durationDisarmed ? 0 : ByteReader.nanos(limit);
         ex.durationLock.lock();
         try {
             // A timer already running for the previous limit no longer acts.
@@ -3116,7 +3135,7 @@ final class ClientConnection implements Runnable {
         } finally {
             ex.durationLock.unlock();
         }
-        if (limit == null || limit.isZero() || ProxyUtils.isCONNECT(ex.request) || ex.durationDisarmed) {
+        if (limit == null || limit.isZero() || ex.durationDisarmed) {
             ex.channel.maxDurationDeadline(null);
             return;
         }
@@ -5278,6 +5297,7 @@ final class ClientConnection implements Runnable {
         RequestHash hash = tunnelHash(ex, backend);
         ex.tunnelHash = hash.present() && hash.setCookie() == null ? hash : RequestHash.NONE;
         for (int attempt = 0; conn == null; attempt++) {
+            if (clientGone(ex)) throw new ClientFailure(new IOException("the client left"));
             // The backend's circuit breakers count it as a relay's request (proxyRequest):
             // max_pending_requests while it waits for a stream, max_requests while the tunnel is
             // open (503 UO); the caller gives the slots back once the tunnel has closed.
@@ -5285,10 +5305,12 @@ final class ClientConnection implements Runnable {
                 return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(upstream), false);
             }
             ServerConnection stream = tunnelStream(ex, unprocessed);
+            // (Waited until its duration limit: no tunnel was found full.)
+            if (stream == null && ex.durationUp()) return durationReachedUnsent(ex);
             if (stream == null) return respondFailure(ex, noTunnelStream(ex, upstream), false);
             releasePending(ex);
             ex.attempt = stream.flowContext;
-            try {
+            try (RateLimiter.Bound bound = boundByLimit(ex)) {
                 conn = tunnelOverHttp2((Http2UpstreamStream) stream, hostAndPort, ex, null, Mode.TUNNEL);
             } catch (Http2UpstreamConnection.Unprocessed e) {
                 LOG.log(Level.DEBUG, ex.log + "CONNECT " + hostAndPort + " not processed by an agent of " + backend
@@ -7110,6 +7132,9 @@ final class ClientConnection implements Runnable {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
 
+        // (The filters may have held it for long: nothing is connected for a client that left.)
+        if (clientGone(ex)) throw new ClientFailure(new IOException("the client left"));
+
         // An HTTP/2 connection to the server that the session's requests can share makes connecting
         // now unnecessary, as a pooled connection would.
         Http2Origins.Key http2Key = mitm && server.http2Origins != null ? http2Key(ex, mode, hostAndPort, route.getFirst())
@@ -7118,7 +7143,8 @@ final class ClientConnection implements Runnable {
         if (http2Key != null) {
             try {
                 serverSession = server.http2Origins.session(http2Key,
-                        coalescing(ex, mode, hostAndPort, route.getFirst()), Math.max(1000, connectTimeoutMillis(ex)));
+                        coalescing(ex, mode, hostAndPort, route.getFirst()),
+                        ex.within(Math.max(1000, connectTimeoutMillis(ex))));
             } catch (IOException e) {
                 clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                 return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
@@ -7155,6 +7181,7 @@ final class ClientConnection implements Runnable {
                     }
                 } catch (SharedConnectionPool.PoolExhaustedException e) {
                     LOG.log(Level.DEBUG, ex.log + e.getMessage());
+                    if (ex.durationUp()) return durationReachedUnsent(ex);
                     clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                     return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                 } catch (ClientFailure e) {
@@ -7164,9 +7191,10 @@ final class ClientConnection implements Runnable {
                     return false;
                 } catch (IOException e) {
                     LOG.log(Level.DEBUG, ex.log + "CONNECT to " + hostAndPort + " failed: " + unwrap(e));
-                    // (An open circuit breaker is an answer of its own: no interception without the server.)
-                    if (!mitm || !ex.filters.proxyToServerAllowOfflineMitm() || e instanceof UpstreamCircuitBreakers.Overflow
-                            || e instanceof DestinationDeniedException) {
+                    // (An open circuit breaker is an answer of its own: no interception without the server.
+                    // So is the duration limit.)
+                    if (ex.durationUp() || !mitm || !ex.filters.proxyToServerAllowOfflineMitm()
+                            || e instanceof UpstreamCircuitBreakers.Overflow || e instanceof DestinationDeniedException) {
                         return respondFailure(ex, connectFailure(hostAndPort, e), false);
                     }
                     LOG.log(Level.DEBUG, ex.log + "intercepting " + hostAndPort + " without a server connection");
@@ -7559,6 +7587,10 @@ final class ClientConnection implements Runnable {
             return abort(ex, conn);
         }
         ResponseSource source = source(ResponseSource.PROXY, established, 200, response);
+        if (!ex.answerConnect()) {
+            if (conn != null) closeAtLimit(conn);
+            return durationReachedUnsent(ex);
+        }
         if (ex.implicit && response.status().code() / 100 != 2) {
             // The client sent no CONNECT, so it gets no answer in HTTP; a filter's refusal closes it.
             if (conn != null) conn.close();
@@ -7651,7 +7683,7 @@ final class ClientConnection implements Runnable {
     private void adoptForSession(Exchange ex, ServerConnection carrier, Mode mode, String hostAndPort,
             Http2Origins.Key http2Key) {
         serverConnections.remove(carrier.key, carrier);
-        try {
+        try (RateLimiter.Bound bound = boundByLimit(ex)) {
             Http2Origins.Key key = adoptionKey(ex, mode, hostAndPort, carrier, via, ex.proxyForm, http2Key);
             server.http2Origins.adopt(carrier, http2Key, key, http2Owner(mode, via, ex.proxyForm), null, hostAndPort, ex.log, false,
                     startLimit(ex));
@@ -8524,6 +8556,10 @@ final class ClientConnection implements Runnable {
             if (!(o instanceof HttpResponse response)) {
                 return abort(ex, conn);
             }
+            if (!ex.answerConnect()) {
+                closeAtLimit(conn);
+                return durationReachedUnsent(ex);
+            }
             ex.responseStarted = true;
             writeToClient(() -> ex.channel.writeHead(response, response.status().code() / 100 != 2));
             ResponseSource source = source(ResponseSource.SERVER, established, established.status().code(), response);
@@ -8671,8 +8707,11 @@ final class ClientConnection implements Runnable {
             reported = true;
             if (conn.http2) {
                 Http2Origins.Key adopted = adoptionKey(ex, Mode.TLS, hop.proxy, conn, hop.parent, false, http2Key);
-                ServerConnection stream = server.http2Origins.adopt(conn, http2Key, adopted,
-                        http2Owner(Mode.TLS, hop.parent, false), ex.flow, hop.proxy, ex.log, false, startLimit(ex));
+                ServerConnection stream;
+                try (RateLimiter.Bound bound = boundByLimit(ex)) {
+                    stream = server.http2Origins.adopt(conn, http2Key, adopted,
+                            http2Owner(Mode.TLS, hop.parent, false), ex.flow, hop.proxy, ex.log, false, startLimit(ex));
+                }
                 // (The route matched on the tunnel is the stream's now, its first.)
                 if (ex.routeMatchedOn == conn) ex.routeMatchedOn = stream;
                 return stream;
@@ -12321,6 +12360,8 @@ final class ClientConnection implements Runnable {
      */
     private boolean respondDirect(Exchange ex, HttpResponse response, boolean rewriteHeaders, ResponseSource source)
             throws IOException {
+        // (Their refusal is no HTTP, and goes out from here.)
+        if ((ex.socks != 0 || ex.implicit) && !ex.answerConnect()) return durationReachedUnsent(ex);
         if (ex.socks != 0) {
             return refuseSocks(ex, response, source);
         }
@@ -12365,7 +12406,8 @@ final class ClientConnection implements Runnable {
         }
         ex.channel.setKeepAlive(res, keepAlive);
         boolean bodyAllowed = Framing.responseMayHaveBody(res, ex.request.method());
-        if (!ex.startResponse()) return durationReached(ex, null);
+        // (A CONNECT's limit ends with any answer: its timer cuts none.)
+        if (ProxyUtils.isCONNECT(ex.request) && !ex.answerConnect() || !ex.startResponse()) return durationReached(ex, null);
         HttpResponse written = res;
         writeToClient(() -> ex.channel.writeComplete(written, bodyAllowed));
         countFull(ex, res, bodyAllowed);
@@ -12434,7 +12476,9 @@ final class ClientConnection implements Runnable {
      * CONNECT}'s answer, which the client does not get in HTTP.
      */
     private boolean refuseSocks(Exchange ex, HttpResponse response, ResponseSource source) {
-        int code = ex.socksFailure != null ? SocksHandshake.replyCode(ex.socksFailure)
+        // (At its duration limit as at the connect timeout.)
+        int code = ex.durationHandled ? Socks.REPLY_TTL_EXPIRED
+                : ex.socksFailure != null ? SocksHandshake.replyCode(ex.socksFailure)
                 : SocksHandshake.replyCode(response.status().code());
         LOG.log(Level.DEBUG, ex.log + "refusing SOCKS CONNECT " + ex.request.uri() + " with reply code " + code
                 + " (" + response.status() + ")");

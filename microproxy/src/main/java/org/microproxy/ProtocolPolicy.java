@@ -462,16 +462,19 @@ public final class ProtocolPolicy {
     }
 
     /**
-     * How long a whole exchange may take, from the request's first byte to the response's last;
-     * zero, the default (Envoy's too), for no limit (Envoy's {@code max_stream_duration}). A
+     * How long a whole exchange may take, from the request's first byte (over HTTP/2, from its
+     * complete head) to the response's last; zero, the default (Envoy's too), for no limit (Envoy's {@code max_stream_duration}). A
      * request's filters can choose for it ({@link HttpFilters#maxStreamDuration()}). Counts {@code
      * downstream_rq_max_duration_reached}.
      *
      * <p>An exchange that takes longer is ended: answered {@code 408} (flag {@code DT}, details
      * {@code max_duration_timeout}) if its response has not started, else reset (an HTTP/1
      * connection closed). Reads of the request body end at the same deadline. A {@code CONNECT}
-     * tunnel is not under it; an upgrade (an HTTP/1 {@code Upgrade}, a WebSocket or CONNECT-UDP
-     * flow over HTTP/2 or HTTP/3) is until its answer is relayed, then the tunnel is not.
+     * and an upgrade (an HTTP/1 {@code Upgrade}, a WebSocket or CONNECT-UDP flow over HTTP/2 or
+     * HTTP/3) are under it until they are answered, then the tunnel is not. So is the request of a
+     * SOCKS client, which gets the reply code of a connect timeout, and the connection to the server
+     * for a client that is redirected to the proxy, or a {@code tcp://} reverse proxy's: at the
+     * limit it is closed.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */
