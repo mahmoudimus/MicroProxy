@@ -53,6 +53,8 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     private final String logPrefix;
     /** Serializes the tunnel's writes with ending its output from another thread. */
     private final ReentrantLock tunnelOutput = new ReentrantLock();
+    /** The tunnel is closed: nothing but its END_STREAM is written any more. Guarded by {@link #tunnelOutput}. */
+    private boolean outputEnds;
     /** On a connection made for another authority than {@link #hostAndPort}. */
     private final boolean coalesced;
     private String webSocketKey;
@@ -328,7 +330,7 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
                 if (len == 0) return;
                 lockOutput();
                 try {
-                    if (!connection.sending(state)) throw new SocketException("the stream's output has ended");
+                    if (outputEnds || !connection.sending(state)) throw new SocketException("the stream's output has ended");
                     writeData(bytes, off, len);
                 } finally {
                     unlockOutput();
@@ -352,7 +354,7 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     public void endTunnelOutput() throws IOException {
         lockOutput();
         try {
-            if (connection.sending(state)) writeEnd(new HttpHeaders());
+            if (!outputEnds && connection.sending(state)) writeEnd(new HttpHeaders());
         } finally {
             unlockOutput();
         }
@@ -399,16 +401,22 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
      */
     @Override
     public void closeTunnel() {
+        boolean ends = false;
         if (tunnelOutput.tryLock()) {
-            // (As lockOutput: the END_STREAM is reported once the lock is let go.)
-            TrackedBytes.deferDrains();
-            Http2Endpoint.held(1);
             try {
-                if (connection.sending(state)) writeEnd(new HttpHeaders());
+                ends = !outputEnds && connection.sending(state);
+                outputEnds = true;
+            } finally {
+                tunnelOutput.unlock();
+            }
+        }
+        // (Without the lock: the END_STREAM may wait long for its turn, or for throttling, and a write that
+        // another thread makes is to fail meanwhile rather than wait for it.)
+        if (ends) {
+            try {
+                writeEnd(new HttpHeaders());
             } catch (IOException e) {
                 // reset below
-            } finally {
-                unlockOutput();
             }
         }
         close();

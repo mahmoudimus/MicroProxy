@@ -179,6 +179,12 @@ HTTPS session each are.
 - Before the response, the client gets `408` with the body `downstream duration timeout`. The HTTP/1 connection to the
   server is closed, and never used again. An HTTP/2 or HTTP/3 one loses only the stream.
 - While the proxy is still connecting, the `408` comes at the limit too. The connection it was making is closed.
+- So it does while the request waits to be sent: for [throttling](forward-proxy.md#throttling), or, on a shared HTTP/2
+  connection, for its turn or for flow-control window. A frame that has begun is still sent whole, so other requests go on.
+- If an HTTP/2 server stops reading in the middle of a frame, the exchange may end later. That connection closes once a
+  second has passed and no other request uses it, or at the idle timeout, if there is one.
+- So too if the HTTP/2 connection to the server runs through a chained HTTP/2 proxy: a frame that has begun waits for its
+  turn, or for window, on the proxy's connection, whatever the limit.
 - After the response began, the client's stream is reset or its HTTP/1 connection closed.
 - The body is under the same limit, whether it is passed on or held for filters.
 - An upgrade is an HTTP/1 `Upgrade`, or an extended `CONNECT` over HTTP/2 and HTTP/3. It is answered by the `101` or `200`.

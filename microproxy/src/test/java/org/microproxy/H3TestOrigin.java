@@ -79,7 +79,7 @@ final class H3TestOrigin implements AutoCloseable {
     final AtomicInteger webSockets = new AtomicInteger();
     /** Counted down as a {@code /hold} request arrives, whose answer waits for {@link #release}. */
     final java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
-    /** Lets {@code /hold} requests be answered ({@code hello over h3}). */
+    /** Lets {@code /hold} requests be answered ({@code hello over h3}), and an {@code /unread} one's body be read. */
     final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
     /** Whether connections made from now on send SETTINGS_ENABLE_CONNECT_PROTOCOL. */
     volatile boolean extendedConnect = true;
@@ -390,6 +390,14 @@ final class H3TestOrigin implements AutoCloseable {
             }
         }
 
+        private void awaitRelease(String path) throws IOException {
+            try {
+                if (!release.await(30, TimeUnit.SECONDS)) throw new IOException(path + " never released");
+            } catch (InterruptedException e) {
+                throw new InterruptedIOException();
+            }
+        }
+
         void handle(QuicStream s) throws IOException {
             long id = s.id();
             Http3FrameReader reader = new Http3FrameReader(s.getInputStream());
@@ -408,6 +416,7 @@ final class H3TestOrigin implements AutoCloseable {
                                 webSocket(s, reader, request);
                                 return;
                             }
+                            if (request.path().equals("/unread")) awaitRelease(request.path());
                         } else {
                             trailers = fields;
                         }
@@ -441,11 +450,7 @@ final class H3TestOrigin implements AutoCloseable {
                 out = path.equals("/hello") ? HELLO : "ok".getBytes(StandardCharsets.US_ASCII);
             } else if (path.equals("/hold")) {
                 held.countDown();
-                try {
-                    if (!release.await(30, TimeUnit.SECONDS)) throw new IOException("/hold never released");
-                } catch (InterruptedException e) {
-                    throw new InterruptedIOException();
-                }
+                awaitRelease(path);
                 out = HELLO;
             } else if (path.startsWith("/echo")) {
                 StringBuilder sb = new StringBuilder();

@@ -395,6 +395,12 @@ final class H2TestOrigin implements AutoCloseable {
                         Stream st;
                         lock.lock();
                         try {
+                            if (r.streamId() > lastStreamId) {
+                                // RFC 9113 section 6.4: for an idle stream, a connection error.
+                                writer.writeGoAway(lastStreamId, ErrorCode.PROTOCOL_ERROR, new byte[0]);
+                                writer.flush();
+                                throw new IOException("RST_STREAM for idle stream " + r.streamId());
+                            }
                             st = streams.remove(r.streamId());
                             if (st != null) resetsOfOpen.add(r.streamId());
                             resets.add(r.error());

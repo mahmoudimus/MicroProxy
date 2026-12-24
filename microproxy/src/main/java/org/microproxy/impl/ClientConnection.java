@@ -980,7 +980,7 @@ final class ClientConnection implements Runnable {
                 return true;
             } finally {
                 durationLock.unlock();
-                if (taken != null) taken.close();
+                if (taken != null) closeAtLimit(taken);
             }
         }
 
@@ -1023,7 +1023,7 @@ final class ClientConnection implements Runnable {
                 return durationExceeded;
             } finally {
                 durationLock.unlock();
-                if (taken != null) taken.close();
+                if (taken != null) closeAtLimit(taken);
             }
         }
 
@@ -1056,7 +1056,7 @@ final class ClientConnection implements Runnable {
                 return true;
             } finally {
                 durationLock.unlock();
-                if (taken != null) taken.close();
+                if (taken != null) closeAtLimit(taken);
             }
         }
 
@@ -3168,7 +3168,7 @@ final class ClientConnection implements Runnable {
      * it was using, if any, is closed unless it was given back.
      */
     private boolean durationReached(Exchange ex, ServerConnection conn) {
-        if (conn != null && ex.releasedServer != conn) conn.close();
+        if (conn != null && ex.releasedServer != conn) closeAtLimit(conn);
         // Under the lock: a timer still deciding whether the response has started must not take the
         // 408 for it, and reset that.
         ex.durationLock.lock();
@@ -5770,7 +5770,8 @@ final class ClientConnection implements Runnable {
             boolean expectsContinue = HttpUtil.is100ContinueExpected(request);
             HttpResponse response = null;
             boolean whole = !connect && request instanceof FullHttpRequest full && full.content().length > 0;
-            try (BoundedOutput.Limit limit = BoundedOutput.limit(whole ? conn.readTimeoutMillis() : 0)) {
+            try (BoundedOutput.Limit limit = BoundedOutput.limit(whole ? conn.readTimeoutMillis() : 0);
+                    RateLimiter.Bound bound = boundByLimit(ex)) {
                 ex.wroteIdempotent = Retries.idempotent(request.method());
                 ex.wroteRetriable = ex.retries == null || Retries.mayRetry(ex.retries.policy(), request);
                 // (Once more: a hook may have changed the method, or taken long.)
@@ -5827,7 +5828,8 @@ final class ClientConnection implements Runnable {
                     // response.
                     boolean finished = false;
                     if (!conn.multiplexed()) {
-                        try (BoundedOutput.Limit limit = BoundedOutput.limit(conn.readTimeoutMillis())) {
+                        try (BoundedOutput.Limit limit = BoundedOutput.limit(conn.readTimeoutMillis());
+                                RateLimiter.Bound bound = boundByLimit(ex)) {
                             finished = drainBufferedRequestBody(ex, conn);
                         } catch (ServerWriteFailure e) {
                             LOG.log(Level.DEBUG, ex.log + "server stopped reading the request body", e);
@@ -5844,7 +5846,8 @@ final class ClientConnection implements Runnable {
                         ex.pump = pump;
                     }
                 } else {
-                    try (BoundedOutput.Limit limit = BoundedOutput.limit(conn.readTimeoutMillis())) {
+                    try (BoundedOutput.Limit limit = BoundedOutput.limit(conn.readTimeoutMillis());
+                            RateLimiter.Bound bound = boundByLimit(ex)) {
                         pumpRequestBody(ex, conn);
                         ex.flow.mark(ClientFlowContext.REQUEST_SENT);
                     } catch (ServerWriteFailure e) {
@@ -6081,15 +6084,18 @@ final class ClientConnection implements Runnable {
         /** Monotonic counter bumped after every body write to {@code conn}. */
         volatile long progressCount;
         private volatile boolean done;
+        /** When the exchange's limit is up ({@link #limitAt}), taken before a response can start. */
+        private final long limitNanos;
 
         RequestPump(Exchange ex, ServerConnection conn) {
             this.ex = ex;
             this.conn = conn;
+            this.limitNanos = limitAt(ex);
             this.thread = Thread.ofVirtual().name(server.name + "-request-body-" + id).start(this::run);
         }
 
         private void run() {
-            try {
+            try (RateLimiter.Bound bound = boundUntil(limitNanos)) {
                 if (relayRequestBody(ex, conn, this)) {
                     sent = true;
                     ex.flow.mark(ClientFlowContext.REQUEST_SENT);
@@ -6399,7 +6405,8 @@ final class ClientConnection implements Runnable {
             HttpResponse response;
             // A throttled read's wait counts against the per-try timeout from the first byte waited
             // for: the whole head may arrive in that first read.
-            try (RateLimiter.Bound bound = ex.perTryDeadline != 0 ? RateLimiter.bound(ex.perTryDeadline) : null) {
+            try (RateLimiter.Bound limit = boundByLimit(ex);
+                    RateLimiter.Bound bound = ex.perTryDeadline != 0 ? RateLimiter.bound(ex.perTryDeadline) : null) {
                 if (ex.perTryDeadline != 0) {
                     awaitPerTry(ex, conn);
                     if (conn.awaitResponseHead()) {
@@ -9887,7 +9894,7 @@ final class ClientConnection implements Runnable {
             String hostAndPort, Exchange ex) throws IOException {
         LOG.log(Level.DEBUG, ex.log + "HTTP/2 to " + hostAndPort + (carrier.priorKnowledge ? " (prior knowledge)" : " (ALPN h2)"));
         Http2Origins.Key key = adoptionKey(ex, mode, hostAndPort, carrier, via, ex.proxyForm, lookupKey);
-        try (RateLimiter.Bound bound = setupBound(ex)) {
+        try (RateLimiter.Bound bound = boundByLimit(ex)) {
             return server.http2Origins.adopt(carrier, lookupKey, key, http2Owner(mode, via, ex.proxyForm),
                     ex.flow, hostAndPort, ex.log, ProxyUtils.isHEAD(ex.request), startLimit(ex));
         }
@@ -10278,7 +10285,7 @@ final class ClientConnection implements Runnable {
      */
     private ServerConnection connect(String hostAndPort, Exchange ex, List<ChainedProxy> route, Mode mode, Hop via,
             int priorFailures, IOException prior, Existing existing) throws IOException {
-        try (RateLimiter.Bound bound = setupBound(ex)) {
+        try (RateLimiter.Bound bound = boundByLimit(ex)) {
             return connectInTime(hostAndPort, ex, route, mode, via, priorFailures, prior, existing);
         }
     }
@@ -10288,9 +10295,29 @@ final class ClientConnection implements Runnable {
      * what is throttled, and for its turn to write on a connection it shares: closing a connection
      * ends neither.
      */
-    private static RateLimiter.Bound setupBound(Exchange ex) {
+    private static RateLimiter.Bound boundByLimit(Exchange ex) {
+        return boundUntil(limitAt(ex));
+    }
+
+    /** {@link #boundByLimit}, for a limit that is up at {@code nanos} ({@link #limitAt}). */
+    private static RateLimiter.Bound boundUntil(long nanos) {
+        return nanos == 0 ? () -> {} : RateLimiter.boundTurns(nanos);
+    }
+
+    /** When {@code ex}'s duration limit is up ({@link System#nanoTime}); 0 without one, or once its response has started. */
+    private static long limitAt(Exchange ex) {
         long left = ex.durationLeft();
-        return left == Long.MAX_VALUE ? () -> {} : RateLimiter.boundSetup((System.nanoTime() + left) | 1);
+        return left == Long.MAX_VALUE ? 0 : (System.nanoTime() + left) | 1;
+    }
+
+    /**
+     * Closes {@code conn} as its exchange's limit is up, on the exchange's own thread: its stream's
+     * reset does not wait here for its turn on a connection it shares.
+     */
+    private static void closeAtLimit(ServerConnection conn) {
+        try (RateLimiter.Bound bound = boundUntil(System.nanoTime() | 1)) {
+            conn.close();
+        }
     }
 
     /** {@link #connect(String, Exchange, List, Mode, Hop, int, IOException, Existing)}, whose waits are bounded. */
