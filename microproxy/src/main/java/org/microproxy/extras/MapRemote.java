@@ -136,8 +136,8 @@ public final class MapRemote implements HttpFiltersSource {
                 String scheme = Specs.scheme(mapped);
                 String host = FlowFilter.urlHost(mapped);
                 if (!(scheme.equals("http") || scheme.equals("https")) || host.isEmpty()) {
-                    LOG.log(Level.WARNING, "map_remote: ignoring " + mapped + " (from " + url
-                            + "): not an absolute http(s) URL");
+                    LOG.log(Level.WARNING, "map_remote: ignoring " + HttpLogger.loggedUrl(mapped) + " (from "
+                            + HttpLogger.loggedUrl(url) + "): not an absolute http(s) URL");
                     continue;
                 }
                 setUrl(r, mapped);

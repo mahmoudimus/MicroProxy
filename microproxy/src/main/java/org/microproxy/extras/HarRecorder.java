@@ -353,7 +353,7 @@ public final class HarRecorder implements HttpFiltersSource, Closeable {
                 if (filter != FlowFilter.ALL && !filter.matches(flowForFilter())) return;
                 add(entry(source, error));
             } catch (RuntimeException e) {
-                LOG.log(Level.WARNING, "cannot record " + url + " in HAR", e);
+                LOG.log(Level.WARNING, "cannot record " + HttpLogger.loggedUrl(url) + " in HAR", e);
             }
         }
 

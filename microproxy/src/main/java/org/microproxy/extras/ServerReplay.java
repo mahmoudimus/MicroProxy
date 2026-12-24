@@ -222,12 +222,13 @@ public final class ServerReplay implements HttpFiltersSource {
             if (recorded != null) return replay(recorded);
             return switch (extra.kind()) {
                 case "kill" -> {
-                    LOG.log(Level.WARNING, "server replay: killed non-replay request " + url);
+                    LOG.log(Level.WARNING, "server replay: killed non-replay request " + HttpLogger.loggedUrl(url));
                     kill = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(444));
                     yield kill;
                 }
                 case "status" -> {
-                    LOG.log(Level.WARNING, "server replay: returned " + extra.status() + " for non-replay request " + url);
+                    LOG.log(Level.WARNING, "server replay: returned " + extra.status() + " for non-replay request "
+                            + HttpLogger.loggedUrl(url));
                     yield new Replayed(HttpResponseStatus.valueOf(extra.status()), new byte[0]);
                 }
                 default -> null;

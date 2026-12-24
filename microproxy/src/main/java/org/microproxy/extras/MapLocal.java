@@ -240,25 +240,25 @@ public final class MapLocal implements HttpFiltersSource {
             if (!(httpObject instanceof HttpRequest r)) return null;
             request = r;
             String url = Specs.url(r, ctx);
-            boolean matched = false;
-            List<Path> tried = new ArrayList<>();
+            // (The rules' own paths, for the log: the files' names are the request's, decoded, and may hold its query.)
+            List<Path> matched = new ArrayList<>();
             for (Rule rule : rules) {
                 if (!rule.filter().matches(flow(null)) || !rule.pattern().matcher(url).find()) continue;
-                matched = true;
-                List<Path> candidates = rule.candidates(url);
-                tried.addAll(candidates);
-                for (Path candidate : candidates) {
+                if (!matched.contains(rule.path())) matched.add(rule.path());
+                for (Path candidate : rule.candidates(url)) {
                     if (!Files.isRegularFile(candidate) || !inside(rule.path(), candidate)) continue;
                     try {
                         return serve(candidate);
                     } catch (IOException e) {
-                        LOG.log(Level.WARNING, "map_local: cannot read " + candidate + ": " + e.getMessage());
+                        LOG.log(Level.WARNING, "map_local: cannot read a file for " + HttpLogger.loggedUrl(url) + " in "
+                                + rule.path() + ": " + e.getClass().getSimpleName());
                     }
                 }
             }
-            if (!matched) return null;
+            if (matched.isEmpty()) return null;
             if (LOG.isLoggable(Level.DEBUG)) {
-                LOG.log(Level.DEBUG, "map_local: no file for " + url + " among " + tried);
+                LOG.log(Level.DEBUG, "map_local: no file for " + HttpLogger.loggedUrl(url) + " in "
+                        + String.join(", ", matched.stream().map(Path::toString).toList()));
             }
             return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.NOT_FOUND);
         }

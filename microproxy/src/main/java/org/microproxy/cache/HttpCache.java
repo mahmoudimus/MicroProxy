@@ -357,7 +357,7 @@ public final class HttpCache implements HttpFiltersSource {
             if (compressionOverridden()) {
                 // Entries are made only under the compressor's own settings: a stored variant and
                 // the 304s that revalidate it are then described alike.
-                LOG.log(System.Logger.Level.DEBUG, () -> "not caching " + key
+                LOG.log(System.Logger.Level.DEBUG, () -> "not caching " + org.microproxy.extras.HttpLogger.loggedUrl(key)
                         + ": the exchange has a per-route compression config");
                 bypassed = true;
                 head = false;

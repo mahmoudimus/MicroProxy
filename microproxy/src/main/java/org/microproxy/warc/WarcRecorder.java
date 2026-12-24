@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.microproxy.FlowContext;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersSource;
+import org.microproxy.extras.HttpLogger;
 import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.DefaultHttpResponse;
 import org.microproxy.http.HttpContent;
@@ -249,7 +250,7 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
                 recorded.incrementAndGet();
             } catch (IOException | UncheckedIOException e) {
                 failures.incrementAndGet();
-                LOG.log(Level.WARNING, "cannot record " + targetUri + " in WARC: " + e.getMessage());
+                LOG.log(Level.WARNING, "cannot record " + HttpLogger.loggedUrl(targetUri) + " in WARC: " + e.getMessage());
             } finally {
                 closeSpools();
             }
@@ -287,7 +288,7 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
 
         private void abandon(UncheckedIOException e) {
             failures.incrementAndGet();
-            LOG.log(Level.WARNING, "cannot record " + targetUri + " in WARC: " + e.getMessage());
+            LOG.log(Level.WARNING, "cannot record " + HttpLogger.loggedUrl(targetUri) + " in WARC: " + e.getMessage());
             closeSpools();
             request = null;
         }

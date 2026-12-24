@@ -114,7 +114,8 @@ public final class ClientReplay {
                     try {
                         statuses.set(index, send(e));
                     } catch (IOException | RuntimeException ex) {
-                        LOG.log(Level.WARNING, "client replay of " + e.method() + " " + e.url() + " failed: " + ex);
+                        LOG.log(Level.WARNING, "client replay of " + e.method() + " " + HttpLogger.loggedUrl(e.url())
+                                + " failed: " + ex);
                     } finally {
                         slots.release();
                     }
@@ -130,7 +131,7 @@ public final class ClientReplay {
     private int send(RecordedExchange e) throws IOException {
         String url = e.url();
         int start = url.indexOf("://");
-        if (start < 0) throw new IOException("not an absolute URL: " + url);
+        if (start < 0) throw new IOException("not an absolute URL");
         int end = start + 3;
         while (end < url.length() && "/?#".indexOf(url.charAt(end)) < 0) end++;
         String authority = url.substring(start + 3, end);

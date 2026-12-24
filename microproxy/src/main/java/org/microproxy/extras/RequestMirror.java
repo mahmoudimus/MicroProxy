@@ -639,15 +639,16 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             pieces.clear();
             pieces.add(ABORT);
             if (outcome != Outcome.SENT && LOG.isLoggable(Level.DEBUG)) {
-                LOG.log(Level.DEBUG, "mirror copy " + firstLine() + " to " + to + " "
+                LOG.log(Level.DEBUG, "mirror copy " + logged() + " to " + to + " "
                         + outcome.name().toLowerCase(Locale.ROOT) + ": " + why);
             }
             return true;
         }
 
-        private String firstLine() {
-            int eol = head.indexOf('\r');
-            return eol > 0 ? head.substring(0, eol) : head;
+        /** The copy's method and path, for a log line. */
+        private String logged() {
+            int target = head.indexOf(' ') + 1;
+            return head.substring(0, target) + HttpLogger.loggedUrl(head.substring(target, head.lastIndexOf(' ', head.indexOf('\r'))));
         }
 
         private void close() {

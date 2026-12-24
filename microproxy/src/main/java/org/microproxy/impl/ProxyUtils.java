@@ -209,6 +209,26 @@ public final class ProxyUtils {
     }
 
     /**
+     * Whether a {@code /}, {@code ?} or {@code #} may stand in the user information of a URL, which then
+     * goes on to an {@code @} behind it: {@code http://user:pa/ss@host/} reads as the host {@code user}. It
+     * may when an {@code @} follows and there is a {@code :} or {@code @} before, or when one follows in the path
+     * other than at the start of a segment ({@code /@name}). Neither side of that {@code @} can be shown
+     * then: the one may be a password, and the other a query ({@code http://host:81/?mail=a@b&token=...}).
+     *
+     * @param authority what stands for the URL's authority, up to the first of the three
+     * @param rest what follows it
+     * @return whether it may
+     */
+    public static boolean hidesUserInformation(String authority, String rest) {
+        if (rest.indexOf('@') < 0) return false;
+        if (authority.indexOf(':') >= 0 || authority.indexOf('@') >= 0) return true;
+        for (int i = 1; rest.startsWith("/") && i < rest.length() && "?#".indexOf(rest.charAt(i)) < 0; i++) {
+            if (rest.charAt(i) == '@' && rest.charAt(i - 1) != '/') return true;
+        }
+        return false;
+    }
+
+    /**
      * Whether the authority a request names carries user information ({@code user@host}): that of
      * an absolute URI, or, when the URI is in origin-form, the {@code Host} header's.
      *
