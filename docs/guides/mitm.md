@@ -43,6 +43,7 @@ curl -x http://127.0.0.1:8080 --cacert microproxy-ca.pem https://example.com/
 | `--mitm` | opens HTTPS |
 | `--mitm-ca <file.p12>` | keeps the CA in this file; the certificate goes next to it, as `<name>.pem` |
 | `--mitm-ca-password <pw>` | the file's password; `microproxy` if you set none |
+| `--mitm-ca-password-file <file>` | the same, from the first line of a file, which keeps it out of the process list |
 | `--mitm-trust-all` | does not check servers' certificates, with `--mitm` |
 
 **Protect the CA.** Whoever has its key can pose as any site to every client that trusts it. Set your own password and

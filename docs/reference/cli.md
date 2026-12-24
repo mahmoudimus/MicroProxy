@@ -52,6 +52,7 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--decompress-requests-ignore-no-transform` | decompress also when the request's `Cache-Control` says `no-transform` | `decompress_requests_ignore_no_transform` |
 | `--listener-keystore <file>` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2, and the certificate --http3 presents) | `listener_keystore` |
 | `--listener-keystore-password <pw>` | the key store's password (default empty) | `listener_keystore_password` |
+| `--listener-keystore-password-file <file>` | the same, the file's first line as it is: spaces at its ends belong to the password |  |
 | `--help` | show this help |  |
 | `-h` | the same as `--help` | |
 
@@ -128,6 +129,7 @@ java -jar microproxy.jar --mode agent:https://relay.example.com:8443 --tunnel-ba
 | `--tunnel-client-cert <file>` | with --mode agent:, client certificate presented to relays: PEM chain (paired with `--tunnel-client-key`), combined PEM (cert and key in one file), or PKCS#12/JKS key store (with optional `--tunnel-client-key-password`); see [Client certificates](../guides/reverse-tunnels.md#client-certificates) | `tunnel_client_cert` |
 | `--tunnel-client-key <file>` | with --mode agent:, PEM private key (unencrypted or encrypted PKCS#8, SEC1 EC, or PKCS#1 RSA) or DER PKCS#8 key for `--tunnel-client-cert` | `tunnel_client_key` |
 | `--tunnel-client-key-password <pw>` | with --mode agent:, password for an encrypted PKCS#8 `--tunnel-client-key` or a PKCS#12/JKS `--tunnel-client-cert` | `tunnel_client_key_password` |
+| `--tunnel-client-key-password-file <file>` | the same, the file's first line as it is: spaces at its ends belong to the password |  |
 | `--tunnel-via <url|env|off>` | with --mode agent:, outbound HTTP/HTTPS proxy the agent dials relays through with `CONNECT` (`http(s)://[user:pw@]host[:port]`), `env` to read `HTTPS_PROXY`/`NO_PROXY`, or `off`/`direct` to clear a `--config` file's proxy; see [Agent](../guides/reverse-tunnels.md#agent) | `tunnel_via` |
 | `--tunnel-no-proxy <list>` | with --mode agent:, relays dialed directly despite `--tunnel-via` (`NO_PROXY` syntax, e.g. `localhost,.corp,10.0.0.0/8`) | `tunnel_no_proxy` |
 | `--tunnel-health-check <spec>` | with --mode agent:, probe the target with `GET <path>`: `<path>[,interval=<d>][,timeout=<d>][,unhealthy=<n>][,healthy=<n>]` (defaults: `interval=5s`, `timeout=2s`, `unhealthy=3`, `healthy=2`; units `ms`, `s`, `m`, `h`), or `off`; pauses tunnels while unhealthy; see [Several agents and draining](../guides/reverse-tunnels.md#several-agents-and-draining) | `tunnel_health_check` |
@@ -219,6 +221,7 @@ See [Open HTTPS](../guides/mitm.md), [TCP hosts](../guides/tcp-hooks.md#tcp-host
 | `--mitm` | intercept HTTPS with a generated CA |  |
 | `--mitm-ca <file.p12>` | CA key store for --mitm (created if missing; default ./microproxy-ca.p12) |  |
 | `--mitm-ca-password <pw>` | key store password (default "microproxy") |  |
+| `--mitm-ca-password-file <file>` | the same, the file's first line as it is: spaces at its ends belong to the password |  |
 | `--mitm-trust-all` | do not validate upstream server certificates |  |
 | `--ignore-hosts <regex>` | tunnel TLS to matching host:port names (CONNECT target or SNI) untouched; repeatable | `ignore_hosts` |
 | `--allow-hosts <regex>` | intercept only TLS to matching host:port names; repeatable | `allow_hosts` |
