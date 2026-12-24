@@ -58,13 +58,53 @@ public final class Http2Probe {
                     endpoint.writeLock.unlock();
                 }
             });
-            while (!endpoint.writeLock.hasQueuedThread(other)) Thread.onSpinWait();
+            while (!endpoint.writeLock.hasQueuedThread(other)) Thread.yield();
         };
     }
 
-    /** Whether a thread has the writer of an HTTP/2 connection to a chained proxy. */
+    /** Whether a thread has the writer of an HTTP/2 connection to a server or a chained proxy. */
     public static boolean writerTaken(HttpProxyServer proxy) {
-        return ((DefaultHttpProxyServer) proxy).http2Proxies.connections().stream().anyMatch(c -> c.writeLock.isLocked());
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) proxy;
+        return java.util.stream.Stream.of(server.http2Origins, server.http2Proxies).filter(java.util.Objects::nonNull)
+                .flatMap(o -> o.connections().stream()).anyMatch(c -> c.writeLock.isLocked());
+    }
+
+    /** Has a write on a connection whose streams are cancelled taken for stuck after {@code time}; null for the usual one. */
+    public static void stuckAfter(java.time.Duration time) {
+        Http2UpstreamConnection.stuckNanos = time == null ? java.util.concurrent.TimeUnit.SECONDS.toNanos(1) : time.toNanos();
+    }
+
+    /** Has {@code looked} run each time a connection is looked at for such a write; null for nothing. */
+    public static void onStuckLook(Runnable looked) {
+        Http2UpstreamConnection.looked = looked == null ? () -> {} : looked;
+    }
+
+    /** Has another thread take the writer of the HTTP/2 connection to a chained proxy, until {@code release} counts down. */
+    public static void takeWriter(HttpProxyServer proxy, java.util.concurrent.CountDownLatch release) {
+        Http2UpstreamConnection connection = ((DefaultHttpProxyServer) proxy).http2Proxies.connections().iterator().next();
+        java.util.concurrent.CountDownLatch taken = new java.util.concurrent.CountDownLatch(1);
+        Thread.ofVirtual().start(() -> {
+            connection.writeLock.lock();
+            try {
+                taken.countDown();
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                connection.writeLock.unlock();
+            }
+        });
+        try {
+            taken.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** How many cancelled streams the proxy's HTTP/2 connections to servers have yet to reset. */
+    public static long cancelled(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).http2Origins.connections().stream()
+                .mapToLong(Http2UpstreamConnection::cancelledStreams).sum();
     }
 
     /** Whether each HTTP/2 connection's write lock is fair: first those to clients, then those to servers or agents. */

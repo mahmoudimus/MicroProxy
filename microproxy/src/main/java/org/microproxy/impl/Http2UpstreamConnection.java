@@ -533,6 +533,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     }
 
     private void startUp(long limitNanos) throws IOException {
+        // (Nobody else has it yet: the limit of the request it is made for ends its writes.)
+        shared = false;
         Socket socket = carrier.socket;
         // Raw socket streams, throttled like the carrier's; the carrier's own reader and writer,
         // which nothing has used yet, are left alone. Bytes are counted per stream, by frame. A
@@ -540,10 +542,10 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         // is throttled and counted in its cluster by that connection.
         boolean overStream = carrier.overHttp2Stream();
         InputStream raw = socket.getInputStream();
-        OutputStream rawOut = socket.getOutputStream();
+        OutputStream rawOut = timed(socket.getOutputStream());
         if (!overStream) {
             raw = server.readLimiter.wrap(raw);
-            rawOut = server.writeLimiter.wrap(rawOut);
+            rawOut = server.writeLimiter.wrapShared(rawOut);
         }
         ProxyStats.ClusterStats cluster = carrier.cluster;
         if (cluster.enabled && !overStream) {
@@ -607,6 +609,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         countRead(first);
         onFrame(settings);
         socket.setSoTimeout(0);
+        shared = true;
         LOG.log(Level.DEBUG, logPrefix + "HTTP/2 to the " + peer()
                 + (socket instanceof SSLSocket ? " (ALPN h2)" : " (prior knowledge)") + ", at most "
                 + describe(peerSettings.maxConcurrentStreams()) + " streams");
@@ -1360,6 +1363,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                     throw new Unprocessed("the agent takes no new streams now");
                 }
                 s.id = (int) nextStreamId;
+                s.unopened = true;
                 nextStreamId += 2;
                 streams.put(s.id, s);
                 flow.addStream(s.id);
@@ -1476,12 +1480,97 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /** Resets {@code s} if it is to be ({@code rst}). Its place is given back whatever the write throws. */
     private void cancel(StreamState s, boolean rst) {
+        endIfStuck();
         if (rst) {
             countReset(s);
             writeReset(s, s.id, ErrorCode.CANCEL, () -> cancelled(s, true));
         } else {
             cancelled(s, false);
         }
+    }
+
+    /** How long a write may take once a stream is cancelled, if nobody uses the connection any more. (Shorter in tests.) */
+    static volatile long stuckNanos = TimeUnit.SECONDS.toNanos(1);
+    /** Run as {@link #endIfStuck} looks, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable looked = () -> {};
+    /** When the write in progress began to wait for the socket, or 0. */
+    private volatile long socketWriteNanos;
+
+    /**
+     * Since when the write in progress waits for the socket, or 0. That of a connection in a tunnel on
+     * another's stream is the other's: before that, it waits for its turn there, or for window.
+     */
+    private long waitingForSocket() {
+        long own = socketWriteNanos;
+        return own != 0 && carrier.through instanceof Http2UpstreamStream tunnel
+                ? tunnel.connection().waitingForSocket() : own;
+    }
+
+    /** {@code out}, the socket's, with {@link #socketWriteNanos} kept. */
+    private OutputStream timed(OutputStream out) {
+        return new java.io.FilterOutputStream(out) {
+            @Override
+            public void write(int b) throws IOException {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+                socketWriteNanos = nanoTime();
+                try {
+                    out.write(b, off, len);
+                } finally {
+                    socketWriteNanos = 0;
+                }
+            }
+
+            // (Where what goes to a stream of another connection is written.)
+            @Override
+            public void flush() throws IOException {
+                socketWriteNanos = nanoTime();
+                try {
+                    out.flush();
+                } finally {
+                    socketWriteNanos = 0;
+                }
+            }
+        };
+    }
+
+    /** {@link #endIfStuck} is to look. */
+    private final AtomicBoolean looking = new AtomicBoolean();
+
+    /**
+     * A stream was cancelled, or its exchange done with it since the server reset it, maybe amid a write
+     * that goes on, as the server reads nothing: that does not end it, and the exchange may wait for it. A
+     * frame is not cut on a connection that goes on, so the connection closes, once nobody else uses it.
+     * (A write that throttling holds back goes on: only the socket's time counts.)
+     */
+    private void endIfStuck() {
+        // (A tunnel is the agent's, and its PINGs tell whether it is alive.)
+        if (tunnel || !looking.compareAndSet(false, true)) return;
+        UpstreamConnectionLimits.schedule(() -> {
+            looking.set(false);
+            if (Tls.TEST_HOOKS) looked.run();
+            // (The writer may be taken by one that has yet to write, a frame interceptor's say.)
+            if (closed || !writeLock.isLocked() && cancelledStreams() == 0) return;
+            long started = waitingForSocket();
+            boolean used;
+            stateLock.lock();
+            try {
+                if (closed) return;
+                used = reserved > cancelledStreams() || started == 0 || nanoTime() - started < stuckNanos;
+                if (!used) unused = true;
+            } finally {
+                stateLock.unlock();
+            }
+            if (used) {
+                endIfStuck();
+                return;
+            }
+            LOG.log(Level.DEBUG, logPrefix + "closing: the server reads nothing, and all streams are cancelled");
+            close(new SocketTimeoutException("the server stopped reading"));
+        }, stuckNanos);
     }
 
     /**
@@ -1880,6 +1969,16 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         stateLock.lock();
         try {
             return reserved;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** Of {@link #streamCount}, those that were reset. */
+    long cancelledStreams() {
+        stateLock.lock();
+        try {
+            return streams.values().stream().filter(s -> s.reset).count();
         } finally {
             stateLock.unlock();
         }

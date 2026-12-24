@@ -175,6 +175,8 @@ abstract class Http2Endpoint {
         volatile IOException resetCause;
         /** No more frames may be written for the stream (RST_STREAM sent or received). Written under writeLock or stateLock. */
         volatile boolean rstWritten;
+        /** It has its id, and its HEADERS are still to be written. Guarded by {@link #writeLock}. */
+        boolean unopened;
         /**
          * An agent asked for a tunnel on it: the frame interceptor sees none of its frames, and its
          * bytes are its connection's for the trackers.
@@ -416,6 +418,7 @@ abstract class Http2Endpoint {
             try {
                 if (Tls.TEST_HOOKS) writing.accept(this, opening);
                 action.run();
+                if (opening) s.unopened = false;
                 if (flush) {
                     writer.flush();
                     handedUnflushed = false;
@@ -471,7 +474,7 @@ abstract class Http2Endpoint {
 
     /**
      * {@link #lockWrites}, but waiting no longer than this thread does for its turn ({@link
-     * RateLimiter#turnBy}), if it is setting a request's connection up under a limit.
+     * RateLimiter#turnBy}), if it is sending a request, or setting its connection up, under a limit.
      *
      * @return whether it has the lock
      */
@@ -483,7 +486,9 @@ abstract class Http2Endpoint {
         }
         if (Tls.TEST_HOOKS) checkMayWrite();
         try {
-            if (!writeLock.tryLock(Math.max(0, by - System.nanoTime()), TimeUnit.NANOSECONDS)) return false;
+            // (Past the time there is no turn, though the writer be free: nothing more of it is sent.)
+            long left = by - System.nanoTime();
+            if (left <= 0 || !writeLock.tryLock(left, TimeUnit.NANOSECONDS)) return false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
@@ -491,6 +496,16 @@ abstract class Http2Endpoint {
         writesLocked();
         return true;
     }
+
+    /**
+     * Others use the connection, or may: what is written on it under {@link #writeLock} is not cut short by
+     * the writing thread's {@link RateLimiter#turnBy}, which is for its turn alone. The connection's bytes
+     * may go through a stream of another connection, where they wait for a turn and for window too, and
+     * a frame that ends there half written ends this connection for all.
+     */
+    volatile boolean shared = true;
+    /** The {@link RateLimiter#turnBy} of the thread that has {@link #writeLock}, which it has back after. */
+    private long turnBefore;
 
     /**
      * What a write fails with that did not get its turn ({@link #lockWritesInTime}), or a window, in
@@ -503,7 +518,9 @@ abstract class Http2Endpoint {
     private void writesLocked() {
         TrackedBytes.deferDrains();
         held(1);
-        if (writeLock.getHoldCount() == 1) writeHanded();
+        if (writeLock.getHoldCount() > 1) return;
+        turnBefore = shared ? RateLimiter.turnBy(0) : RateLimiter.turnBy();
+        writeHanded();
     }
 
     /**
@@ -534,6 +551,7 @@ abstract class Http2Endpoint {
                 if (handedFailed) done.addFirst(this::writeFailed);
                 handedFailed = false;
             }
+            RateLimiter.turnBy(turnBefore);
         }
         held(-1);
         writeLock.unlock();
@@ -810,7 +828,7 @@ abstract class Http2Endpoint {
         if (len == 0) return 0;
         int idle = server.idleTimeoutMillis();
         long remaining = idle > 0 ? TimeUnit.MILLISECONDS.toNanos(idle) : Long.MAX_VALUE;
-        // (While a request's connection is set up, no longer than its limit leaves: lockWritesInTime.)
+        // (For a request under a limit, no longer than that leaves: lockWritesInTime.)
         long by = RateLimiter.turnBy();
         if (by != 0) remaining = Math.min(remaining, by - System.nanoTime());
         boolean blocked = false;
@@ -903,15 +921,22 @@ abstract class Http2Endpoint {
             hand(once(s, reset), done);
             return;
         }
+        writeReset(s, reset, done);
+    }
+
+    /** {@link #writeReset(Stream, int, ErrorCode, Runnable)} on any other thread, for a RST_STREAM the interceptor has seen. */
+    private void writeReset(Stream s, FrameWrite reset, Runnable done) {
         boolean failed = false;
         if (!lockWritesInTime()) {
-            // (Whoever ends its setup does not wait for this one's turn either.)
-            Thread.ofVirtual().name("microproxy-h2-reset").start(() -> writeReset(s, id, code, done));
+            // (An exchange that ends at its limit does not wait for this one's turn either.)
+            Thread.ofVirtual().name("microproxy-h2-reset").start(() -> writeReset(s, reset, done));
             return;
         }
         try {
             if (s != null) {
-                if (s.rstWritten) return;
+                // (Never opened, as something threw before its HEADERS: to the peer it is idle, and its
+                // RST_STREAM a connection error.)
+                if (s.rstWritten || s.unopened) return;
                 s.rstWritten = true;
             }
             if (writesFailed || closed) return;

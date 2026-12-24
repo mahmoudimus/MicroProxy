@@ -53,7 +53,7 @@ class Http2UpstreamWriteFailureTest {
      * proxy's SETTINGS, then what a test adds ({@link #input}), until it is closed; its output
      * is kept ({@link #written}).
      */
-    private static final class FakeSocket extends Socket {
+    static final class FakeSocket extends Socket {
         private static final byte[] END = new byte[0];
         final CountDownLatch closed = new CountDownLatch(1);
         final java.util.concurrent.BlockingQueue<byte[]> input = new java.util.concurrent.LinkedBlockingQueue<>();
