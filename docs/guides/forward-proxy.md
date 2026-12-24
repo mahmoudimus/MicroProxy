@@ -143,6 +143,10 @@ closed.
 
 ### Load balancers and direct clients on one port
 
+**HTTP/3 and transparent QUIC have no PROXY header.** Whoever reaches the UDP port would go round the load balancer, so
+the proxy does not start with both. `--quic-without-proxy-protocol` allows it, if a firewall guards the port for you. The
+proxy does not advertise HTTP/3 then.
+
 `--proxy-protocol-mode optional` reads the header only when there is one.
 
 > **Optional PROXY protocol lets any client choose its address.** Any client that can reach the listener can send a

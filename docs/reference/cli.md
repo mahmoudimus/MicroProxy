@@ -257,6 +257,7 @@ See [HTTP/3 and QUIC](../guides/http3.md), [Transparent QUIC](../guides/transpar
 | `--no-http3-alt-svc` | with --http3, do not advertise it with Alt-Svc | `http3_alt_svc=false` |
 | `--http3-retry` | validate QUIC clients' addresses with a Retry first (--http3 and --transparent-quic-port) | `http3_retry` |
 | `--http3-0rtt` | accept 0-RTT early data from resuming HTTP/3 clients (--http3, --transparent-quic-port and --masque-intercept-quic): replayable, so unsafe methods get 425 and the rest go on with Early-Data: 1 | `http3_0rtt` |
+| `--quic-without-proxy-protocol` | with `--accept-proxy-protocol`, serve `--http3` and `--transparent-quic-port` clients all the same: QUIC has [no PROXY header](../guides/http3.md#serving-http3-in-reverse-mode), so whoever reaches the UDP port goes round the load balancer; refused at start without this | `quic_without_proxy_protocol` |
 | `--no-http3-upstream-0rtt` | never send requests to HTTP/3 servers as 0-RTT data (by default GET, HEAD and OPTIONS without a body may go) | `http3_upstream_0rtt=false` |
 | `--quic-congestion <name>` | congestion control of the proxy's QUIC connections: cubic (default), newreno or bbr (experimental) | `quic_congestion` |
 | `--transparent-quic-port <port>` | with --transparent, also take QUIC (UDP) redirected to this UDP port: route it by the SNI of its ClientHello, intercept HTTP/3 (with --mitm) or relay it untouched; needs the quic and http3-codec jars | `transparent_quic_port` |

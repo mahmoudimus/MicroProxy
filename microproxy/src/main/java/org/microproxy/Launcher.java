@@ -602,6 +602,10 @@ public final class Launcher {
                                            get 425 and the rest go on with Early-Data: 1
               --no-http3-upstream-0rtt     never send requests to HTTP/3 servers as 0-RTT data (by
                                            default GET, HEAD and OPTIONS without a body may go)
+              --quic-without-proxy-protocol  with --accept-proxy-protocol, serve HTTP/3 and transparent
+                                           QUIC all the same: QUIC has no PROXY header, so whoever
+                                           reaches the UDP port goes round the load balancer (refused
+                                           at start without this)
               --quic-congestion <name>     congestion control of the proxy's QUIC connections:
                                            cubic (default), newreno or bbr (experimental)
               --qlog-dir <dir>             write a qlog file (JSON-SEQ, .sqlog) per QUIC connection,
@@ -831,6 +835,7 @@ public final class Launcher {
         boolean noHttp3AltSvc = false;
         boolean http3Retry = false;
         boolean http3ZeroRtt = false;
+        boolean quicWithoutProxyProtocol = false;
         boolean noHttp3UpstreamZeroRtt = false;
         long quicRelayIdleSeconds = 0;
         String masqueTemplate = null;
@@ -1243,6 +1248,7 @@ public final class Launcher {
                 case "--masque-intercept-quic" -> masqueInterceptQuic = true;
                 case "--masque-quic-ports" -> masqueQuicPorts = ports(value(queue, arg), arg);
                 case "--http3-0rtt" -> http3ZeroRtt = true;
+                case "--quic-without-proxy-protocol" -> quicWithoutProxyProtocol = true;
                 case "--no-http3-upstream-0rtt" -> noHttp3UpstreamZeroRtt = true;
                 case "--quic-congestion" -> quicCongestion = Http3Options.QuicCongestionControl.parse(value(queue, arg));
                 case "--qlog-dir" -> qlogDir = Path.of(value(queue, arg));
@@ -1333,7 +1339,7 @@ public final class Launcher {
             if (http2Coalesce) h2.coalesceConnections(true);
             bootstrap.withHttp2Options(h2.build());
         }
-        if (http3MaxStreams > 0 || noHttp3AltSvc || http3Retry || http3ZeroRtt || noHttp3UpstreamZeroRtt
+        if (http3MaxStreams > 0 || noHttp3AltSvc || http3Retry || http3ZeroRtt || quicWithoutProxyProtocol || noHttp3UpstreamZeroRtt
                 || quicRelayIdleSeconds > 0 || quicCongestion != null || masqueTemplate != null
                 || masqueIdleSeconds > 0 || masqueMaxFlows > 0 || masqueMaxFlowsPerConnection > 0 || masqueInterceptQuic
                 || masqueReleaseWaitMillis != null || masqueQuicPorts != null || qlogDir != null || qlogMaxFiles > 0) {
@@ -1346,6 +1352,7 @@ public final class Launcher {
             if (noHttp3AltSvc) h3.altSvc(false);
             if (http3Retry) h3.retry(true);
             if (http3ZeroRtt) h3.zeroRtt(true);
+            if (quicWithoutProxyProtocol) h3.quicWithoutProxyProtocol(true);
             if (noHttp3UpstreamZeroRtt) h3.upstreamZeroRtt(false);
             if (quicRelayIdleSeconds > 0) h3.transparentRelayIdleTimeout(Duration.ofSeconds(quicRelayIdleSeconds));
             if (masqueTemplate != null) h3.connectUdpTemplate(masqueTemplate);

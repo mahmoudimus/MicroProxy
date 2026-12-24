@@ -71,6 +71,7 @@ public final class Http3Options {
     private final int maxRapidResets;
     private final boolean retry;
     private final boolean zeroRtt;
+    private final boolean quicWithoutProxyProtocol;
     private final boolean upstreamZeroRtt;
     private final org.microproxy.tls.BrowserProfile upstreamProfile;
     private final Duration upstreamHandshakeTimeout;
@@ -111,6 +112,7 @@ public final class Http3Options {
         maxRapidResets = b.maxRapidResets;
         retry = b.retry;
         zeroRtt = b.zeroRtt;
+        quicWithoutProxyProtocol = b.quicWithoutProxyProtocol;
         upstreamZeroRtt = b.upstreamZeroRtt;
         upstreamProfile = b.upstreamProfile;
         upstreamHandshakeTimeout = b.upstreamHandshakeTimeout;
@@ -167,6 +169,7 @@ public final class Http3Options {
         b.maxRapidResets = maxRapidResets;
         b.retry = retry;
         b.zeroRtt = zeroRtt;
+        b.quicWithoutProxyProtocol = quicWithoutProxyProtocol;
         b.upstreamZeroRtt = upstreamZeroRtt;
         b.upstreamProfile = upstreamProfile;
         b.upstreamHandshakeTimeout = upstreamHandshakeTimeout;
@@ -272,6 +275,11 @@ public final class Http3Options {
      */
     public boolean zeroRtt() {
         return zeroRtt;
+    }
+
+    /** {@return whether clients over QUIC are served although TCP connections must start with a PROXY header} */
+    public boolean quicWithoutProxyProtocol() {
+        return quicWithoutProxyProtocol;
     }
 
     /**
@@ -424,7 +432,7 @@ public final class Http3Options {
                 + ", qpackMaxTableCapacity=" + qpackMaxTableCapacity + ", qpackBlockedStreams=" + qpackBlockedStreams
                 + ", rateWindow=" + rateWindow + ", maxUnknownFrames=" + maxUnknownFrames
                 + ", maxUnknownStreams=" + maxUnknownStreams + ", maxRapidResets=" + maxRapidResets + ", retry=" + retry
-                + ", zeroRtt=" + zeroRtt + ", upstreamZeroRtt=" + upstreamZeroRtt
+                + ", quicWithoutProxyProtocol=" + quicWithoutProxyProtocol + ", zeroRtt=" + zeroRtt + ", upstreamZeroRtt=" + upstreamZeroRtt
                 + ", upstreamHandshakeTimeout=" + upstreamHandshakeTimeout
                 + ", upstreamFailureTimeout=" + upstreamFailureTimeout + ", altSvc=" + altSvc
                 + ", altSvcMaxAge=" + altSvcMaxAge + ", transparentRelayIdleTimeout=" + transparentRelayIdleTimeout
@@ -456,6 +464,7 @@ public final class Http3Options {
         private int maxRapidResets = 100;
         private boolean retry;
         private boolean zeroRtt;
+        private boolean quicWithoutProxyProtocol;
         private boolean upstreamZeroRtt = true;
         private org.microproxy.tls.BrowserProfile upstreamProfile;
         private Duration upstreamHandshakeTimeout = Duration.ofSeconds(1);
@@ -632,6 +641,21 @@ public final class Http3Options {
          */
         public Builder retry(boolean retry) {
             this.retry = retry;
+            return this;
+        }
+
+        /**
+         * Serves clients over QUIC (the HTTP/3 listener and the transparent QUIC one) although every
+         * TCP connection must start with a PROXY header ({@link
+         * HttpProxyServerBootstrap#withAcceptProxyProtocol(boolean)}). QUIC has no such header: whoever
+         * reaches the UDP port is served without having come through the load balancer. Starting with
+         * both fails without this. Responses over TCP do not advertise HTTP/3 then.
+         *
+         * @param allow whether to serve them (default false)
+         * @return this builder
+         */
+        public Builder quicWithoutProxyProtocol(boolean allow) {
+            quicWithoutProxyProtocol = allow;
             return this;
         }
 

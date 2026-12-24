@@ -95,6 +95,8 @@ Requests reach the upstream in whichever version it speaks. WebSockets [work too
 
 **The header** is `Alt-Svc: h3=":<port>"; ma=86400`.
 
+- Behind `--accept-proxy-protocol`, HTTP/3 is refused at startup. With
+  [`--quic-without-proxy-protocol`](forward-proxy.md#proxy-protocol), it is served, and this header is not sent.
 - `Http3Options.altSvcMaxAge` sets `ma`. `altSvc(false)` or `http3_alt_svc=false` turns the header off.
 - If the server's own `Alt-Svc` is left after [`h3` is removed](#alt-svc-which-clients-may-move-to-http3), the client
   gets that one instead.
