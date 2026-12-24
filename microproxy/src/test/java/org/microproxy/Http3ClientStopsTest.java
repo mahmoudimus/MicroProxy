@@ -2,7 +2,6 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.TestSupport.eventually;
@@ -413,9 +412,7 @@ class Http3ClientStopsTest {
     }
 
     private void onlyTheClientLeft(String path) {
-        FlowRecord r = record(path);
-        assertTrue(r.responseFlags().contains(ResponseFlag.DOWNSTREAM_REMOTE_RESET), r.toString());
-        assertFalse(r.responseFlags().contains(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION), r.toString());
+        assertEquals(EnumSet.of(ResponseFlag.DOWNSTREAM_REMOTE_RESET), record(path).responseFlags());
     }
 
     /** All of the response but its end is out, and the end is what fails: the response was not complete. */

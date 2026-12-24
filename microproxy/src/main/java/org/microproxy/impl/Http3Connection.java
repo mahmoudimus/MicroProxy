@@ -809,6 +809,9 @@ final class Http3Connection extends Http3Endpoint {
             s.flowContext().defaultResponseCodeDetails(details);
             s.drained = details;
             s.resetStream(Http3ErrorCode.H3_REQUEST_CANCELLED);
+            // (The end of the server's connection is no failure of the server's then: see cancelled().)
+            ServerConnection serverConnection = s.cancelServer();
+            if (serverConnection != null) serverConnection.closeAside();
         }
     }
 

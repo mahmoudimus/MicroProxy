@@ -3323,6 +3323,8 @@ final class ClientConnection implements Runnable {
         if (ex.completed) return;
         ex.channel.clientFailed(e);
         if (ex.flow.hasResponseFlag(ResponseFlag.DOWNSTREAM_REMOTE_RESET)) return;
+        // (So has one that the proxy reset at its connection's drain_timeout: DT.)
+        if (ex.channel.multiplexed() && ex.flow.hasResponseFlag(ResponseFlag.DURATION_TIMEOUT)) return;
         // Refused trailers are not a disconnect: the flow already says why (DPE).
         if (HeaderNameRules.refused(ex.body)) return;
         boolean timedOut = false;
@@ -4619,6 +4621,8 @@ final class ClientConnection implements Runnable {
         // Connections that were found closed before the request was written: no attempts.
         int foundClosed = 0;
         for (int attempt = 0; ; attempt++) {
+            // (Whatever ended the attempt before: no connection is taken or made for a client that left.)
+            if (conn == null && clientGone(ex)) throw new ClientFailure(new IOException("the client left"));
             if (retrying) {
                 retrying = false;
                 // (A retry is routed again: the manager is asked again, and may give another route.)
@@ -4926,6 +4930,11 @@ final class ClientConnection implements Runnable {
                 foundClosed++;
                 attempt--;
             } catch (StaleConnection e) {
+                if (clientGone(ex)) {
+                    // (Closed for that, not stale: no resend, to count or to make a connection for.)
+                    conn.close();
+                    throw new ClientFailure(e);
+                }
                 unprocessed = conn;
                 Http2UpstreamStream refused = null;
                 try {
@@ -5643,7 +5652,8 @@ final class ClientConnection implements Runnable {
         try {
             return send(ex, conn, retryAllowed);
         } catch (ServerConnection.NotSent e) {
-            error = "stale_connection";
+            // (Or closed for the client's side as it was looked at: the caller finds that too.)
+            error = ex.channel.cancelled() ? "downstream_disconnect" : "stale_connection";
             throw e;
         } catch (StaleConnection e) {
             error = e.getCause() instanceof Misdirected ? "misdirected_request" : "stale_connection";
@@ -5715,10 +5725,11 @@ final class ClientConnection implements Runnable {
      * HTTP/1.1 server that closes says nothing of what it did with the request, and a write that failed
      * may have sent some of it: only an idempotent one goes again (RFC 9110 section 9.2.2), and none
      * after a {@code 103}, say. A multiplexed connection's server says what it did not process. None
-     * goes again after its duration limit, whose timer closed the connection.
+     * goes again after its duration limit, whose timer closed the connection, nor once its client's
+     * stream ended, which closed it too.
      */
     private static boolean resendable(Exchange ex, ServerConnection conn, IOException e) {
-        return conn.retryable(e) && !ex.durationUp()
+        return conn.retryable(e) && !ex.durationUp() && !ex.channel.cancelled()
                 && (conn.multiplexed() || ex.wroteIdempotent && !ex.hintRelayed);
     }
 
@@ -5926,15 +5937,19 @@ final class ClientConnection implements Runnable {
         } catch (ServerFailure e) {
             if (ex.durationUp()) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
-            LOG.log(Level.DEBUG, ex.log + "server failure on " + conn, e);
             IOException reason = e.reason();
+            if (ex.channel.cancelled()) {
+                // The client reset its stream, or the proxy ended it for the client's side, which closed the
+                // server's: no failure of the server's, to retry or count, and no result for outlier detection.
+                conn.close();
+                throw new ClientFailure(reason);
+            }
+            LOG.log(Level.DEBUG, ex.log + "server failure on " + conn, e);
             // (Outlier detection counts a reset before the response head as a 503, unless the
             // proxy caused it: it closed this client connection, at its drain_timeout say, and
             // with it the server connections it owns, or the drain timeout of the retired
-            // connection to the server cut the stream. Nor when the client reset its stream, which
-            // closes the server's: no result at all then, as in Envoy.)
-            if (!headRead && !closedByProxy() && !ex.channel.cancelled()
-                    && !UpstreamConnectionLimits.drainCut(reason)) {
+            // connection to the server cut the stream.)
+            if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason)) {
                 outlierResult(ex, conn, 503);
             }
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
@@ -5943,7 +5958,7 @@ final class ClientConnection implements Runnable {
             }
             conn.close();
             reportServerFailure(conn.flowContext, reason);
-            if (!headRead && retriable(ex)) {
+            if (!headRead && retriable(ex) && !closedByProxy()) {
                 boolean refused = reason instanceof Http2UpstreamConnection.Unprocessed
                         || reason instanceof Http3UpstreamConnection.Unprocessed;
                 Retries.Failure failure = refused ? Retries.Failure.REFUSED_STREAM : Retries.Failure.RESET;
@@ -8421,6 +8436,7 @@ final class ClientConnection implements Runnable {
         ex.forwarding = hop;
         LOG.log(Level.DEBUG, ex.log + "forwarding CONNECT " + hostAndPort + " to " + hop.proxy);
         for (int attempt = 0; ; attempt++) {
+            if (clientGone(ex)) throw new ClientFailure(new IOException("the client left"));
             ServerConnection conn;
             try {
                 conn = proxyConnection(hop, ex, attempt == 0);
@@ -8443,6 +8459,10 @@ final class ClientConnection implements Runnable {
                 ex.undoHopChanges();
                 continue;
             } catch (StaleConnection e) {
+                if (clientGone(ex)) {
+                    conn.close();
+                    throw new ClientFailure(e);
+                }
                 LOG.log(Level.DEBUG, ex.log + "retrying on a new connection after stale " + conn);
                 ex.undoHopChanges();
                 requestStats(ex, conn).rqRetry.inc();
@@ -10640,6 +10660,11 @@ final class ClientConnection implements Runnable {
      */
     private boolean closedByProxy() {
         return closed || owner.closed;
+    }
+
+    /** Whether nobody is there any more to answer {@code ex}: its stream has ended, or the client connection is closed. */
+    private boolean clientGone(Exchange ex) {
+        return ex.channel.cancelled() || closedByProxy();
     }
 
     /**
