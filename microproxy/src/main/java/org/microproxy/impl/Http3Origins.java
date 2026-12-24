@@ -86,6 +86,8 @@ final class Http3Origins {
     private final Map<String, Thread> connecting = new HashMap<>();
     /** Keys whose QUIC handshake failed, until when they stay on TCP. */
     private final Map<String, Long> brokenUntil = lru();
+    /** Keys whose QUIC handshake a duration limit interrupted, and when: the next is made to the end, as in {@link Http2Origins}. */
+    private final Map<String, Long> cutShort = lru();
     /** Origins ({@code host:port}) that advertised HTTP/3. */
     private final Map<String, Alternative> alternatives = lru();
     /** A QUIC client endpoint per trust and address family. */
@@ -266,9 +268,14 @@ final class Http3Origins {
             if (c == null) {
                 if (!claimed(connectionKey)) return tcpFallback(left);
                 // (One that takes a working one's place has its handshake done first: no 0-RTT data.)
-                c = connect(connectionKey, hostAndPort, port, trust, resolve, log,
-                        replaySafe && usable(connectionKey) == null, routed, left);
+                LongSupplier limit = left.getAsLong() < Long.MAX_VALUE && toTheEnd(connectionKey) ? () -> Long.MAX_VALUE : left;
+                try (TimedLookups.Scope lookups = server.lookups.within(limit)) {
+                    c = connect(connectionKey, hostAndPort, port, trust, resolve, log,
+                            replaySafe && usable(connectionKey) == null, routed, limit);
+                }
                 made = c != null;
+                // (Too late for this exchange: a stream would count against the connection's limits.)
+                if (limit != left && left.getAsLong() <= 0) return null;
                 // (If it was to replace a tired one, that one goes on.)
                 if (c == null) c = usable(connectionKey);
                 if (c == null) return tcpFallback(left);
@@ -362,6 +369,18 @@ final class Http3Origins {
         }
     }
 
+    /** As {@link Http2Origins#toTheEnd}, for the thread that claimed {@code key}. */
+    private boolean toTheEnd(String key) {
+        lock.lock();
+        try {
+            Long cut = cutShort.get(key);
+            return cut != null
+                    && clock.getAsLong() - cut <= Http2Origins.attemptNanos(server, options.upstreamHandshakeTimeout());
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** Whether the calling thread holds the claim to make {@code key}'s connection. */
     private boolean claimed(String key) {
         lock.lock();
@@ -381,8 +400,10 @@ final class Http3Origins {
             String log, boolean replaySafe, String routed, LongSupplier left) {
         Http3UpstreamConnection c = null;
         QuicClient own = null;
+        boolean begun = false;
         try {
             InetSocketAddress tcp = resolve.resolve();
+            begun = left.getAsLong() > 0;
             InetSocketAddress remote = new InetSocketAddress(tcp.getAddress(), port);
             // The address the QUIC handshake goes to (on the Alt-Svc port, which may be another), judged here.
             server.destinations.verifyDatagrams(remote, HostAndPort.parse(hostAndPort, 443).host());
@@ -419,16 +440,20 @@ final class Http3Origins {
             return c;
         } catch (IOException | RuntimeException e) {
             // (Cut short by the exchange's own limit, it says nothing of the server.)
-            boolean cutShort = left.getAsLong() <= 0;
+            boolean cut = left.getAsLong() <= 0;
             LOG.log(Level.DEBUG, log + "HTTP/3 to " + hostAndPort + " failed (" + e.getMessage() + ")"
-                    + (cutShort ? "" : "; TCP for " + options.upstreamFailureTimeout().toSeconds() + " s"));
+                    + (cut ? "" : "; TCP for " + options.upstreamFailureTimeout().toSeconds() + " s"));
             if (c == null) server.stats.cluster(null, hostAndPort, routed).connectFailed(e);
             if (c != null) c.shutdown("starting HTTP/3 failed");
             else if (own != null) own.close();
             c = null;
-            if (cutShort) return null;
             lock.lock();
             try {
+                if (cut) {
+                    if (begun) cutShort.put(key, clock.getAsLong());
+                    return null;
+                }
+                cutShort.remove(key);
                 brokenUntil.put(key, clock.getAsLong() + options.upstreamFailureTimeout().toNanos());
             } finally {
                 lock.unlock();
@@ -459,6 +484,7 @@ final class Http3Origins {
                 tired = open.get(key);
                 if (tired != null && tired.usable() && !c.usable()) return false;
                 open.put(key, c);
+                cutShort.remove(key);
                 if (tired != null) replaced.add(tired);
             }
         } finally {

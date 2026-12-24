@@ -236,6 +236,16 @@ inside an opened HTTPS session each are.
 | an HTTP/2 or HTTP/3 connection that another request makes | That connection goes on |
 | an HTTP/2 or HTTP/3 connection it makes itself | The connection is closed. A request that waits for it makes the next one |
 
+- A request that makes the next HTTP/2 or HTTP/3 connection starts from the beginning. If the limit cut the last attempt short
+  no longer ago than the connect and handshake timeouts, it makes that one to the end, whatever its own limit, so that a server
+  slower to connect than every limit is still reached. Its `408` comes late then: once the connection is made, or the connect,
+  handshake or idle timeout ends the attempt. Such a failure is the server's or the chained proxy's, and is told and counted.
+  Its client's leaving does not end the attempt, as it ends no other connection being made.
+- With the `deferred` handshake, only the TCP connection, or the way through the chained proxies, is under a `CONNECT`'s
+  limit. The rule above does not hold for it then, but it does for a connection to an HTTP/2 chained proxy, which all
+  share. Nor does it hold inside a session, for the proxy that the client reached through it.
+- `ChainedProxy.connectionSucceeded` is called for a connection that comes too late for its request, too. Trackers are not told
+  `serverConnected` of one to an HTTP/2 chained proxy or over HTTP/3 then, as no stream was taken on it.
 - Its places in the pool and the circuit breakers are given back.
 - No other route is tried, and no retry is made.
 - It does not go from HTTP/3 to TCP.

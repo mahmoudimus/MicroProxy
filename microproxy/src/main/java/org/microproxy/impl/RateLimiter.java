@@ -68,6 +68,18 @@ final class RateLimiter {
         };
     }
 
+    /** Until the returned scope closes, no bound around it holds for this thread. */
+    static Bound unbounded() {
+        long[] d = DEADLINE.get();
+        long waits = d[0];
+        long turns = d[1];
+        d[0] = d[1] = 0;
+        return () -> {
+            d[0] = waits;
+            d[1] = turns;
+        };
+    }
+
     /** Until when ({@link System#nanoTime}) the current thread waits for its turn to write; 0 for no limit. */
     static long turnBy() {
         return DEADLINE.get()[1];

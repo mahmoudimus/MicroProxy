@@ -124,6 +124,79 @@ class Http2UpstreamStartTest {
         assertEquals(java.util.Set.of(), origins.closing.now());
     }
 
+    /** The limit comes as the connection is about to be kept: its exchange takes no stream of it. */
+    @Test
+    void aLimitThatComesBeforeTheStreamIsTakenIsSeen() throws Exception {
+        server = TestBootstrap.bootstrap().withHttp2Upstream(true).withUpstreamMaxRequestsPerConnection(1).withPort(0).start();
+        DefaultHttpProxyServer impl = (DefaultHttpProxyServer) server;
+        Http2Origins origins = impl.http2Origins;
+        Http2Origins.Key key = new Http2Origins.Key("test", "server.test:443");
+        java.util.concurrent.CountDownLatch settings = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch over = new java.util.concurrent.CountDownLatch(1);
+        FakeSocket socket = new FakeSocket(new byte[0], false) {
+            private final ByteArrayInputStream sent = new ByteArrayInputStream(new byte[] {0, 0, 0, 4, 0, 0, 0, 0, 0});
+
+            @Override
+            public InputStream getInputStream() {
+                return new InputStream() {
+                    @Override
+                    public int read() {
+                        await(sent.available() > 0 ? settings : over);
+                        return sent.read();
+                    }
+
+                    @Override
+                    public int read(byte[] b, int off, int len) {
+                        await(sent.available() > 0 ? settings : over);
+                        return sent.read(b, off, len);
+                    }
+                };
+            }
+        };
+        java.util.concurrent.atomic.AtomicLong left = new java.util.concurrent.atomic.AtomicLong(TimeUnit.HOURS.toNanos(1));
+        java.util.concurrent.CompletableFuture<Object> made = new java.util.concurrent.CompletableFuture<>();
+        ClientFlowContext flow = new ClientFlowContext(1, () -> null, () -> null, new org.microproxy.ClientDetails());
+        Thread adopting = Thread.ofPlatform().unstarted(() -> {
+            try {
+                made.complete(origins.adopt(new ServerConnection("k", "server.test:443", null, false, socket, null, null,
+                        new InetSocketAddress("127.0.0.1", 443), null, impl.trackers), key, key, null, flow,
+                        "server.test:443", "", false, 0, left::get));
+            } catch (Throwable e) {
+                made.complete(e);
+            }
+        });
+        try {
+            adopting.start();
+            org.microproxy.TestSupport.eventually("it waits for the SETTINGS", () -> among(adopting, "startUp", "read"));
+            origins.locked(() -> {
+                settings.countDown();
+                org.microproxy.TestSupport.eventually("it waits to keep the connection",
+                        () -> adopting.getState() == Thread.State.WAITING && among(adopting, "adopting", "lock"));
+                left.set(0);
+                return null;
+            });
+            assertTrue(made.get(10, TimeUnit.SECONDS) instanceof Http2Origins.TooLate, () -> "" + made.join());
+            assertEquals(1, origins.connections().size(), "the connection is there for another");
+        } finally {
+            over.countDown();
+        }
+    }
+
+    private static void await(java.util.concurrent.CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Whether {@code thread} is in each of {@code methods} now. */
+    private static boolean among(Thread thread, String... methods) {
+        java.util.Set<String> now = new java.util.HashSet<>();
+        for (StackTraceElement e : thread.getStackTrace()) now.add(e.getMethodName());
+        return now.containsAll(java.util.List.of(methods));
+    }
+
     /** A failure before the preface is written (the socket's streams) closes the carrier too. */
     @Test
     void aConnectionWhoseSocketFailsBeforeThePrefaceIsClosed() throws Exception {
