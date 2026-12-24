@@ -54,7 +54,22 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withSslContextSource(SslContextSource sslContextSource);
 
     /**
-     * Require client certificates on the proxy's TLS listener.
+     * Require client certificates on the proxy's TLS listener ({@link #withSslContextSource}), and
+     * from its HTTP/3 clients ({@link #withHttp3}). They are verified as the listener's {@code
+     * SSLContext} verifies its peers. A {@link org.microproxy.tls.KeyStoreSslContextSource} uses the
+     * JDK's default trust store: a certificate of any public CA passes there. For a CA of your own,
+     * make the context with {@link org.microproxy.tls.SslContexts#withKey}.
+     *
+     * <p>Over TCP, the trust manager is asked with the connection (an {@code
+     * X509ExtendedTrustManager}), so the JDK's also applies {@code jdk.tls.disabledAlgorithms} to
+     * the certificates. Over HTTP/3, it is asked with the chain alone, and applies {@code
+     * jdk.certpath.disabledAlgorithms}.
+     *
+     * <p>HTTP/3 needs a context whose trust is known ({@link
+     * org.microproxy.tls.SslContexts#trustManagerOf}): starting fails with another. It also fails
+     * with {@link #withTransparentQuicPort}, whose clients cannot be asked for a certificate. The
+     * HTTP/3 listener gives and takes no session tickets then: every connection presents its
+     * certificate.
      *
      * @param authenticateSslClients whether the TLS listener requires client certificates
      * @return this bootstrap

@@ -17,6 +17,7 @@ import io.github.mahmoudimus.quic.QuicStreamException;
 import io.github.mahmoudimus.quic.connection.ClientConfig;
 import io.github.mahmoudimus.quic.connection.SessionCache;
 import io.github.mahmoudimus.quic.connection.TransportConfig;
+import io.github.mahmoudimus.quic.tls.CertifiedKey;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -87,6 +88,8 @@ public final class H3TestClient implements AutoCloseable {
         SessionCache sessions;
         /** Whether to send the first requests as 0-RTT data when a ticket allows it, before the handshake completes. */
         boolean earlyData;
+        /** What the client presents when the server asks for a certificate; null for none. */
+        KeyMaterial certificate;
     }
 
     final QuicClient client;
@@ -152,6 +155,9 @@ public final class H3TestClient implements AutoCloseable {
             tls.trustAllCertificates(true);
         } else {
             tls.trustManager(trusting(anchor));
+        }
+        if (options.certificate != null) {
+            tls.clientCertificate(new CertifiedKey(options.certificate.chain(), options.certificate.privateKey()));
         }
         ClientConfig config = ClientConfig.builder(tls.build())
                 .transport(TransportConfig.builder().maxIdleTimeout(options.idleTimeout)

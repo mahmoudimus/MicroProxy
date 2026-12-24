@@ -9,6 +9,7 @@ import java.util.List;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 import org.microproxy.KeyMaterial;
 import org.microproxy.SslContextSource;
 
@@ -70,6 +71,7 @@ public class SelfSignedSslContextSource implements SslContextSource {
                     : SslContexts.trustManagers(certificate);
             sslContext = SSLContext.getInstance("TLS");
             sslContext.init(keyManagers, trustManagers, null);
+            SslContexts.remember(sslContext, (X509TrustManager) trustManagers[0]);
             keyMaterial = sendCerts ? new KeyMaterial(List.of(certificate), keyPair.getPrivate()) : null;
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("unable to create self-signed certificate", e);

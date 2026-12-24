@@ -5,6 +5,7 @@ import io.github.mahmoudimus.quic.QuicServer;
 import io.github.mahmoudimus.quic.connection.ServerConfig;
 import io.github.mahmoudimus.quic.connection.TransportConfig;
 import io.github.mahmoudimus.quic.tls.CertifiedKey;
+import io.github.mahmoudimus.quic.tls.ClientAuth;
 import io.github.mahmoudimus.quic.tls.EarlyDataPolicy;
 import io.github.mahmoudimus.quic.tls.Ticketer;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
@@ -14,6 +15,7 @@ import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import javax.net.ssl.X509TrustManager;
 import org.microproxy.Http3Options;
 import org.microproxy.KeyMaterial;
 
@@ -75,7 +77,8 @@ final class Http3Listener implements AutoCloseable {
     static Http3Listener start(DefaultHttpProxyServer server, InetSocketAddress address, Function<String, KeyMaterial> keys)
             throws IOException {
         // A forward proxy's clients may send UDP payloads in QUIC DATAGRAM frames (RFC 9297).
-        QuicServer quic = QuicServer.bind(address, serverConfig(server, keys, server.reverseProxy == null));
+        QuicServer quic = QuicServer.bind(address,
+                serverConfig(server, keys, server.reverseProxy == null, server.http3ClientTrust));
         QuicStats.of(server, QuicStats.DOWNSTREAM).observe(quic);
         return new Http3Listener(server, quic);
     }
@@ -98,16 +101,19 @@ final class Http3Listener implements AutoCloseable {
      * congestion controller, the proxy's idle timeout, and Retry if the options ask for it.
      */
     static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys) {
-        return serverConfig(server, keys, false);
+        return serverConfig(server, keys, false, null);
     }
 
     /**
      * {@link #serverConfig(DefaultHttpProxyServer, Function)}, accepting QUIC DATAGRAM frames (RFC
      * 9221, the {@code max_datagram_frame_size} transport parameter) when {@code datagrams}: only
      * where HTTP Datagrams have a use (CONNECT-UDP), since nothing else reads them.
+     *
+     * @param clientTrust what clients' certificates are verified with, each connection then needing
+     *     one: tickets are neither given nor taken; null to ask for none
      */
-    static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys,
-            boolean datagrams) {
+    private static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys,
+            boolean datagrams, X509TrustManager clientTrust) {
         Http3Options options = server.http3Options;
         TlsConfig.Builder tls = TlsConfig.builder()
                 .alpnProtocols("h3")
@@ -117,6 +123,7 @@ final class Http3Listener implements AutoCloseable {
                 })
                 .sessionTickets(ticketer(server))
                 .earlyData(options.zeroRtt());
+        if (clientTrust != null) tls.clientAuth(ClientAuth.REQUIRE).clientTrustManager(clientTrust);
         // A ticket's early data is accepted once by all the servers that take the ticket, not once by each
         if (options.zeroRtt()) tls.earlyDataPolicy(earlyDataPolicy(server));
         int idle = server.idleTimeoutMillis();
