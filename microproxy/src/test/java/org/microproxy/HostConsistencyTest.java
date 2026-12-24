@@ -243,6 +243,19 @@ class HostConsistencyTest {
         assertEquals(2, stat("host.mismatch.mitm"), "the :authority and the Host that were refused");
     }
 
+    /** A password in the Host, where HTTP/2 has no rule against it, does not get into the log. */
+    @Test
+    void theLineOfAMisdirectedHttp2StreamHasNoUserInformation() throws Exception {
+        proxy = intercepting().withHttp2(true).start();
+        try (LogLines log = new LogLines("org.microproxy.impl.Http2Connection"); H2TestClient h2 = h2().handshake()) {
+            List<HeaderField> fields = new ArrayList<>(h2.request("GET", "/a", "host", "alice:s3cret@other.example"));
+            fields.remove(2);
+            h2.headers(1, fields, true);
+            assertEquals(421, h2.response(1).status());
+            assertEquals("421 for other.example: this connection reaches localhost:" + port, log.await("421 for"));
+        }
+    }
+
     @Test
     void anHttp2MismatchLineHasTheClientAndTheCredentialLikeAnyOther() throws Exception {
         proxy = intercepting().withHttp2(true).withProxyAuthenticator(

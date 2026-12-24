@@ -120,7 +120,7 @@ public final class Http3Headers {
         if (!isToken(method)) throw malformed(streamId, "invalid :method " + printable(method));
         if (scheme != null && !isScheme(scheme)) throw malformed(streamId, "invalid :scheme " + printable(scheme));
         if (path != null && hasSpaceOrControl(path)) {
-            throw malformed(streamId, "space or control character in :path " + printable(path));
+            throw malformed(streamId, "space or control character in :path");
         }
         if (protocol != null) {
             // RFC 9220 §3, RFC 8441 §4: an extended CONNECT carries all four plus :protocol.
@@ -139,7 +139,7 @@ public final class Http3Headers {
             boolean httpScheme = scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https");
             if (httpScheme) {
                 if (!path.startsWith("/") && !(path.equals("*") && method.equals("OPTIONS"))) {
-                    throw malformed(streamId, ":path must start with / (or be * for OPTIONS), got " + path);
+                    throw malformed(streamId, ":path must start with / (or be * for OPTIONS)");
                 }
                 if (authority == null && host == null) throw malformed(streamId, "no :authority or host");
                 if (host != null && host.isEmpty()) throw malformed(streamId, "empty host");
@@ -149,7 +149,7 @@ public final class Http3Headers {
             if (authority.isEmpty()) throw malformed(streamId, "empty :authority");
             if (authority.indexOf('@') >= 0) throw malformed(streamId, ":authority includes userinfo");
             if (host != null && !host.equalsIgnoreCase(authority)) {
-                throw malformed(streamId, "host " + host + " differs from :authority " + authority);
+                throw malformed(streamId, "host differs from :authority");
             }
         }
         return new RequestHeaders(method, scheme, authority != null ? authority : host, path, protocol, out, contentLength);

@@ -553,7 +553,8 @@ final class Http3Connection extends Http3Endpoint {
             try (DecisionLog.Scope serving = server.decisions.enter(s.flowContext())) {
                 server.hosts.mismatch(client.hostMismatchWhere(), request.authority(), String.valueOf(target), "421");
             }
-            LOG.log(Level.DEBUG, s.logPrefix() + "421 for " + request.authority() + ": this connection reaches " + target);
+            LOG.log(Level.DEBUG, s.logPrefix() + "421 for " + org.microproxy.extras.HttpLogger.loggedUrl(request.authority())
+                    + ": this connection reaches " + target);
             FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
                     HttpResponseStatus.valueOf(421), "Misdirected Request");
             // (The request's bytes are reported before the answer's.)

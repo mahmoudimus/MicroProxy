@@ -80,6 +80,17 @@ class Http3HeadersTest {
         assertMalformedRequest(get("host", "other.com"), "differs from :authority");
     }
 
+    /** Messages are logged: what a request's host and path may carry, a password or a token, is not in them. */
+    @Test
+    void noMessageRepeatsTheHostOrThePath() {
+        for (List<HeaderField> fields : List.of(get("host", "alice:s3cret@example.com"),
+                fields(":method", "GET", ":scheme", "https", ":authority", "a", ":path", "x?token=s3cret"),
+                fields(":method", "GET", ":scheme", "https", ":authority", "a", ":path", "/x y?token=s3cret"))) {
+            String message = assertThrows(Http3Exception.class, () -> Http3Headers.toRequest(4, fields)).getMessage();
+            assertFalse(message.contains("s3cret"), message);
+        }
+    }
+
     @Test
     void hostStandsInForAuthority() throws Http3Exception {
         RequestHeaders r = Http3Headers.toRequest(0, fields(":method", "OPTIONS", ":scheme", "http", ":path", "*", "host", "h.example"));

@@ -150,6 +150,17 @@ class Http2HeadersTest {
         return f;
     }
 
+    /** Messages are logged: what a request's host and path may carry, a password or a token, is not in them. */
+    @Test
+    void noMessageRepeatsTheHostOrThePath() {
+        for (List<HeaderField> fields : List.of(get("host", "alice:s3cret@example.com"),
+                fields(":method", "GET", ":scheme", "https", ":authority", "a", ":path", "x?token=s3cret"),
+                fields(":method", "GET", ":scheme", "https", ":authority", "a", ":path", "/x y?token=s3cret"))) {
+            String message = assertThrows(Http2Exception.class, () -> Http2Headers.toRequest(3, fields)).getMessage();
+            assertFalse(message.contains("s3cret"), message);
+        }
+    }
+
     @Test
     void authorityRules() throws Http2Exception {
         // host instead of :authority is enough; it becomes the authority.
