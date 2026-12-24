@@ -154,6 +154,10 @@ The first addon that answers wins. On the command line the order is fixed:
 So a blocked request is never replayed, and a script sees requests before they are mapped elsewhere. In Java, the order in
 `HttpFiltersChain.of(...)` counts, and a `ScriptedProxy` can stand anywhere in it.
 
+When a filter or script gives a request another server's URL, those after it see that server's `Host`, so that a rule on
+`Host` judges where the request goes. If it also sets a `Host`, they see that one, but the server gets the URL's. (Setting
+the `Host` it had already counts as setting none.)
+
 ### Cost
 
 Bodies stream through untouched unless a rule needs one. `~m GET & ~bq x` never reads the body of a `POST`. A request body

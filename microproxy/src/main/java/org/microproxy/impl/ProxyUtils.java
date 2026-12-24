@@ -162,6 +162,26 @@ public final class ProxyUtils {
         if (authority != null && !authority.isEmpty()) request.headers().set(HttpHeaderNames.HOST, authority);
     }
 
+    /**
+     * The {@code Host} for {@code uri}, which a filter gave a request that had {@code host} (or null):
+     * the server's that {@code uri} names, without user information. It is {@code host} as it is when
+     * that names the same one, or {@code uri} none that the proxy could tell.
+     *
+     * @param uri the request's URI
+     * @param host the {@code Host} it had, or null
+     * @return the {@code Host} to go with {@code uri}, or null for none
+     */
+    public static String hostAfterFilter(String uri, String host) {
+        String authority = parseHostAndPort(uri);
+        if (authority == null || unbracketedIpv6(authority)) return host;
+        try {
+            HostAndPort.parse(authority, defaultPort(uri));
+        } catch (IllegalArgumentException e) {
+            return host;
+        }
+        return host != null && sameOrigin(uri, uri.substring(0, uri.indexOf("://")), host) ? host : authority;
+    }
+
     private static int indexOfPathStart(String afterScheme) {
         for (int i = 0; i < afterScheme.length(); i++) {
             char c = afterScheme.charAt(i);

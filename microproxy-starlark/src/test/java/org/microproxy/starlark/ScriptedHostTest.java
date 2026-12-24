@@ -36,6 +36,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.microproxy.H3TestClient;
+import org.microproxy.HttpFiltersChain;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.ProxyFailure;
@@ -273,6 +274,24 @@ class ScriptedHostTest {
             assertEquals("x.test|" + port + "|http://X.Test.:" + port + "/a|X.Test.:" + port, r.header("x-seen"));
             assertEquals(List.of("X.Test.:" + port), TestSupport.echoedHeader(r.body(), "host"));
         }
+    }
+
+    /** A script that sends the request elsewhere: the next one's rule on the {@code Host} field sees where. */
+    @Test
+    void theHostAfterAnotherScriptsUri() throws Exception {
+        HttpProxyServer proxy = start(bootstrap().withFiltersSource(HttpFiltersChain.of(script("""
+                def on_request(req, ctx):
+                    req.uri = "http://y.test:%d/b"
+                """.formatted(port)), script("""
+                def on_request(req, ctx):
+                    log.info("%s %s" % (req.headers["host"], req.host))
+                """))));
+        try (RawHttp http = new RawHttp(proxy.getListenAddress())) {
+            RawHttp.Response r = http.send("GET", "http://x.test:" + port + "/a");
+            assertEquals(200, r.status());
+            assertEquals(List.of("y.test:" + port), TestSupport.echoedHeader(r.body(), "host"));
+        }
+        assertEquals(List.of("y.test:" + port + " y.test"), logged);
     }
 
     @Test
