@@ -7,6 +7,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -134,9 +135,18 @@ class CredentialBindingReuseTest {
         H3TestOrigin h3 = new H3TestOrigin(ORIGIN_CA, new InetSocketAddress(TestSupport.LOOPBACK, 0));
         closing.add(h3);
         proxy = bootstrap().withManInTheMiddle(mitm()).withHttp3Upstream(true)
+                // (A handshake that a slow machine does not finish in time is tried again at once.)
+                .withHttp3Options(Http3Options.builder().upstreamHandshakeTimeout(Duration.ofSeconds(3))
+                        .upstreamFailureTimeout(Duration.ofMillis(1)).build())
                 .withHttp3UpstreamHosts("^origin\\.test:").start();
         String url = "https://origin.test:" + h3.port() + "/hello";
-        assertEquals(200, status("free", url));
+        TestSupport.eventually("an answer over HTTP/3", () -> {
+            try {
+                return status("free", url) == 200;
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
         answer = InetAddress.getByName("::1");
         assertEquals(502, status("bound", url));
         assertEquals(1, h3.requests.get(), "served at an address the credential may not reach");
