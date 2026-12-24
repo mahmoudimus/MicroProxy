@@ -571,6 +571,8 @@ final class Http3Connection extends Http3Endpoint {
      */
     private boolean misdirected(String authority) {
         if (authority == null || target == null) return false;
+        // (One with an invalid port names no server: it is answered 400, as anywhere.)
+        if (!ProxyUtils.validPort(authority)) return false;
         try {
             return !HostAndPort.parse(authority, 443).host().equalsIgnoreCase(target.host());
         } catch (IllegalArgumentException e) {

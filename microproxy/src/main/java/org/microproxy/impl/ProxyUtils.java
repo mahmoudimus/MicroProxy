@@ -255,6 +255,22 @@ public final class ProxyUtils {
     }
 
     /**
+     * As {@link #targetRefusal}, of a request as the client sent it: its ports, in an absolute URI and in
+     * {@code Host}, are {@linkplain #validPort valid} too. Those a filter writes are read as they always were.
+     */
+    static String clientTargetRefusal(HttpRequest request) {
+        String refusal = targetRefusal(request);
+        if (refusal != null) return refusal;
+        // (A CONNECT's own port is judged elsewhere: namesPort.)
+        String authority = isCONNECT(request) ? null : parseHostAndPort(request.uri());
+        if (authority != null && !validPort(authority)) return "the request target's port is not valid";
+        for (String host : request.headers().getAll(HttpHeaderNames.HOST)) {
+            if (!validPort(host)) return "the Host's port is not valid";
+        }
+        return null;
+    }
+
+    /**
      * Whether the host of {@code authority} is written as the name that would be connected to. A
      * percent-escape and a character that is not ASCII are not: whoever looks the name up decodes
      * them, to another name than the rules compare ({@code %78.test} is {@code x.test}; so is one
@@ -293,14 +309,33 @@ public final class ProxyUtils {
     static boolean namesPort(String target) {
         // (User information, which may hold a colon, is refused as such.)
         if (target.indexOf('@') < 0 && unbracketedIpv6(target)) return false;
-        int port = 0;
         int colon = target.lastIndexOf(':');
-        for (int i = colon + 1; i < target.length() && port <= 65535; i++) {
-            char c = target.charAt(i);
+        return colon >= 0 && isPort(target.substring(colon + 1));
+    }
+
+    /** Whether {@code text} is a port from 1 to 65535, in digits. */
+    private static boolean isPort(String text) {
+        int port = 0;
+        for (int i = 0; i < text.length() && port <= 65535; i++) {
+            char c = text.charAt(i);
             if (c < '0' || c > '9') return false;
             port = port * 10 + (c - '0');
         }
-        return colon >= 0 && port >= 1 && port <= 65535;
+        return port >= 1 && port <= 65535;
+    }
+
+    /**
+     * Whether what follows {@code authority}'s host is nothing, a {@code :} alone, which means the
+     * scheme's port, or a port from 1 to 65535 in digits (RFC 3986 section 3.2.3). Others read
+     * {@code :+80} or {@code :80a} as another port than the proxy, or as none. (An IPv6 address without
+     * brackets has no port to tell: it is refused as such.)
+     */
+    static boolean validPort(String authority) {
+        String hostPort = authority.substring(authority.lastIndexOf('@') + 1);
+        if (unbracketedIpv6(hostPort) && ipv6(hostPort)) return true;
+        int host = hostPort.startsWith("[") ? hostPort.indexOf(']') + 1 : hostPort.indexOf(':');
+        String rest = host < 0 ? "" : hostPort.substring(host);
+        return rest.isEmpty() || rest.equals(":") || rest.startsWith(":") && isPort(rest.substring(1));
     }
 
     /**

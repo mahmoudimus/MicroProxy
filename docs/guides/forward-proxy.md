@@ -429,6 +429,9 @@ The host must be written as the name to connect to: `%78.test`, `x%2etest` and `
 is any host with characters that are not ASCII. A rule would compare another name than the proxy looks up. Browsers and
 other clients send `münchen.example` as `xn--mnchen-3ya.example`.
 
+A port is digits, from 1 to 65535: `example.com:+80`, `example.com:0x50` and `example.com:99999` are refused, in `Host`
+too. `http://example.com:/` has the default port. (The `Host` next to a full URL is ignored, its port too.)
+
 So `GET ftp://host/admin`, `GET admin`, `GET http:/host/admin` and anything with a `#` are refused. A rule on paths
 could miss them while the server still serves `/admin`.
 

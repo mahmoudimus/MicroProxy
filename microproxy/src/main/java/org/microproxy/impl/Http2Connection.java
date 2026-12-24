@@ -1449,6 +1449,8 @@ final class Http2Connection extends Http2Endpoint {
      */
     private boolean misdirected(String authority) {
         if (authority == null || target == null) return false;
+        // (One with an invalid port names no server: it is answered 400, as anywhere.)
+        if (!ProxyUtils.validPort(authority)) return false;
         try {
             HostAndPort requested = HostAndPort.parse(authority, 443);
             return !requested.host().equalsIgnoreCase(target.host()) || requested.port() != target.port();
