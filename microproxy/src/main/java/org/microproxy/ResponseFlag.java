@@ -75,7 +75,8 @@ public enum ResponseFlag {
     /**
      * {@code DT}: the request exceeded its maximum duration: a lifetime limit of its client
      * connection ({@code max_connection_duration}, {@code max_requests_per_connection}) and then
-     * {@code drain_timeout} were up while it was in progress.
+     * {@code drain_timeout} were up while it was in progress, or its {@code max_stream_duration}
+     * was (for a {@code CONNECT}, before it was answered).
      */
     DURATION_TIMEOUT("DT", "DurationTimeout"),
     /** {@code UPE}: the server's response was malformed. */

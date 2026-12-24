@@ -271,6 +271,30 @@ class ScriptedUpstreamPolicyTest {
         assertEquals("max_duration_timeout", r.responseCodeDetails());
     }
 
+    /** For a {@code CONNECT} it is the time its tunnel has to open in. */
+    @Test
+    void aScriptsMaxStreamDurationEndsAConnectBeingSetUp() throws Exception {
+        HttpProxyServer proxy = start("""
+                def upstream_policy(req, ctx):
+                    return {"max_stream_duration_ms": 300} if req.method == "CONNECT" else None
+                """, TestBootstrap.bootstrap().withServerResolver((host, port) -> {
+                    try {
+                        Thread.sleep(20_000);
+                    } catch (InterruptedException e) {
+                        // the limit
+                    }
+                    throw new java.net.UnknownHostException(host);
+                }));
+        try (Socket client = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
+            client.setSoTimeout(30_000);
+            TestSupport.write(client.getOutputStream(), "CONNECT slow.test:443 HTTP/1.1\r\nHost: slow.test:443\r\n\r\n");
+            String head = TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+            assertTrue(head.startsWith("HTTP/1.1 408 "), head);
+        }
+        FlowRecord r = flows.await("the 408 record", x -> x.responseCode() == 408);
+        assertEquals("max_duration_timeout", r.responseCodeDetails());
+    }
+
     @Test
     void aScriptsZeroMaxStreamDurationLiftsTheProxysLimit() throws Exception {
         Origin origin = origin();

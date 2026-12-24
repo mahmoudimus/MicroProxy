@@ -239,7 +239,8 @@ public final class Launcher {
                                            send nothing while its body is read; 408 (SI)
                                            (default: the idle connection timeout; 0 = none)
               --max-stream-duration <millis>  longest a whole exchange may take, response
-                                           included; 408 before the response, reset after
+                                           included; 408 before the response, reset after;
+                                           a CONNECT until it is answered
                                            (default 0 = no limit)
               --max-headers-count <n>      header fields a request may have; 431 over, and 502
                                            for a server's response with more (default 100,

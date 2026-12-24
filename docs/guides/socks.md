@@ -122,7 +122,7 @@ The proxy connects first and answers then, so the client learns why it failed:
 | the name was not found, or there is no route to the host | `0x04` host unreachable |
 | the server refused | `0x05` connection refused |
 | there is no route to the network | `0x03` network unreachable |
-| the connect timeout passed | `0x06` TTL expired |
+| the connect timeout or [`max_stream_duration`](protocol-policies.md#max_stream_duration) passed | `0x06` TTL expired |
 | the authenticator, a filter or the `ChainedProxyManager` said no, or the address is [off limits](../security.md#which-servers-clients-can-reach-ssrf) | `0x02` not allowed by ruleset |
 | anything else, such as a failed chained proxy | `0x01` general failure |
 | the client asked for `BIND` or `UDP ASSOCIATE` | command not supported |

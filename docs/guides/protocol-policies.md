@@ -62,7 +62,7 @@ Each limit is also a flag, a property and a bootstrap method for every protocol:
 | [`request_head_timeout`](#request-and-stream-timeouts) | how long an HTTP/1 head takes to arrive | 30 seconds | `408` |
 | [`request_timeout`](#request-and-stream-timeouts) | how long a whole request takes to arrive | none | `408` |
 | [`stream_idle_timeout`](#request-and-stream-timeouts) | silence of an HTTP/2 or HTTP/3 client in the middle of a body | the idle connection timeout | `408` |
-| [`max_stream_duration`](#max_stream_duration) | the whole exchange, response included | none | `408`, or the response is cut |
+| [`max_stream_duration`](#max_stream_duration) | the whole exchange, response included; a `CONNECT` until its answer | none | `408`, or the response is cut |
 | [`max_headers_count`](#header-limits) | header fields of a request | 100 | `431` |
 | [`max_request_headers_kb`](#header-limits) | size of a request head, 1 to 8192 KiB | each protocol's own | `431` |
 | [`headers_with_underscores_action`](../security.md#header-names-with-underscores) | header names with `_`: `allow`, `drop_header`, `reject_request` | `allow` | `400` if refused |
@@ -135,7 +135,8 @@ java -jar microproxy.jar --http2-cleartext \
 ```
 
 These run only while the proxy waits for the client. A request that has arrived never times out, however long the server
-takes, and `request_timeout` ends once the response starts. Tunnels and WebSockets are not under them.
+takes, and `request_timeout` ends once the response starts. Tunnels and WebSockets are not under them. Nor is the time a
+`CONNECT` takes to connect: that is under [`max_stream_duration`](#max_stream_duration).
 
 | Past | Before the response | After it began |
 |---|---|---|
@@ -170,12 +171,17 @@ A response that has begun is cut short, so set it above your longest download.
 java -jar microproxy.jar --http2-cleartext --max-stream-duration 600000
 ```
 
-A `CONNECT` tunnel is not under it. An upgrade, such as a WebSocket, is until it is answered. Requests inside an opened
-HTTPS session each are.
+A `CONNECT` is under it until it is answered, and so is an upgrade, such as a WebSocket. The open tunnel is not. Requests
+inside an opened HTTPS session each are.
+
+> **Tunnels have to open within the limit too**, those to slow servers and through chained proxies included. To exempt them,
+> have a filter return `Duration.ZERO` from `maxStreamDuration()` for `CONNECT` requests.
 
 <details markdown>
 <summary>What is closed, and what the access log says</summary>
 
+- The clock starts at the request's first byte over HTTP/1, and as its stream opens over HTTP/3. Over HTTP/2 it starts once
+  the request's head has arrived in full.
 - Before the response, the client gets `408` with the body `downstream duration timeout`. The HTTP/1 connection to the
   server is closed, and never used again. An HTTP/2 or HTTP/3 one loses only the stream.
 - While the proxy is still connecting, the `408` comes at the limit too. The connection it was making is closed.
@@ -188,9 +194,33 @@ HTTPS session each are.
 - After the response began, the client's stream is reset or its HTTP/1 connection closed.
 - The body is under the same limit, whether it is passed on or held for filters.
 - An upgrade is an HTTP/1 `Upgrade`, or an extended `CONNECT` over HTTP/2 and HTTP/3. It is answered by the `101` or `200`.
-- A filter's own limit counts from the request's start too.
+- A filter's own limit counts from the request's start too. A `CONNECT` can have one. It takes no [reverse proxy
+  route](reverse-proxy.md#settings-of-one-route), so a route's limit is not for it.
+- Other timeouts still apply, such as the connect timeout. The one that comes first counts.
 - The access log has the flag `DT` and the details `max_duration_timeout`. The stat is
   `downstream_rq_max_duration_reached`.
+
+</details>
+
+<details markdown>
+<summary>What holds for a <code>CONNECT</code></summary>
+
+| `CONNECT` | Under the limit |
+|---|---|
+| to the server, or through chained proxies | until the `200`: the name lookup, the connections and the chained proxies' answers |
+| intercepted, with the `deferred` [server handshake](mitm.md#server-tls-failures) | the same. TLS with the server comes after the `200`, under the TLS handshake timeout |
+| intercepted, with the `eager` one | until the `200`, TLS with the server included |
+| inside an opened session, for the proxy that the client reached through it | until that proxy's `200` is passed on |
+| through a [relay](reverse-tunnels.md) | until the agent answered. The agent has a limit of its own, and its `408` is passed on |
+| of a [SOCKS](socks.md) client | from the end of the SOCKS handshake to the reply. The reply is that of a connect timeout, `0x06` |
+| none, as with transparent TLS or a `tcp://` reverse proxy | until the connection to the server is made. At the limit the client's connection closes |
+
+- Time that is left when the `200` goes out is not used for anything. A session that starts later is under no limit from
+  its `CONNECT`.
+- With `proxyToServerAllowOfflineMitm()`, the limit is still answered `408`. No session is opened without the server.
+- A filter's own answer ends the limit too. One that it gives after the limit is replaced by the `408`.
+- An HTTP/1 or SOCKS client that leaves meanwhile is noticed at the limit, or when the connection is made. So is an HTTP/2
+  or HTTP/3 one, if a connection is being made as it leaves. If it left before that, none is made.
 
 </details>
 
