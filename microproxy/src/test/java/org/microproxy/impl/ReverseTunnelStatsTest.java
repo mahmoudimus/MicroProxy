@@ -146,7 +146,7 @@ class ReverseTunnelStatsTest {
     }
 
     private static <T> CompletableFuture<T> async(Callable<T> call) {
-        return CompletableFuture.supplyAsync(() -> {
+        return TestSupport.supplyAsync(() -> {
             try {
                 return call.call();
             } catch (Exception e) {

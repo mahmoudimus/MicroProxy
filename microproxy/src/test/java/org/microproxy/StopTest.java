@@ -207,7 +207,7 @@ class StopTest {
     void aResourceMayStopTheProxyItIsClosedBy() throws Exception {
         proxy = bootstrap().start();
         proxy.closeOnStop(proxy::stop);
-        CompletableFuture.runAsync(proxy::stop).get(10, TimeUnit.SECONDS);
+        TestSupport.runAsync(proxy::stop).get(10, TimeUnit.SECONDS);
         assertEquals(ServerState.STOPPED, proxy.state());
     }
 

@@ -141,7 +141,7 @@ class ReloadManyTest {
         try (LogLines log = new LogLines("org.microproxy.impl.DefaultHttpProxyServer")) {
             long begun = System.nanoTime();
             CompletableFuture<HttpProxyServer.Reloaded> reload =
-                    CompletableFuture.supplyAsync(() -> proxy.reload(b -> b.withProxyAuthenticator(hangs)
+                    TestSupport.supplyAsync(() -> proxy.reload(b -> b.withProxyAuthenticator(hangs)
                             .withReloadMaxLoginChecks(16).withReloadLoginTimeout(java.time.Duration.ofSeconds(2))));
             assertTrue(hanging.await(20, TimeUnit.SECONDS));
             assertTrue(goesOn(tunnel("bob")), "nobody else is served meanwhile");
@@ -215,7 +215,7 @@ class ReloadManyTest {
                     return both.authenticate(user, password);
                 }
             };
-            reloads.add(CompletableFuture.supplyAsync(
+            reloads.add(TestSupport.supplyAsync(
                     () -> proxy.reload(b -> b.withProxyAuthenticator(another).withReloadMaxLoginChecks(4))));
         }
         for (var r : reloads) assertEquals(0, r.get(30, TimeUnit.SECONDS).ended());

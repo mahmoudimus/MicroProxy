@@ -277,7 +277,7 @@ class Http2WebSocketTest {
             server.echoBinary = true;
             H2StreamClient.Stream ws = c.open(c.webSocket("/large"), false);
             assertEquals(200, ws.status());
-            CompletableFuture<WebSocketFrame> echo = CompletableFuture.supplyAsync(() -> {
+            CompletableFuture<WebSocketFrame> echo = TestSupport.supplyAsync(() -> {
                 try {
                     return readFrame(ws.in());
                 } catch (IOException e) {
@@ -525,7 +525,7 @@ class Http2WebSocketTest {
                 proxyCa.clientContext(), 16_384)) {
             H2StreamClient.Stream ws = c.open(c.webSocket("/large"), false);
             assertEquals(200, ws.status());
-            CompletableFuture<WebSocketFrame> echo = CompletableFuture.supplyAsync(() -> {
+            CompletableFuture<WebSocketFrame> echo = TestSupport.supplyAsync(() -> {
                 try {
                     return readFrame(ws.in());
                 } catch (IOException e) {

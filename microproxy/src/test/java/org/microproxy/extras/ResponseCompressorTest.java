@@ -299,7 +299,7 @@ class ResponseCompressorTest {
         ByteArrayOutputStream all = new ByteArrayOutputStream();
         InputStream in = r.body();
         // Read while the origin is still held: what arrives must decode to the whole prefix.
-        CompletableFuture<Void> prefix = CompletableFuture.runAsync(() -> {
+        CompletableFuture<Void> prefix = TestSupport.runAsync(() -> {
             byte[] buf = new byte[8192];
             try {
                 while (decoder.decoded.size() < HELD_PREFIX) {

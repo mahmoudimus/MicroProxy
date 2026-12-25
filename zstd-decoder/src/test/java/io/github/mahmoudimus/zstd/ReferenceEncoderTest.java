@@ -53,7 +53,7 @@ class ReferenceEncoderTest {
             } catch (IOException e) {
                 throw new IllegalStateException(e);
             }
-        });
+        }, Thread::startVirtualThread);
         try (var stdin = p.getOutputStream()) {
             stdin.write(input);
         }

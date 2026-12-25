@@ -320,9 +320,9 @@ class TunnelRelayTest {
     void aFullAgentsNextRequestWaitsForAStream() throws Exception {
         DefaultHttpProxyServer relay = relay(options(), b -> b.withConnectTimeout(20_000));
         TunnelTestAgent agent = agent(relay, "a", 1, a -> {});
-        CompletableFuture<Response> first = CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/hold/1")));
+        CompletableFuture<Response> first = TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/hold/1")));
         TestSupport.eventually("the first request held at the agent", () -> agent.held() == 1);
-        CompletableFuture<Response> second = CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/second")));
+        CompletableFuture<Response> second = TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/second")));
         TestSupport.eventually("the second request waiting for a stream", () -> relay.tunnels.waiting() == 1);
         assertEquals(1, agent.streams(), "the second waits at the relay, not at the agent");
         agent.release();
@@ -339,7 +339,7 @@ class TunnelRelayTest {
         // The shortest wait: a second, whatever the connect timeout.
         DefaultHttpProxyServer relay = relay(options(), b -> b.withConnectTimeout(1));
         TunnelTestAgent agent = agent(relay, "a", 1, a -> {});
-        CompletableFuture<Response> first = CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/hold/1")));
+        CompletableFuture<Response> first = TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/hold/1")));
         TestSupport.eventually("the first request held at the agent", () -> agent.held() == 1);
         long start = System.nanoTime();
         Response r = get(relay, "/overflow");
@@ -360,7 +360,7 @@ class TunnelRelayTest {
     void aRequestInFlightOnADroppedTunnelFailsWith502() throws Exception {
         DefaultHttpProxyServer relay = relay();
         TunnelTestAgent agent = agent(relay, "a");
-        CompletableFuture<Response> held = CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/hold/dropped")));
+        CompletableFuture<Response> held = TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/hold/dropped")));
         TestSupport.eventually("the request held at the agent", () -> agent.held() == 1);
         agent.kill();
         assertEquals(502, held.get(20, TimeUnit.SECONDS).status());
@@ -568,7 +568,7 @@ class TunnelRelayTest {
         DefaultHttpProxyServer relay = relay(options(), b -> b.withCircuitBreakers(breakers).withConnectTimeout(20_000));
         // The agent has room for both: the backend's breaker, not the agent, refuses the second.
         TunnelTestAgent agent = agent(relay, "a");
-        CompletableFuture<Response> first = CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/hold/1")));
+        CompletableFuture<Response> first = TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/hold/1")));
         TestSupport.eventually("the first request held at the agent", () -> agent.held() == 1);
         long start = System.nanoTime();
         Response r = get(relay, "/breaker-open");
@@ -660,7 +660,7 @@ class TunnelRelayTest {
                 .withStats(stats));
         TunnelTestAgent agent = agent(relay, "a", -1, a -> a.failStreams(2, 503));
         String backend = TunnelRegistry.hostAndPort("notebooks");
-        CompletableFuture<Response> first = CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/first")));
+        CompletableFuture<Response> first = TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/first")));
         TestSupport.eventually("the first request's retry holding the backend's max_retries slot",
                 () -> relay.circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.RETRIES, null, backend) == 1);
         assertEquals(1, gauge(stats, "cluster.direct.circuit_breakers.default.rq_retry_open"), "max_retries reached");

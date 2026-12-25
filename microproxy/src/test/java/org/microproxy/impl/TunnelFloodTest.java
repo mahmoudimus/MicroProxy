@@ -93,7 +93,7 @@ class TunnelFloodTest {
         far.setSoTimeout(30_000);
         reader = new FrameReader(far.getInputStream());
         writer = new FrameWriter(new BufferedOutputStream(far.getOutputStream()));
-        CompletableFuture<Void> relay = CompletableFuture.runAsync(() -> {
+        CompletableFuture<Void> relay = TestSupport.runAsync(() -> {
             try {
                 reader.readClientPreface();
                 writer.writeSettings(Map.of(Http2Settings.ENABLE_CONNECT_PROTOCOL, 1L));
@@ -108,7 +108,7 @@ class TunnelFloodTest {
         tunnel = TunnelProbe.openStream(near, "nb", "t0ken");
         relay.get(30, TimeUnit.SECONDS);
         near.shut = true;
-        stalled = CompletableFuture.supplyAsync(() -> {
+        stalled = TestSupport.supplyAsync(() -> {
             try {
                 tunnel.getOutputStream().write(7);
                 return null;
@@ -151,7 +151,7 @@ class TunnelFloodTest {
         TestSupport.eventually("the answers written", () -> !TunnelProbe.writes(tunnel));
         HandedFrames.lastWriteMillis = 60_000;
         near.broken = true;
-        CompletableFuture.runAsync(() -> closeQuietly(tunnel)).get(30, TimeUnit.SECONDS);
+        TestSupport.runAsync(() -> closeQuietly(tunnel)).get(30, TimeUnit.SECONDS);
         assertTrue(near.isClosed());
     }
 

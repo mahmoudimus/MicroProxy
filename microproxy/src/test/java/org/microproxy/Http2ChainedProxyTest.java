@@ -359,7 +359,7 @@ class Http2ChainedProxyTest {
         // Larger than every window on the way: the stream's DATA waits for WINDOW_UPDATEs both ways.
         byte[] payload = H2TestOrigin.bytes(3_000_000, 11);
         Socket t = tunnel(proxy, "127.0.0.1:" + echo.port());
-        CompletableFuture<byte[]> back = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<byte[]> back = TestSupport.supplyAsync(() -> {
             try {
                 return t.getInputStream().readAllBytes();
             } catch (IOException e) {
@@ -1565,7 +1565,7 @@ class Http2ChainedProxyTest {
         HttpProxyServer proxy = microProxy(h2c(going), h2c(next));
 
         CompletableFuture<HttpResponse<String>> response =
-                CompletableFuture.supplyAsync(() -> get(client(proxy), url(slow, "/slow")));
+                TestSupport.supplyAsync(() -> get(client(proxy), url(slow, "/slow")));
         assertTrue(arrived.await(10, TimeUnit.SECONDS));
         // The chained proxy had the request: it is not sent again, to the next proxy or anywhere.
         going.abort();

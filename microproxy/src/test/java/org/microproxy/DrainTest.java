@@ -93,7 +93,7 @@ class DrainTest {
             assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
 
             long started = System.nanoTime();
-            CompletableFuture<Void> drain = CompletableFuture.runAsync(() -> proxy.drain(Duration.ofMillis(1500)));
+            CompletableFuture<Void> drain = TestSupport.runAsync(() -> proxy.drain(Duration.ofMillis(1500)));
             eventually("draining", () -> proxy.state() == ServerState.DRAINING);
             assertEquals(1, value(stats, "server.state"));
             assertEquals(0, value(stats, "server.live"));
@@ -144,7 +144,7 @@ class DrainTest {
     @Test
     void aGradualDrainBarelyTouchesItsFirstRequests() throws Exception {
         proxy = TestBootstrap.bootstrap().withPort(0).start();
-        CompletableFuture<Void> drain = CompletableFuture.runAsync(() -> proxy.drain(Duration.ofHours(1)));
+        CompletableFuture<Void> drain = TestSupport.runAsync(() -> proxy.drain(Duration.ofHours(1)));
         eventually("draining", () -> proxy.state() == ServerState.DRAINING);
         try (Client c = new Client(proxy.getListenAddress())) {
             for (int i = 0; i < 5; i++) {
@@ -166,7 +166,7 @@ class DrainTest {
         try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), authority).handshake()) {
             c.get(1, "/before");
             assertEquals(200, c.response(1).status());
-            CompletableFuture<Void> drain = CompletableFuture.runAsync(() -> proxy.drain(Duration.ofSeconds(2)));
+            CompletableFuture<Void> drain = TestSupport.runAsync(() -> proxy.drain(Duration.ofSeconds(2)));
             Frame.GoAway goAway = c.awaitGoAway();
             assertEquals(1, goAway.lastStreamId());
             assertTrue(c.closedByServer());
@@ -217,7 +217,7 @@ class DrainTest {
     @Test
     void stopEndsADrainInProgress() throws Exception {
         proxy = TestBootstrap.bootstrap().withPort(0).withDrainTime(Duration.ofMillis(200)).start();
-        CompletableFuture<Void> drain = CompletableFuture.runAsync(() -> proxy.drain(Duration.ofHours(1)));
+        CompletableFuture<Void> drain = TestSupport.runAsync(() -> proxy.drain(Duration.ofHours(1)));
         eventually("draining", () -> proxy.state() == ServerState.DRAINING);
         proxy.stop();
         drain.get(10, TimeUnit.SECONDS);

@@ -321,7 +321,7 @@ class UpstreamConnectionLimitsTest {
                 long started = System.nanoTime();
                 assertEquals("1", client.get(origin.url("/a")));
                 // Kept, then taken again before its age: the answer comes after it.
-                CompletableFuture<String> held = CompletableFuture.supplyAsync(() -> {
+                CompletableFuture<String> held = TestSupport.supplyAsync(() -> {
                     try {
                         return client.get(origin.url("/hold"));
                     } catch (IOException e) {

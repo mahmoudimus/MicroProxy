@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
@@ -47,6 +48,20 @@ public final class TestSupport {
      */
     public static Executor exchangeThreads() {
         return Executors.newThreadPerTaskExecutor(Thread.ofPlatform().daemon().name("origin-exchange-", 0).factory());
+    }
+
+    /**
+     * {@link CompletableFuture#supplyAsync(Supplier)} with a virtual thread for {@code task} alone. Without an executor the
+     * tasks share the common pool, which has one thread on a machine with two processors (JDK 25; before, each had a thread of
+     * its own there). A request that waits for what the next one does then never sees that one start.
+     */
+    public static <T> CompletableFuture<T> supplyAsync(Supplier<T> task) {
+        return CompletableFuture.supplyAsync(task, Thread::startVirtualThread);
+    }
+
+    /** {@link CompletableFuture#runAsync(Runnable)}, as {@link #supplyAsync}. */
+    public static CompletableFuture<Void> runAsync(Runnable task) {
+        return CompletableFuture.runAsync(task, Thread::startVirtualThread);
     }
 
     /** Starts an HTTP origin on an ephemeral loopback port. */

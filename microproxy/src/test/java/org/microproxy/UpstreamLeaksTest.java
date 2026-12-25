@@ -1334,7 +1334,7 @@ class UpstreamLeaksTest {
             Runnable start = Http2OriginsProbe.aboutToStart(proxy, held);
             CountDownLatch closed = new CountDownLatch(1);
             proxy.closeOnStop(closed::countDown);
-            CompletableFuture<Void> stopped = CompletableFuture.runAsync(proxy::stop);
+            CompletableFuture<Void> stopped = TestSupport.runAsync(proxy::stop);
             TestSupport.eventually("stopped, or waiting", () -> stopped.isDone() || Http2OriginsProbe.closingAwaited(proxy));
             if (stopped.isDone()) stopped.get(); // (what it failed with)
             start.run();

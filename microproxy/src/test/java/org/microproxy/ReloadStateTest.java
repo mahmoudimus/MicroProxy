@@ -116,7 +116,7 @@ class ReloadStateTest {
         try (AutoCloseable hook = ClusterDnsProbe.judgedOnce(() -> {
             looking.countDown();
             try {
-                goOn.await(20, TimeUnit.SECONDS);
+                TestSupport.await(goOn, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

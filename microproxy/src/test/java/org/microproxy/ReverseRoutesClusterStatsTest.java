@@ -144,7 +144,7 @@ class ReverseRoutesClusterStatsTest {
                         .withCircuitBreakers(CircuitBreakers.unlimited().forCluster("api", new Thresholds(1024, 1024, 1, 3))),
                 route().to(cluster("api", first, second)));
 
-        CompletableFuture<String> held = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<String> held = TestSupport.supplyAsync(() -> {
             try {
                 return exchange(proxy, "/hold");
             } catch (Exception e) {

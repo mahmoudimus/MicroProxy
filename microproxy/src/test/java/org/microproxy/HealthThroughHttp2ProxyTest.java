@@ -242,7 +242,7 @@ class HealthThroughHttp2ProxyTest {
         options.cleartext = true;
         options.maxConcurrentStreams = 0;
         H2TestOrigin next = new H2TestOrigin(null, options, stream -> stream.respond(200, false));
-        java.util.concurrent.CompletableFuture<Void> allowed = java.util.concurrent.CompletableFuture.runAsync(() -> {
+        java.util.concurrent.CompletableFuture<Void> allowed = TestSupport.runAsync(() -> {
             TestSupport.eventually("a connection with its preface", () -> next.prefaces.get() == 1);
             H2TestOrigin.Conn conn = next.connections.getFirst();
             try {

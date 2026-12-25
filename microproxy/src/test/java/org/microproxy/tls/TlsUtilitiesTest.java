@@ -52,7 +52,7 @@ class TlsUtilitiesTest {
         try (SSLServerSocket server = (SSLServerSocket) serverContext.getServerSocketFactory()
                 .createServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             server.setNeedClientAuth(needClientAuth);
-            CompletableFuture<Void> served = CompletableFuture.runAsync(() -> {
+            CompletableFuture<Void> served = org.microproxy.TestSupport.runAsync(() -> {
                 try (SSLSocket s = (SSLSocket) server.accept()) {
                     s.setSoTimeout(5000);
                     s.startHandshake();

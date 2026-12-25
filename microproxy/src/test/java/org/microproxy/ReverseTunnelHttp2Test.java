@@ -309,7 +309,7 @@ class ReverseTunnelHttp2Test {
             new Random(7).nextBytes(body);
             List<CompletableFuture<byte[]>> all = new ArrayList<>();
             for (int i = 0; i < 4; i++) {
-                all.add(CompletableFuture.supplyAsync(() -> {
+                all.add(TestSupport.supplyAsync(() -> {
                     try {
                         return send(user, relay, "/echo", body).body();
                     } catch (Exception e) {
@@ -1215,7 +1215,7 @@ class ReverseTunnelHttp2Test {
         s.setSoTimeout(20_000);
         FrameReader reader = new FrameReader(s.getInputStream());
         FrameWriter writer = new FrameWriter(s.getOutputStream());
-        CompletableFuture<Socket> agent = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<Socket> agent = TestSupport.supplyAsync(() -> {
             try {
                 return TunnelProbe.openStream(tls, "nb", TOKEN);
             } catch (IOException e) {
@@ -1466,7 +1466,7 @@ class ReverseTunnelHttp2Test {
             assertEquals(2, TunnelProbe.streamTunnels(relay));
             user.settle();
             port.settle();
-            CompletableFuture<Void> stopped = CompletableFuture.runAsync(graceful ? relay::stop : relay::abort);
+            CompletableFuture<Void> stopped = TestSupport.runAsync(graceful ? relay::stop : relay::abort);
             // (A graceful stop does not wait out the drain time for connections that carry tunnels only.)
             stopped.get(60, TimeUnit.SECONDS);
             TestSupport.eventually("closed", () -> user.closed() && port.closed());
@@ -1505,7 +1505,7 @@ class ReverseTunnelHttp2Test {
     void anAgentThatTakesNoBytesDoesNotHoldAStop() throws Exception {
         HttpProxyServer relay = relay(options());
         H2TestClient c = muteAgent(relay);
-        CompletableFuture.runAsync(relay::abort).get(30, TimeUnit.SECONDS);
+        TestSupport.runAsync(relay::abort).get(30, TimeUnit.SECONDS);
         assertTrue(c.closedByServer());
     }
 
@@ -1533,7 +1533,7 @@ class ReverseTunnelHttp2Test {
         c.writer.flush();
         TestSupport.eventually("the relay's write stalled", () -> TunnelProbe.writeStalled(relay));
         try {
-            CompletableFuture.runAsync(relay::stop).get(30, TimeUnit.SECONDS);
+            TestSupport.runAsync(relay::stop).get(30, TimeUnit.SECONDS);
         } finally {
             until.countDown();
         }
@@ -1572,7 +1572,7 @@ class ReverseTunnelHttp2Test {
                         }
                     })).build(), java.net.http.HttpResponse.BodyHandlers.discarding());
             TestSupport.eventually("the relay's write stalled", () -> TunnelProbe.writeStalled(relay));
-            CompletableFuture.runAsync(graceful ? relay::stop : relay::abort).get(30, TimeUnit.SECONDS);
+            TestSupport.runAsync(graceful ? relay::stop : relay::abort).get(30, TimeUnit.SECONDS);
         }
     }
 
@@ -1603,7 +1603,7 @@ class ReverseTunnelHttp2Test {
         TunnelProbe.closeCarriedWithin(late, Duration.ofMillis(1));
         TunnelProbe.closeCarried(late);
         TunnelProbe.closeCarriedWithin(late, Duration.ofMinutes(10));
-        CompletableFuture.runAsync(() -> TunnelProbe.closeCarried(late)).get(20, TimeUnit.SECONDS);
+        TestSupport.runAsync(() -> TunnelProbe.closeCarried(late)).get(20, TimeUnit.SECONDS);
         // (Its thread may begin the GOAWAY only now; it cannot end it, so the deadline ended the wait.)
         TestSupport.eventually("its GOAWAY waiting still", () -> TunnelProbe.closing(late, "nb"));
     }
@@ -1686,7 +1686,7 @@ class ReverseTunnelHttp2Test {
         TunnelTestAgent a = streamAgent(relay, TunnelProbe.tunnelPort(relay), "a");
         a.settle();
         assertTrue(listed.await(20, TimeUnit.SECONDS));
-        CompletableFuture<Void> stopped = CompletableFuture.runAsync(relay::stop);
+        CompletableFuture<Void> stopped = TestSupport.runAsync(relay::stop);
         TestSupport.eventually("closed", a::closed);
         assertEquals(1, a.goAways());
         until.countDown();
@@ -1725,7 +1725,7 @@ class ReverseTunnelHttp2Test {
         listed.data(1, settings(), false);
         TestSupport.eventually("listed", () -> TunnelProbe.agents(relay, "nb") == 2);
         H2TestClient idle = h2(TunnelProbe.tunnelPort(relay));
-        CompletableFuture<Void> stopped = CompletableFuture.runAsync(relay::stop);
+        CompletableFuture<Void> stopped = TestSupport.runAsync(relay::stop);
         assertTrue(idle.closedByServer(), "one without a tunnel");
         assertTrue(accepted.closedByServer(), "one whose agent's SETTINGS were awaited");
         listed.ping(1);

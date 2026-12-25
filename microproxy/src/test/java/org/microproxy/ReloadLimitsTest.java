@@ -43,7 +43,7 @@ class ReloadLimitsTest {
             if (head.startsWith("GET /slow ")) {
                 slow.incrementAndGet();
                 try {
-                    answer.await(30, TimeUnit.SECONDS);
+                    TestSupport.await(answer, 30, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     return;
                 }

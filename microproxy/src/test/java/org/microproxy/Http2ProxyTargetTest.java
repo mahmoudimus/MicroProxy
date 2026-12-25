@@ -843,7 +843,7 @@ class Http2ProxyTargetTest {
                 // Another stream's upload, a chunk at a time, keeps the HTTP/3 connection from idling.
                 TestSupport.write(uploading.getOutputStream(), "POST " + base + "/echo HTTP/1.1\r\nHost: localhost\r\n"
                         + "Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n");
-                java.util.concurrent.CompletableFuture<String> held = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                java.util.concurrent.CompletableFuture<String> held = TestSupport.supplyAsync(() -> {
                     try {
                         return answer(proxy, "GET " + base + "/hold");
                     } catch (Exception e) {

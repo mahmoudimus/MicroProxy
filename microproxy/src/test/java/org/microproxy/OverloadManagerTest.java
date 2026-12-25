@@ -578,7 +578,7 @@ class OverloadManagerTest {
                 .start();
         try {
             assertEquals(0, OverloadProbe.pressure(proxy, OverloadManager.ACTIVE_REQUESTS), "measured once at start");
-            CompletableFuture<String> slow = CompletableFuture.supplyAsync(
+            CompletableFuture<String> slow = TestSupport.supplyAsync(
                     () -> TestSupport.get(TestSupport.client(proxy), TestSupport.url(origin, "/slow")).body());
             assertTrue(arrived.await(10, TimeUnit.SECONDS));
             OverloadProbe.refresh(proxy);

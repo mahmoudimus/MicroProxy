@@ -279,7 +279,7 @@ class TunnelAffinityTest {
         String session = sessionOn(relay, Set.of("a"));
         long hits = value(HIT);
         CompletableFuture<Response> held =
-                CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/hold?session=" + session)));
+                TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/hold?session=" + session)));
         TestSupport.eventually("the request held at a", () -> a.held() == 1);
         assertEquals(hits + 1, value(HIT), "the held one on its member");
         assertEquals("b", agentOf(relay, session), "a is full: b, at once");
@@ -660,7 +660,7 @@ class TunnelAffinityTest {
         };
         agent(relay, "c", "nb-c");
         // Its snapshot has a, b and c; it waits while d joins and another request makes the ring of four.
-        CompletableFuture<String> older = CompletableFuture.supplyAsync(() -> unchecked(() -> agentOf(relay, "1")));
+        CompletableFuture<String> older = TestSupport.supplyAsync(() -> unchecked(() -> agentOf(relay, "1")));
         assertTrue(paused.await(20, TimeUnit.SECONDS));
         agent(relay, "d", "nb-d");
         agentOf(relay, "2");
@@ -762,7 +762,7 @@ class TunnelAffinityTest {
         Http2UpstreamConnection bTunnel = bTunnels.iterator().next();
         String session = sessionOn(relay, Set.of("b"));
         CompletableFuture<Response> held =
-                CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/hold?session=" + session)));
+                TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/hold?session=" + session)));
         TestSupport.eventually("held on b", () -> b.held() == 1);
         b.goAway();
         TestSupport.eventually("b left its member", () -> before.equals(relay.tunnels.membersNow("notebooks")));
@@ -1109,10 +1109,10 @@ class TunnelAffinityTest {
         String session = sessionOn(relay, Set.of("x1", "x2"));
         long hits = value(HIT);
         CompletableFuture<Response> first =
-                CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/hold/1?session=" + session)));
+                TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/hold/1?session=" + session)));
         TestSupport.eventually("one held on x", () -> x1.held() + x2.held() == 1);
         CompletableFuture<Response> second =
-                CompletableFuture.supplyAsync(() -> unchecked(() -> get(relay, "/hold/2?session=" + session)));
+                TestSupport.supplyAsync(() -> unchecked(() -> get(relay, "/hold/2?session=" + session)));
         TestSupport.eventually("both held on x", () -> x1.held() == 1 && x2.held() == 1);
         assertEquals(hits + 2, value(HIT), "both on the member");
         assertEquals(0, y.held());

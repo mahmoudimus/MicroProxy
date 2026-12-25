@@ -73,7 +73,7 @@ class InvertingProxyExchangesTest {
             Exchange e = all.offer("nb", null);
             poll("a");
             CyclicBarrier both = new CyclicBarrier(2);
-            CompletableFuture<Exchange> other = CompletableFuture.supplyAsync(() -> {
+            CompletableFuture<Exchange> other = TestSupport.supplyAsync(() -> {
                 try {
                     both.await();
                 } catch (Exception x) {
@@ -168,7 +168,7 @@ class InvertingProxyExchangesTest {
         TestSupport.eventually("the poll", () -> all.polls("nb") == 1);
         Exchange e = all.offer("nb", null);
         assertEquals(List.of(e.id), poll.get(30, TimeUnit.SECONDS));
-        CompletableFuture<Boolean> user = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<Boolean> user = TestSupport.supplyAsync(() -> {
             try {
                 return e.awaitFetch(LONG);
             } catch (InterruptedException x) {

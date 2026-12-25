@@ -393,7 +393,7 @@ class DownstreamConnectionLimitsTest {
             Permit p = limits.admit(A);
             p.evictable(() -> closed.set(true));
             java.util.concurrent.CyclicBarrier both = new java.util.concurrent.CyclicBarrier(2);
-            java.util.concurrent.CompletableFuture<Boolean> letIn = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            java.util.concurrent.CompletableFuture<Boolean> letIn = org.microproxy.TestSupport.supplyAsync(() -> {
                 try {
                     both.await();
                 } catch (Exception e) {
