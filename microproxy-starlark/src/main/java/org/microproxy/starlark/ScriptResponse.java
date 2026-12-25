@@ -1,6 +1,7 @@
 package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
+import org.microproxy.http.HttpHeaderNames;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.thirdparty.starlark.annot.StarlarkBuiltin;
@@ -22,31 +23,41 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
 public final class ScriptResponse extends ScriptMessage {
 
     private static final ImmutableList<String> FIELDS =
-            ImmutableList.of("status", "reason", "headers", "body", "text", "source", "upstream_status");
+            ImmutableList.of("status", "reason", "headers", "body", "text", "has_body", "has_text", "source", "upstream_status");
 
     private final HttpResponse response;
     private final String source;
     private final int upstreamStatus;
+    private final boolean head;
 
     /** A response the script made ({@code response(...)}): its source is {@code "filter"}. */
     ScriptResponse(HttpResponse response, boolean readOnly) {
-        this(response, readOnly, "filter", -1);
+        this(response, readOnly, "filter", -1, false);
     }
 
     /**
      * @param source where the response came from ({@code "server"}, {@code "proxy"}, {@code
      *     "filter"}, {@code "cache"}), or null when that is not known
      * @param upstreamStatus the status the server sent, or -1 for none
+     * @param head whether it answers a {@code HEAD}, and so has no body whatever its fields say
      */
-    ScriptResponse(HttpResponse response, boolean readOnly, String source, int upstreamStatus) {
+    ScriptResponse(HttpResponse response, boolean readOnly, String source, int upstreamStatus, boolean head) {
         super(response, readOnly);
         this.response = response;
         this.source = source;
         this.upstreamStatus = upstreamStatus;
+        this.head = head;
     }
 
     HttpResponse response() {
         return response;
+    }
+
+    @Override
+    boolean bodiless() {
+        int code = response.status().code();
+        return head || code < 200 || code == 204 || code == 304
+                || "0".equals(response.headers().get(HttpHeaderNames.CONTENT_LENGTH));
     }
 
     /**
@@ -71,6 +82,8 @@ public final class ScriptResponse extends ScriptMessage {
             case "headers" -> headers();
             case "body" -> body();
             case "text" -> text();
+            case "has_body" -> hasBody();
+            case "has_text" -> hasText();
             case "source" -> source == null ? Starlark.NONE : source;
             case "upstream_status" -> upstreamStatus < 0 ? Starlark.NONE : StarlarkInt.of(upstreamStatus);
             default -> null;

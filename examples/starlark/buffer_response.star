@@ -15,6 +15,6 @@ def buffer_response(req, res, ctx):
     return "json" in res.headers.get("Content-Type", "")
 
 def on_response(req, res, ctx):
-    # None: not JSON, so not asked for.
-    if res.text != None:
+    # The same question: the body is here if it was asked for. One that is no text fails the hook: 500, not unmasked.
+    if buffer_response(req, res, ctx):
         res.text = re.sub(r"\b[0-9]{13,16}\b", "[card]", res.text)

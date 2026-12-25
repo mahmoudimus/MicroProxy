@@ -121,7 +121,7 @@ class ScriptedProxyTest {
                     return req.method == "POST"
 
                 def on_request(req, ctx):
-                    if req.body != None:
+                    if req.has_body:
                         req.text = req.text.upper() + " (" + str(len(req.body)) + ")"
                 """);
         HttpResponse<String> response = send(client(proxy), HttpRequest.newBuilder(URI.create(url(origin, "/p")))

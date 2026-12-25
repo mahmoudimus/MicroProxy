@@ -56,7 +56,7 @@ class ScriptedQuicTest {
 
             def on_quic_stream_data(msg, ctx):
                 # A stream is a byte stream, as TCP is: a message is whatever one read returned.
-                if not msg.from_client and msg.text != None:
+                if not msg.from_client and msg.has_text:
                     return msg.text.replace("secret", "******")
 
             def on_quic_datagram(msg, ctx):
@@ -75,8 +75,8 @@ class ScriptedQuicTest {
                     ctx.vars["streams"] = ctx.vars["streams"] + 1
                     if ctx.bidirectional and ctx.client_initiated:
                         ctx.send(False, "[%s]" % ctx.alpn)
-                if msg.from_client and msg.text != None:
-                    return msg.with_text(cast(str, msg.text).upper())
+                if msg.from_client and msg.has_text:
+                    return msg.with_text(msg.text.upper())
                 return None
 
             def on_quic_datagram(msg: QuicMessage, ctx: QuicContext) -> QuicMessage | bool | None:

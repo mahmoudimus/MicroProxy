@@ -43,7 +43,7 @@ class ScriptedUdpTest {
 
             def on_udp_message(msg, ctx):
                 # Drop the client's datagrams that mention "blocked"; tag the target's answers.
-                if msg.text == None:
+                if not msg.from_client and not msg.has_text:
                     return None
                 if msg.from_client and "blocked" in msg.text:
                     return False
@@ -58,7 +58,7 @@ class ScriptedUdpTest {
             def on_udp_message(msg: UdpMessage, ctx: UdpContext) -> UdpMessage | str | bool | None:
                 ctx.vars["n"] = ctx.vars.get("n", 0) + 1
                 if msg.from_client:
-                    return msg.with_text("#%d %s" % (ctx.vars["n"], msg.text or ""))
+                    return msg.with_text("#%d %s" % (ctx.vars["n"], msg.text if msg.has_text else ""))
                 return None
 
             def on_udp_end(ctx: UdpContext) -> None:

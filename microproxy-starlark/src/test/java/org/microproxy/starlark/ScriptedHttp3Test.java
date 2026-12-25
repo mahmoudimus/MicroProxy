@@ -53,7 +53,7 @@ class ScriptedHttp3Test {
                 elif frame.type == "HEADERS" and frame.direction == "to_client" and ":status" in frame.headers:
                     frame.headers.remove("content-length")  # the DATA below changes the body's length
                     frame.headers["x-h3-frame"] = "edited"
-                elif frame.type == "DATA" and frame.direction == "to_client" and frame.text != None:
+                elif frame.type == "DATA" and frame.direction == "to_client" and frame.has_text:
                     frame.text = frame.text.replace("secret", "[redacted]")
             """;
 

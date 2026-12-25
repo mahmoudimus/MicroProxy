@@ -129,12 +129,12 @@ class ScriptedClientHelloTest {
     }
 
     @Test
-    void aFailingHookDeclinesInterception() throws Exception {
+    void aFailingHookRefusesTheConnection() throws Exception {
         start("""
                 def on_client_hello(hello, ctx):
                     return "yes"
                 """);
-        assertEquals(issuerName(originCa), visit("localhost", originCa.clientContext())[0]);
+        assertThrows(java.io.IOException.class, () -> visit("localhost", originCa.clientContext()));
     }
 
     @Test

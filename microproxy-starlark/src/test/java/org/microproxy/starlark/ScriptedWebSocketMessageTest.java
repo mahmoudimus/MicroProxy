@@ -56,7 +56,7 @@ class ScriptedWebSocketMessageTest {
             def on_websocket_message(msg: WebSocketMessage, ctx: Context) -> None:
                 if msg.type == "text":
                     sender = "client" if msg.from_client else "server"
-                    log.info("%s %s: %s" % (ctx.vars["chat"], sender, cast(str, msg.text)))
+                    log.info("%s %s: %s" % (ctx.vars["chat"], sender, msg.text))
                 return None
             """;
 
@@ -159,7 +159,7 @@ class ScriptedWebSocketMessageTest {
                 def on_websocket_message(msg: WebSocketMessage, ctx: Context) -> WebSocketMessage | list[WebSocketMessage] | bool | None:
                     if not msg.from_client:
                         return None
-                    text = cast(str, msg.text)
+                    text = msg.text
                     if text == "whoami":
                         return [websocket_message("you are " + ctx.client_ip, from_client=False)]
                     if text == "twice":
@@ -227,7 +227,7 @@ class ScriptedWebSocketMessageTest {
     }
 
     @Test
-    void aFailingOrBadlyTypedHookSendsTheMessageOn() throws Exception {
+    void aFailingOrBadlyTypedHookClosesTheConnection() throws Exception {
         start("""
                 def on_websocket_message(msg, ctx):
                     if msg.text == "ping fail":
@@ -237,11 +237,13 @@ class ScriptedWebSocketMessageTest {
                     if msg.text == "ping list":
                         return ["not a message"]
                 """);
-        try (WebSocketPeer.Server server = new WebSocketPeer.Server(null);
-                WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), null)) {
-            for (String text : List.of("ping fail", "ping number", "ping list")) {
+        for (String text : List.of("ping fail", "ping number", "ping list")) {
+            try (WebSocketPeer.Server server = new WebSocketPeer.Server(null);
+                    WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), null)) {
                 client.sendText(text);
-                assertEquals("echo:" + text, client.readMessage().text());
+                assertEquals(1011, client.readMessage().closeCode());
+                eventually("the server to get the close", () -> !server.received.isEmpty());
+                assertEquals(List.of("<close>"), server.texts());
             }
         }
     }

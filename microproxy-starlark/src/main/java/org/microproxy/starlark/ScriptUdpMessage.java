@@ -1,8 +1,6 @@
 package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import org.microproxy.thirdparty.starlark.annot.Param;
@@ -20,15 +18,15 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
 
 /**
  * One datagram of a UDP flow (CONNECT-UDP), as {@code on_udp_message} sees it: {@code data},
- * {@code text} ({@code None} when the payload is not valid UTF-8), {@code from_client} and {@code
- * timestamp} (seconds since the epoch). Assign {@code data} or {@code text} to change what is
+ * {@code text} (reading it fails when the payload is not valid UTF-8: {@code has_text}), {@code
+ * from_client} and {@code timestamp} (seconds since the epoch). Assign {@code data} or {@code text} to change what is
  * sent on, or make a changed copy with {@code with_data} and {@code with_text} and return it. UDP
  * keeps message boundaries: a message is one datagram.
  */
 @StarlarkBuiltin(name = "udp_message", doc = "One datagram of a UDP flow.")
 public final class ScriptUdpMessage implements Structure {
 
-    private static final ImmutableList<String> FIELDS = ImmutableList.of("data", "text", "from_client", "timestamp");
+    private static final ImmutableList<String> FIELDS = ImmutableList.of("data", "text", "has_text", "from_client", "timestamp");
 
     private final boolean fromClient;
     private final Instant timestamp;
@@ -60,22 +58,15 @@ public final class ScriptUdpMessage implements Structure {
     }
 
     @Override
-    public Object getValue(String name) {
+    public Object getValue(String name) throws EvalException {
         return switch (name) {
             case "data" -> StarlarkBytes.of(null, data);
-            case "text" -> text();
+            case "text" -> Builtins.text(data);
+            case "has_text" -> Builtins.textOrNull(data) != null;
             case "from_client" -> fromClient;
             case "timestamp" -> StarlarkFloat.of(timestamp.getEpochSecond() + timestamp.getNano() / 1e9);
             default -> null;
         };
-    }
-
-    private Object text() {
-        try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
-        } catch (CharacterCodingException e) {
-            return Starlark.NONE;
-        }
     }
 
     @Override

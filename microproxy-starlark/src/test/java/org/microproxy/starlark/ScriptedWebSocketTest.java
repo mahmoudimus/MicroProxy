@@ -37,7 +37,7 @@ class ScriptedWebSocketTest {
                 def on_websocket_frame(req: Request, frame: WebSocketFrame, ctx: Context) -> bool | None:
                     if frame.type != "text":
                         return None
-                    text = cast(str, frame.text)
+                    text = frame.text
                     if frame.from_client:
                         if "password" in text:
                             return False  # never reaches the server
@@ -102,14 +102,14 @@ class ScriptedWebSocketTest {
     }
 
     @Test
-    void aFailingHookForwardsTheFrame() throws Exception {
+    void aFailingHookClosesTheConnection() throws Exception {
         start("""
                 def on_websocket_frame(req, frame, ctx):
                     fail("boom")
                 """);
         try (EchoServer server = new EchoServer(); Socket s = WebSocketTestSupport.connect(proxy, server.raw())) {
             WebSocketTestSupport.sendFromClient(s.getOutputStream(), WebSocketFrame.text("ping"));
-            assertEquals("echo:ping", WebSocketTestSupport.readFrame(s.getInputStream()).payloadAsText());
+            assertTrue(WebSocketTestSupport.readFrame(s.getInputStream()).isClose());
         }
     }
 
@@ -154,7 +154,7 @@ class ScriptedWebSocketTest {
                         return None
                     n: int = ctx.vars.get("n", 0) + 1
                     ctx.vars["n"] = n
-                    frame.text = "#%d %s" % (n, cast(str, frame.text))
+                    frame.text = "#%d %s" % (n, frame.text)
                     return None
                 """);
         try (EchoServer server = new EchoServer(); Socket s = WebSocketTestSupport.connect(proxy, server.raw())) {

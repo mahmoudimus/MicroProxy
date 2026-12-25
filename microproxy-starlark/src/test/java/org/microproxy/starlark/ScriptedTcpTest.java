@@ -36,7 +36,7 @@ class ScriptedTcpTest {
                 # The server's first message is its greeting.
                 if not msg.from_client and not ctx.vars.get("greeted"):
                     ctx.vars["greeted"] = True
-                    if msg.text != None:
+                    if msg.has_text:
                         return msg.text.replace("ESMTP", "ESMTP (via MicroProxy)")
             """;
 
@@ -47,7 +47,7 @@ class ScriptedTcpTest {
             def on_tcp_message(msg, ctx):
                 # TCP has no message boundaries: keep a line's start until its end arrives.
                 side = "C" if msg.from_client else "S"
-                lines = (ctx.vars.get(side, "") + (msg.text or "")).split("\\n")
+                lines = (ctx.vars.get(side, "") + (msg.text if msg.has_text else "")).split("\\n")
                 for line in lines[:-1]:
                     log.info("%s: %s" % (side, line.rstrip("\\r")))
                 ctx.vars[side] = lines[-1]
@@ -59,16 +59,16 @@ class ScriptedTcpTest {
     static final String DROP_COMMAND = """
             def on_tcp_message(msg, ctx):
                 # Never let a POP3 client delete mail: answer DELE in the server's place.
-                if msg.from_client and msg.text != None and msg.text.upper().startswith("DELE "):
+                if msg.from_client and msg.text.upper().startswith("DELE "):
                     ctx.send(False, "-ERR deleting is disabled here\\r\\n")
                     return False
             """;
 
     static final String TYPED = """
             def on_tcp_message(msg: TcpMessage, ctx: TcpContext) -> TcpMessage | str | bool | None:
-                if msg.text == None:
+                if not msg.has_text:
                     return None
-                text = cast(str, msg.text)
+                text = msg.text
                 if msg.from_client:
                     return msg.with_text(text.upper())
                 ctx.vars["lines"] = ctx.vars.get("lines", 0) + text.count("\\n")
@@ -259,13 +259,13 @@ class ScriptedTcpTest {
             assertEquals("+OK as bytes\r\n", line(s));
             send(s, "true");
             assertEquals("+OK changed in place\r\n", line(s));
-            send(s, "fail");
-            assertEquals("+OK fail\r\n", line(s), "a failing hook passes the bytes on");
             send(s, "xx");
             assertEquals("+OK yy\r\n", line(s));
             send(s, "count");
-            // hello, bytes, +OK, true, +OK, fail, +OK, xx, +OK, count: the tenth message.
-            assertEquals("+OK count 10\r\n", line(s));
+            // hello, bytes, +OK, true, +OK, xx, +OK, count: the eighth message.
+            assertEquals("+OK count 8\r\n", line(s));
+            send(s, "fail");
+            assertEquals("", line(s), "a failing hook ends the tunnel");
         }
     }
 

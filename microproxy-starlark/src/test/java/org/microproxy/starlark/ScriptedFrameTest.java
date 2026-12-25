@@ -44,6 +44,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.microproxy.FlowContext;
+import org.microproxy.HookFailedException;
 import org.microproxy.HttpProxyServer;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.MicroProxy;
@@ -75,7 +76,7 @@ class ScriptedFrameTest {
             def on_frame(frame, ctx):
                 if frame.type == "HEADERS":
                     frame.headers.remove("content-length")  # redacting changes the body's length
-                elif frame.type == "DATA" and frame.text != None:
+                elif frame.type == "DATA" and frame.has_text:
                     frame.text = re.sub(r"\\b[0-9]{13,16}\\b", "<card>", frame.text)
             """;
 
@@ -110,7 +111,7 @@ class ScriptedFrameTest {
                     return None
                 if frame.type == "HEADERS" and ":method" in frame.headers:
                     frame.headers["x-seen-by"] = "MicroProxy"
-                elif frame.type == "DATA" and frame.text != None:
+                elif frame.type == "DATA" and frame.has_text:
                     return [frame, h3.data(" (checked)")]
                 elif frame.type == "SETTINGS":
                     frame.settings["MAX_FIELD_SECTION_SIZE"] = 16384
@@ -367,7 +368,7 @@ class ScriptedFrameTest {
     }
 
     @Test
-    void aFailingHookPassesTheFrameOn() throws Exception {
+    void aFailingHookGivesNoVerdict() throws Exception {
         Http2Frame.Data data = Http2Frame.data(1, "x".getBytes(StandardCharsets.UTF_8), false);
         for (String source : List.of(
                 "def on_frame(frame, ctx):\n    fail(\"boom\")\n",
@@ -376,10 +377,14 @@ class ScriptedFrameTest {
                 "def on_frame(frame, ctx):\n    frame.settings[\"NOPE\"] = 1\n    return frame\n",
                 "def on_frame(frame, ctx):\n    frame.error_code = 1\n")) {
             Context ctx = new Context(FrameProtocol.HTTP_2);
-            assertSame(data, script(source).frameInterceptor().intercept(data, FrameDirection.FROM_CLIENT, ctx), source);
+            FrameInterceptor i = script(source).frameInterceptor();
+            HookFailedException e = assertThrows(HookFailedException.class,
+                    () -> i.intercept(data, FrameDirection.FROM_CLIENT, ctx), source);
+            assertTrue(e.getMessage().contains("on_frame failed"), e.getMessage());
+            assertEquals("frames.star", e.source());
             assertTrue(ctx.sent.isEmpty());
         }
-        assertTrue(logs.stream().allMatch(l -> l.contains("on_frame failed")), logs.toString());
+        assertTrue(logs.isEmpty(), "the proxy logs it: " + logs);
     }
 
     @Test
@@ -413,7 +418,8 @@ class ScriptedFrameTest {
                 "h2.headers(1, [(\"a\",)])", "h3.unknown(0x01, \"x\")")) {
             FrameInterceptor i = script("def on_frame(frame, ctx):\n    return " + bad + "\n").frameInterceptor();
             Http2Frame.Data data = Http2Frame.data(1, new byte[1], false);
-            assertSame(data, i.intercept(data, FrameDirection.FROM_CLIENT, new Context(FrameProtocol.HTTP_2)), bad);
+            assertThrows(HookFailedException.class,
+                    () -> i.intercept(data, FrameDirection.FROM_CLIENT, new Context(FrameProtocol.HTTP_2)), bad);
         }
     }
 

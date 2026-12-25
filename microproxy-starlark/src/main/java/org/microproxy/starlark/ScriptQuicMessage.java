@@ -1,8 +1,6 @@
 package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import org.microproxy.thirdparty.starlark.annot.Param;
@@ -23,8 +21,8 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  * Bytes of an intercepted QUIC connection, as {@code on_quic_stream_data} (bytes read from one side
  * of a stream), {@code on_quic_message} (one whole message of a framed stream, without its length
  * prefix or delimiter) and {@code on_quic_datagram} (one datagram) see them: {@code data}, {@code
- * text} ({@code None} when the bytes are not valid UTF-8, as a character split between two reads is
- * not), {@code from_client}, {@code stream_id} (on the client's connection; {@code None} for a
+ * text} (reading it fails when the bytes are not valid UTF-8, as a character split between two reads is
+ * not: {@code has_text}), {@code from_client}, {@code stream_id} (on the client's connection; {@code None} for a
  * datagram) and {@code timestamp} (seconds since the epoch). Assign {@code data} or {@code text} to
  * change what is passed on, or make a changed copy with {@code with_data}, {@code with_text} and
  * {@code with_from_client} and return it. Without framing, a stream has no message boundaries, as
@@ -34,7 +32,7 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
         doc = "Bytes of an intercepted QUIC connection: of one stream read, one framed message, or one datagram.")
 public final class ScriptQuicMessage implements Structure {
 
-    private static final ImmutableList<String> FIELDS = ImmutableList.of("data", "text", "from_client", "stream_id",
+    private static final ImmutableList<String> FIELDS = ImmutableList.of("data", "text", "has_text", "from_client", "stream_id",
             "timestamp");
 
     private final boolean fromClient;
@@ -75,23 +73,16 @@ public final class ScriptQuicMessage implements Structure {
     }
 
     @Override
-    public Object getValue(String name) {
+    public Object getValue(String name) throws EvalException {
         return switch (name) {
             case "data" -> StarlarkBytes.of(null, data);
-            case "text" -> text();
+            case "text" -> Builtins.text(data);
+            case "has_text" -> Builtins.textOrNull(data) != null;
             case "from_client" -> fromClient;
             case "stream_id" -> streamId == null ? Starlark.NONE : StarlarkInt.of(streamId);
             case "timestamp" -> StarlarkFloat.of(timestamp.getEpochSecond() + timestamp.getNano() / 1e9);
             default -> null;
         };
-    }
-
-    private Object text() {
-        try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
-        } catch (CharacterCodingException e) {
-            return Starlark.NONE;
-        }
     }
 
     @Override

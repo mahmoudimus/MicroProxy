@@ -184,8 +184,7 @@ def buffer_request(req, ctx):
     return True  # hold every body until it is whole; one over 10 MiB is refused with 413
 
 def on_request(req, ctx):
-    # None: no body, or one that was not buffered.
-    if req.body != None and b"PRIVATE KEY-----" in req.body:
+    if req.has_body and b"PRIVATE KEY-----" in req.body:
         log.warn("%s tried to upload a private key to %s" % (ctx.client_ip, req.host))
         return response(403, "refused: this upload holds a private key\n")
     return None
@@ -242,8 +241,8 @@ def buffer_response(req, res, ctx):
     return "json" in res.headers.get("Content-Type", "")
 
 def on_response(req, res, ctx):
-    # None: not JSON, so not asked for.
-    if res.text != None:
+    # The same question: the body is here if it was asked for. One that is no text fails the hook: 500, not unmasked.
+    if buffer_response(req, res, ctx):
         res.text = re.sub(r"\b[0-9]{13,16}\b", "[card]", res.text)
 ```
 
@@ -603,7 +602,7 @@ You need [websocat](https://github.com/vi/websocat), or any WebSocket client.
 #        `dropped a command from 127.0.0.1`.
 
 def on_websocket_frame(req, frame, ctx):
-    if frame.from_client and frame.type == "text" and (frame.text or "").startswith("/"):
+    if frame.from_client and frame.type == "text" and frame.payload[:1] == b"/":
         log.warn("dropped a command from %s on %s" % (ctx.client_ip, req.path))
         return False
     return None  # pass it on
@@ -643,7 +642,7 @@ You need [websocat](https://github.com/vi/websocat), or any WebSocket client.
 # See: `my card is [card]`
 
 def on_websocket_message(msg, ctx):
-    if msg.type == "text" and msg.text != None:
+    if msg.type == "text":  # one that is not UTF-8 fails the hook, which closes the connection
         msg.text = re.sub(r"\b[0-9]{13,16}\b", "[card]", msg.text)
 ```
 
