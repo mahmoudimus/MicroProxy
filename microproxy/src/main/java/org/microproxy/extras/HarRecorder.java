@@ -41,6 +41,7 @@ import java.util.zip.DeflaterOutputStream;
 import org.microproxy.FlowContext;
 import org.microproxy.FlowTimings;
 import org.microproxy.FullFlowContext;
+import org.microproxy.HostNames;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersBuilder.Body;
 import org.microproxy.HttpFiltersSource;
@@ -268,11 +269,16 @@ public final class HarRecorder implements HttpFiltersSource, Closeable {
     private final class Recording implements SelectiveFilters {
         private final FlowContext ctx;
         private HttpRequest request;
+        /** The one the filters and the proxy go on with, of which {@link #request} is a copy. */
+        private HttpRequest live;
         private String url;
         private Capture requestBody;
         private HttpResponse response;
         private Capture responseBody;
         private String serverIp;
+        /** Where the request went, and whether it named that server ({@link FlowContext#getServerAuthority}). */
+        private String server;
+        private boolean verified;
         private boolean written;
 
         Recording(FlowContext ctx) {
@@ -288,6 +294,7 @@ public final class HarRecorder implements HttpFiltersSource, Closeable {
         public HttpResponse clientToProxyRequest(HttpObject httpObject) {
             if (httpObject instanceof HttpRequest r && request == null) {
                 request = new DefaultHttpRequest(r.protocolVersion(), r.method(), r.uri(), r.headers().copy());
+                live = r;
                 url = Specs.url(r, ctx);
                 requestBody = new Capture();
             }
@@ -310,7 +317,7 @@ public final class HarRecorder implements HttpFiltersSource, Closeable {
             if (remote != null && remote.getAddress() != null) {
                 serverIp = remote.getAddress().getHostAddress();
                 if (serverIps.size() > 4096) serverIps.clear();
-                serverIps.put(serverContext.getServerHostAndPort(), serverIp);
+                serverIps.put(HostNames.ofAuthority(serverContext.getServerHostAndPort()), serverIp);
             }
         }
 
@@ -350,6 +357,11 @@ public final class HarRecorder implements HttpFiltersSource, Closeable {
 
         private void record(ResponseSource source, String error) {
             try {
+                if (ctx != null) {
+                    HttpRequest sent = live != null ? live : request;
+                    server = ctx.getServerAuthority(sent).orElse(null);
+                    verified = ctx.isServerVerified(sent);
+                }
                 if (filter != FlowFilter.ALL && !filter.matches(flowForFilter())) return;
                 add(entry(source, error));
             } catch (RuntimeException e) {
@@ -367,8 +379,9 @@ public final class HarRecorder implements HttpFiltersSource, Closeable {
             FlowTimings t = ctx != null ? ctx.timings() : FlowTimings.NONE;
             Instant started = t.start().orElse(Instant.now());
             Timings timings = Timings.of(t, source == ResponseSource.SERVER);
-            if (serverIp == null && source == ResponseSource.SERVER) {
-                serverIp = serverIps.get(hostAndPort(url));
+            if (serverIp == null && source == ResponseSource.SERVER && (ctx == null || server != null)) {
+                // (By the server reached: the URL has the Host that the client wrote. One that is not known has none.)
+                serverIp = serverIps.get(ctx == null ? hostAndPort(url) : HostNames.ofAuthority(server));
             }
             Json e = new Json()
                     .field("startedDateTime", DateTimeFormatter.ISO_INSTANT.format(started))
@@ -379,6 +392,8 @@ public final class HarRecorder implements HttpFiltersSource, Closeable {
                     .raw("timings", timings.json());
             if (serverIp != null) e.field("serverIPAddress", serverIp);
             if (ctx != null) e.field("connection", String.valueOf(ctx.getConnectionId()));
+            if (server != null) e.field("_server", server);
+            if (ctx != null) e.field("_serverVerified", verified);
             if (source != null) e.field("_source", source.name().toLowerCase(Locale.ROOT));
             return e.end();
         }

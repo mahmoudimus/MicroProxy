@@ -33,15 +33,17 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  * decides whether {@link RequestMirror request mirrors} copy the request: {@code True} copies it
  * whatever their share says, {@code False} does not, a target ({@code "http://host:port"} or
  * {@code "host:port"}) copies it there instead, and {@code None} leaves it to the mirrors; it reads
- * back as it was set ({@code "http://host:port"} for a target).
+ * back as it was set ({@code "http://host:port"} for a target). {@code host} is what the client
+ * calls the server; {@code server} is the {@code host:port} that the request goes to, or {@code
+ * None} where it is not known, and {@code server_verified} whether that is the one it names ({@link
+ * FlowContext#isServerVerified}).
  */
 @StarlarkBuiltin(name = "request", doc = "An HTTP request.")
 public final class ScriptRequest extends ScriptMessage {
 
     private static final ImmutableList<String> FIELDS = ImmutableList.of(
             "method", "uri", "url", "scheme", "host", "port", "path", "normalized_path", "query", "headers", "body", "text", "has_body", "has_text",
-            "http_version",
-            "mirror");
+            "http_version", "mirror", "server", "server_verified");
 
     private final HttpRequest request;
     private final boolean secure;
@@ -56,6 +58,8 @@ public final class ScriptRequest extends ScriptMessage {
     private final String httpVersion;
     /** The exchange's flow, which {@code mirror} is chosen for; null where it cannot be ({@code None}). */
     private final FlowContext flow;
+    /** Tells where the request goes; null where nobody knows yet. */
+    private FlowContext where;
 
     /**
      * @param secure whether an origin-form request arrived over TLS (an intercepted HTTPS request)
@@ -73,7 +77,20 @@ public final class ScriptRequest extends ScriptMessage {
         this.secure = secure;
         this.httpVersion = versionLabel(request.protocolVersion());
         this.flow = flow;
+        this.where = flow;
         noteScheme();
+    }
+
+    /** {@return this request, whose {@code server} is asked of {@code flow}} */
+    ScriptRequest in(FlowContext flow) {
+        where = flow;
+        return this;
+    }
+
+    private Object server() {
+        String server = where == null ? null : where.getServerAuthority(request).orElse(null);
+        // (To compare, as host is.)
+        return server == null ? Starlark.NONE : HostNames.ofAuthority(server);
     }
 
     /**
@@ -141,6 +158,8 @@ public final class ScriptRequest extends ScriptMessage {
             case "has_text" -> hasText();
             case "http_version" -> httpVersion;
             case "mirror" -> mirror();
+            case "server" -> server();
+            case "server_verified" -> where != null && where.isServerVerified(request);
             default -> null;
         };
     }

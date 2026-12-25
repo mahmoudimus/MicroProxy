@@ -681,7 +681,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             bufferRequestFailed = false;
             if (!s.defines("buffer_request")) return 0;
             try {
-                Object r = s.call(flow, "buffer_request", mu, new ScriptRequest(request, secure, true), ctx);
+                Object r = s.call(flow, "buffer_request", mu, new ScriptRequest(request, secure, true).in(flow), ctx);
                 return s.truth(r) ? maxBodySize : 0;
             } catch (EvalException e) {
                 failed("buffer_request", e);
@@ -726,7 +726,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             HttpRequest seen = uri.equals(r.uri()) ? r
                     : new DefaultHttpRequest(r.protocolVersion(), r.method(), uri, r.headers());
             try {
-                ScriptFilterConfig.parse(s.call(flow, "filter_config", mu, new ScriptRequest(seen, secure, true), ctx))
+                ScriptFilterConfig.parse(s.call(flow, "filter_config", mu, new ScriptRequest(seen, secure, true).in(flow), ctx))
                         .applyTo(flow);
             } catch (EvalException e) {
                 filterConfigFailed = true;
@@ -945,7 +945,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         ScriptRequest request() {
             if (req != null) return req;
             HttpRequest r = original != null ? original : new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
-            return new ScriptRequest(r, secure, true);
+            return new ScriptRequest(r, secure, true).in(flow);
         }
 
         private FullHttpResponse failed(String hook, EvalException e) {

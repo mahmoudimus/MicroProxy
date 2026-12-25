@@ -189,9 +189,16 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
         private Spool responseBody;
         private Instant responseDate;
         private String serverIp;
+        private final FlowContext ctx;
+        /** The request itself, of which {@link #request} is a copy. */
+        private HttpRequest live;
+        /** Where the request went, and whether it named that server ({@link FlowContext#getServerAuthority}). */
+        private String server;
+        private boolean verified;
         private boolean written;
 
         Recording(HttpRequest original, FlowContext ctx) {
+            this.ctx = ctx;
             String uri = original.uri().toLowerCase(Locale.ROOT);
             this.scheme = uri.startsWith("https://") || (ctx != null && ctx.getClientSslSession() != null && !uri.startsWith("http://"))
                     ? "https" : "http";
@@ -204,6 +211,7 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
                     closeSpools();
                     request = copy(r);
                     targetUri = absolute(r);
+                    live = r;
                     requestDate = Instant.now();
                     requestBody = new Spool(tempDir, maxBodySize);
                     response = null;
@@ -230,6 +238,9 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
                 if (httpObject instanceof HttpResponse r) {
                     response = copy(r);
                     responseDate = Instant.now();
+                    // (Now that every filter has run: one after this may have changed the request.)
+                    server = ctx == null ? null : ctx.getServerAuthority(live).orElse(null);
+                    verified = ctx != null && ctx.isServerVerified(live);
                     responseBody = new Spool(tempDir, maxBodySize);
                 }
                 if (httpObject instanceof HttpContent c && responseBody != null) {
@@ -263,6 +274,7 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
             Map<String, String> responseFields = new LinkedHashMap<>();
             responseFields.put("WARC-Target-URI", targetUri);
             responseFields.put("WARC-IP-Address", serverIp);
+            server(responseFields);
             responseFields.put("WARC-Payload-Digest", responseBody.digest());
             if (responseBody.truncated()) responseFields.put("WARC-Truncated", "length");
             byte[] responseHead = WarcWriter.head(
@@ -273,6 +285,7 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
             requestFields.put("WARC-Target-URI", targetUri);
             requestFields.put("WARC-Concurrent-To", responseId);
             requestFields.put("WARC-IP-Address", serverIp);
+            server(requestFields);
             requestFields.put("WARC-Payload-Digest", requestBody.digest());
             if (requestBody.truncated()) requestFields.put("WARC-Truncated", "length");
             byte[] requestHead = WarcWriter.head(
@@ -284,6 +297,12 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
                             "application/http;msgtype=response", responseHead, responseBody),
                     new WarcWriter.Record("request", requestId, requestDate, requestFields,
                             "application/http;msgtype=request", requestHead, requestBody)));
+        }
+
+        /** The target URI has the Host that the client wrote; these say where the request went. */
+        private void server(Map<String, String> fields) {
+            if (server != null) fields.put("MicroProxy-Server", server);
+            if (ctx != null) fields.put("MicroProxy-Server-Verified", String.valueOf(verified));
         }
 
         private void abandon(UncheckedIOException e) {

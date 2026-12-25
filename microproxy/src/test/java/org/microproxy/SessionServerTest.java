@@ -480,6 +480,142 @@ class SessionServerTest {
         assertEquals(List.of("127.0.0.1", "127.0.0.1", "evil.test", "evil.test", "unknown.invalid", "evil.test"), keys);
     }
 
+    /** The records of a request, for logs, a HAR and a WARC, have the server that was reached next to the one it named. */
+    @ParameterizedTest
+    @EnumSource(By.class)
+    void theRecordsHaveTheServerThatWasReached(By by, @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        RecordedFlows flows = new RecordedFlows();
+        java.nio.file.Path har = dir.resolve("a.har");
+        org.microproxy.extras.HarRecorder hars = org.microproxy.extras.HarRecorder.builder(har).build();
+        org.microproxy.warc.WarcRecorder warcs = org.microproxy.warc.WarcRecorder.builder(dir.resolve("warc")).compress(false).build();
+        proxy(b -> b.plusActivityTracker(flows).plusFiltersSource(hars).plusFiltersSource(warcs));
+        attack(by);
+        FlowRecord r = flows.await("the request", f -> f.request() != null && f.request().method().name().equals("POST"));
+        String server = switch (by) {
+            case ADDRESS, SOCKS_ADDRESS -> "127.0.0.1:" + evil;
+            case TLS_ADDRESS -> "127.0.0.1:" + evilTls;
+            case PROXY_FORM, URI -> "evil.test:" + evil;
+            case TUNNEL_IN_SESSION -> null;
+        };
+        assertEquals(server, r.serverAuthority());
+        assertEquals(by == By.URI, r.serverVerified());
+        proxy.abort();
+        hars.close();
+        warcs.close();
+        String entry = java.nio.file.Files.readString(har);
+        entry = entry.substring(entry.lastIndexOf("\"POST\""));
+        assertTrue(entry.contains("\"_serverVerified\":" + (by == By.URI)) || entry.contains("\"_serverVerified\": " + (by == By.URI)), entry);
+        assertEquals(server != null, entry.contains("\"_server\""), entry);
+        assertTrue(server == null || entry.contains(server), entry);
+        String warc;
+        try (Stream<java.nio.file.Path> files = java.nio.file.Files.list(dir.resolve("warc"))) {
+            warc = java.nio.file.Files.readString(files.findFirst().orElseThrow());
+        }
+        assertEquals(server == null ? 0 : 2, warc.split("MicroProxy-Server: ", -1).length - 1, warc);
+        assertTrue(server == null || warc.contains("MicroProxy-Server: " + server + "\r\n"), warc);
+        assertTrue(warc.contains("MicroProxy-Server-Verified: " + (by == By.URI) + "\r\n"), warc);
+    }
+
+    /** What the last filter leaves counts, for each record: here one that has the request name another server after all. */
+    @Test
+    void theRecordsHaveTheRequestAsItWasSent(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        RecordedFlows flows = new RecordedFlows();
+        org.microproxy.extras.HarRecorder hars = org.microproxy.extras.HarRecorder.builder(dir.resolve("a.har")).build();
+        org.microproxy.warc.WarcRecorder warcs = org.microproxy.warc.WarcRecorder.builder(dir.resolve("warc")).compress(false).build();
+        proxy(b -> b.plusActivityTracker(flows).plusFiltersSource(hars).plusFiltersSource(warcs).plusFiltersSource((request, flow) -> new HttpFilters() {
+            @Override
+            public HttpResponse proxyToServerRequest(HttpObject o) {
+                if (o instanceof HttpRequest r) r.headers().set("Host", "bank.test");
+                return null;
+            }
+        }));
+        RawProxyClient.exchange(client(), post("http://evil.test:" + evil + "/login", "evil.test:" + evil));
+        assertTrue(evilGot.getFirst().contains("Host: bank.test"), evilGot.getFirst());
+        assertFalse(flows.await("the request", f -> f.request() != null).serverVerified());
+        proxy.abort();
+        hars.close();
+        warcs.close();
+        assertTrue(java.nio.file.Files.readString(dir.resolve("a.har")).replace(" ", "").contains("\"_serverVerified\":false"));
+        try (Stream<java.nio.file.Path> files = java.nio.file.Files.list(dir.resolve("warc"))) {
+            String warc = java.nio.file.Files.readString(files.findFirst().orElseThrow());
+            assertTrue(warc.contains("MicroProxy-Server-Verified: false\r\n"), warc);
+            assertTrue(warc.contains("MicroProxy-Server: evil.test:" + evil + "\r\n"), warc);
+        }
+    }
+
+    /** A CONNECT goes where it was going when its last filter ran: one that changes the target then changes no way. */
+    @Test
+    void aTunnelsRecordHasTheServerThatWasConnectedTo() throws Exception {
+        RecordedFlows flows = new RecordedFlows();
+        proxy(b -> b.plusActivityTracker(flows).plusFiltersSource((request, flow) -> new HttpFilters() {
+            @Override
+            public HttpResponse proxyToServerRequest(HttpObject o) {
+                if (o instanceof HttpRequest r && r.method().name().equals("CONNECT")) r.setUri("bank.test:443");
+                return null;
+            }
+
+            @Override
+            public boolean proxyToServerAllowMitm() {
+                return false;
+            }
+        }));
+        try (Socket s = session("evil.test:" + evil)) {
+            TestSupport.write(s.getOutputStream(), "GET /tunnelled HTTP/1.1\r\n\r\n");
+            TestSupport.eventually("the client's server has it", () -> evilGot.toString().contains("/tunnelled"));
+        }
+        FlowRecord r = flows.await("the tunnel", f -> f.request() != null && f.request().method().name().equals("CONNECT"));
+        assertEquals("evil.test:" + evil, r.serverAuthority());
+        assertFalse(r.serverVerified());
+    }
+
+    /** A HAR has the address of the server reached, also over an open connection; and none that is another's. */
+    @Test
+    void aHarHasNoOtherServersAddress(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path har = dir.resolve("a.har");
+        org.microproxy.extras.HarRecorder hars = org.microproxy.extras.HarRecorder.builder(har).build();
+        proxy(b -> b.withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, host.equalsIgnoreCase("bank.test") ? bank : port))
+                .withSharedServerConnectionPool(true).plusFiltersSource(hars));
+        // The client's own server is known from a request that names it; the bank has not been reached yet.
+        RawProxyClient.exchange(client(), post("http://evil.test:" + evil + "/honest", "evil.test:" + evil));
+        attack(By.PROXY_FORM);
+        // (The second request of each goes over the first one's connection: its address is known from that.)
+        for (String name : List.of("Bank.Test", "bank.test")) {
+            Socket s = client();
+            for (int i = 0; i < 2; i++) RawProxyClient.exchange(s, post("http://" + name + "/honest", name));
+        }
+        attack(By.TUNNEL_IN_SESSION);
+        proxy.abort();
+        hars.close();
+        String all = java.nio.file.Files.readString(har);
+        List<String> attacks = new ArrayList<>();
+        int honest = 0;
+        for (String e : all.split("\"startedDateTime\"")) {
+            if (e.contains("/login")) attacks.add(e);
+            if (!e.contains("/honest")) continue;
+            honest++;
+            assertTrue(e.contains("\"serverIPAddress\""), e);
+        }
+        assertEquals(5, honest, all);
+        assertEquals(2, attacks.size(), all);
+        assertTrue(attacks.get(0).contains("\"serverIPAddress\""), "by the server that was reached: " + attacks.get(0));
+        assertFalse(attacks.get(1).contains("\"serverIPAddress\""), "nobody knows which: " + attacks.get(1));
+    }
+
+    /** Without a filter, too: nobody asks before the record is made. */
+    @Test
+    void theAccessLogHasTheServerWithoutFilters() throws Exception {
+        RecordedFlows flows = new RecordedFlows();
+        proxy(b -> b.plusActivityTracker(flows));
+        attack(By.ADDRESS);
+        RawProxyClient.exchange(client(), post("http://evil.test:" + evil + "/honest", "evil.test:" + evil));
+        FlowRecord attack = flows.await("the attack", f -> f.request() != null && f.request().uri().equals("/login"));
+        FlowRecord honest = flows.await("the honest one", f -> f.request() != null && f.request().uri().endsWith("/honest"));
+        org.microproxy.extras.AccessLogFormat format =
+                org.microproxy.extras.AccessLogFormat.envoy("%REQ(:AUTHORITY)% %MP_SERVER_AUTHORITY% %MP_SERVER_VERIFIED%");
+        assertEquals("bank.test 127.0.0.1:" + evil + " false", format.format(attack).strip());
+        assertEquals("evil.test:" + evil + " evil.test:" + evil + " true", format.format(honest).strip());
+    }
+
     /** What a rule removes, or replaces, is removed also where the server may be another. */
     @Test
     void aRuleStillRemovesWhereItMayNotInsert() throws Exception {
@@ -594,9 +730,14 @@ class SessionServerTest {
     /** A session that was opened by name is with that server: a request for another one is refused. */
     @Test
     void aSessionWithANameRefusesARequestForAnother() throws Exception {
-        proxy(b -> {});
+        RecordedFlows flows = new RecordedFlows();
+        proxy(b -> b.plusActivityTracker(flows));
         assertEquals(421, RawProxyClient.exchange(session("evil.test:" + evil), post("/login", "bank.test")).status());
         assertEquals(List.of(), evilGot.stream().filter(r -> r.contains("login")).toList());
+        // (Refused before its filters were made: its record has the server all the same.)
+        FlowRecord r = flows.await("the refusal", f -> f.responseCode() == 421);
+        assertEquals("evil.test:" + evil, r.serverAuthority());
+        assertFalse(r.serverVerified());
     }
 
     /** Over HTTP/2, a session with an address takes no other name either. */
