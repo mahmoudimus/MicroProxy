@@ -180,6 +180,7 @@ class SecurityWarningsTest {
         warnsOf("log_query_values", b -> b.withFiltersSource(org.microproxy.extras.HttpLogger.builder().showQueryValues(true).build()));
         warnsOf("log_query_values",
                 b -> b.plusActivityTracker(org.microproxy.extras.ActivityLogger.builder().showQueryValues(true).build()));
+        warnsOf("forwarded_headers", b -> b.withReverseProxy("http://origin.test").withForwardedHeaders(org.microproxy.ForwardedHeadersAction.KEEP));
         warnsOf("normalize_path", b -> b.withReverseProxy("http://origin.test").withNormalizePath(false));
         warnsOf("merge_slashes", b -> b.withReverseProxy("http://origin.test").withMergeSlashes(false));
         warnsOf("path_with_escaped_slashes_action", b -> b.withReverseProxy("http://origin.test")
@@ -422,7 +423,7 @@ class SecurityWarningsTest {
         return plain().onAllProtocols(p -> p.maxHeadersCount(0).streamIdleTimeout(Duration.ZERO).filterConnectAnswer(false)
                         .servePlainHttpAfterConnect(false).headersWithUnderscoresAction(org.microproxy.HeadersWithUnderscoresAction.ALLOW))
                 .withRequestHeadTimeout(Duration.ZERO).withAllowChunkedLength(true).withHalfClosedClients(true)
-                .withTlsHandshakeTimeout(Duration.ZERO).withNormalizePath(true).withMergeSlashes(true)
+                .withTlsHandshakeTimeout(Duration.ZERO).withForwardedHeaders(org.microproxy.ForwardedHeadersAction.KEEP).withNormalizePath(true).withMergeSlashes(true)
                 .withHttp2Options(org.microproxy.Http2Options.builder().maxConcurrentStreams(1_000_000).maxHeaderListSize(1 << 30).build())
                 .withHttp3Options(Http3Options.builder().maxConcurrentStreams(1_000_000).maxUnknownFrames(10_000_000)
                         .transparentMaxBufferedBytes(1L << 40).connectUdpMaxFlows(10_000_000, 10_000_000).zeroRtt(true).build())
@@ -482,10 +483,10 @@ class SecurityWarningsTest {
         judges("CONNECT-UDP", (b -> tls(b).withHttp2(false).withConnectUdp(true)), all(forward, http1, "max_headers_count=1",
                 "filter_connect_answer=1", "tls_handshake_timeout", "masque_max_udp_flowsflowsflows of a connection", "connect_udp_any_port"));
         judges("reverse", b -> b.withReverseProxy("http://origin.test"), all(http1, "max_headers_count=1",
-                "headers_with_underscores_action=1"));
+                "headers_with_underscores_action=1", "forwarded_headers"));
         judges("relay", b -> b.withRelay(RelayOptions.builder().tunnelPort(0).tls(() -> tunnelTls)
                 .authenticator(TunnelTokens.parse("docs=t0ken-1", "test")).backendAccess(Map.of("docs", RelayOptions.Access.PUBLIC)).build()),
-                all(http1, "max_headers_count=1", "headers_with_underscores_action=1", "tls_handshake_timeout"));
+                all(http1, "max_headers_count=1", "headers_with_underscores_action=1", "forwarded_headers", "tls_handshake_timeout"));
         judges("agent", b -> b.withAgent(org.microproxy.AgentOptions.builder().relay(java.net.URI.create("https://relay.test")).backend("docs")
                 .token(() -> "t0ken").target(org.microproxy.ReverseProxyMode.parse("http://127.0.0.1:1")).build()),
                 all(http1, "max_headers_count=1=2", "stream_idle_timeout=2", "http2_max_concurrent_streamsstreams",

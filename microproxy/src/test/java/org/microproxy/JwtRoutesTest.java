@@ -238,6 +238,19 @@ class JwtRoutesTest {
         for (String s : tracked) assertFalse(s.contains(token), s);
     }
 
+    /** What a client says of itself goes before its token is looked at: a provider's word in such a field stays. */
+    @Test
+    void aProvidersUserStaysWhereAClientsOwnIsRemoved() throws Exception {
+        HttpProxyServer proxy = start(bootstrap(corp.replace("X-User=sub", "X-Forwarded-User=sub")), "prefix:/corp -> api jwt:corp",
+                "any -> api jwt:none");
+        String[] claims = {"X-Forwarded-User: admin", "X-Forwarded-For: 6.6.6.6"};
+        assertEquals(200, status(exchange(proxy, "/corp", bearer(corpToken("ann")), claims[0], claims[1])));
+        assertTrue(seen.getLast().contains("x-forwarded-user: ann\n") && seen.getLast().contains("x-forwarded-for: 127.0.0.1\n"), seen.getLast());
+        assertFalse(seen.getLast().contains("admin") || seen.getLast().contains("6.6.6.6"), seen.getLast());
+        assertEquals(200, status(exchange(proxy, "/open", claims)));
+        assertFalse(seen.getLast().contains("x-forwarded-user") || seen.getLast().contains("6.6.6.6"), seen.getLast());
+    }
+
     @Test
     void aForwardedTokenStaysWhereItWas() throws Exception {
         String token = corpToken("ann");

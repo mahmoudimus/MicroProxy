@@ -72,6 +72,7 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | A reverse proxy has one spelling for a path, and refuses `%2F` in it. | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` | [Paths](#paths-that-hide-from-your-rules) |
 | A reverse proxy drops headers with `_` in the name. | `--headers-with-underscores` | [Underscores](#header-names-with-underscores) |
 | With a provider of [tokens](guides/jwt.md), every route to a server says which it needs, or the proxy does not start. | `jwt:none` on the route | [JSON Web Tokens](guides/jwt.md) |
+| A reverse proxy tells servers the client's address itself. What a client says of itself stops there. | `--forwarded-headers` | [What servers are told](#what-your-servers-are-told) |
 | Clients cannot strip protected headers with `Connection`. | `--protected-headers` adds more | [Protected headers](#connection-tokens-and-protected-headers) |
 
 ### What the proxy trusts and writes down
@@ -158,6 +159,7 @@ that others use.
 | `max_headers_count` of 0 | `--max-headers-count` |
 | `normalize_path` or `merge_slashes` of `false`, `path_with_escaped_slashes_action` of `keep_unchanged`, in a reverse proxy or a relay | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` |
 | `headers_with_underscores_action` of `allow`, in a reverse proxy or a relay | `--headers-with-underscores` |
+| `forwarded_headers` of `keep`, in a reverse proxy or a relay | `--forwarded-headers` |
 | `serve_plain_http_after_connect`, `filter_connect_answer` set to `false` | `--policy` |
 
 - Each is logged once at the start, at WARNING, by `org.microproxy.impl.SecurityWarnings`. A clone logs only what the first
@@ -525,7 +527,7 @@ java -jar microproxy.jar --server --proxy-auth-file users.txt \
 - With no trusted hop, the default, these headers are never read. A client cannot give itself an address.
 - **Name the header your hops write**, with `--trusted-proxy-header` (`withTrustedProxyHeader`): `x-forwarded-for`, the
   default, or `forwarded`. Clients can write the other one, so it is never read.
-- The proxy forwards both headers as it got them.
+- A forward proxy passes both headers on as it got them. A reverse proxy [writes its own](#what-your-servers-are-told).
 - **`X-Forwarded-Proto`** from a trusted hop says whether its client used `https`, for a reverse proxy's
   [`scheme:` routes](guides/reverse-proxy.md#send-http-to-https). The hop must write it, not pass on the client's.
 
@@ -548,6 +550,51 @@ java -jar microproxy.jar --server --proxy-auth-file users.txt \
 - Access logs show the client as `%DOWNSTREAM_REMOTE_ADDRESS%`.
 
 </details>
+
+### What your servers are told
+
+Servers believe `X-Forwarded-For` and its like, for limits, logs, admin pages and links. Any client can write them. So a
+[reverse proxy](guides/reverse-proxy.md) and a [relay](guides/reverse-tunnels.md) say themselves who the client is, and pass
+on nothing that a client says of itself:
+
+```console
+$ curl http://proxy.example/ -H 'X-Forwarded-For: 10.0.0.1' -H 'X-Real-IP: 10.0.0.1' -H 'X-Forwarded-Host: evil.example'
+# the server gets
+X-Forwarded-For: 203.0.113.9
+X-Forwarded-Proto: http
+```
+
+- **Removed**, in the header and the trailer of a request: every `X-Forwarded-*`, `Forwarded` and `X-Real-IP`, also with `_` for `-`.
+- **Set:** `X-Forwarded-For` with the client address from above, without its port, and `X-Forwarded-Proto` with `http` or `https`.
+- **From a trusted proxy**, the addresses it vouches for stay, and its own is added at the end. What stood left of the
+  client's address was the client's claim, and goes. Its `X-Forwarded-Host` and other `X-Forwarded-*` stay as they are,
+  **also what a client sent and the trusted proxy only passed on**. It must write or remove them itself.
+- **With `--trusted-proxy-header forwarded`** all this is said in `Forwarded` instead, as `for=203.0.113.9;proto=http`.
+- **Your filters and scripts come after this.** They see these headers, and what they set goes to the server.
+- **Every server gets the client's address**, one of a third party too, and so does a [mirror](guides/mirroring.md). `none` tells
+  it to nobody.
+- **Two of these proxies in a row:** name the outer one in the `--trusted-proxies` of the inner one. Else the inner one tells the
+  server that the outer one is the client.
+
+| `--forwarded-headers` (`forwarded_headers`, `withForwardedHeaders`) | |
+|---|---|
+| `set`, the default | as above |
+| `none` | no such header goes to the server, a trusted proxy's neither |
+| `keep` | they pass as they came, and the proxy adds none. Insecure: any client can claim any address. Logs a warning |
+
+**The host the client asked for** goes as `X-Forwarded-Host` if a [route](guides/reverse-proxy.md#several-upstreams-routes-and-clusters)
+is for that host, without the port. Any other name is the client's choice, and a server that builds links from it, such as in a mail to
+reset a password, would send your users to an attacker's site. `--forwarded-host` (`forwarded_host`, `withForwardedHost`) sends it all the same.
+
+**Other headers that servers believe pass unchanged**, as the proxy cannot know which yours go by: `Remote-User`, `X-Remote-User`,
+`X-Auth-Request-User`, `True-Client-IP`, `CF-Connecting-IP`, `X-Client-IP`. If your server reads one, remove the client's:
+
+```bash
+java -jar microproxy.jar --server --reverse http://127.0.0.1:9000 --modify-headers '|Remote-User|'
+```
+
+[External authorization](guides/external-authorization.md) does that for the headers it sets. A client's certificate in a header has
+[a rule of its own](guides/forward-proxy.md#client-certificates).
 
 ## Credential binding
 

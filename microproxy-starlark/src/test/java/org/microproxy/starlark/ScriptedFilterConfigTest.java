@@ -2,6 +2,7 @@ package org.microproxy.starlark;
 
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.microproxy.TestSupport.client;
@@ -361,6 +362,27 @@ class ScriptedFilterConfigTest {
         assertEquals(1, checks.get());
         assertEquals(2, authz.disabledByRouteCount());
         assertEquals(2, counter("ext_authz.disabled_by_route"));
+    }
+
+    /** Else a client could name itself the user, on a page for which nobody is asked. */
+    @Test
+    void aClientsOwnUserHeaderIsRemovedAlsoWhereTheCheckIsOff() throws Exception {
+        HttpServer origin = TestSupport.origin(TestSupport.echo());
+        closeables.add(() -> origin.stop(0));
+        ExternalAuthorization authz = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(DestinationPolicy.permitAll())
+                .service(URI.create("http://127.0.0.1:9/")).allowedUpstreamHeaders("X-User").build();
+        closeables.add(authz);
+        ScriptedProxy script = script("""
+                def filter_config(req, ctx):
+                    return {"ext_authz": False}
+                """);
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withReverseProxy("http://127.0.0.1:" + origin.getAddress().getPort())
+                .withFiltersSource(authz.placeIn(script)));
+        String answer = TestSupport.rawExchange(proxy.getListenAddress(), "GET /public/a HTTP/1.1\r\nHost: a\r\nConnection: close\r\n"
+                + "X-User: admin\r\nx-user: root\r\nX_User: admin\r\nX-Other: 1\r\n\r\n");
+        assertTrue(answer.startsWith("HTTP/1.1 200") && answer.contains("h:x-other: 1"), answer);
+        assertFalse(answer.contains("admin") || answer.contains("root"), answer);
+        assertEquals(1, authz.disabledByRouteCount());
     }
 
     @Test

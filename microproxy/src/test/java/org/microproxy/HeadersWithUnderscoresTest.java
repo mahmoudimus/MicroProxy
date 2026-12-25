@@ -414,7 +414,7 @@ class HeadersWithUnderscoresTest {
      * up to the end of the trailers or to where the proxy closed the connection) goes into {@code
      * saw}; complete ones are answered {@code 200}.
      */
-    private static TestSupport.RawServer recordingOrigin(BlockingQueue<String> saw, AtomicInteger accepts) {
+    static TestSupport.RawServer recordingOrigin(BlockingQueue<String> saw, AtomicInteger accepts) {
         return TestSupport.rawServer(s -> {
             accepts.incrementAndGet();
             s.setSoTimeout(20_000);

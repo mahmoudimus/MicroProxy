@@ -62,6 +62,9 @@ Filters, scripts, the cache and logs work as for any request.
 | To | Command line | Java |
 |---|---|---|
 | let the server see the client's `Host`, not its own name | `--keep-host-header` | `withKeepHostHeader(true)` |
+| let the server see the `Host` as `X-Forwarded-Host`, beside its own name | [`--forwarded-host`](../security.md#what-your-servers-are-told) | `withForwardedHost(true)` |
+| let the server see the client's address | nothing: it gets [`X-Forwarded-For` and `X-Forwarded-Proto`](../security.md#what-your-servers-are-told) | |
+| let the server see it in `X-Real-IP`, as many do behind nginx | a [script](scripting.md) with `req.headers["X-Real-IP"] = ctx.client_ip` in `on_request` | a filter |
 | serve HTTPS and HTTP/2 to clients | [`--listener-cert`, `--listener-key`](forward-proxy.md#tls-listener) | `withSslContextSource(...)` |
 | serve [HTTP/3](http3.md#serving-http3-in-reverse-mode) too | `--http3` | `withHttp3(true)` |
 | use HTTP/3 to a server that offers it | `--http3-upstream` | `withHttp3Upstream(true)` |

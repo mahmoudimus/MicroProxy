@@ -1475,6 +1475,11 @@ among the filters). `proxyRequest` then differs only in how it gets its connecti
 - A WebSocket for an agent without `SETTINGS_ENABLE_CONNECT_PROTOCOL` is answered 502 rather than
   tried on another connection, since the tunnel is the only way to the backend.
 
+What the relay tells of the user (`ForwardedHeaders`) goes down the tunnel with `MicroProxy-Forwarded`, the
+names of the fields that are as the relay set them (`TunnelIdentity.toldToTunnel`, right before the request
+goes). The agent takes these for `FlowContext.getForwardedFields` and removes the field: its cache then does
+as the relay's would. Without a name there, a field counts as the user's own.
+
 User identity (`TunnelIdentity`): on a relay or an agent, `tunnelRequestArrived` runs after
 authentication and before the filters are made. It removes `MicroProxy-User` (any case, and the
 `_` spelling) and, on an agent with `stripAuthorization`, `Authorization`, and wraps the body so

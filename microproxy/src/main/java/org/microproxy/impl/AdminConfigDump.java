@@ -296,6 +296,8 @@ final class AdminConfigDump {
         boot.put("shared_client_addresses", b.sharedClientAddresses.entries());
         boot.put("trusted_proxies", b.trustedProxies.entries());
         boot.put("trusted_proxy_header", b.trustedProxyHeader.text());
+        boot.put("forwarded_headers", b.forwardedHeaders.name().toLowerCase(java.util.Locale.ROOT));
+        boot.put("forwarded_host", b.forwardedHost);
         boot.put("throttle", Map.of("read_bytes_per_second", server.readLimiter.rate(),
                 "write_bytes_per_second", server.writeLimiter.rate()));
         Map<String, Object> pool = new LinkedHashMap<>();

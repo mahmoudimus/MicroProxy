@@ -190,6 +190,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final ProxyProtocol.TrustedSources trustedProxies;
     /** The one forwarding header the trusted hops write ({@code --trusted-proxy-header}). */
     final ClientAddresses.Header trustedProxyHeader;
+    /** What is done with the fields that tell the servers who the client is; {@code KEEP} where they are not the operator's. */
+    final org.microproxy.ForwardedHeadersAction forwardedHeaders;
+    final boolean forwardedHost;
     final boolean sendProxyProtocol;
     /** Whether HTTP/1.1 requests with both Transfer-Encoding and Content-Length are accepted (the latter dropped). */
     final boolean allowChunkedLength;
@@ -609,6 +612,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.proxyProtocolTrustedSources = b.proxyProtocolTrustedSources;
         this.trustedProxies = b.trustedProxies;
         this.trustedProxyHeader = b.trustedProxyHeader;
+        if (b.forwardedHost && b.forwardedHeaders != org.microproxy.ForwardedHeadersAction.SET) {
+            throw new IllegalStateException("the client's Host is sent (withForwardedHost, --forwarded-host, forwarded_host) only"
+                    + " with withForwardedHeaders(SET), --forwarded-headers set");
+        }
+        this.forwardedHeaders = b.servesOwnOrigins() ? b.forwardedHeaders : org.microproxy.ForwardedHeadersAction.KEEP;
+        this.forwardedHost = b.forwardedHost;
         this.sendProxyProtocol = b.sendProxyProtocol;
         this.halfClosedClients = b.halfClosedClients;
         this.allowChunkedLength = b.effectivePolicy(1).allowChunkedLength().orElse(false);

@@ -672,6 +672,10 @@ the relay runs through it. In Java: `via(uri)`, `noProxy(NoProxyRules.parse("loc
 **The agent as a proxy**
 
 - Its filters, scripts, cache, recordings and access logs work as on any reverse proxy. The client they see is the relay.
+- Its cache takes the relay's word on the user's [address, scheme and host](../security.md#what-your-servers-are-told), as a
+  reverse proxy's cache [takes its own](caching.md#behind-a-load-balancer). With `--forwarded-headers keep` on the relay they are
+  the user's word, and such requests pass the cache by. Update the relay before its agents: one before 0.13 does not remove
+  a user's `MicroProxy-Forwarded`, in which it would say so.
 - It speaks HTTP/2 to an `https://` target that offers it, so gRPC works. `withHttp2Upstream(false)` turns that off. For a
   cleartext gRPC server, use an `h2c://` target, which needs it on.
 - It also listens on `127.0.0.1`, on a free port unless you set one, for local checks. That listener speaks only cleartext

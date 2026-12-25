@@ -663,6 +663,17 @@ public class FlowContext {
     }
 
     /**
+     * The request fields in which a reverse proxy or a relay told the server who the client is, before any
+     * filter saw the request ({@link HttpProxyServerBootstrap#withForwardedHeaders}), by their names in lower
+     * case. A filter may have changed the request's since. On an agent they are those that its relay set.
+     *
+     * @return the fields; empty if the proxy set none
+     */
+    public java.util.Map<String, ForwardedField> getForwardedFields() {
+        return root != this ? root.getForwardedFields() : java.util.Map.of();
+    }
+
+    /**
      * The server, as {@code host:port}, that {@code request}, this exchange's, goes to: in an opened
      * session (a {@code CONNECT}, SOCKS, a transparent client) the one it was opened to, whatever the
      * request's {@code Host} says; else the one its URL names, or a reverse proxy's upstream. A filter
