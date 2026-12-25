@@ -70,6 +70,36 @@ public final class MemoryCacheStore implements CacheStore {
     }
 
     @Override
+    public boolean put(CachedResponse response, java.util.Set<Long> known) {
+        if (response.weight() > maxSize) return false;
+        lock.lock();
+        try {
+            return CacheStore.super.put(response, known); // (In one step, under the lock.)
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public boolean replace(CachedResponse old, CachedResponse updated, java.util.Set<Long> known) {
+        lock.lock();
+        try {
+            List<CachedResponse> variants = entries.get(old.key());
+            if (variants == null) return false;
+            CachedResponse stored = variants.stream().filter(r -> r.id() == old.id()).findFirst().orElse(null);
+            if (stored == null) return false;
+            variants.removeIf(r -> r == stored);
+            size -= stored.weight();
+            count--;
+            if (variants.isEmpty()) entries.remove(old.key());
+            if (updated != null) put(updated, known);
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
     public void remove(String key) {
         lock.lock();
         try {

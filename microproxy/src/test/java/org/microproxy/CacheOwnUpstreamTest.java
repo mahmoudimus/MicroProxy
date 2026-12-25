@@ -23,7 +23,7 @@ import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /**
  * A response that a filter had come from somewhere of the exchange's own is not kept for others who ask
- * for the URL. Requests with {@code X-Mine} are treated so; the others get the public server.
+ * for the URL. Requests with {@code Mine} are treated so; the others get the public server.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class CacheOwnUpstreamTest {
@@ -73,7 +73,7 @@ class CacheOwnUpstreamTest {
         int own = server("own");
         proxy = TestBootstrap.bootstrap().withPort(0).withHttpCache(cache).withSharedServerConnectionPool(true)
                 .withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, port))
-                .withFiltersSource((original, flow) -> original.headers().get("X-Mine") == null ? null : new HttpFilters() {
+                .withFiltersSource((original, flow) -> original.headers().get("Mine") == null ? null : new HttpFilters() {
                     @Override
                     public InetSocketAddress proxyToServerResolutionStarted(String server) {
                         return what == What.ADDRESS ? new InetSocketAddress(TestSupport.LOOPBACK, own) : null;
@@ -93,7 +93,7 @@ class CacheOwnUpstreamTest {
             case PATH -> "public /mine shop.test:" + open;
             case HOST -> "public /page mine.test";
         };
-        assertEquals(expected, get(url, "X-Mine: 1"));
+        assertEquals(expected, get(url, "Mine: 1"));
         assertEquals(0, cache.stats().stores());
         // (Another client may get the connection to that address from the pool: that is not kept either.)
         TestSupport.eventually("the connection is idle", () -> proxy.getServerConnectionPoolMetrics().idleConnections() == 1);
@@ -113,14 +113,14 @@ class CacheOwnUpstreamTest {
         proxy = TestBootstrap.bootstrap().withPort(0).withHttpCache(cache)
                 .withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, port))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(PROXY_CA, ORIGIN_CA.clientContext()))
-                .withFiltersSource((original, flow) -> original.headers().get("X-Mine") == null ? null : new HttpFilters() {
+                .withFiltersSource((original, flow) -> original.headers().get("Mine") == null ? null : new HttpFilters() {
                     @Override
                     public TlsServerIdentity proxyToServerTlsIdentity(String server) {
                         return TlsServerIdentity.of("own.test");
                     }
                 }).start();
         String url = "https://shop.test:" + s.getAddress().getPort() + "/page";
-        assertEquals("page", get(url, "X-Mine: 1"));
+        assertEquals("page", get(url, "Mine: 1"));
         assertEquals(0, cache.stats().stores());
         assertEquals("page", get(url));
         assertEquals(1, cache.stats().stores());
@@ -136,14 +136,14 @@ class CacheOwnUpstreamTest {
                 .withPoolSharedMitmConnections(true)
                 .withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, port))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(PROXY_CA, ORIGIN_CA.clientContext()))
-                .withFiltersSource((original, flow) -> original.headers().get("X-Mine") == null ? null : new HttpFilters() {
+                .withFiltersSource((original, flow) -> original.headers().get("Mine") == null ? null : new HttpFilters() {
                     @Override
                     public InetSocketAddress proxyToServerResolutionStarted(String server) {
                         return new InetSocketAddress(TestSupport.LOOPBACK, origin.port());
                     }
                 }).start();
         String url = "https://shop.test:" + origin.port() + "/page";
-        assertEquals(200, exchange(url, "X-Mine: 1").status());
+        assertEquals(200, exchange(url, "Mine: 1").status());
         assertEquals(200, exchange(url).status());
         assertEquals(1, origin.accepts.get(), "one connection");
         assertEquals(0, cache.stats().stores());
@@ -160,7 +160,7 @@ class CacheOwnUpstreamTest {
         TestSupport.RawHandler answers = s -> {
             String head;
             while ((head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n")).endsWith("\r\n\r\n")) {
-                if (head.contains("X-Mine")) {
+                if (head.contains("Mine")) {
                     asked.add(head);
                     TestSupport.write(s.getOutputStream(), "HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\n\r\n");
                 } else {
@@ -175,7 +175,7 @@ class CacheOwnUpstreamTest {
         closing.add(own);
         proxy = TestBootstrap.bootstrap().withPort(0).withHttpCache(cache)
                 .withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, port))
-                .withFiltersSource((original, flow) -> original.headers().get("X-Mine") == null ? null : new HttpFilters() {
+                .withFiltersSource((original, flow) -> original.headers().get("Mine") == null ? null : new HttpFilters() {
                     @Override
                     public InetSocketAddress proxyToServerResolutionStarted(String server) {
                         return what == What.ADDRESS ? own.address() : null;
@@ -192,11 +192,11 @@ class CacheOwnUpstreamTest {
         String url = "http://shop.test:" + open.port() + "/page";
         assertEquals("page", get(url));
         assertEquals(1, cache.stats().stores());
-        RawProxyClient.Response r = exchange(url, "X-Mine: 1", "Connection: close");
+        RawProxyClient.Response r = exchange(url, "Mine: 1", "Connection: close");
         assertEquals("", r.body());
         assertEquals(304, r.status());
         assertTrue(!asked.getFirst().contains("If-None-Match"), asked.getFirst());
-        exchange(url, "X-Mine: 1", "If-None-Match: \"mine\"", "Connection: close");
+        exchange(url, "Mine: 1", "If-None-Match: \"mine\"", "Connection: close");
         assertTrue(asked.getLast().contains("If-None-Match: \"mine\""), "the client's own stays: " + asked.getLast());
         assertEquals("page", get(url), "and the stored page is as it was");
     }

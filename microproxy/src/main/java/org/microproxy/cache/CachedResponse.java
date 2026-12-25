@@ -31,6 +31,8 @@ public final class CachedResponse {
     private static final Set<String> NOT_UPDATED = Set.of("content-length", "content-encoding", "content-range",
             "transfer-encoding");
 
+    /** One number for each response made: see {@link #id}. */
+    private final long id;
     private final String key;
     private final Map<String, String> vary;
     private final int status;
@@ -56,6 +58,14 @@ public final class CachedResponse {
      */
     public CachedResponse(String key, Map<String, String> vary, int status, String reason, HttpHeaders headers,
             byte[] body, long requestTime, long responseTime) {
+        this(java.util.concurrent.ThreadLocalRandom.current().nextLong(), key, vary, status, reason, headers, body, requestTime,
+                responseTime);
+    }
+
+    /** The response of {@code id} as a store wrote it. */
+    CachedResponse(long id, String key, Map<String, String> vary, int status, String reason, HttpHeaders headers,
+            byte[] body, long requestTime, long responseTime) {
+        this.id = id;
         this.key = Objects.requireNonNull(key);
         this.vary = Collections.unmodifiableMap(new TreeMap<>(vary));
         this.status = status;
@@ -65,6 +75,14 @@ public final class CachedResponse {
         this.body = body.clone();
         this.requestTime = requestTime;
         this.responseTime = responseTime;
+    }
+
+    /**
+     * {@return what tells this response from every other, also from one with the same bytes that a server
+     * sent later: drawn as it is made, and the same whenever a store gives it out again}
+     */
+    public long id() {
+        return id;
     }
 
     /** {@return the URL identifying this cached response} */
@@ -140,17 +158,23 @@ public final class CachedResponse {
         return r;
     }
 
-    /** This response with header fields updated by a {@code 304} from revalidation. */
-    CachedResponse revalidated(HttpHeaders notModified, long newRequestTime, long newResponseTime) {
+    /**
+     * This response with header fields updated by a {@code 304} to {@code request}'s conditions: the
+     * variant for that request's values, of the fields that {@code Vary} names now.
+     */
+    CachedResponse revalidated(HttpHeaders notModified, org.microproxy.http.HttpRequest request, long newRequestTime,
+            long newResponseTime) {
         HttpHeaders merged = headers.copy();
         notModified = notModified.copy();
         describeStored(notModified);
         for (String name : notModified.names()) {
             String lower = name.toLowerCase(Locale.ROOT);
-            if (NOT_UPDATED.contains(lower) || HOP_BY_HOP.contains(lower)) continue;
+            // (A cookie is the client's that asked, and no part of what is kept for others.)
+            if (NOT_UPDATED.contains(lower) || HOP_BY_HOP.contains(lower) || lower.equals("set-cookie")) continue;
             merged.set(name, notModified.getAll(name));
         }
-        return new CachedResponse(key, vary, status, reason, merged, body, newRequestTime, newResponseTime);
+        return new CachedResponse(key, HttpCache.varyValues(merged, request), status, reason, merged, body, newRequestTime,
+                newResponseTime);
     }
 
     /**

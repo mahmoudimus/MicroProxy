@@ -18,7 +18,7 @@ import org.microproxy.cache.HttpCache;
 
 /**
  * What a server answered one client's cookie, or key, is not given to another client by the shared
- * cache, also not when the server fails, which a client may bring about: a request with {@code X-Crash}
+ * cache, also not when the server fails, which a client may bring about: a request with {@code Crash}
  * has this one hang up.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -35,13 +35,13 @@ class CacheCookieTest {
         TestSupport.RawServer server = TestSupport.rawServer(s -> {
             String head;
             while ((head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n")).endsWith("\r\n\r\n")) {
-                if (head.contains("X-Crash")) return;
-                if (head.contains("X-Fail")) {
+                if (head.contains("Crash")) return;
+                if (head.contains("Fail")) {
                     TestSupport.write(s.getOutputStream(), "HTTP/1.1 500 No\r\nContent-Length: 2\r\n\r\nno");
                     continue;
                 }
                 String who = field(head, "Cookie");
-                if (who == null) who = field(head, "X-Api-Key");
+                if (who == null) who = field(head, "Api-Key");
                 String body = "page of " + who;
                 TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\n" + fields + "Content-Length: " + body.length()
                         + "\r\n\r\n" + body);
@@ -86,12 +86,12 @@ class CacheCookieTest {
         assertEquals("page of ALICE", get("Cookie: ALICE").body());
         assertEquals("page of BOB", get("Cookie: BOB").body());
         assertEquals("page of null", get().body());
-        for (String who : List.of("Cookie: BOB", "X-Other: 1")) {
-            RawProxyClient.Response crashed = get(who, "X-Crash: 1");
+        for (String who : List.of("Cookie: BOB", "Other: 1")) {
+            RawProxyClient.Response crashed = get(who, "Crash: 1");
             assertFalse(crashed.body().contains("ALICE"), crashed.toString());
             assertFalse(crashed.body().contains("BOB"), crashed.toString());
         }
-        assertFalse(get("Cookie: BOB", "X-Crash: 1").body().startsWith("page"), "nor the anonymous page to a cookie");
+        assertFalse(get("Cookie: BOB", "Crash: 1").body().startsWith("page"), "nor the anonymous page to a cookie");
     }
 
     @ParameterizedTest
@@ -109,8 +109,8 @@ class CacheCookieTest {
     void whatNeverWasForAllIsNotGivenOutWhenTheServerFails(String fields) throws Exception {
         this.fields = fields;
         start(HttpCache.builder());
-        assertEquals("page of ALICE", get("X-Api-Key: ALICE").body());
-        assertFalse(get("X-Api-Key: BOB", "X-Crash: 1").body().contains("ALICE"));
+        assertEquals("page of ALICE", get("Api-Key: ALICE").body());
+        assertFalse(get("Api-Key: BOB", "Crash: 1").body().contains("ALICE"));
     }
 
     /** A server that cannot be reached is covered for, with what was for all. */
@@ -119,12 +119,80 @@ class CacheCookieTest {
         fields = "Cache-Control: max-age=1\r\nAge: 1\r\n";
         start(HttpCache.builder());
         assertEquals("page of null", get().body());
-        assertEquals(502, get("X-Crash: 1").status(), "the server was reached: what it does with this request is its answer");
+        assertEquals(502, get("Crash: 1").status(), "the server was reached: what it does with this request is its answer");
         closing.getFirst().close();
         RawProxyClient.Response r = get();
         assertEquals("page of null", r.body());
         assertTrue(r.header("cache-status").contains("server-unreachable"), r.toString());
         assertEquals(502, get("Cookie: BOB").status());
+    }
+
+    /** A cookie is one client's, whatever the response says of itself: a session of everybody's else. */
+    @ParameterizedTest
+    @ValueSource(strings = {"public, max-age=600", "s-maxage=600", "max-age=600, must-revalidate"})
+    void aCookieIsNotGivenToAnother(String control) throws Exception {
+        fields = "Cache-Control: " + control + "\r\nSet-Cookie: sid=ALICE\r\n";
+        start(HttpCache.builder());
+        assertEquals("sid=ALICE", get().header("set-cookie"));
+        assertEquals(0, cache.stats().stores());
+    }
+
+    /** Nor one that comes with a 304 for what is stored. */
+    @Test
+    void aCookieOfANotModifiedIsNotKept() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger sent = new java.util.concurrent.atomic.AtomicInteger();
+        TestSupport.RawServer server = TestSupport.rawServer(s -> {
+            String head;
+            while ((head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n")).endsWith("\r\n\r\n")) {
+                String common = "Cache-Control: public, max-age=0\r\nETag: \"1\"\r\n";
+                TestSupport.write(s.getOutputStream(), head.contains("If-None-Match") ? "HTTP/1.1 304 Not Modified\r\n" + common
+                        + (sent.incrementAndGet() == 1 ? "Set-Cookie: sid=ALICE\r\n" : "") + "\r\n"
+                        : "HTTP/1.1 200 OK\r\n" + common + "Content-Length: 4\r\n\r\npage");
+            }
+        });
+        closing.add(server);
+        start(HttpCache.builder());
+        url = "http://127.0.0.1:" + server.port() + "/";
+        assertEquals("page", get().body());
+        assertEquals("sid=ALICE", get().header("set-cookie"), "to the client it was sent to");
+        RawProxyClient.Response next = get();
+        assertEquals("page", next.body());
+        assertEquals(null, next.header("set-cookie"));
+    }
+
+    /** A body that ends with the connection may have been cut off. */
+    @Test
+    void whatEndsWithTheConnectionIsNotKept() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger sent = new java.util.concurrent.atomic.AtomicInteger();
+        TestSupport.RawServer server = TestSupport.rawServer(s -> {
+            TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\npart "
+                    + sent.incrementAndGet());
+        });
+        closing.add(server);
+        start(HttpCache.builder());
+        url = "http://127.0.0.1:" + server.port() + "/";
+        assertEquals("part 1", get().body());
+        assertEquals("part 2", get().body());
+        assertEquals(0, cache.stats().stores());
+    }
+
+    /** The end of an HTTP/2 stream is told: its response needs no length. */
+    @Test
+    void anHttp2ServersResponseWithoutALengthIsKept() throws Exception {
+        org.microproxy.tls.CertificateAuthority ca = org.microproxy.tls.CertificateAuthority.generate("Length CA");
+        H2TestOrigin origin = new H2TestOrigin(ca.serverContext("localhost", "127.0.0.1"), stream -> {
+            stream.respond(200, false, "cache-control", "public, max-age=600");
+            stream.data("whole".getBytes(), true);
+        });
+        closing.add(origin);
+        start(HttpCache.builder());
+        proxy.abort();
+        proxy = bootstrap(cache).withManInTheMiddle(new org.microproxy.tls.CertificateAuthorityMitmManager(ca, ca.clientContext())).start();
+        closing.add(proxy::abort);
+        url = "https://127.0.0.1:" + origin.port() + "/";
+        assertEquals("whole", get().body());
+        assertEquals(1, cache.stats().stores());
     }
 
     /** A server error is covered for only by what may be served stale at all (RFC 9111 section 4.2.4). */
@@ -135,11 +203,11 @@ class CacheCookieTest {
                 + "\r\nETag: \"1\"\r\n";
         start(HttpCache.builder());
         assertEquals("page of null", get().body());
-        RawProxyClient.Response r = get("X-Fail: 1");
+        RawProxyClient.Response r = get("Fail: 1");
         assertEquals(directive.isEmpty() ? 200 : 500, r.status(), r.toString());
         if (directive.isEmpty()) return;
         // Nor does the client's own word for it.
-        assertEquals(500, get("X-Fail: 1", "Cache-Control: stale-if-error=600").status());
+        assertEquals(500, get("Fail: 1", "Cache-Control: stale-if-error=600").status());
     }
 
     /** One rule for each use of a stale response: what a client asks for, a server that is gone, a server's error. */
@@ -147,19 +215,19 @@ class CacheCookieTest {
     void theRulesForStaleResponsesAreTheSameForEveryUse() throws Exception {
         fields = "ETag: \"1\"\r\n";
         start(HttpCache.builder());
-        assertEquals("page of ALICE", get("X-Api-Key: ALICE").body());
-        assertEquals("page of BOB", get("X-Api-Key: BOB", "Cache-Control: max-stale").body(), "an ETag alone is no permission");
+        assertEquals("page of ALICE", get("Api-Key: ALICE").body());
+        assertEquals("page of BOB", get("Api-Key: BOB", "Cache-Control: max-stale").body(), "an ETag alone is no permission");
 
         fields = "Cache-Control: max-age=0, stale-if-error=600\r\n";
         url += "2";
         assertEquals("page of null", get().body());
-        assertEquals(200, get("X-Fail: 1").status());
-        assertEquals(500, get("X-Fail: 1", "Cache-Control: no-cache").status(), "the client wants the server's answer");
+        assertEquals(200, get("Fail: 1").status());
+        assertEquals(500, get("Fail: 1", "Cache-Control: no-cache").status(), "the client wants the server's answer");
         proxy.abort();
 
         start(HttpCache.builder().serveStaleOnError(false));
         assertEquals("page of null", get().body());
-        assertEquals(500, get("X-Fail: 1").status(), "turned off");
+        assertEquals(500, get("Fail: 1").status(), "turned off");
         assertEquals("page of null", get("Cache-Control: max-stale").body());
         assertEquals(1, cache.stats().staleServed(), "the client's own wish");
     }

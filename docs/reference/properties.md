@@ -242,6 +242,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `cache_memory_mb` | cache responses in memory instead | off |
 | `cache_max_entry_mb` | largest response body cached | `8` |
 | `offline` | answer only from the cache | `false` |
+| `cache_harmless_headers` | request headers that do not keep a request from the cache though they begin with `X-` (comma-separated); see [behind a load balancer](../guides/caching.md#behind-a-load-balancer) before you use it | none |
 | `cache_single_user` | the cache is one person's: it also keeps pages that belong to a login or a cookie, and [every client gets them](../guides/caching.md#one-persons-cache). Refused where the proxy may have more users | `false` |
 | `mirror` | `<url>[,<percent>]`: copy a share of requests to a second server and discard its replies (see [Request mirroring](../guides/mirroring.md)); `--mirror` replaces it | off |
 
