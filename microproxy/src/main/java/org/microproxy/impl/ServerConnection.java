@@ -329,6 +329,11 @@ class ServerConnection {
         return false;
     }
 
+    /** The most bytes that the head of a response may have on it; {@code limits} are the server's for HTTP/1.1. */
+    long maxHeadBytes(HttpCodec.Limits limits) {
+        return (long) limits.maxHeaderSize() + limits.maxInitialLineLength();
+    }
+
     /**
      * Whether a request's {@code Expect: 100-continue} may be left to the server: if not, the proxy
      * answers it itself, once it has the connection.

@@ -187,7 +187,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      */
     final boolean tunnel;
     private final Http2Origins origins;
-    private final int maxHeaderListSize;
+    final int maxHeaderListSize;
     private final AtomicBoolean closing = new AtomicBoolean();
 
     // The reading thread's.
@@ -265,6 +265,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
         // Guarded by stateLock.
         final ArrayDeque<HttpResponse> heads = new ArrayDeque<>();
+        /** The interim ones that came; the reading thread's. */
+        final InterimResponses interims = new InterimResponses();
         boolean finalHead;
         final ArrayDeque<byte[]> inbound = new ArrayDeque<>();
         int headOffset;
@@ -929,6 +931,12 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 }
                 throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "interim response with END_STREAM");
             }
+            // (Counted as they come: an exchange whose client reads slowly has them wait here, and no
+            // flow control holds them. One more than it takes is let through, which ends it.)
+            if (s.interims.over()) {
+                throw Http2Exception.streamError(id, ErrorCode.ENHANCE_YOUR_CALM, "too many interim responses");
+            }
+            s.interims.add(fields, HeaderField::name, HeaderField::value, maxHeaderListSize);
         }
         stateLock.lock();
         try {

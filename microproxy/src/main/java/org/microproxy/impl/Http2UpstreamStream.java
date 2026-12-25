@@ -97,6 +97,11 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         return true;
     }
 
+    @Override
+    long maxHeadBytes(HttpCodec.Limits limits) {
+        return connection().maxHeaderListSize;
+    }
+
     private static boolean direct(ChainedProxy proxy) {
         return proxy == null || proxy == org.microproxy.ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION;
     }
