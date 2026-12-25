@@ -831,12 +831,11 @@ class InvertingProxyTest {
     }
 
     /** Nor does it close on an agent whose answer its user has, before that call is answered. */
-    @ParameterizedTest
-    @EnumSource(HttpClient.Version.class)
-    void aRelayThatStopsAnswersTheLastCall(HttpClient.Version version) throws Exception {
+    @Test
+    void aRelayThatStopsAnswersTheLastCall() throws Exception {
         start();
         RelayProbe.invertingProxyCloseMillis(relay, 30_000);
-        Agent agent = new Agent(version, "t0ken");
+        Agent agent = new Agent(H1, "t0ken");
         CompletableFuture<HttpResponse<String>> poll = connected(agent);
         CompletableFuture<String> user = user(get("/"));
         String id = ids(poll.get(30, TimeUnit.SECONDS)).getFirst();
@@ -851,6 +850,64 @@ class InvertingProxyTest {
         body.close();
         assertEquals(200, answering.get(30, TimeUnit.SECONDS).statusCode());
         stopped.get(30, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void aRelayThatStopsAnswersTheLastCallOverHttp2() throws Exception {
+        start();
+        RelayProbe.invertingProxyCloseMillis(relay, 30_000);
+        try (H2TestClient agent = http2Agent()) {
+            CompletableFuture<String> user = new CompletableFuture<>();
+            String id = fetched(agent, user, () -> { });
+            agent.headers(5, agent.request("POST", "/agent/response", agentFields(id)), false);
+            agent.data(5, OK.getBytes(ISO_8859_1), false);
+            assertTrue(got(user).startsWith("HTTP/1.1 200"));
+            CompletableFuture<Void> stopped = CompletableFuture.runAsync(relay::stop);
+            TestSupport.eventually("the port closes", () -> stopped.isDone() || RelayProbe.invertingProxyClosing(relay));
+            agent.data(5, new byte[0], true);
+            answeredAndClosed(agent);
+            stopped.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * An agent that reads what comes, frame by frame. Java's client may lose the last answer of a connection that
+     * is closed right after it, though it has all of it: if its thread that sent the call is held up, it finds the
+     * connection's end first, and fails with an EOFException.
+     */
+    private H2TestClient http2Agent() throws IOException {
+        return H2TestClient.directTls(RelayProbe.invertingProxyAddress(relay), "localhost",
+                SslContexts.trusting(tls.getCertificate())).handshake();
+    }
+
+    private static String[] agentFields(String id) {
+        return new String[] {"x-inverting-proxy-backend-id", BACKEND, "authorization", "Bearer t0ken",
+            "x-inverting-proxy-request-id", id};
+    }
+
+    /** Has {@code agent} take the request of {@code user} from its poll on stream 1, and after {@code between} by a fetch on 3. */
+    private String fetched(H2TestClient agent, CompletableFuture<String> user, Runnable between) throws Exception {
+        agent.get(1, "/agent/pending", Arrays.copyOf(agentFields(""), 4));
+        TestSupport.eventually("an open poll", () -> RelayProbe.invertingProxyPolls(relay, BACKEND) > 0);
+        user(get("/")).whenComplete((answer, e) -> {
+            if (e == null) user.complete(answer);
+            else user.completeExceptionally(e);
+        });
+        String listed = new String(agent.response(1).body(), ISO_8859_1);
+        assertTrue(listed.matches("\\[\"[0-9a-f]{32}\"]"), listed);
+        String id = listed.substring(2, 34);
+        between.run();
+        agent.get(3, "/agent/request", agentFields(id));
+        assertTrue(new String(agent.response(3).body(), ISO_8859_1).startsWith("GET / HTTP/1.1\r\n"));
+        return id;
+    }
+
+    /** The answer on stream 5 is a whole {@code 200}, and the connection ends after it. */
+    private static void answeredAndClosed(H2TestClient agent) throws IOException {
+        H2TestClient.Response answer = agent.response(5);
+        assertEquals("200", answer.headers().getFirst().value());
+        assertEquals(null, answer.reset());
+        assertTrue(agent.closedByServer());
     }
 
     /**
@@ -994,11 +1051,10 @@ class InvertingProxyTest {
     }
 
     /** A relay that stops lets its agents poll for the requests it still has, then sends them away. */
-    @ParameterizedTest
-    @EnumSource(HttpClient.Version.class)
-    void aRelayThatStopsServesWhatItHas(HttpClient.Version version) throws Exception {
+    @Test
+    void aRelayThatStopsServesWhatItHas() throws Exception {
         start(p -> { }, o -> { }, b -> b.withConnectTimeout(60_000));
-        Agent agent = new Agent(version, "t0ken");
+        Agent agent = new Agent(H1, "t0ken");
         CompletableFuture<HttpResponse<String>> poll = connected(agent);
         CompletableFuture<String> user = user(get("/"));
         String id = ids(poll.get(30, TimeUnit.SECONDS)).getFirst();
@@ -1008,5 +1064,26 @@ class InvertingProxyTest {
         assertEquals(200, agent.answer(id, OK));
         assertTrue(got(user).startsWith("HTTP/1.1 200"));
         stopped.get(30, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void aRelayThatStopsServesWhatItHasOverHttp2() throws Exception {
+        start(p -> { }, o -> { }, b -> b.withConnectTimeout(60_000));
+        try (H2TestClient agent = http2Agent()) {
+            CompletableFuture<String> user = new CompletableFuture<>();
+            CompletableFuture<Void> stopped = new CompletableFuture<>();
+            String id = fetched(agent, user, () -> {
+                Thread.ofVirtual().start(() -> {
+                    relay.stop();
+                    stopped.complete(null);
+                });
+                TestSupport.eventually("the relay stops", () -> RelayProbe.stopping(relay));
+            });
+            agent.headers(5, agent.request("POST", "/agent/response", agentFields(id)), false);
+            agent.data(5, OK.getBytes(ISO_8859_1), true);
+            answeredAndClosed(agent);
+            assertTrue(got(user).startsWith("HTTP/1.1 200"));
+            stopped.get(30, TimeUnit.SECONDS);
+        }
     }
 }
