@@ -51,8 +51,16 @@ for, and what to put there.
 `--map-remote '|https://api\.example\.com/|http://localhost:8000/' --allow-internal localhost`. Otherwise the client gets
 `403` ([why](../security.md#which-servers-clients-can-reach-ssrf)).
 
-**`--stickycookie` has one cookie jar for all clients.** Every client's matching requests carry the cookies any of them
-received.
+**`--stickycookie` keeps the cookies of each user apart.** Cookies are logins. So a user is who logged in to the proxy, and
+the cookies go with that user's requests only, from whichever client.
+
+- Without a login, the programs on the proxy's own machine share one jar. A client from another address has none.
+- A proxy that others can reach does not start with `--stickycookie` and no login. Add
+  [`--proxy-auth-file`](authentication.md).
+- Neither does an [agent](reverse-tunnels.md) of a relay, which cannot tell the relay's users apart.
+  [External authorization](external-authorization.md) is no such login: it does not tell the proxy who a user is.
+- `--stickycookie-shared` has one jar for all clients, and logs a warning. **Each client then acts with the logins of every
+  other.** Use it only if all clients are yours.
 
 These are flags and Java classes only; a properties file does not take them.
 
@@ -67,7 +75,9 @@ These are flags and Java classes only; a properties file does not take them.
 - **`ModifyHeaders`**: removes the header, then adds the value if there is one.
 - **`BlockList`**: the answer is empty. `444` closes the connection without an answer, or resets an HTTP/2 stream.
 - **`AntiCache`**: removes `If-None-Match` and `If-Modified-Since`.
-- **`StickyCookie`**: follows `Domain`, `Path`, `Max-Age`, `Expires` and `Secure`. A cookie the client sends itself is kept.
+- **`StickyCookie`**: follows `Domain`, `Path`, `Max-Age`, `Expires` and `Secure`. A cookie the client sends itself is kept. A jar holds
+  1000 cookies, 50 for a domain, each of up to 4096 characters, and 256 KiB. All jars together hold 32 MiB, and there are
+  1000. Expired cookies go first, then the oldest, and the jars of the users not seen for longest.
 
 </details>
 
