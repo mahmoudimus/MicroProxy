@@ -68,13 +68,26 @@ class AdminRequestsTest {
                     Thread.sleep(40_000);
                     c.complete(false);
                 } catch (InterruptedException e) {
-                    c.complete(assertThrows(InterruptedIOException.class, requests::working) != null);
+                    c.complete(isCutOff());
                 }
             });
         }
         CompletableFuture<Boolean> last = cutOff.removeLast();
         for (CompletableFuture<Boolean> c : cutOff) assertTrue(c.get(20, TimeUnit.SECONDS));
         assertEquals(null, last.getNow(null), "nothing came after it");
+        // The stop interrupts it as well, which is no cut-off.
+        requests.stop();
+        assertFalse(last.get(20, TimeUnit.SECONDS));
+    }
+
+    /** Whether the request on this thread has been cut off. */
+    private boolean isCutOff() {
+        try {
+            requests.working();
+            return false;
+        } catch (InterruptedIOException e) {
+            return true;
+        }
     }
 
     /** One whose client has yet to send its head is cut off before one that waits for something else. */
