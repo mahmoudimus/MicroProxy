@@ -632,6 +632,11 @@ final class OutlierDetector {
         return prunes;
     }
 
+    /** The groups counted now, for tests. */
+    List<Group> groupsNow() {
+        return List.copyOf(groups.values());
+    }
+
     /** The group counted for {@code id} ({@link #count}), for tests; null for none. */
     Group group(List<String> id) {
         return groups.get(id);

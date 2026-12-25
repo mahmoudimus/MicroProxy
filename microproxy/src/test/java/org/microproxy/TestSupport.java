@@ -313,6 +313,67 @@ public final class TestSupport {
         }
     });
 
+    /** Starts a server at an address. */
+    @FunctionalInterface
+    public interface AddressBinder<T> {
+        T bind(InetSocketAddress address) throws IOException;
+    }
+
+    /**
+     * Starts a server at {@code address}, a local one other than 127.0.0.1, on a port that no proxy
+     * started later gets at 127.0.0.1, for TCP or UDP. A proxy connects to its own port at no address
+     * of this host, and the system may well give a socket at 127.0.0.1 the number of one at another
+     * address: such a proxy would refuse this server.
+     *
+     * @param closing given what holds the port at 127.0.0.1, to close it when done
+     * @throws BindException if this host does not have the address, and for no other reason: a test may
+     *         be skipped for it
+     */
+    public static <T> T atLocalAddress(InetAddress address, java.util.function.Consumer<? super AutoCloseable> closing,
+            AddressBinder<T> server) throws IOException {
+        try (ServerSocket any = new ServerSocket(0, 1, address)) {
+            // The host has it.
+        } catch (IOException e) {
+            BindException absent = new BindException("no local address " + address.getHostAddress());
+            absent.initCause(e);
+            throw absent;
+        }
+        Exception last = null;
+        for (int attempt = 0; attempt < 20; attempt++) {
+            Socket held = boundUnlistened();
+            java.net.DatagramSocket heldUdp = null;
+            boolean handedOver = false;
+            try {
+                java.net.DatagramSocket udp = heldUdp = new java.net.DatagramSocket(held.getLocalPort(), LOOPBACK);
+                T started = server.bind(new InetSocketAddress(address, held.getLocalPort()));
+                closing.accept((AutoCloseable) () -> {
+                    try (held; udp) {
+                        // Closes both.
+                    }
+                });
+                handedOver = true;
+                return started;
+            } catch (IOException | UncheckedIOException e) {
+                if (!isPortTaken(e)) throw e;
+                last = e;
+            } finally {
+                if (!handedOver) {
+                    held.close();
+                    if (heldUdp != null) heldUdp.close();
+                }
+            }
+        }
+        throw new IllegalStateException("no port free at both " + address.getHostAddress() + " and 127.0.0.1", last);
+    }
+
+    /** (A proxy's {@code start} wraps the exception.) */
+    private static boolean isPortTaken(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof BindException) return true;
+        }
+        return false;
+    }
+
     private static Socket boundUnlistened() {
         Socket s = new Socket();
         try {

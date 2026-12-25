@@ -84,12 +84,12 @@ class ReverseRoutesHealthTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"::1", "127.0.0.1"})
     void aMemberIsCheckedThroughAChainedProxy(String loopback) throws Exception {
-        java.net.InetAddress v6;
         HttpServer server;
         try {
-            v6 = java.net.InetAddress.getByName(loopback);
-            server = HttpServer.create(new java.net.InetSocketAddress(v6, 0), 0);
-        } catch (IOException e) {
+            server = loopback.contains(":") ? TestSupport.atLocalAddress(java.net.InetAddress.getByName(loopback),
+                    closeables::add, at -> HttpServer.create(at, 0))
+                    : HttpServer.create(new java.net.InetSocketAddress(loopback, 0), 0);
+        } catch (java.net.BindException e) {
             org.junit.jupiter.api.Assumptions.assumeTrue(false, "no IPv6 loopback: " + e);
             return;
         }

@@ -515,7 +515,8 @@ class DestinationPolicyProxyTest {
 
     /** A listener that answers {@code 200 ok} and counts the connections it gets. */
     private ServerSocket counting(java.net.InetAddress at, AtomicInteger hits) throws IOException {
-        ServerSocket s = new ServerSocket(0, 50, at);
+        ServerSocket s = at.equals(TestSupport.LOOPBACK) ? new ServerSocket(0, 50, at) : TestSupport.atLocalAddress(at,
+                closeables::add, a -> new ServerSocket(a.getPort(), 50, a.getAddress()));
         closeables.add(s);
         Thread t = new Thread(() -> {
             try {

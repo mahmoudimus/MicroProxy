@@ -416,18 +416,26 @@ class ReverseRoutesTest {
                 .consecutive5xx(0).maxEjectionPercent(100).successRateRequestVolume(2).build()),
                 route().to(cluster("five", five)));
         OutlierDetectionProbe.clock(proxy, now::get);
-        for (int i = 0; i < 20; i++) exchange(proxy, "/", "h");
-        for (Origin o : five) assertTrue(o.seen.size() >= 2, "each endpoint has the volume");
+        List<Integer> statuses = statuses(proxy, 20);
+        String counted = OutlierDetectionProbe.counts(proxy);
+        for (Origin o : five) assertTrue(o.seen.size() >= 2, "each endpoint has the volume: " + statuses);
         assertFalse(OutlierDetectionProbe.ejected(proxy, null, five[0].address()), "judged at the interval's end");
         now.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(10));
         // (This request's result ends the interval.)
-        exchange(proxy, "/", "h");
-        assertTrue(OutlierDetectionProbe.ejected(proxy, null, five[0].address()));
+        int last = status(exchange(proxy, "/", "h"));
+        assertTrue(OutlierDetectionProbe.ejected(proxy, null, five[0].address()), () -> statuses + ", counted " + counted
+                + ", then " + last + ", counted " + OutlierDetectionProbe.counts(proxy));
         assertEquals(1, value(stats, "cluster.direct.outlier_detection.ejections_enforced_success_rate"));
         assertEquals(1, value(stats, "cluster.direct.outlier_detection.ejections_detected_success_rate"));
         int seen = five[0].seen.size();
         for (int i = 0; i < 8; i++) assertEquals(200, status(exchange(proxy, "/", "h")));
         assertEquals(seen, five[0].seen.size(), "passed over");
+    }
+
+    private static List<Integer> statuses(HttpProxyServer proxy, int requests) throws Exception {
+        List<Integer> statuses = new ArrayList<>();
+        for (int i = 0; i < requests; i++) statuses.add(status(exchange(proxy, "/", "h")));
+        return statuses;
     }
 
     /** An IPv6 endpoint's results count under the name its cluster has for it, {@code [::1]:<port>}. */
@@ -436,7 +444,14 @@ class ReverseRoutesTest {
         UpstreamCluster.Builder five = UpstreamCluster.builder("five", "http");
         int failing = 0;
         for (int i = 0; i < 5; i++) {
-            HttpServer server = HttpServer.create(new InetSocketAddress(java.net.InetAddress.getByName("::1"), 0), 0);
+            HttpServer server;
+            try {
+                server = TestSupport.atLocalAddress(java.net.InetAddress.getByName("::1"), closeables::add,
+                        at -> HttpServer.create(at, 0));
+            } catch (java.net.BindException e) {
+                org.junit.jupiter.api.Assumptions.abort("no IPv6 loopback: " + e);
+                return;
+            }
             server.createContext("/", TestSupport.fixed(i == 0 ? 500 : 200, "v6"));
             server.start();
             closeables.add(() -> server.stop(0));
@@ -448,14 +463,14 @@ class ReverseRoutesTest {
                 .consecutive5xx(0).maxEjectionPercent(100).successRateRequestVolume(2).build()),
                 route().to(five.build()));
         OutlierDetectionProbe.clock(proxy, now::get);
-        int failures = 0;
-        for (int i = 0; i < 20; i++) {
-            if (status(exchange(proxy, "/", "h")) == 500) failures++;
-        }
-        assertEquals(4, failures, "round robin: one in five to the failing endpoint");
+        List<Integer> statuses = statuses(proxy, 20);
+        String counted = OutlierDetectionProbe.counts(proxy);
+        assertEquals(4, statuses.stream().filter(s -> s == 500).count(), "one in five to the failing endpoint: " + statuses);
+        assertEquals(16, statuses.stream().filter(s -> s == 200).count(), "the others answer: " + statuses + ", counted " + counted);
         now.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(10));
-        exchange(proxy, "/", "h");
-        assertTrue(OutlierDetectionProbe.ejected(proxy, null, "[::1]:" + failing));
+        int last = status(exchange(proxy, "/", "h"));
+        assertTrue(OutlierDetectionProbe.ejected(proxy, null, "[::1]:" + failing), () -> statuses + ", counted " + counted
+                + ", then " + last + ", counted " + OutlierDetectionProbe.counts(proxy));
         for (int i = 0; i < 8; i++) assertEquals(200, status(exchange(proxy, "/", "h")));
     }
 

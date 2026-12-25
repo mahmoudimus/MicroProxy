@@ -169,7 +169,8 @@ class DestinationAllowanceProxyTest {
         private int ours;
 
         CountingHttpOrigin(InetAddress bind) throws IOException {
-            this.server = new ServerSocket(0, 50, bind);
+            this.server = bind.equals(TestSupport.LOOPBACK) ? new ServerSocket(0, 50, bind) : TestSupport.atLocalAddress(bind,
+                    closeables::add, at -> new ServerSocket(at.getPort(), 50, at.getAddress()));
             closeables.add(this);
             Thread.ofVirtual().name("allowance-origin").start(() -> {
                 try {
@@ -242,6 +243,15 @@ class DestinationAllowanceProxyTest {
         public void close() throws IOException {
             server.close();
         }
+    }
+
+    private H2TestOrigin h2OriginAt(InetAddress address, String name, H2TestOrigin.Handler handler) throws IOException {
+        return TestSupport.atLocalAddress(address, closeables::add, at -> {
+            H2TestOrigin.Options options = new H2TestOrigin.Options();
+            options.bindAddress = at.getAddress();
+            options.port = at.getPort();
+            return new H2TestOrigin(ORIGIN_CA.serverContext(name), options, handler);
+        });
     }
 
     /** An origin on the IPv6 loopback address, or null on a machine without one. */
@@ -570,9 +580,7 @@ class DestinationAllowanceProxyTest {
     void allowanceDoesNotLeakAcrossSharedHttp2UpstreamConnections() throws Exception {
         InetAddress priv = findPrivateAddress();
         assumeTrue(priv != null, "no bindable private network interface on this host");
-        H2TestOrigin.Options opts = new H2TestOrigin.Options();
-        opts.bindAddress = priv;
-        H2TestOrigin h2 = new H2TestOrigin(ORIGIN_CA.serverContext("private.example"), opts, Http2UpstreamTest::echo);
+        H2TestOrigin h2 = h2OriginAt(priv, "private.example", Http2UpstreamTest::echo);
         closeables.add(h2);
 
         AtomicReference<Allowance> granted = new AtomicReference<>(Allowance.of(cidrFor(priv)));
@@ -607,9 +615,7 @@ class DestinationAllowanceProxyTest {
     void allowanceDoesNotLeakFromInterceptedConnectToInnerSessionRequests() throws Exception {
         InetAddress priv = findPrivateAddress();
         assumeTrue(priv != null, "no bindable private network interface on this host");
-        H2TestOrigin.Options opts = new H2TestOrigin.Options();
-        opts.bindAddress = priv;
-        H2TestOrigin origin = new H2TestOrigin(ORIGIN_CA.serverContext("private.example"), opts, Http2UpstreamTest::echo);
+        H2TestOrigin origin = h2OriginAt(priv, "private.example", Http2UpstreamTest::echo);
         closeables.add(origin);
 
         AtomicReference<Allowance> connectAllowance = new AtomicReference<>(Allowance.of(cidrFor(priv)));
@@ -713,10 +719,7 @@ class DestinationAllowanceProxyTest {
     void allowanceDoesNotLeakOnSharedHttp2ChainedProxyConnection() throws Exception {
         InetAddress priv = findPrivateAddress();
         assumeTrue(priv != null, "no bindable private network interface on this host");
-        H2TestOrigin.Options opts = new H2TestOrigin.Options();
-        opts.bindAddress = priv;
-        H2TestOrigin h2Proxy = new H2TestOrigin(ORIGIN_CA.serverContext(priv.getHostAddress()), opts,
-                stream -> stream.respond(200, true));
+        H2TestOrigin h2Proxy = h2OriginAt(priv, priv.getHostAddress(), stream -> stream.respond(200, true));
         closeables.add(h2Proxy);
 
         javax.net.ssl.SSLContext clientCtx = ORIGIN_CA.clientContext();
