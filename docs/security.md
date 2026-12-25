@@ -71,6 +71,7 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | Traffic whose filter or script fails is not passed on. | `--hook-failure-mode-allow` | [When a hook fails](guides/filters.md#when-a-hook-fails) |
 | A reverse proxy has one spelling for a path, and refuses `%2F` in it. | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` | [Paths](#paths-that-hide-from-your-rules) |
 | A reverse proxy drops headers with `_` in the name. | `--headers-with-underscores` | [Underscores](#header-names-with-underscores) |
+| With a provider of [tokens](guides/jwt.md), every route to a server says which it needs, or the proxy does not start. | `jwt:none` on the route | [JSON Web Tokens](guides/jwt.md) |
 | Clients cannot strip protected headers with `Connection`. | `--protected-headers` adds more | [Protected headers](#connection-tokens-and-protected-headers) |
 
 ### What the proxy trusts and writes down
@@ -146,6 +147,9 @@ that others use.
 | `tunnel_allow_plaintext` | `--tunnel-allow-plaintext` |
 | `ext_authz_failure_mode_allow` | `--ext-authz-failure-mode-allow` |
 | `stickycookie_shared` | `--stickycookie-shared` |
+| a [provider of tokens](guides/jwt.md) with `audiences:*`, `require_expiration:false`, `clock_skew_seconds` over 300, or keys that count for more than a week (`cache_duration_ms` and `max_stale_ms` together) | `--jwt-provider` |
+| `jwt_bypass_cors_preflight` | `--jwt-bypass-cors-preflight` |
+| `jwt_client_chooses:true` on a route where a client can choose | `--reverse-route` |
 | `tunnel_user_auth`: a relay with neither a user login nor access rules | `--tunnel-user-auth`, `--tunnel-backend-access` |
 | `fault_header_control` | `--fault-header-control` |
 | `tls_protocols` with a version below 1.2 | `--tls-protocols` |
@@ -965,7 +969,7 @@ them all. So two more rules hold for the defaults, not for a limit per client th
   take all it can gets a quarter, the next a quarter of the rest, and so on. Something is always left for the next.
 - **After a login** that succeeded on one of its connections, the quarter alone counts, and for 10 minutes after its last
   connection. So strangers cannot press a company behind one address out of its places. A client certificate the listener
-  asks for is a login, and so is a user that a filter names. All addresses that one user logged in from have a quarter
+  asks for is a login, and so are a [token](guides/jwt.md) that counts and a user that a filter names. All addresses that one user logged in from have a quarter
   together, and only a stranger's share beyond that, unless another of their users has room.
 
 Without a login on the proxy the first rule holds for everybody.

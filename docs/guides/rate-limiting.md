@@ -40,6 +40,7 @@ Give `--local-rate-limit`, or the property `local_rate_limit`, a rate and then o
 | `burst=<n>` | allow a burst of `n`, at least the rate |
 | `key=client` | per client IP address, the default |
 | `key=user` | per authenticated user, or per IP address without one |
+| `key=jwt:<provider>.<claim>` | per value of a claim of a [verified token](jwt.md), such as `jwt:corp.sub`, or per IP address without one |
 | `key=host` | per target host; in a session, the one it was opened to. Another name for the same address is another host |
 | `key=header:<name>` | per value of a request header. Requests without it are not limited |
 | `headers` | add the `x-ratelimit-*` headers to every counted response |
@@ -64,7 +65,7 @@ MicroProxy.bootstrap().plusFiltersSource(limiter).start();
 
 | Method | Sets |
 |---|---|
-| `key(...)` | `byClientIp()`, `byUser()`, `byHost()`, `byHeader(name)`, or your own `(request, flow) -> String`. A `null` key is not limited |
+| `key(...)` | `byClientIp()`, `byUser()`, `byHost()`, `byHeader(name)`, `byVerifiedClaim("corp.sub")`, or your own `(request, flow) -> String`. A `null` key is not limited |
 | `when(...)` | which requests are counted at all |
 | `status(int)` | another answer than `429`, from 400 to 599 |
 | `shadow(true)` | [shadow mode](#try-a-limit-first) |

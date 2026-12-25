@@ -146,6 +146,18 @@ public final class Launcher {
                                            host_redirect:, port_redirect:, path_redirect:,
                                            response_code:, strip_query:true; or
                                            direct_response:<status> body:<text>
+              --jwt-provider <provider>    an issuer whose JSON Web Tokens routes can ask for with
+                                           jwt:<name>[,<name>...][,allow_missing] or jwt:none:
+                                           <name>=issuer:<iss> audiences:<aud>[,...] and
+                                           remote_jwks:<https url> or local_jwks:<file>, then
+                                           [cache_duration_ms:<ms>] [algorithms:<alg>[,...]]
+                                           [from_headers:<name>[=<prefix>]] [from_params:<name>]
+                                           [from_cookies:<name>] [forward:true]
+                                           [forward_payload_header:<name>]
+                                           [claim_to_headers:<header>=<claim>]
+                                           [clock_skew_seconds:<s>] [require_expiration:false]
+                                           (repeatable)
+              --jwt-bypass-cors-preflight  let CORS preflights through without a token
               --keep-host-header           in reverse mode, keep the client's Host
               --normalize-path             remove dot segments and needless escapes from request
                                            paths (/a/../%62 is /b) before routing, filters and
@@ -526,7 +538,8 @@ public final class Launcher {
               --max-concurrent-per-client <n>  exchanges each client IP may run at once; more
                                            get 429 (CONNECT tunnels count while open)
               --local-rate-limit <spec>    a token bucket per key, as <tokens>/<interval>
-                                           [,key=client|host|user|header:<name>][,burst=<n>]
+                                           [,key=client|host|user|header:<name>|
+                                           jwt:<provider>.<claim>][,burst=<n>]
                                            [,headers]: <tokens> every <interval> (1s, 500ms, m,
                                            1h), per client IP by default; requests over it get
                                            429; runs after scripts, which may set the key header
@@ -1163,6 +1176,8 @@ public final class Launcher {
                 case "--socks" -> bootstrap.withSocksDetection(true);
                 case "--reverse-cluster" -> routes.cluster(value(queue, arg));
                 case "--reverse-route" -> routes.route(value(queue, arg));
+                case "--jwt-provider" -> routes.provider(value(queue, arg));
+                case "--jwt-bypass-cors-preflight" -> bootstrap.withJwtBypassCorsPreflight(true);
                 case "--reverse" -> {
                     routes.mode();
                     bootstrap.withReverseProxy(ReverseProxyMode.parse(value(queue, arg)));

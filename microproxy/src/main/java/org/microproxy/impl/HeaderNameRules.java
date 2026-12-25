@@ -69,7 +69,17 @@ final class HeaderNameRules {
      */
     static MessageBody checkTrailers(HeadersWithUnderscoresAction action, MessageBody body, ClientFlowContext flow,
             ProxyStats.HttpStats stats) {
-        return action == HeadersWithUnderscoresAction.ALLOW ? body : new CheckedTrailers(action, body, flow, stats);
+        return checkTrailers(action, null, body, flow, stats);
+    }
+
+    /**
+     * As {@link #checkTrailers(HeadersWithUnderscoresAction, MessageBody, ClientFlowContext, ProxyStats.HttpStats)},
+     * and removes the trailers whose names are {@code not} a client's to send; null for none.
+     */
+    static MessageBody checkTrailers(HeadersWithUnderscoresAction action, java.util.function.Predicate<String> not,
+            MessageBody body, ClientFlowContext flow, ProxyStats.HttpStats stats) {
+        return action == HeadersWithUnderscoresAction.ALLOW && not == null ? body
+                : new CheckedTrailers(action, not, body, flow, stats);
     }
 
     /** Whether {@code body} ({@link #checkTrailers}) failed because its trailers were refused. */
@@ -125,6 +135,7 @@ final class HeaderNameRules {
     private static final class CheckedTrailers implements MessageBody {
 
         private final HeadersWithUnderscoresAction action;
+        private final java.util.function.Predicate<String> not;
         private final MessageBody body;
         private final ClientFlowContext flow;
         private final ProxyStats.HttpStats stats;
@@ -132,9 +143,10 @@ final class HeaderNameRules {
         /** Read by the exchange's thread after a relay thread failed ({@link #refused}). */
         private volatile boolean refused;
 
-        CheckedTrailers(HeadersWithUnderscoresAction action, MessageBody body, ClientFlowContext flow,
-                ProxyStats.HttpStats stats) {
+        CheckedTrailers(HeadersWithUnderscoresAction action, java.util.function.Predicate<String> not, MessageBody body,
+                ClientFlowContext flow, ProxyStats.HttpStats stats) {
             this.action = action;
+            this.not = not;
             this.body = body;
             this.flow = flow;
             this.stats = stats;
@@ -143,6 +155,7 @@ final class HeaderNameRules {
         private void check(HttpHeaders trailers) throws HttpParseException {
             if (checked) return;
             checked = true;
+            if (trailers != null && not != null) trailers.removeIf(not);
             if (trailers == null || trailers.isEmpty() || admit(action, trailers, stats)) return;
             refused = true;
             flow.addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);

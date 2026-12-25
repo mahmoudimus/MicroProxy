@@ -101,6 +101,7 @@ Markdown file, and the Java API (Javadoc) is at https://mahmoudimus.github.io/Mi
 ## Who may use it
 
 - [Proxy authentication](https://mahmoudimus.github.io/MicroProxy/guides/authentication/): Let only clients with a password, a token or a check of your own use the proxy.
+- [JSON Web Tokens](https://mahmoudimus.github.io/MicroProxy/guides/jwt/): Let a reverse proxy check the tokens (JWT) that your identity provider gives to users and services.
 - [External authorization](https://mahmoudimus.github.io/MicroProxy/guides/external-authorization/): Ask a service of yours, over HTTP or Envoy's gRPC protocol, whether each request may go on.
 
 ## Cryptography

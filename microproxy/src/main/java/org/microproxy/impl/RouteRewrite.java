@@ -18,6 +18,11 @@ final class RouteRewrite {
     /** A {@code Host} that can be written into a URL: a name, or an address, IPv6 in brackets, and a port. */
     private static final Pattern HOST = Pattern.compile("([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+])(?::([0-9]{1,5}))?");
 
+    /** Whether a {@code Host} is a plain name or address with or without a port, which every server reads alike. */
+    static boolean isPlainHost(String host) {
+        return HOST.matcher(host.strip()).matches();
+    }
+
     /** The longest path a substitution makes, in characters: a short one can match everywhere. */
     static final int MAX_LENGTH = 64 * 1024;
 

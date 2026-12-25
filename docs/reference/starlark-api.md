@@ -226,6 +226,7 @@ Names match in any case. `h["name"]` is the first value; `h["name"] = v` and `"n
 | `client_cert` | the [certificate the client presented](../guides/forward-proxy.md#client-certificates): a dict of `subject`, `issuer`, `serial` (hex), `fingerprint_256`, `dns_names` and `uris`, or `None`. Compare whole names, not parts of the subject |
 | `timings` | [how long each phase took](#where-a-response-came-from-and-how-long-it-took) |
 | `route` | the [reverse route](../guides/reverse-proxy.md#several-upstreams-routes-and-clusters) the request matched: a dict of `route`, `clusters` and `cluster`, or `None` |
+| `identity` | who sent the request, by a [token the proxy verified](../guides/jwt.md): a dict of `id`, `provider`, `subject` and `claims`, or `None` |
 | `failure` | why the proxy must answer itself: a [`failure`](#failure), or `None` |
 | `protocol` | `"http1"`, `"http2"` or `"http3"`, towards the client |
 | `tls`, `connection_id` | whether the request came over TLS, and the client connection's number |

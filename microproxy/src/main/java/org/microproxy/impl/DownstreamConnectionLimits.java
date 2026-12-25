@@ -330,6 +330,16 @@ final class DownstreamConnectionLimits {
         }
     }
 
+    /** The users who have logged in on connections that are counted now (for tests). */
+    int trackedUsers() {
+        lock.lock();
+        try {
+            return users.size();
+        } finally {
+            lock.unlock();
+        }
+    }
+
     Permit admit(InetAddress client) {
         return admit(client, Listener.PLAIN);
     }

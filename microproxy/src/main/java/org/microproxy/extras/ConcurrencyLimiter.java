@@ -190,6 +190,18 @@ public final class ConcurrencyLimiter implements HttpFiltersSource, StatsSource 
     }
 
     /**
+     * Keys requests by a claim of the token the proxy verified, as {@link
+     * LocalRateLimiter#byVerifiedClaim}, and those without one by their client's IP address.
+     *
+     * @param claim the provider's name, a dot and the claim's name, such as {@code corp.sub}
+     * @return a function extracting the claim, else the client's IP address
+     * @throws IllegalArgumentException if that is no such name
+     */
+    public static BiFunction<HttpRequest, FlowContext, String> byVerifiedClaim(String claim) {
+        return LocalRateLimiter.byVerifiedClaim(claim);
+    }
+
+    /**
      * Keys requests by the authenticated user ({@code flow.getClientDetails().getUserName()}),
      * or by the client's IP address for clients that did not authenticate.
      *

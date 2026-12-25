@@ -444,6 +444,45 @@ class ScriptedFilterConfigTest {
     }
 
     @Test
+    void ctxHasTheIdentityOfAVerifiedToken(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.security.KeyPair keys = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        java.util.Base64.Encoder url = java.util.Base64.getUrlEncoder().withoutPadding();
+        byte[] encoded = keys.getPublic().getEncoded();
+        java.nio.file.Path set = java.nio.file.Files.writeString(dir.resolve("keys.json"),
+                "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"" + url.encodeToString(
+                        java.util.Arrays.copyOfRange(encoded, encoded.length - 32, encoded.length)) + "\"}]}");
+        String signed = url.encodeToString("{\"alg\":\"EdDSA\"}".getBytes()) + "." + url.encodeToString(
+                "{\"iss\":\"i\",\"sub\":\"ann\",\"exp\":4102444800,\"n\":12345678901234567890,\"r\":{\"x\":[\"a\",null,1.50]}}"
+                        .getBytes());
+        java.security.Signature signer = java.security.Signature.getInstance("Ed25519");
+        signer.initSign(keys.getPrivate());
+        signer.update(signed.getBytes());
+        String token = signed + "." + url.encodeToString(signer.sign());
+        HttpServer origin = origin();
+        ScriptedProxy script = script("""
+                def filter_config(req, ctx):
+                    i = ctx.identity
+                    if i == None:
+                        return {"fault": {"abort": "100:418"}}
+                    ok = i == {"id": "corp/ann", "provider": "corp", "subject": "ann", "claims": {"iss": "i",
+                        "sub": "ann", "exp": 4102444800, "n": 12345678901234567890, "r": {"x": ["a", None, "1.50"]}}}
+                    return {"fault": {"abort": "100:503" if ok else "100:500"}}
+                """);
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withFiltersSource(HttpFiltersChain.of(script, FaultInjection.builder().build()))
+                .withJwtProviders(org.microproxy.JwtProvider.builder("corp").issuer("i").audiences("*").localJwks(set).build())
+                .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().to(UpstreamCluster.parse(
+                        "api=http://127.0.0.1:" + origin.getAddress().getPort()))
+                        .jwt(new ReverseRoutes.JwtRule(List.of("corp"), true)))));
+        URI uri = URI.create("http://127.0.0.1:" + proxy.getListenAddress().getPort() + "/x");
+        HttpClient plain = HttpClient.newHttpClient();
+        closeables.add(plain::close);
+        assertEquals(503, plain.send(HttpRequest.newBuilder(uri).header("Authorization", "Bearer " + token).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(418, plain.send(HttpRequest.newBuilder(uri).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+
+    @Test
     void withoutReverseRoutesTheHooksRouteIsNone() throws Exception {
         HttpServer origin = origin();
         ScriptedProxy script = script("""

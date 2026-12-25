@@ -60,6 +60,9 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | a WebSocket frame that no hook could be shown, as RFC 6455 forbids it | `LR` | `websocket_hook_failed` |
 | `425 Too Early` for a request in 0-RTT data | none | `too_early` |
 | [path normalization](../guides/reverse-proxy.md#path-normalization) refused the request (`400`) or redirected it (`307`) | none | `path_normalization_failed` |
+| the [token](../guides/jwt.md) its route asks for is missing or does not count (`401`, `403` for another audience, `400` for more than one) | none | `jwt_authn_access_denied{<reason>}` |
+| a rewrite, or a filter, makes it a request of a route that asks for [other tokens](../guides/jwt.md) (`403`) | none | `jwt_other_rule` |
+| its client address sent too many forged [tokens](../guides/jwt.md#forged-tokens-cost-time) (`429`) | `RL` | `jwt_authn_access_denied{Too_many_invalid_Jwts}` |
 | a reverse proxy's route [answered it](../guides/reverse-proxy.md#answer-without-a-server), with a redirect or a fixed response | none | `direct_response` |
 | a route's redirect led back to the same URL (`508`) | none | `redirect_loop` |
 | served from the cache, or by a filter's short-circuit, or from a replay | none | `cache`, `filter`, `replay` |

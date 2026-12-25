@@ -97,6 +97,58 @@ final class SecurityWarnings {
 
     private SecurityWarnings() {}
 
+    /** How far clocks may differ, and how long a key that its issuer withdrew may count, before that is warned of. */
+    private static final java.time.Duration MOST_SKEW = java.time.Duration.ofMinutes(5);
+    private static final java.time.Duration OLDEST_KEYS = java.time.Duration.ofDays(7);
+
+    /** What the providers of JSON Web Tokens take that they need not, and routes whose tokens a client can choose. */
+    private static void tokens(DefaultHttpProxyServerBootstrap b, List<Warning> out) {
+        if (b.jwtProviders.isEmpty()) return;
+        if (b.jwtBypassCorsPreflight) {
+            out.add(new Warning("jwt_bypass_cors_preflight", "CORS preflights, which anybody can send, reach the servers without a token",
+                    "leave out --jwt-bypass-cors-preflight"));
+        }
+        for (org.microproxy.JwtProvider p : b.jwtProviders) {
+            String setting = "jwt_provider." + p.name();
+            if (p.audiences().contains(org.microproxy.JwtProvider.ANY_AUDIENCE)) {
+                out.add(new Warning(setting + " audiences", setting, "a token that the issuer made for any other service counts here, so whoever"
+                        + " runs one of them can act as its users", "name this service in audiences: instead of *"));
+            }
+            if (!p.requireExpiration()) {
+                out.add(new Warning(setting + " require_expiration", setting, "a token without an end, once stolen, counts for good",
+                        "leave out require_expiration:false"));
+            }
+            if (p.clockSkew().compareTo(MOST_SKEW) > 0) {
+                out.add(new Warning(setting + " clock_skew_seconds", setting, "a stolen token counts for " + p.clockSkew().toSeconds()
+                        + " seconds after its end", "clock_skew_seconds:60"));
+            }
+            if (p.remoteJwks().isPresent() && p.cacheDuration().plus(p.maxStale()).compareTo(OLDEST_KEYS) > 0) {
+                out.add(new Warning(setting + " max_stale_ms", setting, "whoever has a key that the issuer withdrew, and keeps the proxy from"
+                        + " fetching the new ones, can sign tokens for " + p.cacheDuration().plus(p.maxStale()).toDays() + " days",
+                        "leave out max_stale_ms and cache_duration_ms, or lower them"));
+            }
+        }
+        if (b.reverseRoutes == null) return;
+        List<org.microproxy.ReverseRoutes.Route> routes = b.reverseRoutes.routes();
+        for (int i = 0; i < routes.size(); i++) {
+            if (!routes.get(i).jwtClientChooses()) continue;
+            if (RouteTable.leads(routes, routes.get(i)) != RouteTable.Leads.NOWHERE) {
+                out.add(new Warning("jwt_client_chooses " + (i + 1), "jwt_client_chooses", "what another route asks other tokens for is"
+                        + " reached through the rewrite of the route \"" + routes.get(i) + "\" with the tokens of that one",
+                        "leave out jwt_client_chooses:true"));
+                continue;
+            }
+            for (org.microproxy.ReverseRoutes.Route later : routes.subList(i + 1, routes.size())) {
+                String how = RouteTable.walkedRound(routes.get(i), later, b.keepHostHeader);
+                if (how == null) continue;
+                out.add(new Warning("jwt_client_chooses " + (i + 1), "jwt_client_chooses", "a client chooses by " + how + " which tokens it needs,"
+                        + " on the route \"" + routes.get(i) + "\", unless a filter sets that and removes the client's own",
+                        "leave out jwt_client_chooses:true, and give both routes the same jwt:"));
+                break;
+            }
+        }
+    }
+
     /** Logs the warnings of {@code server}, but for those a server it is a clone of has logged. */
     static void log(DefaultHttpProxyServer server) {
         Set<String> told = server.config.securityWarningsTold;
@@ -213,6 +265,7 @@ final class SecurityWarnings {
                     + " send requests to its target", "an SSLContext that trusts the relay's CA"));
         }
         openBackends(b, out);
+        tokens(b, out);
         StickyCookie sticky = StickyCookie.find(b.filtersSource);
         if (sticky != null && sticky.isSharedByAllClients()) {
             out.add(new Warning("stickycookie_shared", "each client acts with the logins of every other, by the cookies all"

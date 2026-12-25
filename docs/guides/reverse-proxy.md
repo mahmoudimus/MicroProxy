@@ -286,8 +286,8 @@ Java it is `directResponse(200, "text")`.
 <details markdown>
 <summary>What runs before the answer, ports, gRPC, and differences from Envoy</summary>
 
-- **Before any other answer run** the overload manager, the health check path, path normalization, authentication, and
-  the `clientToProxyRequest` filters: [external authorization](external-authorization.md), [rate
+- **Before any other answer run** the overload manager, the health check path, path normalization, authentication, the
+  route's own `jwt:` rule, and the `clientToProxyRequest` filters: [external authorization](external-authorization.md), [rate
   limits](rate-limiting.md), concurrency limits, block lists, the [cache](caching.md) and scripts. A request one of
   them refuses is not redirected.
 - **The port** of the request stays while the scheme does. With another scheme or host it is dropped: `http://a:8080`
@@ -790,6 +790,7 @@ After the clusters, a route can have its own settings: `'prefix:/slow -> api ret
 |---|---|---|
 | `retry_on:5xx,reset` | `retryPolicy(...)` | sends failed requests again, with this route's [policy](upstream-resilience.md#retry-policy) and not the proxy's |
 | `num_retries:2`, `per_try_timeout_ms:500`, `retriable_status_codes:409,429` | `retryPolicy(...)` | details of that policy; they need `retry_on` |
+| `jwt:<provider>` | `jwt(...)` | asks for a [JSON Web Token](jwt.md) |
 | `max_stream_duration_ms:30000` | `maxStreamDuration(...)` | how long an exchange may last; `0` for no limit |
 | `hash_policy:<policy>` | `hashPolicy(...)` | what [balancing by hash](#balancing-by-hash) looks at |
 

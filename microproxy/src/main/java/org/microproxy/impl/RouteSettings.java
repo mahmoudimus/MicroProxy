@@ -49,6 +49,7 @@ public final class RouteSettings {
     static final String CLUSTER_NAMES = "--reverse-cluster, reverse_cluster.<name>";
 
     private static final String CLUSTER_KEY = "reverse_cluster.";
+    private static final String PROVIDER_KEY = "jwt_provider.";
     private static final String ROUTE_KEY = "reverse_route.";
 
     /** A cluster, and the setting that gave it, for errors. */
@@ -60,6 +61,9 @@ public final class RouteSettings {
     /** The file's clusters, by key, as they are written: read in {@link #apply}, if they are used. */
     private final List<Route> fileClusters = new ArrayList<>();
     private final List<Route> fileRoutes = new ArrayList<>();
+    /** The providers of tokens, by name in lower case, as clusters are given: the file's as written, the flags' over them. */
+    private final Map<String, Route> fileProviders = new LinkedHashMap<>();
+    private final Map<String, Route> flagProviders = new LinkedHashMap<>();
     private final Map<String, Cluster> flagClusters = new LinkedHashMap<>();
     private final List<Route> flagRoutes = new ArrayList<>();
     private boolean modeGiven;
@@ -76,7 +80,8 @@ public final class RouteSettings {
     static final class FileProperties extends Properties {
         @Override
         public synchronized Object put(Object key, Object value) {
-            if (containsKey(key) && (key.toString().startsWith(CLUSTER_KEY) || key.toString().startsWith(ROUTE_KEY))) {
+            if (containsKey(key) && (key.toString().startsWith(CLUSTER_KEY) || key.toString().startsWith(ROUTE_KEY)
+                    || key.toString().startsWith(PROVIDER_KEY))) {
                 throw new IllegalArgumentException(key + " is given twice");
             }
             return super.put(key, value);
@@ -100,6 +105,12 @@ public final class RouteSettings {
                     throw new IllegalArgumentException(key + ": " + e.getMessage(), e);
                 }
                 fileClusters.add(new Route(key, key.substring(CLUSTER_KEY.length()) + "=" + p.getProperty(key)));
+            } else if (key.startsWith(PROVIDER_KEY)) {
+                String name = key.substring(PROVIDER_KEY.length());
+                provider(fileProviders, key, name + "=" + p.getProperty(key));
+            } else if (isMisspeltProvider(key)) {
+                throw new IllegalArgumentException(key + " is not a property: a provider of tokens is " + PROVIDER_KEY
+                        + "<name>");
             } else if (key.startsWith(ROUTE_KEY)) {
                 String number = key.substring(ROUTE_KEY.length());
                 if (!number.matches("[0-9]{1,9}")) {
@@ -162,6 +173,53 @@ public final class RouteSettings {
     }
 
     /**
+     * A {@code --jwt-provider}, in place of the file's of its name.
+     *
+     * @param text the provider, as {@link org.microproxy.JwtProvider#parse} reads it
+     * @throws IllegalArgumentException if the command line has one of its name
+     */
+    public void provider(String text) {
+        provider(flagProviders, "--jwt-provider", text);
+    }
+
+    private static void provider(Map<String, Route> providers, String setting, String text) {
+        int equals = text.indexOf('=');
+        String name = (equals < 0 ? text : text.substring(0, equals)).strip();
+        if (providers.putIfAbsent(name.toLowerCase(Locale.ROOT), new Route(setting, text)) != null) {
+            throw new IllegalArgumentException(setting + ": the JWT provider " + name + " is given twice");
+        }
+    }
+
+    /** A key meant as a provider's: left alone, it would leave routes open that were to be closed. */
+    private static boolean isMisspeltProvider(String key) {
+        return key.toLowerCase(Locale.ROOT).replace('-', '_').matches("jwt_providers?(\\..*)?");
+    }
+
+    /** Gives {@code bootstrap} the providers, the file's unless a mode took the place of its routes. */
+    private void applyProviders(HttpProxyServerBootstrap bootstrap, List<ReverseRoutes.Route> routes,
+            Consumer<String> warnings) {
+        Map<String, Route> providers = new LinkedHashMap<>();
+        if (!modeGiven) providers.putAll(fileProviders);
+        providers.putAll(flagProviders);
+        if (providers.isEmpty()) return;
+        List<org.microproxy.JwtProvider> parsed = new ArrayList<>();
+        for (Route p : providers.values()) {
+            org.microproxy.JwtProvider provider;
+            try {
+                provider = org.microproxy.JwtProvider.parse(p.text());
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(p.setting() + ": " + e.getMessage(), e);
+            }
+            parsed.add(provider);
+            if (routes.stream().noneMatch(r -> r.jwt().isPresent() && r.jwt().get().providers().contains(provider.name()))) {
+                warnings.accept("Warning: " + p.setting() + ": no route takes the tokens of the JWT provider "
+                        + provider.name());
+            }
+        }
+        bootstrap.withJwtProviders(parsed.toArray(org.microproxy.JwtProvider[]::new));
+    }
+
+    /**
      * A {@code --reverse-route}, tried after those before it.
      *
      * @param text the route, as {@link ReverseRoutes.Route#parse} reads it
@@ -209,6 +267,7 @@ public final class RouteSettings {
         List<Route> routes = !flagRoutes.isEmpty() ? flagRoutes : modeGiven ? List.of() : fileRoutes;
         if (routes.isEmpty()) {
             applyBreakers(bootstrap, Set.of());
+            applyProviders(bootstrap, List.of(), warnings);
             if (clusters.isEmpty()) return;
             Cluster first = clusters.values().iterator().next();
             throw new IllegalArgumentException(first.setting() + ": the cluster " + first.cluster().name()
@@ -233,6 +292,7 @@ public final class RouteSettings {
             }
         });
         applyBreakers(bootstrap, used);
+        applyProviders(bootstrap, parsed, warnings);
         bootstrap.withReverseRoutes(ReverseRoutes.of(parsed));
     }
 

@@ -353,6 +353,33 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * The providers whose JSON Web Tokens the {@linkplain #withReverseRoutes routes} can ask for
+     * ({@link ReverseRoutes.RouteBuilder#jwt}). With one, every route to a cluster must say which
+     * it takes, or {@link ReverseRoutes.JwtRule#NONE}: the proxy does not start otherwise.
+     * Default: none.
+     *
+     * @param providers the providers, in place of any given before
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withJwtProviders(JwtProvider... providers) {
+        if (providers.length == 0) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support JWT providers");
+    }
+
+    /**
+     * Whether CORS preflights go to the server without a token, on routes that need one: {@code
+     * OPTIONS} requests with {@code Origin} and {@code Access-Control-Request-Method}. Browsers
+     * send none with them. Default: no.
+     *
+     * @param bypass whether they do
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withJwtBypassCorsPreflight(boolean bypass) {
+        if (!bypass) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support JWT providers");
+    }
+
+    /**
      * Runs as a relay for reverse tunnels (see {@link RelayOptions}): agents dial in and serve the
      * backends they name, and user requests are sent down their tunnels. {@code null} (the default)
      * is no relay. Starting fails as {@link RelayOptions} describes, and with {@link #withAgent}.
