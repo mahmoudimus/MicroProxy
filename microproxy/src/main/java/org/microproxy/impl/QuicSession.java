@@ -116,6 +116,7 @@ final class QuicSession implements QuicContext {
                 .maxConcurrentUniStreams(STREAMS)
                 .streamReceiveWindow(server.http3Options.streamReceiveWindow())
                 .receiveWindow(server.http3Options.connectionReceiveWindow())
+                .sendWindow(Http3Listener.SEND_WINDOW)
                 .datagramReceiveBufferSize(DATAGRAM_BUFFER)
                 .congestionControl(Http3Listener.congestionControl(server.http3Options))
                 .qlog(QlogWriter.sink(server, false))

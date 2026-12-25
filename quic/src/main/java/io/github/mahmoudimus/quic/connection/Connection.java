@@ -12,6 +12,7 @@
  */
 package io.github.mahmoudimus.quic.connection;
 
+import io.github.mahmoudimus.quic.SendWindowBudget;
 import io.github.mahmoudimus.quic.ConnectionId;
 import io.github.mahmoudimus.quic.EncryptionLevel;
 import io.github.mahmoudimus.quic.QuicException;
@@ -53,6 +54,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.random.RandomGenerator;
+import java.util.concurrent.TimeUnit;
 
 /**
  * One QUIC connection (RFC 9000, 9001, 9002) as a sans-I/O state machine, after quinn-proto's
@@ -1530,7 +1532,10 @@ public final class Connection {
                         earlyStreams.add(new StreamId(s.streamId()));
                     }
                 }
-                case Frame.Ack a -> recovery.onAckReceived(now, SpaceId.DATA, a, listener);
+                case Frame.Ack a -> {
+                    recovery.onAckReceived(now, SpaceId.DATA, a, listener);
+                    if (sendWindowBudget != null) sendWindowAcked(now);
+                }
                 case Frame.ConnectionClose c -> close = new ConnectionError(ConnectionError.Kind.CONNECTION_CLOSED,
                         c.errorCode(), c.frameType(), c.reasonPhrase());
                 case Frame.ApplicationClose c -> close = new ConnectionError(ConnectionError.Kind.APPLICATION_CLOSED,
@@ -3173,6 +3178,9 @@ public final class Connection {
         while (out.position() + DatagramState.SIZE_BOUND < limit && datagrams.write(out, limit)) {
             p.ackEliciting = true;
         }
+        if (datagramsHeld > 0) {
+            giveDatagramRoom();
+        }
         // STREAM
         p.streamFrames = streams.writeStreamFrames(out, limit, config.sendFairness);
         p.ackEliciting |= !p.streamFrames.isEmpty();
@@ -3382,6 +3390,30 @@ public final class Connection {
         return streams.accept(dir);
     }
 
+    /** The datagrams that may wait to be sent without asking the budget, in bytes. */
+    static final int DATAGRAMS_FREE = 64 * 1024;
+    /** What more of them need is asked for, and given back, by so much. */
+    private static final int DATAGRAMS_STEP = 64 * 1024;
+    /** What each stream may buffer beside a full send window that can grow. */
+    static final int STREAM_RESERVE = 4096;
+    /** How long a send window stays as the budget last let it be. */
+    static final long SEND_WINDOW_STAYS = TimeUnit.MILLISECONDS.toNanos(100);
+    /** What the send window grows by, up to {@link #sendWindowMost}; null for a fixed window. */
+    private SendWindowBudget sendWindowBudget;
+    private long sendWindowMost;
+    private boolean sendWindowEnded;
+    /** When the peer's last acknowledgement came: from one that sends none, nothing more is asked. */
+    private long sendWindowNow;
+    /** Until when the budget is not asked for more, having given less than was wanted. */
+    private long sendWindowShort;
+    private boolean sendWindowIsShort;
+    /** When it is asked next whether what it gave may stay. */
+    private long sendWindowReview;
+    /** What it gave for the streams: as much as the window has grown, or more until enough has been acknowledged. */
+    private long sendWindowHeld;
+    /** What it gave for datagrams beyond {@link #DATAGRAMS_FREE}. */
+    private long datagramsHeld;
+
     /**
      * Writes stream data, copying as much as flow control and the send window allow.
      *
@@ -3396,7 +3428,110 @@ public final class Connection {
         if (isClosed()) {
             throw new StreamException(StreamException.Kind.CLOSED_STREAM);
         }
+        if (sendWindowBudget != null && streams.sendWindowFull()) growSendWindow(id);
         return streams.write(id, data, recovery.space(SpaceId.DATA).pending());
+    }
+
+    /**
+     * Lets the send window grow ({@link io.github.mahmoudimus.quic.QuicConnection#growSendWindow}).
+     *
+     * @param most the largest window, in bytes
+     * @param budget asked for each step
+     */
+    public void growSendWindow(long most, SendWindowBudget budget) {
+        if (sendWindowEnded) return;
+        if (sendWindowHeld > 0 || datagramsHeld > 0) throw new IllegalStateException("the budget before has given some");
+        this.sendWindowMost = most;
+        streams.setStreamReserve(STREAM_RESERVE);
+        this.sendWindowBudget = budget;
+    }
+
+    /** How large the send window should be: twice the congestion window, which only acknowledgements make larger. */
+    private long wantedSendWindow() {
+        return Math.max(config.sendWindow, Math.min(sendWindowMost, 2 * recovery.congestion().window()));
+    }
+
+    /** An acknowledgement came: what is not needed any more is given back, and what others need. */
+    private void sendWindowAcked(long now) {
+        sendWindowNow = now;
+        if (sendWindowIsShort && now - sendWindowShort >= 0) sendWindowIsShort = false;
+        if (sendWindowHeld == 0) return;
+        if (streams.sendsNothing()) {
+            streams.setSendWindow(config.sendWindow);
+        } else if (now - sendWindowReview >= 0) {
+            holdSendWindow(0, Math.min(sendWindowHeld, wantedSendWindow() - config.sendWindow));
+        }
+        // (A smaller window has writers wait first, until what is buffered fits.)
+        long needed = Math.max(streams.sendWindow(), streams.bufferedData) - config.sendWindow;
+        long spare = sendWindowHeld - Math.max(0, needed);
+        if (spare > 0 && (spare >= sendWindowHeld / 8 || streams.bufferedData <= streams.sendWindow())) {
+            sendWindowBudget.give(0, spare);
+            sendWindowHeld -= spare;
+        }
+    }
+
+    /** {@code writer} found the send window full: it is made larger, if the congestion window asks for it. */
+    private void growSendWindow(StreamId writer) {
+        long window = streams.sendWindow();
+        long wanted = wantedSendWindow();
+        // (Not for each packet's worth.)
+        if (sendWindowIsShort || wanted < window + window / 8) return;
+        holdSendWindow(writer.value(), wanted - config.sendWindow);
+        if (streams.sendWindow() < wanted) sendWindowFallsShort();
+    }
+
+    private void sendWindowFallsShort() {
+        sendWindowIsShort = true;
+        sendWindowShort = sendWindowNow + SEND_WINDOW_STAYS;
+    }
+
+    private void holdSendWindow(long stream, long wanted) {
+        long may = sendWindowBudget.hold(stream, sendWindowHeld, wanted);
+        sendWindowHeld = Math.max(sendWindowHeld, may);
+        streams.setSendWindow(config.sendWindow + may);
+        sendWindowReview = sendWindowNow + SEND_WINDOW_STAYS;
+    }
+
+    /** The bytes of datagrams that may wait with {@code more}: beyond some, what the budget has room for. */
+    private int datagramRoom(int more) {
+        int most = config.datagramSendBufferSize;
+        if (sendWindowBudget == null || most <= DATAGRAMS_FREE) return most;
+        long wanted = Math.min(most - DATAGRAMS_FREE, datagramSteps(datagrams.outgoing() + more + DatagramState.OVERHEAD));
+        if (wanted > datagramsHeld && !sendWindowIsShort) {
+            datagramsHeld = Math.max(datagramsHeld, sendWindowBudget.hold(SendWindowBudget.DATAGRAMS, datagramsHeld, wanted));
+            if (datagramsHeld < wanted) sendWindowFallsShort();
+        }
+        return (int) (DATAGRAMS_FREE + datagramsHeld);
+    }
+
+    /** What {@code bytes} of datagrams need of the budget, in steps. */
+    private static long datagramSteps(long bytes) {
+        return Math.max(0, bytes - DATAGRAMS_FREE + DATAGRAMS_STEP - 1) / DATAGRAMS_STEP * DATAGRAMS_STEP;
+    }
+
+    /** Some were sent: what those that still wait do not need is given back, but for a step while there are any. */
+    private void giveDatagramRoom() {
+        long needed = datagramSteps(datagrams.outgoing());
+        long spare = datagramsHeld - needed - (needed > 0 ? DATAGRAMS_STEP : 0);
+        if (spare <= 0) return;
+        sendWindowBudget.give(SendWindowBudget.DATAGRAMS, spare);
+        datagramsHeld -= spare;
+    }
+
+    /** The connection has ended: all that the budget gave is given back, and nothing more is asked for. */
+    public void endSendWindow() {
+        endRoom();
+        sendWindowBudget = null;
+        sendWindowEnded = true;
+    }
+
+    private void endRoom() {
+        if (sendWindowBudget == null) return;
+        if (datagramsHeld > 0) sendWindowBudget.give(SendWindowBudget.DATAGRAMS, datagramsHeld);
+        datagramsHeld = 0;
+        streams.setSendWindow(config.sendWindow);
+        if (sendWindowHeld > 0) sendWindowBudget.give(0, sendWindowHeld);
+        sendWindowHeld = 0;
     }
 
     /**
@@ -3598,7 +3733,7 @@ public final class Connection {
             throw new IllegalArgumentException("datagram of " + data.remaining() + " bytes exceeds " + max);
         }
         ByteBuffer copy = ByteBuffer.allocate(data.remaining()).put(data).flip();
-        datagrams.send(copy, config.datagramSendBufferSize);
+        datagrams.send(copy, datagramRoom(copy.remaining()));
     }
 
     /**
@@ -4047,6 +4182,16 @@ public final class Connection {
      */
     public boolean keyPhase() {
         return keyPhase;
+    }
+
+    /** What the budget gave for streams (for tests). */
+    long sendWindowHeld() {
+        return sendWindowHeld;
+    }
+
+    /** The streams (for tests). */
+    StreamsState streams() {
+        return streams;
     }
 
     /**

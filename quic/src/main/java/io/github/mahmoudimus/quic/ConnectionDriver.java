@@ -175,6 +175,7 @@ final class ConnectionDriver implements Runnable {
                 probe = probing;
                 socket = null;
                 probing = null;
+                conn.endSendWindow();
                 changed.signalAll();
             } finally {
                 lock.unlock();

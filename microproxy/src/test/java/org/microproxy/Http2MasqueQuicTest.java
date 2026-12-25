@@ -150,6 +150,65 @@ class Http2MasqueQuicTest {
         assertEquals(3, origin.requests.get());
     }
 
+    /** A flow of a client that speaks HTTP/1.1, bridged to a local UDP socket: its address. */
+    private InetSocketAddress upgradedFlowTo(String host, int port) throws IOException {
+        java.net.Socket s = new java.net.Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort());
+        closeables.add(s);
+        TestSupport.write(s.getOutputStream(), "GET /.well-known/masque/udp/" + host + "/" + port + "/ HTTP/1.1\r\nHost: localhost\r\n"
+                + "Connection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n");
+        String answer = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+        assertTrue(answer.startsWith("HTTP/1.1 101"), answer);
+        java.net.DatagramSocket udp = new java.net.DatagramSocket(new InetSocketAddress(TestSupport.LOOPBACK, 0));
+        closeables.add(udp);
+        java.util.concurrent.atomic.AtomicReference<java.net.SocketAddress> peer = new java.util.concurrent.atomic.AtomicReference<>();
+        // (DATAGRAM capsules, each with a length of two bytes, and context 0.)
+        Thread.ofVirtual().start(() -> {
+            try {
+                while (true) {
+                    java.net.DatagramPacket d = new java.net.DatagramPacket(new byte[2000], 2000);
+                    udp.receive(d);
+                    peer.set(d.getSocketAddress());
+                    java.io.ByteArrayOutputStream capsule = new java.io.ByteArrayOutputStream();
+                    int n = d.getLength() + 1;
+                    capsule.writeBytes(new byte[] {0, (byte) (0x40 | n >> 8), (byte) n, 0});
+                    capsule.write(d.getData(), 0, d.getLength());
+                    s.getOutputStream().write(capsule.toByteArray());
+                }
+            } catch (IOException e) {
+                // the end
+            }
+        });
+        Thread.ofVirtual().start(() -> {
+            try {
+                java.io.DataInputStream in = new java.io.DataInputStream(s.getInputStream());
+                while (true) {
+                    in.readUnsignedByte();
+                    int first = in.readUnsignedByte();
+                    int n = first < 0x40 ? first : (first & 0x3f) << 8 | in.readUnsignedByte();
+                    byte[] payload = in.readNBytes(n);
+                    udp.send(new java.net.DatagramPacket(payload, 1, n - 1, peer.get()));
+                }
+            } catch (IOException e) {
+                // the end
+            }
+        });
+        return new InetSocketAddress(TestSupport.LOOPBACK, udp.getLocalPort());
+    }
+
+    /** An intercepted connection inside a flow is one of the client's, which pays for what it has the proxy hold. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void aConnectionInsideAFlowHasAPlace(boolean http2) throws Exception {
+        H3TestOrigin origin = new H3TestOrigin(originCa);
+        closeables.add(origin);
+        proxy = forwardProxy().start();
+        InetSocketAddress flow = http2 ? flowTo(HOST, origin.port()).address() : upgradedFlowTo(HOST, origin.port());
+        try (H3TestClient inner = H3TestClient.connect(flow, HOST, proxyCa.getCertificate())) {
+            assertEquals("hello over h3", inner.get("/hello").text());
+            assertEquals(0, org.microproxy.impl.ConnectionLimitsProbe.withoutPlace(proxy));
+        }
+    }
+
     @Test
     void anIgnoredHostIsRelayed() throws Exception {
         H3TestOrigin origin = new H3TestOrigin(originCa);

@@ -720,6 +720,7 @@ final class Http3Origins {
                     .maxConcurrentUniStreams(16)
                     .streamReceiveWindow(options.streamReceiveWindow())
                     .receiveWindow(options.connectionReceiveWindow())
+                    .sendWindow(Http3Listener.SEND_WINDOW)
                     .congestionControl(Http3Listener.congestionControl(options))
                     .qlog(QlogWriter.sink(server, false))
                     .build();
@@ -751,6 +752,7 @@ final class Http3Origins {
         }
         quic.applyTo(tls, org.microproxy.tls.BrowserProfile.certificateDecompressor());
         TransportConfig transport = quic.applyTo(TransportConfig.builder()
+                        .sendWindow(Http3Listener.SEND_WINDOW)
                         .congestionControl(Http3Listener.congestionControl(options))
                         .qlog(QlogWriter.sink(server, false)), ipv6)
                 .build();

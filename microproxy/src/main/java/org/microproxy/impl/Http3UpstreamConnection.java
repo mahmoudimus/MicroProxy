@@ -96,6 +96,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     /** When its age began ({@link #startAge}, {@link System#nanoTime()}); null before, and without a limit on it. */
     private Long agedFrom;
     private final Map<Long, Http3UpstreamStream> streams = new HashMap<>();
+    private final UploadRoom uploads;
     /** Streams being opened ({@link #open}), not in {@link #streams} yet. */
     private int opening;
     /** Streams taken over the connection's life, against the upstream max_requests_per_connection. */
@@ -140,6 +141,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         this.hostAndPort = hostAndPort;
         this.remote = quic.remoteAddress();
         this.origin = new Http3Frames.Origin(-1, null, hostAndPort);
+        this.uploads = new UploadRoom(server.downstreamLimits);
+        quic.growSendWindow(Http3Listener.MOST_SENT, uploads);
         if (server.trackers.isEmpty()) {
             tracked = null;
         } else {
@@ -433,6 +436,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
                     throw new Unprocessed("GOAWAY from " + hostAndPort);
                 }
                 streams.put(s.id(), stream);
+                if (flow instanceof ClientFlowContext client) uploads.begin(s.id(), client.uploader());
                 served = true;
                 vainAt = null;
                 earnFrames();
@@ -507,6 +511,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
 
     /** A stream's exchange is over. */
     void streamDone(Http3UpstreamStream stream) {
+        uploads.end(stream.id);
         stateLock.lock();
         try {
             if (streams.remove(stream.id, stream)) stats.streamsActive.dec();

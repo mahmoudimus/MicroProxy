@@ -528,6 +528,49 @@ final class DownstreamConnectionLimits {
     }
 
     /**
+     * The most that one connection may hold for data that is not acknowledged yet, of which it holds {@code mine}: a part of
+     * the spare memory that is free beside it. So a single one has much, and with each that comes all have less; but there is
+     * something left for the next, however many there are. Holds lock.
+     */
+    private long window(long mine) {
+        return (limits.bytes() / 2 - (bytes - mine)) / (WINDOW_PART + 1);
+    }
+
+    /** One window has at most this part of what is free beside it: an eighth, which is a ninth of what the others leave. */
+    private static final int WINDOW_PART = 8;
+
+    /** {@return what a connection that holds {@code mine} may keep of it} */
+    long windowKept(long mine) {
+        lock.lock();
+        try {
+            return limits.bytes() == 0 ? mine : Math.clamp(window(mine), 0, mine);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * The memory for uploads to HTTP/3 servers ({@link UploadRoom}): an eighth of that for the clients' connections, beside it
+     * and shared among clients alike; null without a limit.
+     */
+    DownstreamConnectionLimits uploads() {
+        lock.lock();
+        try {
+            if (uploads == null && limits.bytes() > 0) {
+                // (Windows get half of what there is.)
+                int any = Integer.MAX_VALUE;
+                uploads = new DownstreamConnectionLimits(new Limits(any, any, limits.bytes() / 4, limits.bytes() / 16, 0, 0, true));
+            }
+            return uploads;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Guarded by {@link #lock}. */
+    private DownstreamConnectionLimits uploads;
+
+    /**
      * What {@link #admit} decided for one connection. An admitted connection's permit gives back all
      * it holds on the first {@link #release()} only, however many of the connection's closing paths
      * call it.
@@ -778,6 +821,33 @@ final class DownstreamConnectionLimits {
             }
         }
 
+        /**
+         * Charges up to {@code n} bytes more for data that its peer has not acknowledged yet, of which the connection holds
+         * {@code mine} already ({@link DownstreamConnectionLimits#window}).
+         *
+         * @return how many were taken
+         */
+        long takeWindow(long mine, long n) {
+            limits.lock.lock();
+            try {
+                if (released) return 0;
+                if (limits.limits.bytes() > 0) {
+                    n = Math.min(n, limits.window(mine) - mine);
+                    boolean stranger = client.length > 0 && limits.stranger(client[0]);
+                    for (Client c : client) {
+                        long most = limits.most(c, limits.limits.bytes(), limits.bytes, limits.limits.clientBytes(), stranger) / 2;
+                        n = Math.min(n, most - limits.clients.get(c).bytes);
+                    }
+                    if (n <= 0) return 0;
+                }
+                limits.charge(client, 0, n);
+                held += n;
+                return n;
+            } finally {
+                limits.lock.unlock();
+            }
+        }
+
         /** Gives back {@code n} of the bytes taken. */
         void give(long n) {
             limits.lock.lock();
@@ -785,6 +855,31 @@ final class DownstreamConnectionLimits {
                 if (released) return;
                 limits.charge(client, 0, -n);
                 held -= n;
+            } finally {
+                limits.lock.unlock();
+            }
+        }
+
+        /** Admits the same client in {@code other}, for memory only: nobody makes room for it, nor it for others. */
+        Permit in(DownstreamConnectionLimits other) {
+            Client[] of;
+            limits.lock.lock();
+            try {
+                of = client;
+            } finally {
+                limits.lock.unlock();
+            }
+            Permit permit = other.admit(of, listener, false);
+            permit.keep();
+            return permit;
+        }
+
+        /** {@return what the connection may keep of the {@code mine} it holds for unacknowledged data} */
+        long windowKept(long mine) {
+            limits.lock.lock();
+            try {
+                // (An intercepted connection inside a UDP flow may go on in another one, without the first one's place.)
+                return released ? 0 : limits.windowKept(mine);
             } finally {
                 limits.lock.unlock();
             }

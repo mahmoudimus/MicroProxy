@@ -42,6 +42,17 @@ final class ClientFlowContext extends FlowContext {
         letInBy = permit;
     }
 
+    /** Whose memory uploads to HTTP/3 servers take: the place of the client's connection; null for one without. */
+    private DownstreamConnectionLimits.Permit uploader;
+
+    DownstreamConnectionLimits.Permit uploader() {
+        return uploader;
+    }
+
+    void uploader(DownstreamConnectionLimits.Permit place) {
+        uploader = place;
+    }
+
     DownstreamConnectionLimits.Permit tunnelPlace() {
         return tunnelPlace;
     }

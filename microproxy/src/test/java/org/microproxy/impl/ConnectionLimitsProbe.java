@@ -21,6 +21,21 @@ public final class ConnectionLimitsProbe {
         return ((DefaultHttpProxyServer) proxy).downstreamLimits.bytes();
     }
 
+    /** The bytes that uploads to HTTP/3 servers hold beyond what those connections begin with. */
+    public static long uploads(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).downstreamLimits.uploads().bytes();
+    }
+
+    /** To how many servers' connections the client at {@code address} has uploads that hold some of that. */
+    public static int uploads(HttpProxyServer proxy, String address) throws java.net.UnknownHostException {
+        return ((DefaultHttpProxyServer) proxy).downstreamLimits.uploads().current(java.net.InetAddress.getByName(address));
+    }
+
+    /** How many of its client connections hold no place, nor run in one that does. */
+    public static long withoutPlace(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).connections.stream().filter(c -> c.permit() == null).count();
+    }
+
     /** The agents' connections {@code proxy} has admitted on a relay's ports and not yet released. */
     public static int agents(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).agentLimits.current();

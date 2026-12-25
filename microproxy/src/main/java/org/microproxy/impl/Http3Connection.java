@@ -130,6 +130,7 @@ final class Http3Connection extends Http3Endpoint {
         this.role = role;
         this.target = target;
         this.charge = new StreamCharge(client.permit());
+        Http3Listener.growSendWindow(quic, client.permit());
         this.origin = new Http3Frames.Origin(connectionFlow.getConnectionId(), connectionFlow.getClientAddress(), null);
     }
 
