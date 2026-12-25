@@ -9,6 +9,7 @@ import java.security.cert.X509Certificate;
 import javax.net.ssl.SSLContext;
 import org.microproxy.KeyMaterial;
 import org.microproxy.SslContextSource;
+import org.microproxy.impl.KeyFiles;
 
 /**
  * An {@link SslContextSource} for the proxy's own TLS listener, presenting the certificate of a key
@@ -60,6 +61,7 @@ public class KeyStoreSslContextSource implements SslContextSource {
 
     private static KeyStore load(Path file, char[] password) throws IOException {
         if (!Files.isRegularFile(file)) throw new IOException("key store not found: " + file.toAbsolutePath());
+        KeyFiles.warnIfExposed(file);
         try {
             return KeyStore.getInstance(file.toFile(), password);
         } catch (GeneralSecurityException e) {

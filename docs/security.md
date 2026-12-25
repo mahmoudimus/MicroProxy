@@ -804,8 +804,9 @@ A connection over a limit is closed at once, before anything is read. Filters an
 - **`--mitm-trust-all` (`SslContexts.trustAll()`) turns off certificate checks. Use it only for tests.** For a private CA,
   use `SslContexts.systemDefaultPlus(caCert)`. The default is the JDK's trust store, or the MITM manager's own context.
 - **The interception CA can impersonate any site** to a client that trusts it. `--mitm` keeps its key in
-  `microproxy-ca.p12`, with the password `microproxy`. Set your own with `--mitm-ca-password-file`, keep both files private,
-  and trust its certificate only on clients you control.
+  `microproxy-ca.p12`, which only the user who runs the proxy may be able to read: a file that others can read, or that is
+  somebody else's, is [refused](guides/mitm.md#turn-it-on). The default password, `microproxy`, is public. Trust the
+  certificate only on clients you control.
 - **0-RTT can be replayed.** With `--http3-0rtt`, methods that are not safe to repeat get `425 Too Early`. A `GET` with side
   effects does not ([0-RTT](guides/http3.md#0-rtt-to-the-proxy)).
 - **Server names prove nothing.** Retrying without SNI (`--tls-retry-without-sni`, on with LittleProxy compatibility) or
