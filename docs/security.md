@@ -670,6 +670,19 @@ client sent.
 
 </details>
 
+### Uninvited protocol switches
+
+A server that answers `101` turns the connection into something else. Whatever the client sends next then reaches the server
+past every filter, script and login check. So the proxy lets a `101` through only when it names the one protocol the request
+asked for. Any other gets the client a `502`, and the server's connection is closed.
+
+- The proxy asks servers for `websocket` only. `h2c` and other names in the client's `Upgrade` are left out, with
+  `HTTP2-Settings`, and the request is answered in HTTP/1.1. For another protocol, use a `CONNECT` tunnel.
+- **With `--transparent`** and a filter, a script, a login or TCP hooks, `h2c` and `HTTP2-Settings` are left out too. Other names
+  go on, and a switch to one of them other than `websocket` gets a `502`.
+- **With `--transparent` and none of those**, the client's `Upgrade` is sent on as it is, and what follows is relayed unread. So
+  [the destination rules](#which-servers-clients-can-reach-ssrf) judge the first request only.
+
 ### Request smuggling
 
 Two servers that disagree on where a request ends can be tricked into reading one request as two. MicroProxy refuses

@@ -164,6 +164,36 @@ class ScriptedHookFailureTest {
         }
     }
 
+    /** A server that switches protocols unasked would have the client's next requests to itself. */
+    @Test
+    void aSwitchThatNobodyAskedFor() throws Exception {
+        start("""
+                def on_request(req, ctx):
+                    if "secret" in req.path:
+                        return response(403, "blocked")
+                """);
+        StringBuffer got = new StringBuffer();
+        AtomicInteger ended = new AtomicInteger();
+        try (TestSupport.RawServer server = TestSupport.rawServer(s -> {
+            TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            TestSupport.write(s.getOutputStream(), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                    + "Connection: Upgrade\r\n\r\n");
+            try {
+                for (int b; (b = s.getInputStream().read()) >= 0; ) got.append((char) b);
+            } finally {
+                ended.incrementAndGet();
+            }
+        }); Socket client = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
+            client.setSoTimeout(20_000);
+            String base = "http://127.0.0.1:" + server.port();
+            TestSupport.write(client.getOutputStream(), "GET " + base + "/ok HTTP/1.1\r\nHost: x\r\n\r\n");
+            String answer = TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+            assertTrue(answer.startsWith("HTTP/1.1 502"), answer);
+            eventually("the server's connection to close", () -> ended.get() == 1);
+            assertEquals("", got.toString());
+        }
+    }
+
     @Test
     void aFrameTooLargeForTheFrameHook() throws Exception {
         start(TestBootstrap.bootstrap().withMaxWebSocketFrameBufferSize(1000), """

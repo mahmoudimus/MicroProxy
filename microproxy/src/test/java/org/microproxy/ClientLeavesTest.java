@@ -791,7 +791,8 @@ class ClientLeavesTest {
     /** In an upgraded connection the server may speak first; the client's bytes follow the watch's read. */
     @Test
     void anUpgradeAnsweredLate() throws Exception {
-        start(via(Via.PLAIN));
+        // (Only a transparent proxy sends on an offer of another protocol than WebSocket.)
+        start(via(Via.PLAIN).withTransparent(true));
         Socket client = client(Via.PLAIN);
         write(client.getOutputStream(), request(Via.PLAIN, "GET", "/slow", "Connection: Upgrade", "Upgrade: chat"));
         Arrived slow = arrival();

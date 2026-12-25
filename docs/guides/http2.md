@@ -261,7 +261,8 @@ client must start with HTTP/2 directly. HTTP/1 clients on the same port are unaf
 - `http` requests reach servers as HTTP/1.1, or as HTTP/2 to an `h2c://` upstream.
 - For `:scheme https`, secure WebSockets included, the [proxy opens TLS
   itself](forward-proxy.md#tls-origination-https-uris-without-connect), and may use HTTP/2 or HTTP/3 there.
-- `Upgrade: h2c`, which is deprecated, is ignored: the request is answered in HTTP/1.1.
+- `Upgrade: h2c`, which is deprecated, is ignored, also beside `websocket`: the request is answered in HTTP/1.1. A
+  transparent proxy [may send it on](../security.md#uninvited-protocol-switches).
 
 </details>
 

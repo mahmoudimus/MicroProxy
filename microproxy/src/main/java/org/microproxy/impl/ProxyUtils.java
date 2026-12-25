@@ -653,6 +653,31 @@ public final class ProxyUtils {
     }
 
     /**
+     * Takes back a client's offer to switch to {@code h2c} (RFC 7540 section 3.2): that name in {@code
+     * Upgrade}, {@code HTTP2-Settings}, and the {@code Connection} tokens for what is no longer there. The
+     * server then answers over HTTP/1.1. Another protocol the client offers, {@code websocket} say, stays.
+     *
+     * @param headers the HTTP message headers to modify
+     */
+    static void dropHttp2Offer(HttpHeaders headers) {
+        if (!headers.containsValue(HttpHeaderNames.UPGRADE, "h2c", true) && !headers.contains("HTTP2-Settings")) return;
+        keepElements(headers, HttpHeaderNames.UPGRADE, protocol -> !protocol.equalsIgnoreCase("h2c"));
+        headers.remove("HTTP2-Settings");
+        boolean upgrades = headers.contains(HttpHeaderNames.UPGRADE);
+        keepElements(headers, HttpHeaderNames.CONNECTION, token -> !token.equalsIgnoreCase("HTTP2-Settings")
+                && (upgrades || !token.equalsIgnoreCase(HttpHeaderNames.UPGRADE)));
+    }
+
+    /** Leaves the elements of the list {@code field} that {@code keep} accepts, or no such field if none is left. */
+    private static void keepElements(HttpHeaders headers, String field, java.util.function.Predicate<String> keep) {
+        List<String> all = headers.getAllElements(field);
+        List<String> kept = all.stream().filter(keep).toList();
+        if (kept.size() == all.size()) return;
+        headers.remove(field);
+        if (!kept.isEmpty()) headers.set(field, String.join(", ", kept));
+    }
+
+    /**
      * For a proxy that leaves headers alone ({@code --transparent}): removes the tokens that name a
      * protected field from {@code Connection} and {@code Proxy-Connection}, and nothing else, so
      * that the next hop, which would act on them, cannot be told to remove those fields either. A

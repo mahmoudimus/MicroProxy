@@ -1232,7 +1232,8 @@ class Http1FullDuplexTest {
             out.flush();
         });
         closing.add(origin);
-        proxy = bootstrap("http://127.0.0.1:" + origin.port()).start();
+        // (Only a transparent proxy sends on an offer of another protocol than WebSocket.)
+        proxy = bootstrap("http://127.0.0.1:" + origin.port()).withTransparent(true).start();
 
         try (Socket client = openSocket(proxy.getListenAddress())) {
             OutputStream out = client.getOutputStream();

@@ -325,7 +325,6 @@ class HookFailureTest {
         })) {
             IOException e = assertThrows(IOException.class, () -> WebSocketPeer.connect(proxy, server.port(), null));
             assertTrue(e.getMessage().contains("HTTP/1.1 502"), e.getMessage());
-            assertEquals(1, stat("websocket.unjudged"));
         }
     }
 

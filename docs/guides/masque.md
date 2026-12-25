@@ -87,7 +87,7 @@ apply (`407`).
 | the path does not match the template | `400` |
 | the target's name does not resolve, or its route goes only through chained proxies, which carry no UDP | `502` |
 | too many flows | `503` |
-| a reverse proxy, opened HTTPS, or a proxy without `--masque` or `--http3` | `501` over HTTP/2 and HTTP/3. Over HTTP/1.1 it is passed on like any upgrade. |
+| a reverse proxy, opened HTTPS, or a proxy without `--masque` or `--http3` | `501` over HTTP/2 and HTTP/3. Over HTTP/1.1 the `Upgrade` is left out, as any but `websocket`, and the server answers a plain `GET`. A transparent proxy [may send it on](../security.md#uninvited-protocol-switches). |
 
 - The target is routed as `CONNECT host:port` would be. `proxyToServerRequest` may answer, and the filters' resolution
   hooks apply.
