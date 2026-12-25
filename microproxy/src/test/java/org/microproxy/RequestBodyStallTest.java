@@ -136,27 +136,6 @@ class RequestBodyStallTest {
      * @param answersFirst whether a connection's first request is answered, with a body that goes on for ever
      */
     private int http3Server(boolean answersFirst, Duration idle) throws Exception {
-        ServerSocket tcp = closing(CA.serverContext("localhost").getServerSocketFactory()
-                .createServerSocket(0, 50, TestSupport.LOOPBACK));
-        int port = tcp.getLocalPort();
-        Thread.ofVirtual().start(() -> {
-            while (true) {
-                try {
-                    Socket s = closing(tcp.accept());
-                    Thread.ofVirtual().start(() -> {
-                        try {
-                            TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
-                            TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nAlt-Svc: h3=\":" + port
-                                    + "\"; ma=60\r\nContent-Length: 0\r\n\r\n");
-                        } catch (IOException e) {
-                            // the test's end
-                        }
-                    });
-                } catch (IOException e) {
-                    return;
-                }
-            }
-        });
         KeyPairGenerator keys = KeyPairGenerator.getInstance("EC");
         keys.initialize(256);
         KeyPair key = keys.generateKeyPair();
@@ -164,7 +143,14 @@ class RequestBodyStallTest {
                 key.getPrivate());
         ServerConfig config = ServerConfig.builder(TlsConfig.builder().alpnProtocols("h3").certificate(certified).build())
                 .transport(TransportConfig.builder().maxIdleTimeout(idle).build()).build();
-        QuicServer quic = closing(QuicServer.bind(new InetSocketAddress(TestSupport.LOOPBACK, port), config));
+        TestSupport.SamePort<QuicServer> server = TestSupport.onSamePort(
+                () -> TestSupport.httpsOrigin(CA.serverContext("localhost"), exchange -> {
+                    exchange.getResponseHeaders().set("Alt-Svc", "h3=\":" + exchange.getLocalAddress().getPort() + "\"; ma=60");
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                }), port -> QuicServer.bind(new InetSocketAddress(TestSupport.LOOPBACK, port), config));
+        closing(() -> server.tcp().stop(0));
+        QuicServer quic = closing(server.udp());
         Thread.ofVirtual().start(() -> {
             while (true) {
                 try {
@@ -180,7 +166,7 @@ class RequestBodyStallTest {
                 }
             }
         });
-        return port;
+        return server.tcp().getAddress().getPort();
     }
 
     private static void answerFirst(QuicConnection connection) {
@@ -214,6 +200,13 @@ class RequestBodyStallTest {
                 return null;
             }
         });
+    }
+
+    /** {@link #proxy} for {@link #http3Server}. After a longer handshake a request goes over TCP, and is answered there. */
+    private HttpProxyServerBootstrap http3Proxy(Seen seen, int idleSeconds, int port) {
+        return proxy(seen, idleSeconds).withHttp3Upstream(true)
+                .withHttp3Options(Http3Options.builder().upstreamHandshakeTimeout(Duration.ofSeconds(30)).build())
+                .withReverseProxy("https://localhost:" + port);
     }
 
     /** Sends a large POST; returns the status it is answered with. */
@@ -312,8 +305,7 @@ class RequestBodyStallTest {
     @ParameterizedTest
     @CsvSource({"IN_PIECES, false", "IN_PIECES, true", "WHOLE, false", "WHOLE, true"})
     void overHttp3TooItIsATimeout(Seen seen, boolean busy) throws Exception {
-        HttpProxyServer http3 = proxies.start(proxy(seen, 1).withHttp3Upstream(true)
-                .withReverseProxy("https://localhost:" + http3Server(busy, Duration.ofSeconds(30))));
+        HttpProxyServer http3 = proxies.start(http3Proxy(seen, 1, http3Server(busy, Duration.ofSeconds(30))));
         assertEquals(200, ChainTestSupport.status(TestSupport.rawExchange(http3.getListenAddress(),
                 "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")));
         if (busy) {
@@ -444,8 +436,7 @@ class RequestBodyStallTest {
     @ParameterizedTest
     @EnumSource
     void quicsIdleTimeIsTheSameTimeout(Seen seen) throws Exception {
-        HttpProxyServer http3 = proxies.start(proxy(seen, 20).withHttp3Upstream(true)
-                .withReverseProxy("https://localhost:" + http3Server(false, Duration.ofSeconds(1))));
+        HttpProxyServer http3 = proxies.start(http3Proxy(seen, 20, http3Server(false, Duration.ofSeconds(1))));
         assertEquals(200, ChainTestSupport.status(TestSupport.rawExchange(http3.getListenAddress(),
                 "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")));
         timedOut(http3, "/");

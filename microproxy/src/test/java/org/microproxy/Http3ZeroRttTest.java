@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
-import com.sun.net.httpserver.HttpsServer;
 import io.github.mahmoudimus.http3.HeaderField;
 import io.github.mahmoudimus.quic.connection.SessionCache;
 import java.net.InetSocketAddress;
@@ -82,11 +81,12 @@ class Http3ZeroRttTest {
         // A TCP server on each port takes the client's CONNECT; the requests go over HTTP/3.
         List<UdpDelayRelay> ports = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
-            HttpsServer tcp = TestSupport.httpsOrigin(originCa.serverContext("origin.test"), TestSupport.fixed(200, "over tcp"));
-            closeables.add(() -> tcp.stop(0));
-            UdpDelayRelay relay = new UdpDelayRelay(tcp.getAddress().getPort(), originAddress, DELAY_MILLIS);
-            closeables.add(relay);
-            ports.add(relay);
+            var both = TestSupport.onSamePort(
+                    () -> TestSupport.httpsOrigin(originCa.serverContext("origin.test"), TestSupport.fixed(200, "over tcp")),
+                    port -> new UdpDelayRelay(port, originAddress, DELAY_MILLIS));
+            closeables.add(() -> both.tcp().stop(0));
+            closeables.add(both.udp());
+            ports.add(both.udp());
         }
         proxy = TestBootstrap.bootstrap()
                 .withPort(0)
