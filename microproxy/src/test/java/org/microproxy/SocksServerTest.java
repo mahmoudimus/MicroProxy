@@ -132,8 +132,8 @@ class SocksServerTest {
         InetAddress v6 = InetAddress.getByName("::1");
         ServerSocket listener;
         try {
-            listener = new ServerSocket(0, 50, v6);
-        } catch (IOException e) {
+            listener = TestSupport.atLocalAddress(v6, closing::add, at -> new ServerSocket(at.getPort(), 50, at.getAddress()));
+        } catch (java.net.BindException e) {
             // Without IPv6 the address is still parsed: the connection fails, and is reported.
             try (SocksClient c = new SocksClient(proxy)) {
                 c.greet(SocksClient.NO_AUTHENTICATION);

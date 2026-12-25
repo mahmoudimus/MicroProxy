@@ -40,6 +40,19 @@ public final class OutlierDetectionProbe {
         return index == null ? 0 : group.requests.get(index);
     }
 
+    /** What every group has counted this interval, for a test's message: each member's key, failures and requests. */
+    public static String counts(HttpProxyServer proxy) {
+        StringBuilder sb = new StringBuilder();
+        for (OutlierDetector.Group g : ((DefaultHttpProxyServer) proxy).outlierDetector.groupsNow()) {
+            sb.append(sb.isEmpty() ? "" : "; ");
+            for (int i = 0; i < g.keys.length; i++) {
+                sb.append(i == 0 ? "" : ", ").append(g.keys[i]).append(' ').append(g.failures.get(i)).append('/')
+                        .append(g.requests.get(i));
+            }
+        }
+        return sb.isEmpty() ? "no group" : sb.toString();
+    }
+
     /** Whether the proxy has outlier detection at all. */
     public static boolean enabled(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).outlierDetector != null;

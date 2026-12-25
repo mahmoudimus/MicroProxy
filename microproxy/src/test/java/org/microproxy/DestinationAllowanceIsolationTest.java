@@ -119,7 +119,7 @@ class DestinationAllowanceIsolationTest {
 
     @Test
     void anHttp3ConnectionServesOnlyItsAllowance() throws Exception {
-        H3TestOrigin h3 = new H3TestOrigin(ORIGIN_CA, new InetSocketAddress(internal, 0));
+        H3TestOrigin h3 = atInternal(at -> new H3TestOrigin(ORIGIN_CA, at));
         closeables.add(h3);
         Origin origin = new Origin(tlsSocket(), "Alt-Svc: h3=\":" + h3.port() + "\"; ma=60\r\n");
         start(bootstrap().withHttp3Upstream(true).withManInTheMiddle(mitm()).withFiltersSource(filters()));
@@ -175,9 +175,9 @@ class DestinationAllowanceIsolationTest {
     @Test
     void aTunnelThroughAChainedProxyServesOnlyItsAllowance() throws Exception {
         Origin origin = new Origin(tlsSocket(), "");
-        HttpProxyServer next = bootstrap().withAddress(new InetSocketAddress(internal, 0))
+        HttpProxyServer next = atInternal(at -> bootstrap().withAddress(at)
                 .withDestinationPolicy(DestinationPolicy.builder().allow(internal.getHostAddress()).connectAnyPort(true).build())
-                .start();
+                .start());
         closeables.add(next::abort);
         ChainedProxy hop = new ChainedProxyAdapter() {
             @Override
@@ -213,9 +213,9 @@ class DestinationAllowanceIsolationTest {
     @Test
     void aTunnelThroughASessionsServerServesOnlyItsAllowance() throws Exception {
         Origin origin = new Origin(tlsSocket(), "");
-        HttpProxyServer next = bootstrap().withAddress(new InetSocketAddress(internal, 0))
+        HttpProxyServer next = atInternal(at -> bootstrap().withAddress(at)
                 .withDestinationPolicy(DestinationPolicy.builder().allow(internal.getHostAddress()).connectAnyPort(true).build())
-                .start();
+                .start());
         closeables.add(next::abort);
         start(bootstrap().withDestinationPolicy(ANY_CONNECT_PORT).withManInTheMiddle(mitm())
                 .withFiltersSource(connectGranted()));
@@ -233,7 +233,7 @@ class DestinationAllowanceIsolationTest {
 
     @Test
     void aTransparentQuicFlowHasItsOwnAllowance() throws Exception {
-        H3TestOrigin h3 = new H3TestOrigin(ORIGIN_CA, new InetSocketAddress(internal, 0));
+        H3TestOrigin h3 = atInternal(at -> new H3TestOrigin(ORIGIN_CA, at));
         closeables.add(h3);
         start(bootstrap().withTransparent(true).withTransparentTlsPort(h3.port()).withTransparentQuicPort(0)
                 .withFiltersSource(filters()));
@@ -300,11 +300,16 @@ class DestinationAllowanceIsolationTest {
     }
 
     private Origin origin(String fields) throws IOException {
-        return new Origin(new ServerSocket(0, 50, internal), fields);
+        return new Origin(atInternal(at -> new ServerSocket(at.getPort(), 50, at.getAddress())), fields);
     }
 
     private ServerSocket tlsSocket() throws IOException {
-        return ORIGIN_CA.serverContext("origin.test").getServerSocketFactory().createServerSocket(0, 50, internal);
+        return atInternal(at -> ORIGIN_CA.serverContext("origin.test").getServerSocketFactory()
+                .createServerSocket(at.getPort(), 50, at.getAddress()));
+    }
+
+    private <T> T atInternal(TestSupport.AddressBinder<T> server) throws IOException {
+        return TestSupport.atLocalAddress(internal, closeables::add, server);
     }
 
     /** A keep-alive HTTP/1.1 origin. */

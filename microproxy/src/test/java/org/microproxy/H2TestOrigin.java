@@ -77,6 +77,8 @@ final class H2TestOrigin implements AutoCloseable {
         volatile boolean closeOnGoAway = true;
         /** Address to bind the test listener to; loopback by default. */
         java.net.InetAddress bindAddress = TestSupport.LOOPBACK;
+        /** The port, 0 for any. */
+        int port;
     }
 
     private static final Object END = new Object();
@@ -118,9 +120,9 @@ final class H2TestOrigin implements AutoCloseable {
         this.context = context;
         java.net.InetAddress bind = options.bindAddress != null ? options.bindAddress : TestSupport.LOOPBACK;
         if (options.proxyProtocol || options.cleartext) {
-            serverSocket = new ServerSocket(0, 50, bind);
+            serverSocket = new ServerSocket(options.port, 50, bind);
         } else {
-            SSLServerSocket s = (SSLServerSocket) context.getServerSocketFactory().createServerSocket(0, 50, bind);
+            SSLServerSocket s = (SSLServerSocket) context.getServerSocketFactory().createServerSocket(options.port, 50, bind);
             SSLParameters params = alpnH2(s.getSSLParameters());
             if (options.wantClientAuth) params.setWantClientAuth(true);
             s.setSSLParameters(params);

@@ -1,5 +1,8 @@
 package org.microproxy;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpsServer;
@@ -72,5 +75,56 @@ class TestSupportTest {
             }
         }
         assertTrue(letIn.size() <= 3, "let in after closing: " + letIn);
+    }
+
+    /** What a proxy started on any free port at 127.0.0.1 is given is not the port of a server at another local address. */
+    @Test
+    void aServerAtAnotherLocalAddressHoldsItsPortAtLoopback() throws Exception {
+        List<AutoCloseable> closing = new ArrayList<>();
+        try {
+            java.net.ServerSocket server;
+            try {
+                server = TestSupport.atLocalAddress(java.net.InetAddress.getByName("::1"), closing::add,
+                        at -> new java.net.ServerSocket(at.getPort(), 1, at.getAddress()));
+            } catch (java.net.BindException e) {
+                org.junit.jupiter.api.Assumptions.abort("no IPv6 loopback: " + e);
+                return;
+            }
+            closing.add(server);
+            assertThrows(java.net.BindException.class,
+                    () -> new java.net.ServerSocket(server.getLocalPort(), 1, TestSupport.LOOPBACK).close());
+            assertThrows(java.net.BindException.class,
+                    () -> new java.net.DatagramSocket(server.getLocalPort(), TestSupport.LOOPBACK).close());
+            assertEquals(2, closing.size());
+        } finally {
+            for (AutoCloseable c : closing) c.close();
+        }
+    }
+
+    /** A server that does not start leaves no port held, and only an address the host lacks is a BindException. */
+    @Test
+    void aServerThatDoesNotStartAtAnotherLocalAddressHoldsNothing() throws Exception {
+        List<AutoCloseable> closing = new ArrayList<>();
+        java.net.InetAddress local = java.net.InetAddress.getByName("::1");
+        try (java.net.ServerSocket probe = new java.net.ServerSocket(0, 1, local)) {
+            // The host has it.
+        } catch (java.io.IOException e) {
+            org.junit.jupiter.api.Assumptions.abort("no IPv6 loopback: " + e);
+        }
+        List<Integer> tried = new ArrayList<>();
+        java.io.IOException fault = new java.io.IOException("a fault of its own");
+        assertSame(fault, assertThrows(java.io.IOException.class, () -> TestSupport.atLocalAddress(local, closing::add, at -> {
+            tried.add(at.getPort());
+            throw fault;
+        })));
+        assertEquals(1, tried.size());
+        new java.net.ServerSocket(tried.get(0), 1, TestSupport.LOOPBACK).close();
+        new java.net.DatagramSocket(tried.get(0), TestSupport.LOOPBACK).close();
+        assertThrows(IllegalStateException.class, () -> TestSupport.atLocalAddress(local, closing::add, at -> {
+            throw new java.io.UncheckedIOException(new java.net.BindException("taken"));
+        }));
+        assertThrows(java.net.BindException.class, () -> TestSupport.atLocalAddress(
+                java.net.InetAddress.getByName("192.0.2.1"), closing::add, at -> tried));
+        assertEquals(List.of(), closing);
     }
 }

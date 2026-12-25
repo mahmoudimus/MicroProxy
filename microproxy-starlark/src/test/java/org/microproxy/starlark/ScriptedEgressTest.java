@@ -43,9 +43,10 @@ class ScriptedEgressTest {
         return origin;
     }
 
-    /** A listener at {@code address} that counts connections and answers 200. */
+    /** A listener at {@code address}, not 127.0.0.1, that counts connections and answers 200. */
     private ServerSocket counting(String address, AtomicInteger hits) throws IOException {
-        ServerSocket s = new ServerSocket(0, 50, InetAddress.getByName(address));
+        ServerSocket s = TestSupport.atLocalAddress(InetAddress.getByName(address), closeables::add,
+                at -> new ServerSocket(at.getPort(), 50, at.getAddress()));
         closeables.add(s);
         Thread t = new Thread(() -> {
             try {
