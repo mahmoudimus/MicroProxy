@@ -129,7 +129,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     java.util.function.Function<DefaultHttpProxyServer, TunnelService> tunnelServiceForTests;
     /** Makes the sockets the TCP listeners accept on, by the listener's name, for tests; null for plain ones. */
     java.util.function.Function<String, java.net.ServerSocket> serverSocketsForTests;
-    Duration idleConnectionTimeout = Duration.ofSeconds(70);
+    /** The idle timeout by default. */
+    static final int IDLE_TIMEOUT_MILLIS = 70_000;
+    Duration idleConnectionTimeout = Duration.ofMillis(IDLE_TIMEOUT_MILLIS);
     /** The connect timeout by default. */
     static final int CONNECT_TIMEOUT_MILLIS = 40_000;
     int connectTimeoutMs = CONNECT_TIMEOUT_MILLIS;

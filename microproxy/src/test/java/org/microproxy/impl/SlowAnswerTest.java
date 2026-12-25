@@ -400,7 +400,7 @@ class SlowAnswerTest {
     void anAgentsShortTimeoutIsNotNone() {
         assertEquals(1_000, TunnelDialer.answerNanos(Duration.ofNanos(1_000), 5));
         assertEquals(5_000_000, TunnelDialer.answerNanos(Duration.ZERO, 5));
-        assertEquals(0, TunnelDialer.answerNanos(Duration.ZERO, 0));
+        assertEquals(40_000_000_000L, TunnelDialer.answerNanos(Duration.ZERO, 0));
         assertEquals(1, TunnelDialer.socketMillis(1_000));
         assertEquals(0, TunnelDialer.socketMillis(0));
         assertEquals(Integer.MAX_VALUE, TunnelDialer.socketMillis(Long.MAX_VALUE));
@@ -463,5 +463,95 @@ class SlowAnswerTest {
         }
         start(TestBootstrap.bootstrap().withPort(0).withTlsHandshakeTimeout(Duration.ofSeconds(1)).withAgent(agent.build()));
         TestSupport.eventually("a second dial", () -> dials.get() >= 2);
+    }
+
+    /** The answer comes as the time is up, and the timer has begun: the agent has its tunnel, and nothing cuts it after. */
+    @Test
+    void anAgentsTunnelOverHttp2ThatIsThereIsNotCut() throws Exception {
+        AtomicInteger opened = new AtomicInteger();
+        CountDownLatch up = new CountDownLatch(1);
+        CountDownLatch decide = new CountDownLatch(1);
+        CountDownLatch over = new CountDownLatch(1);
+        TunnelAgent.streamOpened = () -> {
+            opened.incrementAndGet();
+            await(up);
+        };
+        Tls.TimeLimit.timeUp = () -> {
+            if (opened.get() == 0) return;
+            up.countDown();
+            await(decide);
+        };
+        TestSupport.RawServer origin = TestSupport.rawServer(s -> {
+            TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        });
+        closing(origin);
+        try (org.microproxy.ReverseTunnelHarness tunnel = org.microproxy.ReverseTunnelHarness.builder("http://127.0.0.1:" + origin.port())
+                .agentOptions(o -> o.http2(true)).agent(b -> b.withTlsHandshakeTimeout(Duration.ofSeconds(1))).start()) {
+            await(up);
+            // (The timer has one thread: a task after the tunnel's runs once that one is done.)
+            Http2Endpoint.TIMERS.schedule(over::countDown, 10, java.util.concurrent.TimeUnit.MILLISECONDS);
+            decide.countDown();
+            await(over);
+            Tls.TimeLimit.timeUp = () -> { };
+            CountDownLatch after = new CountDownLatch(1);
+            Tls.TimeLimit.timeUp = after::countDown;
+            try (Tls.TimeLimit next = new Tls.TimeLimit(new Socket(), 1)) {
+                await(after);
+            }
+            try (Socket user = new Socket(tunnel.userAddress().getAddress(), tunnel.userAddress().getPort())) {
+                user.setSoTimeout(15_000);
+                TestSupport.write(user.getOutputStream(), "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+                String answer = TestSupport.readUntil(user.getInputStream(), "\r\n\r\n");
+                assertTrue(answer.startsWith("HTTP/1.1 200"), answer);
+            }
+            assertEquals(1, opened.get(), "the first tunnel, not another one after it");
+        } finally {
+            decide.countDown();
+            up.countDown();
+            Tls.TimeLimit.timeUp = () -> { };
+            TunnelAgent.streamOpened = () -> { };
+        }
+    }
+
+    /** The other way round: the tunnel is there only after the time was up. It is none, and the agent dials again. */
+    @Test
+    void anAgentsTunnelOverHttp2ThatCameTooLateIsNone() throws Exception {
+        org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        AtomicInteger opened = new AtomicInteger();
+        CountDownLatch cut = new CountDownLatch(1);
+        TunnelAgent.streamOpened = () -> {
+            if (opened.incrementAndGet() > 1) return;
+            await(cut);
+            // (Timers have one thread: what comes after the tunnel's runs once that has cut it.)
+            CountDownLatch after = new CountDownLatch(1);
+            Tls.TimeLimit.timeUp = after::countDown;
+            try (Tls.TimeLimit next = new Tls.TimeLimit(new Socket(), 1)) {
+                await(after);
+            }
+            Tls.TimeLimit.timeUp = () -> { };
+        };
+        Tls.TimeLimit.timeUp = () -> {
+            if (opened.get() > 0) cut.countDown();
+        };
+        try (org.microproxy.ReverseTunnelHarness tunnel = org.microproxy.ReverseTunnelHarness.builder("http://127.0.0.1:1")
+                .agentOptions(o -> o.http2(true)).agent(b -> b.withTlsHandshakeTimeout(Duration.ofSeconds(1)).withStats(stats)).start()) {
+            TestSupport.eventually("another dial", () -> opened.get() >= 2);
+            String p = "reverse_tunnel." + tunnel.backend() + ".";
+            org.microproxy.MetricsAssertions.awaitValue(stats, p + "cx_total", 1);
+            assertEquals(0, org.microproxy.MetricsAssertions.value(stats, p + "reconnects"), "the late one was none");
+        } finally {
+            Tls.TimeLimit.timeUp = () -> { };
+            TunnelAgent.streamOpened = () -> { };
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(20, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("not in time");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 }

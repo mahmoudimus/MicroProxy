@@ -131,6 +131,16 @@ The next proxy on the list is tried at once. That covers a refused or timed-out 
 TLS handshake and a refused `CONNECT`. For [intercepted HTTPS](mitm.md), it also covers a failed TLS handshake with the server
 [through the proxy](mitm.md#server-tls-failures).
 
+### How long it is waited for
+
+- **To reach the proxy:** `--connect-timeout`, 40 seconds by default. A filter or a cluster can give less.
+- **For its answer** to `CONNECT` or SOCKS: 70 seconds, or `--connect-timeout` if that is longer. `--idle-timeout` ends this wait
+  too if it is shorter.
+
+The proxy connects to the server before it answers. So a connect timeout under 70 seconds does not count for the answer. If
+the server is silent, the proxy says so once its own timeout is up, after a minute in some. If yours takes longer than this,
+all you see is that the proxy did not answer. Raise `--connect-timeout` then, and `--idle-timeout` above it.
+
 ### Retries and backoff
 
 To wait before the next proxy, so that a struggling one is not flooded:
