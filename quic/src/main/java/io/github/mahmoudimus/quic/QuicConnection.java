@@ -395,6 +395,31 @@ public final class QuicConnection implements AutoCloseable {
         driver.wake();
     }
 
+    /**
+     * Lets the send window grow past {@link io.github.mahmoudimus.quic.connection.TransportConfig.Builder#sendWindow}, for
+     * as long as the peer shows that it takes what it is sent: to twice the congestion window, which only acknowledgements make larger, and {@code most}
+     * bytes. A peer that acknowledges nothing never has more buffered for it than the window configured. The window becomes
+     * smaller with the congestion window, and is the one configured again when all has been acknowledged and no stream is
+     * being written.
+     *
+     * <p>From then on each stream may also have 4 KB buffered beside a full window: one with much to send would else hold
+     * up others that have little. And of the datagrams that wait to be sent ({@link
+     * io.github.mahmoudimus.quic.connection.TransportConfig.Builder#datagramSendBufferSize}), those beyond 64 KB need room in the budget too.
+     *
+     * @param most the largest window, in bytes
+     * @param budget asked for all beyond the window configured
+     * @throws IllegalStateException if there is a budget that has given some already
+     */
+    public void growSendWindow(long most, SendWindowBudget budget) {
+        Objects.requireNonNull(budget, "budget");
+        driver.lock.lock();
+        try {
+            conn.growSendWindow(most, budget);
+        } finally {
+            driver.lock.unlock();
+        }
+    }
+
     /** Closes the connection with code 0 and no reason. */
     @Override
     public void close() {

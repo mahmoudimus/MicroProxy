@@ -779,6 +779,7 @@ final class QuicFlows implements AutoCloseable {
                 .maxConcurrentUniStreams(STREAMS)
                 .streamReceiveWindow(options.streamReceiveWindow())
                 .receiveWindow(options.connectionReceiveWindow())
+                .sendWindow(Http3Listener.SEND_WINDOW)
                 .datagramReceiveBufferSize(upstream.connection().maxDatagramSize() >= 0 ? DATAGRAM_BUFFER : 0)
                 .congestionControl(Http3Listener.congestionControl(options))
                 .qlog(QlogWriter.sink(server, true))

@@ -18,7 +18,7 @@ final class DatagramState {
     /** The DATAGRAM frame overhead bound: type and a length of up to 8 bytes. */
     static final int SIZE_BOUND = 1 + 8;
     /** Accounting overhead per queued datagram, standing in for quinn's {@code size_of::<Datagram>()}. */
-    private static final int OVERHEAD = 32;
+    static final int OVERHEAD = 32;
 
     private final ArrayDeque<ByteBuffer> incoming = new ArrayDeque<>();
     private final ArrayDeque<ByteBuffer> outgoing = new ArrayDeque<>();
@@ -56,6 +56,11 @@ final class DatagramState {
             incomingBytes -= d.remaining() + OVERHEAD;
         }
         return d;
+    }
+
+    /** {@return the bytes of the datagrams that wait to be sent, with what each costs} */
+    long outgoing() {
+        return outgoingBytes;
     }
 
     /** Queues a datagram, dropping the oldest unsent ones to make room. */

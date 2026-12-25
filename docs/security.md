@@ -944,6 +944,10 @@ What these rules cannot do:
 - **The large receive window comes with the first request that is let in.** Until then an HTTP/2 client can send 64 KB ahead.
   Then it gets `http2_connection_window_size`, if half of the memory and of the client's share is free with it. Otherwise
   its uploads go on with 64 KB, more slowly over long distances.
+- **What an HTTP/3 client has not acknowledged yet** is kept to be sent again: 64 KB, which the connection's place covers, and
+  4 KB for each request. The more a client acknowledges, the more it is sent at a time, up to 10 MB. That counts for the
+  client. One connection has at most an eighth of what is free beside it, so each has less the more there are. Downloads over long
+  distances are slower then. What clients upload to HTTP/3 servers has an eighth of the memory besides, shared alike.
 - **Bodies that filters, scripts or retries hold whole** are not in this memory.
 - **Behind a PROXY header**, a peer may hold half of all places with connections whose header has not come.
 - **A limit set by hand** raises the memory to what that many HTTP/1 connections count as.

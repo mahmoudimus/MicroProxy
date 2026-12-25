@@ -2,6 +2,7 @@ package org.microproxy.impl;
 
 import io.github.mahmoudimus.quic.QuicConnection;
 import io.github.mahmoudimus.quic.QuicServer;
+import io.github.mahmoudimus.quic.SendWindowBudget;
 import io.github.mahmoudimus.quic.connection.EndpointConfig;
 import io.github.mahmoudimus.quic.connection.ServerConfig;
 import io.github.mahmoudimus.quic.connection.TransportConfig;
@@ -41,6 +42,30 @@ final class Http3Listener implements AutoCloseable {
     private static final int MAX_UNI_STREAMS = 16;
     /** Guards the making of a proxy's ticket key and anti-replay record. */
     private static final ReentrantLock TICKETER_LOCK = new ReentrantLock();
+
+    /**
+     * The data a QUIC connection of the proxy's holds for a peer that has acknowledged nothing. A client's place among
+     * the connections covers it; what more its acknowledgements let in is charged ({@link #growSendWindow}).
+     */
+    static final long SEND_WINDOW = 64 * 1024;
+    /** The most it holds: 100 ms at 800 Mbit/s. */
+    static final long MOST_SENT = 10_000_000;
+
+    /** Has {@code quic} hold more for its peer as that acknowledges, at the expense of {@code permit}; null for none, which gets no more. */
+    static void growSendWindow(QuicConnection quic, DownstreamConnectionLimits.Permit permit) {
+        quic.growSendWindow(MOST_SENT, new SendWindowBudget() {
+            @Override
+            public long hold(long stream, long held, long wanted) {
+                if (permit == null) return 0;
+                return wanted > held ? held + permit.takeWindow(held, wanted - held) : Math.min(wanted, permit.windowKept(held));
+            }
+
+            @Override
+            public void give(long stream, long bytes) {
+                if (permit != null) permit.give(bytes);
+            }
+        });
+    }
 
     /** QUIC DATAGRAM payloads buffered per connection before the oldest are dropped, where they are accepted. */
     private static final int DATAGRAM_BUFFER = 1024 * 1024;
@@ -165,6 +190,7 @@ final class Http3Listener implements AutoCloseable {
                 .maxConcurrentUniStreams(MAX_UNI_STREAMS)
                 .streamReceiveWindow(options.streamReceiveWindow())
                 .receiveWindow(window)
+                .sendWindow(SEND_WINDOW)
                 .datagramReceiveBufferSize(datagrams ? DATAGRAM_BUFFER : 0)
                 .congestionControl(congestionControl(options))
                 .qlog(QlogWriter.sink(server, true))

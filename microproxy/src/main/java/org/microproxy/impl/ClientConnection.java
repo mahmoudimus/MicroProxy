@@ -5959,6 +5959,7 @@ final class ClientConnection implements Runnable {
             }
             boolean noBody = !(ex.request instanceof FullHttpRequest full && full.content().length > 0)
                     && (ex.body == null || !ex.body.hasBody());
+            ex.flow.uploader(permit());
             stream = server.http3Origins.stream(
                     hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey + chosenKey(ex, hostAndPort),
                     hostAndPort, trust,
@@ -8258,7 +8259,8 @@ final class ClientConnection implements Runnable {
                 // this client's, with the flow's target as the server.
                 flow.inspectQuic(masque.attach(flow, targetAddress -> {
                     ClientConnection inner = new ClientConnection(this, targetAddress);
-                    inner.tunnelPlace = ex.flow.tunnelPlace();
+                    // (An HTTP/1.1 connection is the tunnel, and its place is the flow's.)
+                    inner.tunnelPlace = ex.flow.tunnelPlace() != null ? ex.flow.tunnelPlace() : permit();
                     inner.inheritClient(ex.flow);
                     return inner;
                 }));
@@ -10382,6 +10384,9 @@ final class ClientConnection implements Runnable {
                     upstream.connection(), flowContext, target, serverFlow.getRemoteAddress(), masque, logPrefix,
                     server.stats, server.hookFailures);
             quicSession = session;
+            // (Both ways: the client chose the server.)
+            Http3Listener.growSendWindow(quic, permit());
+            Http3Listener.growSendWindow(upstream.connection(), permit());
             if (!closed) session.run();
             completed = true;
         } catch (RuntimeException e) {

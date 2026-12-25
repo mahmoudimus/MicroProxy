@@ -105,6 +105,8 @@ public final class StreamsState {
     long bufferedData;
     /** The bound on {@code bufferedData}; may be below it after being lowered. */
     long sendWindow;
+    /** What a stream may buffer when the send window is full. */
+    private long streamReserve;
     /** The per-stream receive window. */
     final long streamReceiveWindow;
     private long initialMaxStreamDataUni;
@@ -242,6 +244,30 @@ public final class StreamsState {
         this.sendWindow = sendWindow;
     }
 
+    /** Lets each stream buffer {@code bytes} beside a full send window, so that one with much to send holds up no other's little. */
+    void setStreamReserve(long bytes) {
+        this.streamReserve = bytes;
+    }
+
+    /** {@return the send window} */
+    long sendWindow() {
+        return sendWindow;
+    }
+
+    /** Whether the send window alone keeps the application from writing. */
+    boolean sendWindowFull() {
+        return bufferedData >= sendWindow && dataSent < maxData;
+    }
+
+    /** Whether all that was written is acknowledged, and no bidirectional stream may be written to. */
+    boolean sendsNothing() {
+        if (bufferedData > 0) return false;
+        for (Map.Entry<StreamId, Send> e : send.entrySet()) {
+            if (e.getValue() != null && e.getKey().dir() == Dir.BI) return false;
+        }
+        return true;
+    }
+
     /**
      * Changes the connection receive window. A larger window raises the limit at once; a smaller
      * one is absorbed from credit as data is read.
@@ -363,7 +389,6 @@ public final class StreamsState {
         if (connectionClosed) {
             throw new StreamException(StreamException.Kind.BLOCKED);
         }
-        long limit = writeLimit();
         Send stream = sendForWriteOrFinish(id);
         if (stream.stoppedReset) {
             throw new StreamException(StreamException.Kind.STOPPED, stream.stopReason);
@@ -374,6 +399,7 @@ public final class StreamsState {
         if (stream.stopReason >= 0) {
             throw new StreamException(StreamException.Kind.STOPPED, stream.stopReason);
         }
+        long limit = writeLimit(stream);
         if (limit == 0) {
             if (!stream.connectionBlocked) {
                 stream.connectionBlocked = true;
@@ -912,11 +938,10 @@ public final class StreamsState {
             validateReceiveId(id); // don't implicitly open more streams than permitted
         }
         insertRemote(id);
-        long writeLimit = writeLimit();
         if (send.containsKey(id)) {
             Send ss = sendSlot(id);
             if (ss.increaseMaxData(offset)) {
-                if (writeLimit > 0) {
+                if (writeLimit(ss) > 0) {
                     events.addLast(new StreamEvent.Writable(id));
                 } else if (!ss.connectionBlocked) {
                     // Still blocked by the connection: wait on that list
@@ -1095,6 +1120,13 @@ public final class StreamsState {
         return Math.min(maxData - dataSent, Math.max(0, sendWindow - bufferedData));
     }
 
+    /** {@link #writeLimit()} for {@code stream}, which may have a little buffered beside a full send window. */
+    private long writeLimit(Send stream) {
+        long limit = writeLimit();
+        return limit > 0 || streamReserve == 0 ? limit
+                : Math.min(maxData - dataSent, Math.max(0, streamReserve - stream.pending.buffered()));
+    }
+
     /**
      * The next stream event.
      *
@@ -1107,10 +1139,14 @@ public final class StreamsState {
                 return new StreamEvent.Opened(dir);
             }
         }
-        if (writeLimit() > 0) {
-            while (!connectionBlocked.isEmpty()) {
-                StreamId id = connectionBlocked.remove(connectionBlocked.size() - 1);
+        if (writeLimit() > 0 || streamReserve > 0) {
+            for (int i = connectionBlocked.size() - 1; i >= 0; i--) {
+                StreamId id = connectionBlocked.get(i);
                 Send stream = send.get(id);
+                if (stream != null && writeLimit(stream) == 0) {
+                    continue; // (another may have its own little room)
+                }
+                connectionBlocked.remove(i);
                 if (stream == null) {
                     continue;
                 }
