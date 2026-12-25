@@ -202,7 +202,7 @@ class Smoke:
         expect(bad.returncode == 1, 'the health check of nothing: %d %s' % (bad.returncode, bad.stdout))
 
     def stop(self):
-        proxy = self.start('stopping', '--reverse', 'http://slow:8080', '--stats-port', '9902',
+        proxy = self.start('stopping', '--reverse', 'http://slow:8080', '--stats-address', '0.0.0.0:9902',
                            docker=['--publish', '127.0.0.1::8080', '--publish', '127.0.0.1::9902'])
         with subprocess.Popen(['curl', '--silent', '--max-time', '30', 'http://127.0.0.1:%s/d' % self.port(proxy)],
                               stdout=subprocess.PIPE, text=True) as request:
