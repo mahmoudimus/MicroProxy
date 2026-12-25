@@ -510,11 +510,14 @@ class RequestMirrorTest {
     /** A resolver that throws as it is asked for a request: the copy fails, its place is given back, the request goes on. */
     @Test
     void aResolverThatThrowsForARequestCostsNothingButTheCopy() {
+        AtomicInteger asked = new AtomicInteger();
         RequestMirror mirror = RequestMirror.builder().target("http://127.0.0.1:9").maxInFlight(1).build()
                 .resolvingWith(new RequestMirror.TargetResolver() {
                     @Override
-                    public InetSocketAddress resolve(String host, int port) {
-                        throw new AssertionError("not asked");
+                    public InetSocketAddress resolve(String host, int port) throws IOException {
+                        // (Failing here would look as a copy that failed as it is to.)
+                        asked.incrementAndGet();
+                        throw new IOException("not to be asked");
                     }
 
                     @Override
@@ -531,6 +534,7 @@ class RequestMirrorTest {
             assertEquals(0, mirror.active());
             assertEquals(i, mirror.failed());
         }
+        assertEquals(0, asked.get(), "asked for an address");
     }
 
     /** As in Envoy, whose cache filter runs before the router: a cache hit is not copied, and opens no connection to the mirror. */
