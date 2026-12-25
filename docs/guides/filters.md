@@ -166,7 +166,8 @@ They apply only when the request needs a new connection. `null` keeps the server
 
 - In a chain, the shortest timeout wins, and the first filter that names a backoff.
 - A duration of zero or less keeps the server's timeout, so a filter cannot turn a limit off.
-- The connect timeout covers neither the name lookup nor TLS.
+- The connect timeout covers neither the name lookup nor TLS. The [wait for a
+  stream](upstream-resilience.md#a-server-that-gives-no-stream) over HTTP/2 or HTTP/3 has the same length, counted anew.
 - A TLS handshake that runs out of time is a `ProxyFailure.TlsFailed` with a `SocketTimeoutException` as its cause (flag
   `UF`). The next chained proxy is tried, if there is one.
 - HTTP/3 to servers keeps `Http3Options.upstreamHandshakeTimeout()`, as its connections are shared. When it runs out, the

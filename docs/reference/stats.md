@@ -151,7 +151,7 @@ each of which ends the connection.
 | `http3.<dir>.qpack_blocked_streams`, `qpack_decoder_errors` | counter | field sections that waited for the QPACK encoder stream / that QPACK could not decode |
 | `http3.<dir>.unknown_frames`, `unknown_stream_types` | counter | frames of unknown types (and empty DATA) / unidirectional streams of unknown types received |
 | `http3.downstream.early_data_requests`, `too_early_425` | counter | requests that arrived in 0-RTT data / that were answered `425 Too Early` |
-| `http3.upstream.tcp_fallback` | counter | requests to a server known to speak HTTP/3 that went over TCP (its QUIC handshake failed, now or recently, or it took no new streams) |
+| `http3.upstream.tcp_fallback` | counter | requests to a server known to speak HTTP/3 that went over TCP (its QUIC handshake failed, now or recently, it took no new streams, or it gave none in time) |
 | `http3.alt_svc_origins` | gauge | origins remembered as offering HTTP/3 in `Alt-Svc` |
 
 ## QUIC

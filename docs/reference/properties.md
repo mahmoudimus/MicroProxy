@@ -87,7 +87,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `quic_framing` | comma-separated `key=framer` rules choosing, by ALPN or host, how the streams of QUIC intercepted stream by stream are cut into messages for the message hooks (see [QUIC message framing](../guides/quic-hooks.md#quic-message-framing)); added to the default | `doq=u16` |
 | `quic_max_message_size` / `quic_message_error_code` | the largest framed QUIC message, in bytes, and the error code of the reset of a stream that sends a larger one | `1048576` / `2` |
 | `idle_connection_timeout` | seconds, 0 = none | `70` |
-| `connect_timeout` | milliseconds; filters can shorten it per request (`proxyToServerConnectTimeout`) | `40000` |
+| `connect_timeout` | milliseconds; filters can shorten it per request (`proxyToServerConnectTimeout`). A request [waits for an HTTP/2 or HTTP/3 stream](../guides/upstream-resilience.md#a-server-that-gives-no-stream) as long, at most | `40000` |
 | `socket_upstream_receive_buffer` / `socket_upstream_send_buffer` | bytes: `SO_RCVBUF` / `SO_SNDBUF` of the connections to servers and chained proxies, set before they connect; `0` = the system's autotuning (see [bounding the kernel's share](../project/performance.md#bounding-the-kernels-share-of-a-slow-readers-memory)) | unset |
 | `socket_client_send_buffer` / `socket_client_receive_buffer` | bytes: `SO_SNDBUF` of accepted client connections / `SO_RCVBUF`, set on the listening socket before it binds; `0` = the system's autotuning | unset |
 | `request_head_timeout` | milliseconds for the whole HTTP/1 request head, from its first byte (`0` = none); expired heads receive `408` and the connection closes | `30000` |

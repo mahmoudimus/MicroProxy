@@ -962,6 +962,8 @@ final class ClientConnection implements Runnable {
         boolean ownRetryPolicy;
         /** Whether the filters chose the duration limit, which no route's replaces. */
         boolean ownMaxDuration;
+        /** The server it has waited for an HTTP/3 stream of in vain ({@link #http3Stream}): it goes there over TCP from now on. */
+        String waitedForHttp3;
         /** The route the request takes as it comes ({@link RouteTable#early}), before its filters: null for none. */
         org.microproxy.ReverseRoutes.Route earlyRoute;
         /** Whether the routes would refuse the request as it comes ({@link RouteTable#early}): its body is not read ahead for replay. */
@@ -5705,6 +5707,8 @@ final class ClientConnection implements Runnable {
      * manager validates servers in a way QUIC cannot ({@link MitmManager#serverTrustManager}).
      */
     private ServerConnection http3Stream(Exchange ex, String hostAndPort) throws TimedLookups.TooManyLookups {
+        // (Asked for again as the request goes on, and by each retry.)
+        if (hostAndPort.equals(ex.waitedForHttp3)) return null;
         javax.net.ssl.X509TrustManager trust = null;
         MitmManager manager = connectionMitm;
         Http3UpstreamStream stream = null;
@@ -5720,7 +5724,8 @@ final class ClientConnection implements Runnable {
             stream = server.http3Origins.stream(
                     hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey, hostAndPort, trust,
                     ex.flow, ex.log, ProxyUtils.isHEAD(ex.request), Http3Connection.replaySafe(ex.request, noBody),
-                    () -> resolveServer(hostAndPort, ex), routedCluster(ex), ex::durationLeft);
+                    () -> resolveServer(hostAndPort, ex), routedCluster(ex),
+                    TimeUnit.MILLISECONDS.toNanos(streamWaitMillis(ex)), ex::durationLeft);
             if (stream == null) return null;
             if (stream.newConnection && ex.ownAddress) stream.madeToOwnAddress();
             if (stream.newConnection) connected(ex, stream);
@@ -5731,6 +5736,7 @@ final class ClientConnection implements Runnable {
         } catch (TimedLookups.TooManyLookups e) {
             throw e;
         } catch (IOException | RuntimeException e) {
+            if (e instanceof Http3UpstreamConnection.NoStream) ex.waitedForHttp3 = hostAndPort;
             LOG.log(Level.DEBUG, ex.log + "no HTTP/3 stream to " + hostAndPort + ": " + e);
             return null;
         } finally {
@@ -8122,7 +8128,7 @@ final class ClientConnection implements Runnable {
         try (RateLimiter.Bound bound = boundByLimit(ex)) {
             Http2Origins.Key key = adoptionKey(ex, mode, hostAndPort, carrier, via, ex.proxyForm, http2Key);
             connecting(ex, key.equals(http2Key) ? ex.making : null, () -> server.http2Origins.adopt(carrier, http2Key, key,
-                    http2Owner(mode, via, ex.proxyForm), null, hostAndPort, ex.log, false, startLimit(ex), ex::limitLeft));
+                    http2Owner(mode, via, ex.proxyForm), null, hostAndPort, ex.log, false, startLimit(ex), !ex.connectingToTheEnd, ex::limitLeft));
         } catch (IOException e) {
             LOG.log(Level.DEBUG, ex.log + "HTTP/2 with " + hostAndPort + " failed: " + e.getMessage()
                     + "; its requests will connect again");
@@ -10454,13 +10460,29 @@ final class ClientConnection implements Runnable {
         try (RateLimiter.Bound bound = boundByLimit(ex)) {
             return connecting(ex, key.equals(lookupKey) ? ex.making : null, () -> server.http2Origins.adopt(carrier,
                     lookupKey, key, http2Owner(mode, via, ex.proxyForm), ex.flow, hostAndPort, ex.log,
-                    ProxyUtils.isHEAD(ex.request), startLimit(ex), ex::limitLeft));
+                    ProxyUtils.isHEAD(ex.request), startLimit(ex), !ex.connectingToTheEnd, ex::limitLeft));
         }
     }
 
-    /** How long starting HTTP/2 on a connection made for {@code ex} may take, in nanoseconds: 0 without a duration limit. */
-    private static long startLimit(Exchange ex) {
-        return TimeUnit.MILLISECONDS.toNanos(ex.within(0));
+    /**
+     * How long starting HTTP/2 on a connection made for {@code ex} may take, in nanoseconds. (Each
+     * read has a timeout, but a server that sends a byte now and then has no end.)
+     */
+    private long startLimit(Exchange ex) {
+        return TimeUnit.MILLISECONDS.toNanos(ex.within(streamWaitMillis(ex)));
+    }
+
+    /**
+     * How long {@code ex} waits at most for a connected server to let it have a stream: as long as
+     * for the connection. Without a timeout for that, as long as by default: the server decides how
+     * long this takes, and until then the request has reached nobody.
+     */
+    private int streamWaitMillis(Exchange ex) {
+        return streamWaitMillis(connectTimeoutMillis(ex));
+    }
+
+    static int streamWaitMillis(int connectMillis) {
+        return connectMillis > 0 ? connectMillis : DefaultHttpProxyServerBootstrap.CONNECT_TIMEOUT_MILLIS;
     }
 
     /**
@@ -12185,7 +12207,7 @@ final class ClientConnection implements Runnable {
                     }
                     LOG.log(Level.DEBUG, ex.log + "HTTP/2 to chained proxy " + proxyKey.authority());
                     stream = connecting(ex, making, () -> server.http2Proxies.adopt(conn, proxyKey, proxyKey, null, ex.flow,
-                            hostAndPort, ex.log, headRequest, startLimit(ex), ex::limitLeft));
+                            hostAndPort, ex.log, headRequest, startLimit(ex), !ex.connectingToTheEnd, ex::limitLeft));
                 } catch (IOException e) {
                     // (On a tired connection, then, if there is one with room.)
                     if (e instanceof ClientFailure || ex.durationUp()) throw e;

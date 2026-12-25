@@ -38,7 +38,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../DefaultGroupOrderTest.java` | absent | `9f5e44b0…` | secp256r1 last in the default groups |
 | `formal/crypto/NativeCodec.dfy` | `b25e91ee…` | `0a013302…` | NativeCodec ghost source traces |
 | `formal/crypto/native_codec_domain.dfy` | `64ed991f…` | `17dc6c88…` | binds NativeCodec's ghost trace results |
-| `quic/.../quic/QuicConnection.java` | `4c4bf8a9…` | `dde21262…` | server validates the path from its preferred address (stats Javadoc); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); local limit of the idle timeout |
+| `quic/.../quic/QuicConnection.java` | `4c4bf8a9…` | `4b24c445…` | server validates the path from its preferred address (stats Javadoc); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); local limit of the idle timeout; opening a stream takes a timeout |
 | `quic/.../quic/connection/Connection.java` | `4e25d6b8…` | `57619b31…` | server validates the path from its preferred address; FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); QUIC v2 key update label; client Handshake PTO: the Finished in both datagrams; server follows a client that rebinds in the handshake; local limit of the idle timeout |
 | `quic/src/test/.../MigrationLoopbackTest.java` | `a3403530…` | `92b39a7a…` | server validates the path from its preferred address |
 | `quic/src/test/.../connection/MigrationTest.java` | `f3ba6f26…` | `a952a28e…` | server validates the path from its preferred address; close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); client Handshake PTO: the Finished in both datagrams; key update tests run from a seed |
@@ -131,6 +131,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../tls/EchInteropTest.java` | `87f261bc…` | `9b382d7b…` | the ECH test stops its Go server in every case |
 | `quic/src/test/resources/ech-server/main.go` | `d5989891…` | `4f2661c4…` | the ECH test stops its Go server in every case |
 | `quic/src/test/.../quic/ReceiveLoopTest.java` | absent | `98fa3515…` | the receive loop goes on after an error |
+| `quic/src/test/.../quic/StreamLimitLoopbackTest.java` | absent | `4e13a2e6…` | opening a stream takes a timeout |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.

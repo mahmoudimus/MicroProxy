@@ -41,7 +41,9 @@ record UpstreamConnectionLimits(int maxRequests, long maxDurationNanos, long dra
         /** Its server's address left the cluster's DNS answer: counted by the cluster's discovery, not here. */
         REMOVED("its address left the cluster"),
         /** Many of its streams were cancelled lately, and another has taken its place ({@link Http3Origins}): not counted. */
-        CANCELS("many cancelled streams");
+        CANCELS("many cancelled streams"),
+        /** Requests waited in vain for a stream on it, and another has taken its place ({@link Http3Origins}): not counted. */
+        FULL("its server's streams are all in use");
 
         private final String description;
 
@@ -54,7 +56,7 @@ record UpstreamConnectionLimits(int maxRequests, long maxDurationNanos, long dra
             switch (this) {
                 case MAX_REQUESTS -> cluster.cxMaxRequests.inc();
                 case MAX_DURATION -> cluster.cxMaxDurationReached.inc();
-                case REMOVED, CANCELS -> {}
+                case REMOVED, CANCELS, FULL -> {}
             }
         }
 

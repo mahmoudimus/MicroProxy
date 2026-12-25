@@ -240,7 +240,8 @@ from `SslContexts` provide. So `--mitm-trust-all` works too. A manager whose tru
 servers on TCP.
 
 **Timeouts.** `Http3Options.upstreamHandshakeTimeout` (1 second) and `upstreamFailureTimeout` (5 minutes). Requests for
-a server wait for a handshake in progress.
+a server wait for a handshake in progress. For a free stream they wait [up to the connect
+timeout](upstream-resilience.md#a-server-that-gives-no-stream).
 
 **Failures**
 

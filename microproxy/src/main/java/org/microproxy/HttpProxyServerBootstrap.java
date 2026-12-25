@@ -642,9 +642,12 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
-     * Connect timeout for outbound connections in milliseconds.
+     * Connect timeout for outbound connections in milliseconds. Default: 40 seconds. A request waits
+     * as long again, at most, for a connected server to let it have an HTTP/2 or HTTP/3 stream:
+     * for the server's SETTINGS over HTTP/2, and for one of its streams to be free over HTTP/3.
      *
-     * @param connectTimeoutMs the outbound connect timeout in milliseconds; zero uses the system default
+     * @param connectTimeoutMs the outbound connect timeout in milliseconds; zero uses the system
+     *     default, and the default of 40 seconds for the wait for a stream
      * @return this bootstrap
      */
     HttpProxyServerBootstrap withConnectTimeout(int connectTimeoutMs);
