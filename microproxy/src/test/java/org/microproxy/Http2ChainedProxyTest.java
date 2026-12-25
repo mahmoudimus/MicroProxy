@@ -997,13 +997,10 @@ class Http2ChainedProxyTest {
     void anExhaustedProxyIsTakenOutOfTheRouteBeforeItsHealthIsJudged() throws Exception {
         GoingAwayProxy goingAway = new GoingAwayProxy();
         closeables.add(goingAway);
-        HttpServer failing = TestSupport.origin(exchange -> {
-            exchange.sendResponseHeaders(502, -1);
-            exchange.close();
-        });
-        closeables.add(() -> failing.stop(0));
+        FailingProxy viaB = FailingProxy.socks("B");
+        closeables.add(viaB);
+        viaB.state = FailingProxy.State.REFUSES;
         ChainedProxy viaA = chained(goingAway.address(), true, false, null, null);
-        ChainedProxy viaB = ChainTestSupport.http(failing.getAddress());
         java.util.concurrent.atomic.AtomicBoolean both = new java.util.concurrent.atomic.AtomicBoolean();
         RecordingFilters filters = new RecordingFilters();
         HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withProxyAlias("micro")
@@ -1020,6 +1017,7 @@ class Http2ChainedProxyTest {
         assertTrue(org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, viaB,
                 "127.0.0.1:" + origin.getAddress().getPort()), "B ejected");
         both.set(true);
+        filters.events.clear();
         assertEquals(503, get(client(proxy), target).statusCode());
         assertEquals(2, goingAway.streams.get());
         // (The exhausted proxy's failure is the exchange's connection failure: no candidate took over.)

@@ -417,13 +417,10 @@ class HopRetryTest {
     void anEjectionOnAForwardedConnectsTunnelDoesNotAskTheManagerAboutTheInnerConnect() throws Exception {
         List<String> connects = new CopyOnWriteArrayList<>();
         TestSupport.RawServer target = connectAnsweringProxy(connects);
-        TestSupport.RawServer refusing = TestSupport.rawServer(s -> {
-            TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
-            TestSupport.write(s.getOutputStream(), "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
-        });
-        closeables.add(refusing);
+        FailingProxy wayA = FailingProxy.socks("a");
+        closeables.add(wayA);
+        wayA.state = FailingProxy.State.REFUSES;
         try (ChainTestSupport.RecordingConnectProxy b = new ChainTestSupport.RecordingConnectProxy()) {
-            ChainedProxy wayA = filtering(refusing.address(), false, r -> r.headers().add("X-Way", "a"));
             ChainedProxy wayB = filtering(b.address(), false, r -> r.headers().add("X-Way", "b"));
             List<String> asked = new CopyOnWriteArrayList<>();
             HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
@@ -551,11 +548,10 @@ class HopRetryTest {
     /**
      * The session's tunnel, made through a proxy spelled one way ({@code localhost}) and taken by a
      * forwarded CONNECT the manager routes through the same proxy spelled another ({@code
-     * 127.0.0.1}): outlier detection judges one upstream, so that at 50% it is the one of one that
-     * may not go, not one of two.
+     * 127.0.0.1}): that the client's own proxy refuses that is held against ours under neither.
      */
     @Test
-    void aSessionsTunnelTakenForAnotherSpellingOfItsProxyIsOneUpstreamInTheEjectionPercent() throws Exception {
+    void aRefusalInASessionsTunnelIsNotHeldAgainstItsProxyInAnySpelling() throws Exception {
         // The client's own proxy: refuses the CONNECTs forwarded to it.
         TestSupport.RawServer target = TestSupport.rawServer(s -> {
             if (!TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").startsWith("CONNECT ")) return;
@@ -571,7 +567,7 @@ class HopRetryTest {
             org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
             HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withStats(stats)
                     .withChainProxyManager((request, queue, details) -> queue.add(use.get() == 0 ? wayA : wayB))
-                    .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(50).build())
+                    .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build())
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2ChainedProxyTest.proxyCa,
                             Http2ChainedProxyTest.originCa.clientContext())));
             try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
@@ -580,9 +576,14 @@ class HopRetryTest {
                 TestSupport.write(client.getOutputStream(), "CONNECT inner.test:80 HTTP/1.1\r\nHost: inner.test:80\r\n\r\n");
                 assertEquals(502, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
             }
-            MetricsAssertions.awaitValue(stats, "cluster.localhost_" + port + ".outlier_detection.ejections_overflow", 1);
-            org.junit.jupiter.api.Assertions.assertFalse(
-                    org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, "127.0.0.1:" + target.port()), "A ejected");
+            for (ChainedProxy way : List.of(wayA, wayB)) {
+                org.junit.jupiter.api.Assertions.assertFalse(
+                        org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, way, "127.0.0.1:" + target.port()));
+            }
+            for (String host : List.of("localhost_", "127_0_0_1_")) {
+                assertEquals(0, MetricsAssertions.value(stats, "cluster." + host + port + ".outlier_detection.ejections_detected_consecutive_5xx"));
+                assertEquals(0, MetricsAssertions.value(stats, "cluster." + host + port + ".outlier_detection.proxy_checks"));
+            }
         }
     }
 

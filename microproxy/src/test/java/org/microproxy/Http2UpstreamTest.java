@@ -133,11 +133,11 @@ class Http2UpstreamTest {
 
     /**
      * An HTTP/2 connection made through a chained proxy spelled one way ({@code localhost}) and
-     * taken for the same proxy spelled another ({@code 127.0.0.1}): outlier detection judges one
-     * upstream, so that at 50% it is the one of one that may not go, not one of two.
+     * taken for the same proxy spelled another ({@code 127.0.0.1}): what the server answers on it is
+     * held against the proxy under neither.
      */
     @Test
-    void aConnectionThroughAProxyTakenForAnotherSpellingOfItIsOneUpstreamInTheEjectionPercent() throws Exception {
+    void aServersErrorsAreNotHeldAgainstTheWayToItInAnySpelling() throws Exception {
         origin(s -> s.respond(500, true));
         HttpProxyServer forwarding = TestBootstrap.bootstrap().withPort(0).start();
         closeables.add(forwarding::abort);
@@ -149,7 +149,7 @@ class Http2UpstreamTest {
         org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
         proxy = mitm().withStats(stats).withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
                 .withChainProxyManager((request, queue, details) -> queue.add(second.get() ? wayB : wayA))
-                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(50).build()).start();
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build()).start();
         String authority = "localhost:" + origin.port();
         for (int i = 0; i < 2; i++) {
             second.set(i == 1);
@@ -160,9 +160,10 @@ class Http2UpstreamTest {
             }
         }
         assertEquals(1, origin.accepts.get(), "one connection, through A");
-        // Both detected, and neither ejected.
-        MetricsAssertions.awaitValue(stats, "cluster.localhost_" + port + ".outlier_detection.ejections_overflow", 2);
-        assertTrue(!org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, authority), "A ejected");
+        for (ChainedProxy way : List.of(wayA, wayB)) assertTrue(!org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, way, authority));
+        for (String host : List.of("localhost_", "127_0_0_1_")) {
+            assertEquals(0, MetricsAssertions.value(stats, "cluster." + host + port + ".outlier_detection.ejections_detected_consecutive_5xx"));
+        }
     }
 
     static HttpProxyServerBootstrap mitm() {

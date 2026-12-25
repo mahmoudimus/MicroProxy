@@ -479,16 +479,20 @@ class RequestBodyStallTest {
     @ParameterizedTest
     @EnumSource
     void itIsOneFailureOfTheServers(Seen seen) throws Exception {
-        ChainedProxy chained = chained(Route.HTTP_PROXY);
-        String target = "127.0.0.1:" + server(false, "");
+        // (The server that the proxy speaks to: a chained proxy that takes no body, nor answers whether it is there.)
+        ChainedProxy chained = ChainTestSupport.http(new InetSocketAddress(TestSupport.LOOPBACK, server(false, "")));
+        String target = "one.test:80";
         HttpProxyServer proxy = proxies.start(proxy(seen, 1).withChainProxyManager((request, queue, details) -> {
             queue.add(chained);
             queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
-        }).withOutlierDetection(OutlierDetection.builder().consecutive5xx(2).maxEjectionPercent(100).build()));
+        }).withMetrics(true).withConnectTimeout(300)
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(2).maxEjectionPercent(100).build()));
         assertEquals(504, post(proxy, "http://" + target + "/"));
+        String checked = "cluster.localhost_" + chained.getChainedProxyAddress().getPort() + ".outlier_detection.proxy_checks_failed";
+        MetricsAssertions.awaitValue(proxy.getStats(), checked, 1);
         assertFalse(OutlierDetectionProbe.ejected(proxy, chained, target), "after one");
         assertEquals(504, post(proxy, "http://" + target + "/"));
-        assertTrue(OutlierDetectionProbe.ejected(proxy, chained, target), "after two");
+        TestSupport.eventually("ejected after two", () -> OutlierDetectionProbe.ejected(proxy, chained, target));
     }
 
     /** Without an idle timeout nothing bounds the write: {@code max_stream_duration} ends the exchange. */

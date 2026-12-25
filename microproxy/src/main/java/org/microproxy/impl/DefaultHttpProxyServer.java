@@ -2125,6 +2125,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         takeInterrupt();
         if (clusterDns != null) clusterDns.close();
         if (clusterHealth != null) clusterHealth.close();
+        if (outlierDetector != null) outlierDetector.checks.close();
         toDraining();
         // A drain in progress ends here: this takes over.
         stopBegun.countDown();

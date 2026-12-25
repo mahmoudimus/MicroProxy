@@ -396,29 +396,31 @@ class MetricsTest {
      */
     @Test
     void aPooledConnectionWhoseClusterWasEvictedCountsItsOutlierResultsInItAgain() throws Exception {
-        HttpServer failing = origin(TestSupport.origin(TestSupport.fixed(500, "no")));
+        HttpServer failing = origin(TestSupport.origin(TestSupport.fixed(200, "ok")));
         List<HttpServer> others = new ArrayList<>();
         for (int i = 0; i < 2; i++) others.add(origin(TestSupport.origin(TestSupport.fixed(200, "ok"))));
-        HttpProxyServer chained = proxies.start(TestBootstrap.bootstrap());
-        ChainedProxy via = ChainTestSupport.http(new InetSocketAddress("127.0.0.1", chained.getListenAddress().getPort()));
+        FailingProxy via = FailingProxy.http("ok");
+        closing.add(via);
         String failingAt = "127.0.0.1:" + failing.getAddress().getPort();
         HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withName("edge").withStats(StatsRegistry.builder()
                         .perHostClusters(true).maxClusters(2).clusterOverflow(StatsRegistry.Overflow.LRU).build())
                 .withChainProxyManager((request, queue, details) -> queue.add(request.uri().contains(failingAt)
                         ? via : ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION))
+                .withIdleConnectionTimeout(java.time.Duration.ofSeconds(1)).withConnectTimeout(300)
                 .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(0).build()));
         StatsRegistry r = proxy.getStats();
-        String detected = "cluster.127_0_0_1_" + chained.getListenAddress().getPort()
-                + ".outlier_detection.ejections_detected_consecutive_5xx";
+        String detected = via.outliers() + "ejections_detected_consecutive_5xx";
         HttpClient kept = client(proxy);
-        assertEquals(500, get(kept, TestSupport.url(failing, "/")).statusCode());
-        awaitValue(r, detected, 1);
+        assertEquals(200, get(kept, TestSupport.url(failing, "/")).statusCode());
+        assertNotNull(r.get(detected));
         // Two more clusters, each its own connection's: the chained proxy's is the one evicted.
         for (HttpServer o : others) assertEquals(200, get(client(proxy), TestSupport.url(o, "/")).statusCode());
         assertNull(r.get(detected), "evicted: " + r.metrics());
-        assertEquals(500, get(kept, TestSupport.url(failing, "/")).statusCode());
+        via.state = FailingProxy.State.SILENT;
+        assertEquals(504, get(kept, TestSupport.url(failing, "/")).statusCode());
         awaitValue(r, detected, 1);
-        awaitValue(r, "cluster.127_0_0_1_" + chained.getListenAddress().getPort() + ".upstream_rq_total", 1);
+        assertEquals(1, via.connections.get(), "on the connection it had");
+        awaitValue(r, "cluster.127_0_0_1_" + via.port() + ".upstream_rq_total", 1);
     }
 
     @Test

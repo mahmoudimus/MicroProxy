@@ -11,6 +11,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.microproxy.ChainedProxy;
@@ -88,6 +89,9 @@ final class OutlierDetector {
 
         /** An ejection not made because of {@code max_ejection_percent} ({@code ejections_overflow}). */
         void overflow();
+
+        /** A chained proxy was asked whether it answers ({@link ProxyChecks}), and whether it did ({@code proxy_checks}, {@code proxy_checks_failed}). */
+        default void checked(boolean answered) {}
     }
 
     /** How many upstreams are kept before idle ones are dropped. */
@@ -188,6 +192,7 @@ final class OutlierDetector {
             refresh(k, u, now);
             if (u.ejectedUntil != 0) {
                 u.unejectedAt = now;
+                u.returnedAt = now;
                 u.ejectedUntil = 0;
                 u.consecutive5xx = 0;
                 u.consecutiveGatewayFailure = 0;
@@ -352,12 +357,37 @@ final class OutlierDetector {
                 groupKey, key);
     }
 
+    /**
+     * Counts a failure through the chained proxy {@code key} that turned out to be the proxy's only
+     * later ({@link ProxyChecks}): as of {@code at}, when it happened, unless it is {@code over}.
+     * One of an interval or of a time in service that has ended since counts in none.
+     *
+     * @param route the request's routes, null if it was given none
+     * @param own the key of the connection it came on, not counted in the group while that is ejected
+     */
+    void failed(String key, String hostAndPort, String name, Counters stats, int status, Supplier<List<ChainedProxy>> route,
+            RouteGroup given, String groupKey, String own, long at, BooleanSupplier over) {
+        count(key, false, hostAndPort, () -> name, () -> stats, status, route, List.of(), given, groupKey, own, at, over);
+    }
+
+    /** The checks of chained proxies that requests failed through. */
+    final ProxyChecks checks = new ProxyChecks(() -> clock.getAsLong());
+
     private void count(String key, boolean direct, String hostAndPort, Supplier<String> name,
             Supplier<Counters> stats, int status, Supplier<List<ChainedProxy>> route, List<String> endpoints,
             RouteGroup given, String groupKey, String own) {
-        long now = clock.getAsLong();
-        countInGroup(direct, hostAndPort, own, groupKey, status >= 500 && status <= 599, now, endpoints, given);
+        count(key, direct, hostAndPort, name, stats, status, route, endpoints, given, groupKey, own, clock.getAsLong(), null);
+    }
+
+    /** As above, for a result of {@code now}, or of before it, with {@code over} then ({@link #failed}). */
+    private void count(String key, boolean direct, String hostAndPort, Supplier<String> name,
+            Supplier<Counters> stats, int status, Supplier<List<ChainedProxy>> route, List<String> endpoints,
+            RouteGroup given, String groupKey, String own, long now, BooleanSupplier over) {
+        if (over != null && over.getAsBoolean()) return;
+        countInGroup(direct, hostAndPort, own, groupKey, status >= 500 && status <= 599, now, over != null, endpoints, given);
         if (status < 500 || status > 599) {
+            // (First: a failure from before that is counted just now looks at this as it is.)
+            if (!direct) checks.succeeded(key);
             upstreams.computeIfPresent(key, (k, u) -> {
                 refresh(k, u, now);
                 u.consecutive5xx = 0;
@@ -372,6 +402,7 @@ final class OutlierDetector {
         boolean gateway = status == 502 || status == 503 || status == 504;
         boolean[] detected = new boolean[2];
         upstreams.compute(key, (k, u) -> {
+            if (over != null && (over.getAsBoolean() || u != null && u.returnedAt != 0 && now - u.returnedAt < 0)) return u;
             if (u == null) u = new Upstream(name.get());
             refresh(k, u, now);
             u.lastSeen = now;
@@ -392,28 +423,21 @@ final class OutlierDetector {
             return u;
         });
         List<String> peers = direct ? endpoints : List.of();
-        if (detected[0]) detected(key, hostAndPort, name, stats, Type.CONSECUTIVE_GATEWAY_FAILURE, route, peers);
-        if (detected[1]) detected(key, hostAndPort, name, stats, Type.CONSECUTIVE_5XX, route, peers);
+        if (detected[0]) detected(key, hostAndPort, name, stats, Type.CONSECUTIVE_GATEWAY_FAILURE, route, peers, null, over);
+        if (detected[1]) detected(key, hostAndPort, name, stats, Type.CONSECUTIVE_5XX, route, peers, null, over);
         if (upstreams.size() >= sweepAt) sweep(now);
     }
 
     /**
      * A detection of {@code type} for the upstream under {@code key}: counted, then an ejection,
      * unless the upstream is ejected already, the ejection would go over {@code
-     * max_ejection_percent} of the request's routes ({@code endpoints} instead, when not empty), or
-     * the detection is not enforced.
+     * max_ejection_percent} of the request's routes ({@code endpoints} instead, when not empty; or
+     * {@code members}, upstreams' keys, when not null: a group's), or the detection is not enforced.
+     *
+     * @param over whether the failure counts no more ({@link #failed}); null if it does
      */
     private void detected(String key, String hostAndPort, Supplier<String> name, Supplier<Counters> counted, Type type,
-            Supplier<List<ChainedProxy>> route, List<String> endpoints) {
-        detected(key, hostAndPort, name, counted, type, route, endpoints, null);
-    }
-
-    /**
-     * As {@link #detected(String, String, Supplier, Supplier, Type, Supplier, List)}, with {@code
-     * max_ejection_percent} of {@code members}, upstreams' keys, when not null: a group's.
-     */
-    private void detected(String key, String hostAndPort, Supplier<String> name, Supplier<Counters> counted, Type type,
-            Supplier<List<ChainedProxy>> route, List<String> endpoints, List<String> members) {
+            Supplier<List<ChainedProxy>> route, List<String> endpoints, List<String> members, BooleanSupplier over) {
         Counters stats = counted.get();
         // The request's routes, as the upstreams that may not all be ejected: Envoy's cluster.
         // (Asked for before the lock: it may call the chained proxy manager.)
@@ -428,7 +452,7 @@ final class OutlierDetector {
         ejecting.lock();
         try {
             long now = clock.getAsLong();
-            if (isEjected(key, now)) return;
+            if (isEjected(key, now) || over != null && over.getAsBoolean()) return;
             stats.detected(type);
             int active = 0;
             for (String other : group) {
@@ -449,6 +473,7 @@ final class OutlierDetector {
             if (enforcing < 100 && (enforcing <= 0 || ThreadLocalRandom.current().nextInt(100) >= enforcing)) return;
             long[] until = new long[1];
             upstreams.compute(key, (k, u) -> {
+                if (over != null && over.getAsBoolean()) return u;
                 if (u == null) u = new Upstream(name.get());
                 refresh(k, u, now);
                 // Envoy's backoff: one more ejection, as long as the time it multiplies is under the cap.
@@ -481,7 +506,7 @@ final class OutlierDetector {
      * when it was made through another spelling of the route; not for a group too small to be
      * judged, or when {@link #MAX_GROUPS} are counted.
      */
-    private void countInGroup(boolean direct, String hostAndPort, String own, String key, boolean failure, long now,
+    private void countInGroup(boolean direct, String hostAndPort, String own, String key, boolean failure, long now, boolean late,
             List<String> endpoints, RouteGroup given) {
         List<String> id;
         if (direct) {
@@ -501,6 +526,7 @@ final class OutlierDetector {
         }
         Integer member = group.index.get(key);
         if (member == null) return;
+        if (late && now - group.windowStart < 0) return;
         judge(group, now);
         // (A result that comes in as another thread ends the interval may count in either: one
         // request either way, which the comparison does not need to be exact about.)
@@ -548,7 +574,7 @@ final class OutlierDetector {
         String host = group.hosts[member];
         try {
             detected(key, host, () -> clusterName.apply(via, host), () -> counters.apply(via, host), type, null,
-                    List.of(), group.memberKeys);
+                    List.of(), group.memberKeys, null);
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING, "outlier detection: a " + type.statName + " detection failed", e);
         }
@@ -663,6 +689,7 @@ final class OutlierDetector {
     private void refresh(String key, Upstream u, long now) {
         if (u.ejectedUntil != 0 && now - u.ejectedUntil >= 0) {
             u.unejectedAt = u.ejectedUntil;
+            u.returnedAt = u.ejectedUntil;
             u.ejectedUntil = 0;
             u.consecutive5xx = 0;
             u.consecutiveGatewayFailure = 0;
@@ -758,6 +785,11 @@ final class OutlierDetector {
     private static final String DIRECT_KEY = "host|";
     private static final String PROXY_KEY = "proxy|";
 
+    /** Whether {@code key} ({@link #key}) is a chained proxy's. */
+    static boolean isProxy(String key) {
+        return key.startsWith(PROXY_KEY);
+    }
+
     /**
      * Upstreams judged next to each other by success rate and failure percentage: a cluster's
      * endpoints, or the routes a chained proxy manager gave a request, Envoy's cluster. It counts
@@ -840,6 +872,8 @@ final class OutlierDetector {
         long ejectedUntil;
         /** How many times it has been ejected, less what has worn off: what multiplies the next ejection time. */
         long ejections;
+        /** When its last ejection ended, and 0 before one has. */
+        long returnedAt;
         /** Since when the ejection count has been wearing off. */
         long unejectedAt;
         long lastSeen;
