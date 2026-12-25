@@ -194,6 +194,22 @@ class DeadlineInputTest {
         assertEquals(0, socket.timeout);
     }
 
+    /** A time for reads runs from the first of them: however late that comes, it reads. */
+    @Test
+    void aTimeForReadsBeginsWithTheFirst() throws Exception {
+        DeadlineInput in = input();
+        in.within(TimeUnit.MILLISECONDS.toNanos(100));
+        now += TimeUnit.HOURS.toNanos(1);
+        for (int i = 0; i < 10; i++) socket.sends(30, (byte) i);
+        for (int i = 0; i < 3; i++) assertEquals(i, in.read());
+        assertThrows(DeadlineInput.Passed.class, in::read, "each a while after the other, it is over once");
+        in.within(TimeUnit.MILLISECONDS.toNanos(100));
+        assertEquals(3, in.read(), "a new one");
+        in.unbounded();
+        now += TimeUnit.HOURS.toNanos(1);
+        assertEquals(4, in.read());
+    }
+
     /** A deadline a reader has ended does not hold for what is read after it, a body say. */
     @Test
     void aReadersDeadlineEndsWithIt() throws Exception {

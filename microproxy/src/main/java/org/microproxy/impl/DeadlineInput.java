@@ -50,6 +50,8 @@ final class DeadlineInput extends InputStream {
 
     private boolean bounded;
     private long deadlineNanos;
+    /** The time that the next read's deadline is set by ({@link #within}); 0 for none. */
+    private long withinNanos;
 
     /** Whether {@link #awaitRecord} holds. */
     private boolean awaiting;
@@ -87,10 +89,34 @@ final class DeadlineInput extends InputStream {
 
     /** Reads from now on fail with {@link Passed} at {@code nanos} ({@link System#nanoTime()}), until {@link #unbounded}. */
     void until(long nanos) {
+        withinNanos = 0;
         awaiting = false;
         idle = false;
         deadlineNanos = nanos;
         bounded = true;
+    }
+
+    /**
+     * As {@link #until}, for {@code nanos} from the first read on: whatever holds the thread up before that, it
+     * reads. For a short look at what may be there already.
+     */
+    void within(long nanos) {
+        until(0);
+        withinNanos = nanos;
+    }
+
+    /**
+     * As {@link #awaitRecord}, for a look at what may be there already: the wait for a record is {@code idleNanos}
+     * from the first read on. Whatever holds the thread up before that, it reads.
+     */
+    void look(long nanos, long idleNanos) {
+        if (!tracked) {
+            within(idleNanos);
+            return;
+        }
+        awaitRecordUntil(nanos, true, 0);
+        // (One that has begun has its own time already.)
+        if (begunNone()) withinNanos = idleNanos;
     }
 
     /**
@@ -108,6 +134,7 @@ final class DeadlineInput extends InputStream {
     }
 
     private void awaitRecordUntil(long nanos, boolean idles, long idleNanos) {
+        withinNanos = 0;
         begun = 0;
         outerBegun = 0;
         recordNanos = nanos;
@@ -122,6 +149,7 @@ final class DeadlineInput extends InputStream {
 
     /** Reads have no deadline from now on, only the socket's own read timeout. */
     void unbounded() {
+        withinNanos = 0;
         awaiting = false;
         bounded = false;
         idle = false;
@@ -156,12 +184,23 @@ final class DeadlineInput extends InputStream {
         return n;
     }
 
+    /** Run, with {@link Tls#TEST_HOOKS}, before a read with a deadline looks at the clock. */
+    static volatile Runnable beforeRead;
+
     private int readBounded(byte[] b, int off, int len) throws IOException {
+        Runnable hook = beforeRead;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
         int own = socket.getSoTimeout();
         while (true) {
             boolean shorter = false;
+            long within = withinNanos;
+            withinNanos = 0;
+            if (within != 0) {
+                deadlineNanos = clock.getAsLong() + within;
+                if (idle) idleNanos = deadlineNanos;
+            }
             if (bounded) {
-                long remaining = deadlineNanos - clock.getAsLong();
+                long remaining = within != 0 ? within : deadlineNanos - clock.getAsLong();
                 if (remaining <= 0) throw idle ? new SocketTimeoutException("Read timed out") : new Passed();
                 long millis = remaining / 1_000_000 + (remaining % 1_000_000 == 0 ? 0 : 1);
                 // (The socket's own timeout, when it is shorter, is what the read ends by.)
@@ -169,7 +208,9 @@ final class DeadlineInput extends InputStream {
                 if (shorter) socket.setSoTimeout((int) Math.min(Integer.MAX_VALUE, millis));
             }
             if (outer != null) {
-                if (awaiting && begunNone()) outer.awaitRecordUntil(recordNanos, idle, deadlineNanos);
+                if (awaiting && begunNone() && within != 0) outer.look(recordNanos, within);
+                else if (awaiting && begunNone()) outer.awaitRecordUntil(recordNanos, idle, deadlineNanos);
+                else if (within != 0) outer.within(within);
                 else if (bounded) outer.until(deadlineNanos);
             }
             try {
@@ -189,6 +230,11 @@ final class DeadlineInput extends InputStream {
                 if (shorter && !socket.isClosed()) socket.setSoTimeout(own);
             }
         }
+    }
+
+    /** Whether part of a record has been read, and the rest of it has not: of one of these, or of one around them. */
+    boolean inRecord() {
+        return tracked && !begunNone() || outer != null && outer.inRecord();
     }
 
     /** Whether the reads are between two records. */

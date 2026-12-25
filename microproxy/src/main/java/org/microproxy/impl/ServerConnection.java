@@ -413,12 +413,19 @@ class ServerConnection {
      * is not kept, or it is out of resends): fails with {@link NotSent} if the server closed the
      * connection while it was idle. Only a read shows that, and it takes a
      * millisecond on a connection that is open (the shortest read timeout there is), so one that was
-     * idle for a moment only is taken as it is. A server that closes later than this look is not seen.
+     * idle for a moment only is taken as it is. A server that closes later than this look is not seen. One that
+     * has sent part of a TLS record is waited for a tenth of a second at most, by this exchange alone, and
+     * the connection is closed if the record is not whole then.
      */
     void checkStillOpen() throws IOException {
         if (!used || multiplexed() || http2 || in == null || System.nanoTime() - idleFrom < lookAfterNanos) return;
         try {
-            if (!awaitResponse(1)) {
+            if (!look()) {
+                DeadlineInput records = Tls.records(socket);
+                if (records != null && records.inRecord()) {
+                    // (Nothing was asked for: what comes on it from now on is not to be trusted as an answer. The caller closes it.)
+                    throw new NotSent("a part of a TLS record from the server on an idle connection", null);
+                }
                 // (Known to be open now: not looked at again right before the write.)
                 idleFrom = System.nanoTime();
                 return;
@@ -459,6 +466,26 @@ class ServerConnection {
         }
     }
 
+    /**
+     * As {@link #awaitResponse} for a millisecond. A TLS record that has begun has time to come whole, though
+     * ({@link #recordMillis}): one without data, such as a ticket, is no answer, and the connection stays.
+     */
+    private boolean look() throws IOException {
+        DeadlineInput records = Tls.records(socket);
+        if (records == null) return awaitResponse(1);
+        records.look(TimeUnit.MILLISECONDS.toNanos(recordMillis), TimeUnit.MILLISECONDS.toNanos(1));
+        try {
+            return in.awaitData();
+        } finally {
+            records.unbounded();
+        }
+    }
+
+    /** How long a record of the server's may take in a {@link #look}, from its first byte. */
+    static final int RECORD_MILLIS = 100;
+    /** That, for tests to change. */
+    static volatile int recordMillis = RECORD_MILLIS;
+
     /** Waits up to {@code millis} for the server to send something; false on timeout. */
     boolean awaitResponse(int millis) throws IOException {
         int original = socket.getSoTimeout();
@@ -466,7 +493,8 @@ class ServerConnection {
         socket.setSoTimeout(wait);
         // (Inside a TLS record of the server's too: nothing of it can be read before it is whole.)
         DeadlineInput records = Tls.records(socket);
-        if (records != null && wait > 0) records.until(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(wait));
+        // (From the first read on, which is made however late this thread gets to it: something may be there.)
+        if (records != null && wait > 0) records.within(TimeUnit.MILLISECONDS.toNanos(wait));
         try {
             return in.awaitData();
         } finally {
