@@ -3,6 +3,7 @@ package org.microproxy.impl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -144,6 +145,7 @@ class ClientAddressesTest {
         for (int i = 0; i < ClientAddresses.MAX_HOPS; i++) hops.add("10.0.0." + (i % 250 + 1));
         // every hop kept is trusted, and the cut is not an address: the answer is the last trusted hop, not the first entry
         assertEquals("10.0.0.1", xff("10.0.0.254", String.join(", ", hops)));
+        assertEquals("10.0.0.1", forwarded("10.0.0.254", "for=" + String.join(", for=", hops)));
     }
 
     // --- ports and IPv6 ----------------------------------------------------------------------
@@ -189,6 +191,120 @@ class ClientAddressesTest {
         for (String bad : List.of("for=unknown", "for=_hidden", "for=_gazonk", "proto=https", "for=", "for=\"203.0.113.9",
                 "for=203.0.113.9;for=198.51.100.1", "for=evil.example", "for=\"[::1\"", "by=10.0.0.9", "for=1.2.3")) {
             assertEquals("peer", forwarded("10.0.0.1", "for=203.0.113.9, " + bad), "[" + bad + "]");
+        }
+    }
+
+    /** What a client sends for a hop to append to; each claims 198.51.100.66 and https. */
+    private static final List<String> CLIENTS = List.of("for=198.51.100.66;proto=https", "for=198.51.100.66;proto=https;by=\"x",
+            "for=198.51.100.66;proto=https;by=\"x\\", "for=198.51.100.66;proto=https;by=\"x\\\"", "for=198.51.100.66;proto=https;by=x\\",
+            "for=198.51.100.66;proto=https;by=\"a\";host=\"x", "for=198.51.100.66;proto=https;by=x\"", "for=198.51.100.66;proto=https;by=\"\"\"",
+            "for=198.51.100.66;proto=https;by=\"", "for=198.51.100.66;proto=https;", "for=198.51.100.66;proto=https,", "for=\"198.51.100.66",
+            "\"", "\\", "\\\"", ",", "", "for=198.51.100.66;what=ever;proto=https", "for=198.51.100.66;what", "for=unknown;proto=https",
+            "for=_hidden;proto=https", "for=198.51.100.66, ,\"", "for=198.51.100.66;proto=https, ".repeat(100) + "by=\"",
+            "a=\",".repeat(14_000), ",a=\"\\\"".repeat(9_000), "\"".repeat(60_000), "for=198.51.100.66;proto=https;by=\"" + ", ".repeat(29_000));
+
+    /** What a hop appends; each says 203.0.113.9 or 2001:db8::7, and http. */
+    private static final List<String> HOPS = List.of("for=203.0.113.9;proto=http", "for=\"203.0.113.9\";proto=http",
+            "proto=http;for=\"203.0.113.9\"", "for=\"[2001:db8::7]:4711\";proto=http", "for=\"[2001:db8::7]\";proto=\"http\";by=\"[2001:db8::1]\"",
+            "by=\"a, for=198.51.100.66;proto=https\";for=203.0.113.9;proto=http", "host=\"a\\\"b, for=198.51.100.66\";for=203.0.113.9;proto=http",
+            "for=203.0.113.9;;proto=http", ";for=203.0.113.9; ;proto=http;", "for=203.0.113.9;proto=http;host=",
+            "for=203.0.113.9;by=a;proto=http;by=b", "for=203.0.113.9;proto=http;host=a.test:8080",
+            "for=203.0.113.9;proto=http;host=\"a, by=x\"", "for=203.0.113.9;proto=http;host=\"a, for=198.51.100.66\"", "for=203.0.113.9:4711;proto=http");
+
+    @Test
+    void nothingThatTheClientSendsChangesHowWhatTheHopAppendsIsRead() throws Exception {
+        for (String client : CLIENTS) {
+            for (String hop : HOPS) {
+                String expected = hop.contains("2001:db8::7") ? "2001:db8:0:0:0:0:0:7" : "203.0.113.9";
+                for (List<String> lines : List.of(
+                        List.of(client + ", " + hop), List.of(client + "," + hop),
+                        // The hop's own line, and what a hop makes of two lines.
+                        List.of(client, hop), List.of(client + ", " + client + ", " + hop),
+                        // A second hop, on the line, on one of its own, and after a line that it appended to.
+                        List.of(client + ", " + hop + ", for=10.0.0.7;proto=http"), List.of(client + ", " + hop, "for=10.0.0.7;proto=http"),
+                        List.of(client, client + ", " + hop + ", for=\"10.0.0.7:80\";proto=http"))) {
+                    String what = lines.toString();
+                    String found = forwarded("10.0.0.1", lines.toArray(String[]::new));
+                    assertEquals(expected, found.replaceFirst("(?<=:7|\\.9):4711$", ""), () -> what.substring(0, Math.min(200, what.length())));
+                    assertEquals("http", ClientAddresses.scheme(ClientAddresses.Header.FORWARDED, List.of(), lines),
+                            () -> what.substring(0, Math.min(200, what.length())));
+                }
+            }
+        }
+    }
+
+    @Test
+    void aHopWhosePartCannotBeReadVouchesForNothing() throws Exception {
+        // The client is the hop, and its scheme http: not what the client wrote before it, in any reading.
+        for (String hop : List.of("for=\"203.0.113.9\"x;proto=https", "for=\"203.0.113.9\" \"b\";proto=https", "for=\"203.0.113.9;proto=https",
+                "for=203.0.113.9 proto=https", "for=203.0.113.9;proto=https;proto=http",
+                "for=203.0.113.9;for=203.0.113.9;proto=https", "for=203.0.113.9;proto=https;x", "for=203.0.113.9;=https", "", " ", ";", ";;")) {
+            for (String client : CLIENTS) {
+                String line = client + ", " + hop;
+                assertEquals("peer", forwarded("10.0.0.1", line), () -> hop + " after " + client.substring(0, Math.min(99, client.length())));
+                assertEquals("http", ClientAddresses.scheme(ClientAddresses.Header.FORWARDED, List.of(), List.of(line)), () -> hop + " after "
+                        + client.substring(0, Math.min(99, client.length())));
+            }
+        }
+    }
+
+    @Test
+    void theSameHoldsForXForwardedFor() throws Exception {
+        for (String client : List.of("198.51.100.66", "\"198.51.100.66", "\"", "\\", "198.51.100.66:80", "unknown", "", ",", "   ", ", ,",
+                "198.51.100.66 ", "for=198.51.100.66", "198.51.100.66;\"", "\t", ",".repeat(60_000), "198.51.100.66,".repeat(4_000))) {
+            for (String hop : List.of("203.0.113.9", " 203.0.113.9 ", "203.0.113.9, 10.0.0.7", "203.0.113.9,10.0.0.7:4711")) {
+                assertEquals("203.0.113.9", xff("10.0.0.1", client + "," + hop), hop);
+                assertEquals("203.0.113.9", xff("10.0.0.1", client, hop), hop);
+                assertEquals("203.0.113.9", xff("10.0.0.1", client + ", " + hop, "192.0.2.4"), hop);
+            }
+            // The scheme beside it: a client's quote does not hide what the hop appended.
+            for (String said : List.of("http", "https")) {
+                assertEquals(said, ClientAddresses.scheme(ClientAddresses.Header.X_FORWARDED_FOR, List.of("https\"" + client + ", " + said), List.of()));
+                assertEquals(said, ClientAddresses.scheme(ClientAddresses.Header.X_FORWARDED_FOR, List.of(client, said), List.of()));
+            }
+            assertEquals("http", ClientAddresses.scheme(ClientAddresses.Header.X_FORWARDED_FOR, List.of("https, \"https"), List.of()));
+        }
+    }
+
+    /** A line that counts how often one of its characters is looked at. */
+    private record Counted(String line, java.util.concurrent.atomic.AtomicLong looks) implements CharSequence {
+        @Override
+        public int length() {
+            return line.length();
+        }
+
+        @Override
+        public char charAt(int i) {
+            // (No more than a few looks at each: a test that ran on would take days.)
+            assertTrue(looks.incrementAndGet() <= 12L * line.length(), () -> "too many looks at " + line.substring(0, 30));
+            return line.charAt(i);
+        }
+
+        @Override
+        public CharSequence subSequence(int from, int to) {
+            looks.addAndGet(to - from);
+            return line.substring(from, to);
+        }
+
+        @Override
+        public String toString() {
+            throw new AssertionError("reads the line past the count");
+        }
+    }
+
+    @Test
+    void readingALineLooksAtEachCharacterAFewTimes() {
+        // As long as the largest request head there may be (max_request_headers_kb), where a hop's element is
+        // read first, and what a client put before it.
+        int length = 8192 * 1024;
+        for (String hop : List.of("", ", for=10.0.0.7")) {
+            for (String[] line : new String[][] {{"for=203.0.113.9;ext=\"", ",", "\""}, {"for=203.0.113.9;ext=\"", ",a=b", "\""},
+                    {"", "a=\",", ""}, {"", ",a=\"\\\"", ""}, {"", ",a=b;", ""}, {"", ",a=\"\";", ""}, {"", ",\"", ""}, {"", ",a=\"b\"\"", ""},
+                    {"", ",a=\";n=", ""}, {"", ";a=\"", ""}, {"", ",a=\"b;", ""}, {"", ",", ""}, {"", ", ", "\""}, {"\"", ",", ""}, {"", ";", "\""},
+                    {"", ",;", "\""}, {"a=\"", ",a=\"\\", "\""}, {"", " ", ""}, {"", "\"", ""}}) {
+                String text = line[0] + line[1].repeat((length - line[0].length() - line[2].length()) / line[1].length()) + line[2] + hop;
+                ClientAddresses.chainOfForwarded(List.of(new Counted(text, new java.util.concurrent.atomic.AtomicLong())));
+            }
         }
     }
 
