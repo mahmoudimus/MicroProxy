@@ -2,10 +2,11 @@
  * Ported from mitmproxy's mitmproxy/addons/stickycookie.py (https://github.com/mitmproxy/mitmproxy),
  * Copyright (c) 2013, Aldo Cortesi. Licensed under the MIT License; see
  * META-INF/LICENSE-mitmproxy.txt. MicroProxy changes: the jar follows RFC 6265 for Domain, Path,
- * Max-Age, Expires and Secure, and keeps the cookies a client sends itself.
+ * Max-Age, Expires and Secure, keeps the cookies a client sends itself, and is one user's.
  */
 package org.microproxy.extras;
 
+import java.net.InetSocketAddress;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -21,6 +22,7 @@ import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import org.microproxy.FlowContext;
 import org.microproxy.HttpFilters;
+import org.microproxy.HttpFiltersChain;
 import org.microproxy.HttpFiltersSource;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpObject;
@@ -29,15 +31,22 @@ import org.microproxy.http.HttpResponse;
 
 /**
  * Remembers the cookies servers set and sends them with later requests, as mitmproxy's {@code
- * stickycookie}, so that a session started in one client carries over to others (a browser and a
- * command-line tool, or replayed requests).
+ * stickycookie}, so that a session started in one of a user's clients carries over to the user's
+ * others (a browser and a command-line tool, or replayed requests).
  *
  * <pre>{@code
  * bootstrap.plusFiltersSource(StickyCookie.matching(FlowFilter.parse("~d example.com")));
  * }</pre>
  *
- * <p>Every {@code Set-Cookie} from a server goes into one jar shared by all clients, following RFC
- * 6265: a {@code Domain} attribute must cover the server's host (else the cookie is ignored) and
+ * <p>Each user of the proxy has a jar: cookies are logins, so one user's never go with another's
+ * requests. A user is who the client authenticated as ({@link
+ * org.microproxy.ClientDetails#getUserName()}). Clients that did not authenticate share a jar if
+ * they come from a loopback address, and have none otherwise: an address may be many people's. A
+ * proxy that listens beyond loopback, or serves a relay's tunnels as its agent, and has no login of
+ * its own does not start with this addon, since it would do nothing for them. ({@link
+ * ExternalAuthorization} does not tell it who a user is.) {@link #sharedByAllClients()} has one jar for everybody instead.
+ *
+ * <p>Every {@code Set-Cookie} from a server goes into the jar, following RFC 6265: a {@code Domain} attribute must cover the server's host (else the cookie is ignored) and
  * makes the cookie apply to its subdomains too, otherwise it applies to that host only; {@code
  * Path} defaults to the directory of the request path; {@code Max-Age} wins over {@code Expires},
  * and a cookie set to expire is removed from the jar; {@code Secure} cookies only go to {@code
@@ -46,18 +55,72 @@ import org.microproxy.http.HttpResponse;
  * itself is kept rather than overridden. Ports are not told apart, as RFC 6265 says (mitmproxy
  * does). Domains are not checked against the public suffix list, beyond refusing a {@code Domain}
  * with no dot. Reads heads only.
+ *
+ * <p>A jar holds {@value #MAX_COOKIES} cookies, {@value #MAX_COOKIES_PER_DOMAIN} of a domain, and
+ * none whose name and value are over {@value #MAX_COOKIE_LENGTH} characters; expired ones go first,
+ * then the oldest. A jar takes {@value #MAX_JAR_BYTES} bytes at most, as counted by its characters,
+ * and all of them {@value #MAX_BYTES}: the jars of the users not seen for longest go first, and
+ * there are never over {@value #MAX_JARS}.
  */
 public final class StickyCookie implements HttpFiltersSource {
 
+    static final int MAX_COOKIES = 1000;
+    static final int MAX_COOKIES_PER_DOMAIN = 50;
+    static final int MAX_COOKIE_LENGTH = 4096;
+    static final int MAX_JARS = 1000;
+    static final int MAX_JAR_BYTES = 256 << 10;
+    static final int MAX_BYTES = 32 << 20;
+
+    /** Whose jar a request uses: a user's by name, or that of the clients without one. */
+    private record Owner(String user) {}
+
+    private static final Owner NAMELESS = new Owner(null);
+
     private final FlowFilter filter;
     private final Clock clock;
+    private final boolean shared;
     private final ReentrantLock lock = new ReentrantLock();
-    /** Cookies by (domain, path, name), in the order they were first set. */
-    private final Map<Key, Stored> jar = new LinkedHashMap<>();
+    /** Each owner's cookies; the owner seen longest ago first. Guarded by {@link #lock}, and so are the jars. */
+    private final Map<Owner, Jar> jars = new LinkedHashMap<>(16, 0.75f, true);
+    /** What all jars take. */
+    private long bytes;
 
-    private StickyCookie(FlowFilter filter, Clock clock) {
+    /** One owner's cookies by (domain, path, name), in the order they were first set, and what they take. */
+    private static final class Jar {
+        final Map<Key, Stored> cookies = new LinkedHashMap<>();
+        long bytes;
+    }
+
+    private StickyCookie(FlowFilter filter, Clock clock, boolean shared) {
         this.filter = Objects.requireNonNull(filter, "filter");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.shared = shared;
+    }
+
+    /**
+     * The same with one jar for all clients, whoever they are: each acts with the logins of every
+     * other. Only for clients that may, such as one person's.
+     *
+     * @return an addon with an empty jar
+     */
+    public StickyCookie sharedByAllClients() {
+        return new StickyCookie(filter, clock, true);
+    }
+
+    /** {@return whether all clients share one jar ({@link #sharedByAllClients()})} */
+    public boolean isSharedByAllClients() {
+        return shared;
+    }
+
+    /** Whose cookies a request of {@code ctx} carries and sets; null for nobody's. */
+    private Owner owner(FlowContext ctx) {
+        if (shared) return NAMELESS;
+        String user = ctx.getClientDetails().getUserName();
+        if (user != null) return new Owner(user);
+        // (A relay's users come through its tunnel, from wherever that is.)
+        if (ctx.tunnelAgent().isPresent()) return null;
+        InetSocketAddress client = ctx.getClientAddress();
+        return client != null && client.getAddress() != null && client.getAddress().isLoopbackAddress() ? NAMELESS : null;
     }
 
     /**
@@ -67,7 +130,7 @@ public final class StickyCookie implements HttpFiltersSource {
      * @return the addon
      */
     public static StickyCookie matching(FlowFilter filter) {
-        return new StickyCookie(filter, Clock.systemUTC());
+        return new StickyCookie(filter, Clock.systemUTC(), false);
     }
 
     /**
@@ -83,7 +146,19 @@ public final class StickyCookie implements HttpFiltersSource {
 
     /** For tests: a jar that reads the time from {@code clock}. */
     static StickyCookie matching(FlowFilter filter, Clock clock) {
-        return new StickyCookie(filter, clock);
+        return new StickyCookie(filter, clock, false);
+    }
+
+    /** {@return the sticky cookies among {@code filters}, a chain's sources included, or null if there are none} */
+    public static StickyCookie find(HttpFiltersSource filters) {
+        if (filters instanceof StickyCookie sticky) return sticky;
+        if (filters instanceof HttpFiltersChain chain) {
+            for (HttpFiltersSource s : chain.sources()) {
+                StickyCookie found = find(s);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     private record Key(String domain, String path, String name) {}
@@ -91,17 +166,29 @@ public final class StickyCookie implements HttpFiltersSource {
     private record Stored(String value, boolean hostOnly, boolean secure, Instant expiry) {}
 
     /**
-     * The cookies the jar holds and has not seen expire, as {@code name=value} strings by {@code
-     * domain path}; for inspection.
+     * The cookies held for clients without a user name, or for all with {@link
+     * #sharedByAllClients()}, that have not expired, as {@code name=value} strings by {@code domain
+     * path}; for inspection.
      *
      * @return a snapshot of the jar
      */
     public Map<String, List<String>> cookies() {
+        return cookies(null);
+    }
+
+    /**
+     * The cookies held for a user, as {@link #cookies()} has them.
+     *
+     * @param user the user's name, or null for the clients without one
+     * @return a snapshot of the jar
+     */
+    public Map<String, List<String>> cookies(String user) {
         Instant now = clock.instant();
         Map<String, List<String>> out = new LinkedHashMap<>();
         lock.lock();
         try {
-            for (Map.Entry<Key, Stored> e : jar.entrySet()) {
+            Jar jar = jars.get(new Owner(user));
+            for (Map.Entry<Key, Stored> e : jar == null ? Map.<Key, Stored>of().entrySet() : jar.cookies.entrySet()) {
                 if (expired(e.getValue(), now)) continue;
                 out.computeIfAbsent(e.getKey().domain + " " + e.getKey().path, k -> new ArrayList<>())
                         .add(e.getKey().name + "=" + e.getValue().value);
@@ -120,98 +207,176 @@ public final class StickyCookie implements HttpFiltersSource {
     public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
         if (HttpMethod.CONNECT.equals(originalRequest.method())) return null;
         return new AddonFilters(originalRequest, flowContext) {
+            /** Whose the exchange is, judged once: the response's cookies are for whom the request's were. */
+            private Owner owner;
+
             @Override
             public HttpResponse clientToProxyRequest(HttpObject httpObject) {
                 if (httpObject instanceof HttpRequest r) {
                     request = r;
-                    if (filter == FlowFilter.ALL || filter.matches(flow(null))) addCookies(r, Specs.url(r, ctx));
+                    owner = owner(ctx);
+                    if (filter == FlowFilter.ALL || filter.matches(flow(null))) addCookies(owner, r, Specs.url(r, ctx));
                 }
                 return null;
             }
 
             @Override
             public HttpObject serverToProxyResponse(HttpObject httpObject) {
-                if (httpObject instanceof HttpResponse r) remember(Specs.url(request, ctx), r);
+                if (httpObject instanceof HttpResponse r) remember(owner, Specs.url(request, ctx), r);
                 return httpObject;
             }
         };
     }
 
-    /** Stores the response's cookies set for {@code url}. */
+    /** What {@code user}'s cookies, and all, take by the count that is bounded (for tests). */
+    long[] bytes(String user) {
+        lock.lock();
+        try {
+            Jar jar = jars.get(new Owner(user));
+            return new long[] {jar == null ? 0 : jar.bytes, bytes, jars.size()};
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** As the response's cookies are stored for {@code user}, for tests. */
+    void remember(String user, String url, HttpResponse response) {
+        remember(new Owner(user), url, response);
+    }
+
+    /** Those of {@code url} for the clients without a user name, for tests. */
     void remember(String url, HttpResponse response) {
+        remember(NAMELESS, url, response);
+    }
+
+    /** As {@link #remember(String, HttpResponse)}. */
+    void addCookies(HttpRequest request, String url) {
+        addCookies(NAMELESS, request, url);
+    }
+
+    /** Stores the response's cookies set for {@code url} in {@code owner}'s jar. */
+    private void remember(Owner owner, String url, HttpResponse response) {
         List<String> headers = response.headers().getAll("Set-Cookie");
-        if (headers.isEmpty()) return;
+        if (headers.isEmpty() || owner == null) return;
         String host = FlowFilter.urlHost(url);
         String path = path(url);
         Instant now = clock.instant();
+        Map<Key, Stored> set = new LinkedHashMap<>();
+        for (String header : headers) {
+            Cookies.SetCookie c = Cookies.parseSetCookie(header);
+            if (c == null || c.name().length() + c.value().length() > MAX_COOKIE_LENGTH) continue;
+            String domainAttr = c.attribute("domain");
+            boolean hostOnly = domainAttr == null || domainAttr.isBlank();
+            String domain = host;
+            if (!hostOnly) {
+                domain = domainAttr.strip().toLowerCase(Locale.ROOT);
+                if (domain.startsWith(".")) domain = domain.substring(1);
+                // The domain must cover the server, and be more than a top-level name.
+                if (!Cookies.domainMatches(host, domain) || (domain.indexOf('.') < 0 && !domain.equals(host))) continue;
+                if (domain.equals(host)) hostOnly = Cookies.isIpAddress(host);
+            }
+            String pathAttr = c.attribute("path");
+            String cookiePath = pathAttr == null || !pathAttr.startsWith("/") ? Cookies.defaultPath(path) : pathAttr;
+            set.put(new Key(domain, cookiePath, c.name()),
+                    new Stored(c.value(), hostOnly, c.attributes().containsKey("secure"), Cookies.expiry(c, now)));
+        }
         lock.lock();
         try {
-            for (String header : headers) {
-                Cookies.SetCookie c = Cookies.parseSetCookie(header);
-                if (c == null) continue;
-                String domainAttr = c.attribute("domain");
-                boolean hostOnly = domainAttr == null || domainAttr.isBlank();
-                String domain = host;
-                if (!hostOnly) {
-                    domain = domainAttr.strip().toLowerCase(Locale.ROOT);
-                    if (domain.startsWith(".")) domain = domain.substring(1);
-                    // The domain must cover the server, and be more than a top-level name.
-                    if (!Cookies.domainMatches(host, domain) || (domain.indexOf('.') < 0 && !domain.equals(host))) {
-                        continue;
-                    }
-                    if (domain.equals(host)) hostOnly = Cookies.isIpAddress(host);
+            // (A jar is made for a cookie that goes into it alone: another's goes when there are too many.)
+            Jar jar = jars.get(owner);
+            for (Map.Entry<Key, Stored> e : set.entrySet()) {
+                if (expired(e.getValue(), now)) {
+                    if (jar != null) remove(jar, e.getKey());
+                    continue;
                 }
-                String pathAttr = c.attribute("path");
-                String cookiePath = pathAttr == null || !pathAttr.startsWith("/") ? Cookies.defaultPath(path) : pathAttr;
-                Key key = new Key(domain, cookiePath, c.name());
-                Instant expiry = Cookies.expiry(c, now);
-                if (expiry != null && !expiry.isAfter(now)) {
-                    jar.remove(key);
-                } else {
-                    jar.put(key, new Stored(c.value(), hostOnly, c.attributes().containsKey("secure"), expiry));
-                }
+                if (jar == null) jars.put(owner, jar = new Jar());
+                add(jar, e.getKey(), e.getValue(), now);
+            }
+            if (jar != null && jar.cookies.isEmpty()) jars.remove(owner);
+            // (This owner's is the last of them.)
+            while (jars.size() > MAX_JARS || bytes > MAX_BYTES) {
+                bytes -= jars.remove(jars.keySet().iterator().next()).bytes;
             }
         } finally {
             lock.unlock();
         }
     }
 
-    /** Adds the jar's cookies for {@code url} to {@code request}, keeping the client's own. */
-    void addCookies(HttpRequest request, String url) {
+    /** Puts a cookie into {@code jar}, and makes room for it: expired ones go, then the oldest, of its domain or of all. */
+    private void add(Jar jar, Key key, Stored cookie, Instant now) {
+        Stored before = jar.cookies.put(key, cookie);
+        account(jar, size(key, cookie) - (before == null ? 0 : size(key, before)));
+        if (jar.cookies.size() <= MAX_COOKIES_PER_DOMAIN && jar.bytes <= MAX_JAR_BYTES) return;
+        for (Key k : List.copyOf(jar.cookies.keySet())) {
+            if (expired(jar.cookies.get(k), now)) remove(jar, k);
+        }
+        long ofDomain = jar.cookies.keySet().stream().filter(k -> k.domain.equals(key.domain)).count();
+        for (Iterator<Key> it = List.copyOf(jar.cookies.keySet()).iterator(); it.hasNext() && ofDomain > MAX_COOKIES_PER_DOMAIN; ) {
+            Key k = it.next();
+            if (!k.domain.equals(key.domain)) continue;
+            remove(jar, k);
+            ofDomain--;
+        }
+        while (jar.cookies.size() > MAX_COOKIES || jar.bytes > MAX_JAR_BYTES) remove(jar, jar.cookies.keySet().iterator().next());
+    }
+
+    private void remove(Jar jar, Key key) {
+        Stored gone = jar.cookies.remove(key);
+        if (gone != null) account(jar, -size(key, gone));
+    }
+
+    private void account(Jar jar, long more) {
+        jar.bytes += more;
+        bytes += more;
+    }
+
+    /** What a cookie takes, about: its characters, and some for the entry. */
+    private static long size(Key key, Stored cookie) {
+        return 128L + key.domain.length() + key.path.length() + key.name.length() + cookie.value.length();
+    }
+
+    /** Adds the cookies for {@code url} in {@code owner}'s jar to {@code request}, keeping the client's own. */
+    private void addCookies(Owner owner, HttpRequest request, String url) {
+        if (owner == null) return;
         String host = FlowFilter.urlHost(url);
         String path = path(url);
         boolean secure = Specs.scheme(url).equals("https");
         Instant now = clock.instant();
-        List<Map.Entry<Key, Stored>> matching = new ArrayList<>();
+        // (Copies, as the jar changes once the lock is given back.)
+        record Match(String name, String value, int pathLength) {}
+        List<Match> matching = new ArrayList<>();
         lock.lock();
         try {
-            for (Iterator<Map.Entry<Key, Stored>> it = jar.entrySet().iterator(); it.hasNext(); ) {
-                Map.Entry<Key, Stored> e = it.next();
+            Jar jar = jars.get(owner);
+            if (jar == null) return;
+            for (Map.Entry<Key, Stored> e : List.copyOf(jar.cookies.entrySet())) {
                 Key k = e.getKey();
                 Stored s = e.getValue();
                 if (expired(s, now)) {
-                    it.remove();
+                    remove(jar, k);
                     continue;
                 }
                 boolean domainOk = s.hostOnly ? host.equals(k.domain) : Cookies.domainMatches(host, k.domain);
-                if (domainOk && Cookies.pathMatches(path, k.path) && (secure || !s.secure)) matching.add(e);
+                if (domainOk && Cookies.pathMatches(path, k.path) && (secure || !s.secure)) {
+                    matching.add(new Match(k.name, s.value, k.path.length()));
+                }
             }
         } finally {
             lock.unlock();
         }
         if (matching.isEmpty()) return;
         // RFC 6265 5.4: longer paths first; otherwise in the order they were set.
-        matching.sort(Comparator.comparingInt((Map.Entry<Key, Stored> e) -> -e.getKey().path.length()));
+        matching.sort(Comparator.comparingInt((Match m) -> -m.pathLength));
         List<String> existing = request.headers().getAll("Cookie");
         Set<String> sent = new HashSet<>();
         for (String header : existing) {
             for (Map.Entry<String, String> pair : Cookies.parseCookieHeader(header)) sent.add(pair.getKey());
         }
         StringBuilder cookie = new StringBuilder(String.join("; ", existing));
-        for (Map.Entry<Key, Stored> e : matching) {
-            if (!sent.add(e.getKey().name)) continue;
+        for (Match m : matching) {
+            if (!sent.add(m.name)) continue;
             if (!cookie.isEmpty()) cookie.append("; ");
-            cookie.append(e.getKey().name).append('=').append(e.getValue().value);
+            cookie.append(m.name).append('=').append(m.value);
         }
         request.headers().set("Cookie", cookie.toString());
     }

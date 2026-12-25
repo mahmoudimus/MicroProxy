@@ -631,7 +631,11 @@ public final class Launcher {
               --modify-headers <spec>      set headers: [|filter]|name|[@]value (empty removes)
               --block-list <spec>          answer |filter|status (444: close without a response)
               --anticache                  remove If-None-Match and If-Modified-Since from requests
-              --stickycookie <filter>      add remembered cookies to requests the filter matches
+              --stickycookie <filter>      add the cookies servers set to the later requests of the same
+                                           user that the filter matches; beyond loopback it needs a
+                                           login (--proxy-auth-file)
+              --stickycookie-shared        insecure: one cookie jar for all clients, each of which
+                                           then acts with the logins of every other
               --server-replay <path>       answer from responses recorded in HAR or WARC files
                                            (a file or a directory of them)
               --server-replay-reuse        let each recording answer any number of times
@@ -881,6 +885,7 @@ public final class Launcher {
         List<String> blockList = new ArrayList<>();
         boolean anticache = false;
         String stickyCookie = null;
+        boolean stickyCookieShared = false;
         RequestMirror mirror = null;
         List<Path> serverReplay = new ArrayList<>();
         ServerReplay.Builder replayOptions = ServerReplay.builder();
@@ -1186,6 +1191,7 @@ public final class Launcher {
                 case "--block-list" -> blockList.add(value(queue, arg));
                 case "--anticache" -> anticache = true;
                 case "--stickycookie" -> stickyCookie = value(queue, arg);
+                case "--stickycookie-shared" -> stickyCookieShared = true;
                 case "--server-replay" -> serverReplay.add(Path.of(value(queue, arg)));
                 case "--server-replay-reuse", "--server-replay-nopop" -> {
                     replayOptions.reuse(true);
@@ -1557,7 +1563,13 @@ public final class Launcher {
         if (!mapLocal.isEmpty()) bootstrap.plusFiltersSource(MapLocal.of(mapLocal.toArray(String[]::new)));
         if (!modifyBody.isEmpty()) bootstrap.plusFiltersSource(ModifyBody.of(modifyBody.toArray(String[]::new)));
         if (!modifyHeaders.isEmpty()) bootstrap.plusFiltersSource(ModifyHeaders.of(modifyHeaders.toArray(String[]::new)));
-        if (stickyCookie != null) bootstrap.plusFiltersSource(StickyCookie.of(stickyCookie));
+        if (stickyCookieShared && stickyCookie == null) {
+            throw new IllegalArgumentException("--stickycookie-shared needs --stickycookie <filter>");
+        }
+        if (stickyCookie != null) {
+            StickyCookie sticky = StickyCookie.of(stickyCookie);
+            bootstrap.plusFiltersSource(stickyCookieShared ? sticky.sharedByAllClients() : sticky);
+        }
         // After the filters, whichever order they come in; it replaces a mirror from the properties file.
         if (mirror != null) bootstrap.withRequestMirror(mirror);
         ClientReplayPlan plan = null;

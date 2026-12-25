@@ -64,6 +64,7 @@ import org.microproxy.tcp.TcpInterceptor;
 import org.microproxy.udp.UdpInterceptor;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 import org.microproxy.tls.SslContexts;
+import org.microproxy.extras.StickyCookie;
 
 /**
  * The proxy server. A platform thread accepts connections and hands each to its own virtual
@@ -1102,6 +1103,21 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                             + " one or both"
                     : "the agent (withAgent) is not available yet: reverse tunnels are not implemented in this version");
         }
+        StickyCookie sticky = StickyCookie.find(config.filtersSource);
+        if (sticky != null && !sticky.isSharedByAllClients() && config.proxyAuthenticator == null
+                && (config.agent != null || !AdminServer.isLoopback(config.address()))) {
+            failedToStart(() -> {
+                if (pool != null) pool.closeAll();
+                state.set(ServerState.STOPPED);
+            });
+            throw new IllegalStateException("sticky cookies (--stickycookie, StickyCookie) are kept per user, and the proxy"
+                    + (config.agent != null ? " would serve a relay's users"
+                            : " would listen on " + AdminServer.hostPort(config.address()))
+                    + " without a login of its own that tells them apart. Set"
+                    + " --proxy-auth-file (withProxyAuthenticator), listen on a loopback address, or pass"
+                    + " --stickycookie-shared (StickyCookie.sharedByAllClients) for one jar that gives every client the"
+                    + " logins of all others");
+        }
         if (config.adminAddress != null) {
             // Before anything binds or starts: an admin that can stop the proxy needs a token off loopback.
             try {
@@ -1146,6 +1162,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             LOG.log(Level.INFO, "{0} stats listening on {1}", name, statsListener.address());
         }
         HttpProxyServer started;
+        if (sticky != null && sticky.isSharedByAllClients()) {
+            LOG.log(Level.WARNING, "{0} has one cookie jar for all clients (--stickycookie-shared): each of them acts with"
+                    + " the logins of every other", name);
+        }
         try {
             started = bind();
         } catch (RuntimeException e) {

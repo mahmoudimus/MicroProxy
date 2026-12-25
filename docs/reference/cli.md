@@ -348,7 +348,8 @@ See [Addons, HAR and replay](../guides/addons.md).
 | `--modify-headers <spec>` | set headers: [\|filter]\|name\|[@]value (empty removes) |  |
 | `--block-list <spec>` | answer \|filter\|status (444: close without a response) |  |
 | `--anticache` | remove If-None-Match and If-Modified-Since from requests |  |
-| `--stickycookie <filter>` | add remembered cookies to requests the filter matches |  |
+| `--stickycookie <filter>` | add the cookies servers set to the later requests of the same user that the filter matches; beyond loopback it needs a login (`--proxy-auth-file`) ([addons](../guides/addons.md)) |  |
+| `--stickycookie-shared` | insecure: one cookie jar for all clients, each of which then acts with the logins of every other; logs a warning |  |
 | `--server-replay <path>` | answer from responses recorded in HAR or WARC files (a file or a directory of them) |  |
 | `--server-replay-reuse` | let each recording answer any number of times |  |
 | `--server-replay-nopop` | the same as `--server-replay-reuse` (mitmproxy's older name) | |
