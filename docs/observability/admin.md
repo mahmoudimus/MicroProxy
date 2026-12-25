@@ -126,7 +126,8 @@ spec:
   containers:
     - name: microproxy
       image: example/microproxy
-      args: ["--port", "8080", "--server", "--admin-address", "0.0.0.0:9901",
+      args: ["--port", "8080", "--server", "--proxy-auth-file", "/etc/microproxy/users",
+             "--admin-address", "0.0.0.0:9901",
              "--admin-token-file", "/etc/microproxy/admin-token", "--drain-time", "15"]
       ports: [{containerPort: 8080}, {containerPort: 9901}]
       readinessProbe:
@@ -143,10 +144,10 @@ spec:
                 curl -sf -X POST -H "Authorization: Bearer $TOKEN" \
                   'http://127.0.0.1:9901/drain_listeners?graceful&inboundonly'
                 sleep 15
-      volumeMounts: [{name: admin-token, mountPath: /etc/microproxy, readOnly: true}]
+      volumeMounts: [{name: secrets, mountPath: /etc/microproxy, readOnly: true}]
   volumes:
-    - name: admin-token
-      secret: {secretName: microproxy-admin-token}
+    - name: secrets                          # the keys admin-token and users
+      secret: {secretName: microproxy}
 ```
 
 The kubelet probes the pod's address, which is why the admin listener is on every interface here, with a token.

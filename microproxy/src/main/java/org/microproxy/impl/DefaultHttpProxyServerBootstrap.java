@@ -80,6 +80,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** Whether the listener's port or address was given ({@link #withPort}, {@link #withAddress}), not defaulted. */
     boolean listenerGiven;
     boolean allowLocalOnly = true;
+    /** Anyone who can connect may use the proxy, and that is meant; see {@link #refuseOpenProxy()}. */
+    boolean allowOpenProxy;
     SslContextSource sslContextSource;
     boolean authenticateSslClients;
     ProxyAuthenticator proxyAuthenticator;
@@ -269,6 +271,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.port = port;
         c.listenerGiven = listenerGiven;
         c.allowLocalOnly = allowLocalOnly;
+        c.allowOpenProxy = allowOpenProxy;
         c.sslContextSource = sslContextSource;
         c.authenticateSslClients = authenticateSslClients;
         c.proxyAuthenticator = proxyAuthenticator;
@@ -422,6 +425,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("port")) withPort(Integer.parseInt(p.getProperty("port").strip()));
         if (p.containsKey("address")) withAddress(parseAddress(p.getProperty("address")));
         if (p.containsKey("allow_local_only")) withAllowLocalOnly(bool(p, "allow_local_only"));
+        if (p.containsKey("allow_open_proxy")) allowOpenProxy(bool(p, "allow_open_proxy"));
         if (p.containsKey("transparent")) withTransparent(bool(p, "transparent"));
         if (p.containsKey("transparent_tls_port")) {
             withTransparentTlsPort(Integer.parseInt(p.getProperty("transparent_tls_port").strip()));
@@ -986,6 +990,64 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         return allowLocalOnly
                 ? new InetSocketAddress(DefaultHttpProxyServer.loopback(), port)
                 : new InetSocketAddress(port);
+    }
+
+    /**
+     * Where anyone who can connect could use this proxy without a login: the listen address, which the UDP listeners
+     * share, or null. A reverse proxy or a relay reaches the servers of its configuration only, so it is none. An
+     * agent's requests come through its tunnels; a listener beyond loopback would be a way round the relay.
+     */
+    private InetSocketAddress openAddress() {
+        if (relay != null || agent == null && (reverseProxy != null || reverseRoutes != null)) return null;
+        DefaultHttpProxyServerBootstrap started = this;
+        if (agent != null) {
+            started = copy();
+            started.agentDefaults(); // as start() does: without a port an agent listens on loopback
+        }
+        InetSocketAddress address = started.address();
+        boolean loopback = address.getAddress() != null && address.getAddress().isLoopbackAddress();
+        return loopback || clientsLogIn() ? null : address;
+    }
+
+    /** Whether every client has to show who it is, before anything is sent for it. The checks that count are here. */
+    private boolean clientsLogIn() {
+        if (proxyAuthenticator != null) return true; // a script's too, which refuses once a reload takes the hook away
+        var authorization = org.microproxy.extras.ExternalAuthorization.find(filtersSource);
+        return authorization != null && !authorization.failureModeAllow();
+    }
+
+    /** Whether to start although anyone who can connect may use the proxy ({@code --allow-open-proxy}). */
+    public void allowOpenProxy(boolean allow) {
+        this.allowOpenProxy = allow;
+    }
+
+    /**
+     * Refuses settings that make an open proxy, unless they say that it is meant. The launcher asks before it starts a
+     * proxy; code that embeds one decides by itself.
+     *
+     * @return what to warn about: who can use the proxy, or nothing
+     * @throws IllegalStateException if anyone who can connect could use the proxy, naming the ways out
+     */
+    public List<String> refuseOpenProxy() {
+        InetSocketAddress open = openAddress();
+        if (open != null) {
+            String who = "anyone who can reach " + AdminServer.hostPort(open);
+            if (allowOpenProxy) return List.of(who + " can use this proxy without a login (--allow-open-proxy)");
+            throw new IllegalStateException(agent != null
+                    ? who + " could use this agent's backend without the relay's login: leave out --port and --address,"
+                            + " or --server, or add --allow-open-proxy (allow_open_proxy=true) if that is meant"
+                    : who + " could use this proxy without a login: add --proxy-auth-file <file>, or --allow-open-proxy"
+                            + " (allow_open_proxy=true) if that is meant");
+        }
+        List<String> warnings = new ArrayList<>();
+        if (relay != null && proxyAuthenticator == null && relay.userAuthenticator() == null) {
+            List<String> ruleless = relay.knownBackends().stream().filter(b -> !relay.backendAccess().containsKey(b)).sorted().toList();
+            if (!ruleless.isEmpty()) {
+                warnings.add("anyone can use these backends of the relay, which have no access rule: " + String.join(", ", ruleless)
+                        + " (--tunnel-user-auth, --tunnel-backend-access)");
+            }
+        }
+        return warnings;
     }
 
     @Override

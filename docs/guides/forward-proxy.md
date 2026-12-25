@@ -36,13 +36,14 @@ protocols, [TCP hooks](tcp-hooks.md) see the bytes.
 
 | To | Command line | Java |
 |---|---|---|
-| let other machines use it | `--server` | `withAllowLocalOnly(false)` |
+| let other machines use it | `--server`, with a password | `withAllowLocalOnly(false)` |
 | ask for a password | [`--proxy-auth-file <file>`](authentication.md) | `withProxyAuthenticator(...)` |
 | let clients reach an internal address | `--allow-internal <cidr\|host>` | `withDestinationPolicy(...)` |
 | close idle connections sooner or later | `--idle-timeout <seconds>`, 70 by default | `withIdleConnectionTimeout(...)` |
 
-**With `--server`, anyone who can reach the port can use the proxy.** Ask for a password or limit who can connect
-([Security](../security.md#exposure-who-can-use-the-proxy)).
+**With `--server`, ask for a password too**, or the proxy does not start: anyone who can reach the port could use it. If a
+firewall decides who can, say so with `--allow-open-proxy` ([Security](../security.md#exposure-who-can-use-the-proxy)).
+From Java nothing is checked: `withAllowLocalOnly(false)` alone is an open proxy.
 
 **Internal addresses are denied** with `403`: loopback, private networks, cloud instance metadata, and the proxy's own
 ports. Allow single ones with `--allow-internal`. `--allow-all-destinations` (`DestinationPolicy.permitAll()`) turns the
@@ -118,7 +119,7 @@ A load balancer hides who the client is. Two ways to learn it:
 **Command line**
 
 ```bash
-java -jar microproxy.jar --server --accept-proxy-protocol \
+java -jar microproxy.jar --server --proxy-auth-file users.txt --accept-proxy-protocol \
     --proxy-protocol-trusted-sources 10.0.0.0/8,192.0.2.10
 ```
 

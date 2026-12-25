@@ -12,7 +12,7 @@ A Java 21 proxy for HTTP/1, HTTP/2, HTTP/3 and SOCKS that can look inside TLS. I
 <div class="mp-side mp-from">
 <h3>Clients connect</h3>
 <label class="mp-opt"><input type="checkbox" checked value="--port 8080"> on port 8080</label>
-<label class="mp-opt"><input type="checkbox" value="--server"> from other machines too</label>
+<label class="mp-opt"><input type="checkbox" data-n="server" value="--server"> from other machines too</label>
 <label class="mp-opt"><input type="checkbox" data-n="socks" value="--socks"> with SOCKS as well as HTTP</label>
 <label class="mp-opt"><input type="checkbox" data-n="auth" value="--proxy-auth-file users.txt"> with a password</label>
 </div>

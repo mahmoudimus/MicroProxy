@@ -40,6 +40,11 @@ public interface HttpProxyServerBootstrap {
     /**
      * Listen on the loopback interface only.
      *
+     * <p>With false, or a {@link #withAddress} that is not loopback, anyone who can connect may use a forward proxy
+     * that has no login ({@link #withProxyAuthenticator}). The launcher refuses to start such a proxy, or an agent with
+     * such a listener, unless {@code --allow-open-proxy} is given. This bootstrap does not: the code that uses it
+     * decides.
+     *
      * @param allowLocalOnly whether to listen only on the loopback interface
      * @return this bootstrap
      */

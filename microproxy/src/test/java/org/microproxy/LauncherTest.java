@@ -685,7 +685,7 @@ class LauncherTest {
 
     @Test
     void serverFlagListensOnAllInterfaces() throws IOException {
-        HttpProxyServer proxy = launch("--server", "--port", "0");
+        HttpProxyServer proxy = launch("--server", "--allow-open-proxy", "--port", "0");
         assertTrue(proxy.getListenAddress().getAddress().isAnyLocalAddress(), proxy.getListenAddress().toString());
     }
 

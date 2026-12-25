@@ -26,8 +26,8 @@ Via: 1.1 microproxy-004672de
 
 The `Via` line shows that the response came through the proxy. Stop it with Ctrl+C.
 
-`--port 3128` picks another port. Only programs on your own machine can connect, unless you add `--server`. Read
-[Security](../security.md) before you do.
+`--port 3128` picks another port. Only programs on your own machine can connect, unless you add `--server` and
+[a password](../guides/authentication.md). Read [Security](../security.md) before you do.
 
 ## Look inside HTTPS
 
@@ -88,8 +88,8 @@ java -jar microproxy.jar --http2-cleartext --masque
 
 # A transparent proxy for redirected TCP (8080) and QUIC (UDP 8443),
 # with a script for QUIC
-java -jar microproxy.jar --server --transparent --transparent-quic-port 8443 --mitm \
-    --http3-upstream --script quic.star
+java -jar microproxy.jar --server --allow-open-proxy --transparent \
+    --transparent-quic-port 8443 --mitm --http3-upstream --script quic.star
 ```
 
 Their guides: [OpenTelemetry](../observability/opentelemetry.md), [HTTP/3](../guides/http3.md),

@@ -5,8 +5,8 @@ before you listen beyond your own machine.
 
 ## Before you let others in
 
-1. **Ask for a password.** There is none by default: add `--proxy-auth-file` or
-   [your own check](guides/authentication.md), a firewall, or both.
+1. **Ask for a password.** Add `--proxy-auth-file` or [your own check](guides/authentication.md), a firewall, or both.
+   Without a login the launcher [does not start](#exposure-who-can-use-the-proxy) a forward proxy for other machines.
 2. **Encrypt the way to the proxy.** Basic passwords cross a plain listener in clear text. Use a
    [TLS listener](guides/forward-proxy.md#tls-listener) on a network you do not trust.
 3. **Block internal ranges at the network too.** The proxy refuses them by itself, but it should not be the
@@ -46,6 +46,7 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 
 | By default | Change it with | More |
 |---|---|---|
+| Nobody can use a forward proxy from another machine without a login: it does not start. | `--allow-open-proxy` | [Who can use the proxy](#exposure-who-can-use-the-proxy) |
 | Only this machine can connect. | `--server` (`allow_local_only=false`) | [Who can use the proxy](#exposure-who-can-use-the-proxy) |
 | Loopback, private networks and instance metadata are off limits. | `--allow-internal <cidr or host>` | [Reachable servers](#which-servers-clients-can-reach-ssrf) |
 | `CONNECT` reaches port 443 only. | `--connect-port`, `--connect-any-port` | [`CONNECT`](#which-connects-are-accepted) |
@@ -85,7 +86,7 @@ You have to turn these on:
 
 | Protection | Turn it on with | Without it |
 |---|---|---|
-| Authentication | `--proxy-auth-file` | anyone who can connect can use the proxy |
+| Authentication | `--proxy-auth-file` | anyone on this machine can use the proxy; from Java, anyone who can connect |
 | Connection limits | `--global-downstream-max-connections`, `--max-connections-per-client` | a flood can exhaust memory or file descriptors |
 | Limit of running requests | [`--max-concurrent-per-client`](guides/concurrency-limiting.md) | one client can run any number of requests |
 | Path normalization | `--normalize-path`, `--merge-slashes`, `--path-with-escaped-slashes` | path rules can be passed |
@@ -102,6 +103,25 @@ providers. ML-KEM and SHAKE include handwritten code.
 interoperates with others shows compatibility. It does not replace security analysis.
 
 ## Exposure: who can use the proxy
+
+An open proxy, one that strangers can send their traffic through, is found and abused within hours. So the launcher refuses
+to start a proxy that listens beyond this machine and asks nobody for a login:
+
+```console
+$ java -jar microproxy.jar --server
+microproxy: anyone who can reach 0.0.0.0:8080 could use this proxy without a login: add
+--proxy-auth-file <file>, or --allow-open-proxy (allow_open_proxy=true) if that is meant
+```
+
+- **A login is** `--proxy-auth-file`, a script's [`authenticate`](guides/scripting.md#authenticating-clients), or
+  [`--ext-authz`](guides/external-authorization.md) without `--ext-authz-failure-mode-allow`. A script's `filter_config`
+  can [turn `--ext-authz` off](guides/scripting.md#per-route-filter-config) for a request, which then needs no login: the proxy logs a warning when both
+  are there.
+- **`--allow-open-proxy`** (`allow_open_proxy=true`) is for a network that only your clients can reach. It logs a warning.
+- **Reverse proxies and relays** start: they reach the servers of their configuration only. A relay names its backends that
+  have no [access rule](guides/reverse-tunnels.md#per-backend-user-access) in a warning.
+- **An agent** needs no port. One that listens beyond loopback is refused, as it would be a way round the relay.
+- **From Java** nothing is checked: your code decides.
 
 - **Authentication** covers HTTP and [SOCKS5](guides/socks.md#authentication) clients. A
   [script that authenticates](guides/scripting.md#authenticating-clients) refuses when it fails.
@@ -418,7 +438,7 @@ Logs, limits, filters, scripts, [external authorization](guides/external-authori
 3. **The TCP peer.**
 
 ```bash
-java -jar microproxy.jar --server \
+java -jar microproxy.jar --server --proxy-auth-file users.txt \
     --trusted-proxies 10.0.0.0/8 --trusted-proxy-header x-forwarded-for
 ```
 

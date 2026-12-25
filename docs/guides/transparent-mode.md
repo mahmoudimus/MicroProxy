@@ -13,14 +13,15 @@ On a gateway whose clients are behind `eth1`, redirect web traffic to the proxy 
 iptables -t nat -A PREROUTING -i eth1 -p tcp -m multiport --dports 80,443 \
     -j REDIRECT --to-ports 8080
 
-java -jar microproxy.jar --port 8080 --server --transparent \
+java -jar microproxy.jar --port 8080 --server --transparent --allow-open-proxy \
     --allow-requests-to-origin-server
 ```
 
 HTTPS now passes through closed, and plain HTTP goes through your filters. To [open HTTPS](mitm.md) too, add `--mitm`
 and install the proxy's CA on the clients. You can [leave some sites closed](mitm.md#ignoring-and-allowing-hosts).
 
-**Make sure only the clients it serves can reach it.** As with any forward proxy, the client chooses the server.
+**Make sure only the clients it serves can reach it.** As with any forward proxy, the client chooses the server, and such
+clients cannot log in. The proxy starts only with `--allow-open-proxy`, which says that your firewall takes care of it.
 
 | Traffic | The server is found by | Needs |
 |---|---|---|
@@ -88,7 +89,7 @@ Browsers use QUIC (HTTP/3) where they can. Redirect it to a UDP port of its own:
 ```bash
 iptables -t nat -A PREROUTING -i eth1 -p udp --dport 443 -j REDIRECT --to-ports 8443
 
-java -jar microproxy.jar --port 8080 --server --transparent --mitm \
+java -jar microproxy.jar --port 8080 --server --transparent --mitm --allow-open-proxy \
     --allow-requests-to-origin-server \
     --transparent-quic-port 8443 --http3-upstream
 ```

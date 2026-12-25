@@ -17,9 +17,12 @@ import java.util.Properties;
 import java.util.TreeSet;
 import org.microproxy.HttpProxyServerBootstrap;
 import org.microproxy.LauncherExtension;
+import org.microproxy.extras.ExternalAuthorization;
 
 /** Adds {@code --script} to the command line when this module is on the class path. */
 public final class StarlarkLauncherExtension implements LauncherExtension {
+
+    private static final System.Logger LOG = System.getLogger(StarlarkLauncherExtension.class.getName());
 
     /** Creates an extension with script reloading enabled and no script selected. */
     public StarlarkLauncherExtension() {}
@@ -136,6 +139,10 @@ public final class StarlarkLauncherExtension implements LauncherExtension {
         boolean authenticates = proxy.definesAuthenticate();
         if (authenticates) {
             bootstrap.withProxyAuthenticator(proxy);
+        }
+        if (proxy.definesFilterConfig() && ExternalAuthorization.find(bootstrap.getFiltersSource()) != null) {
+            LOG.log(System.Logger.Level.WARNING, "filter_config in " + script + " can turn --ext-authz off for a request;"
+                    + " if that is the only login, such requests need none");
         }
         boolean frames = proxy.definesFrameHook();
         if (frames) {
