@@ -415,8 +415,10 @@ public final class Http2Options {
          * <p>Connections are never coalesced across routes (direct, or through which chained
          * proxy), MITM managers, client connections whose connections are private, or TLS settings:
          * the context the MITM manager gives each name must be the same, a manager that configures
-         * server sockets itself keeps every connection to its own name, and a connection on which
-         * the proxy presented a client certificate serves no other name. A request that a server
+         * server sockets itself keeps every connection to its own name, and so does a context that
+         * has a client certificate, or that was not made by {@link org.microproxy.tls.SslContexts},
+         * {@link org.microproxy.tls.CertificateAuthority} or {@link
+         * org.microproxy.tls.BrowserProfile}: its managers may decide by the name. A request that a server
          * answers {@code 421 Misdirected Request} on a coalesced connection is sent again on a
          * connection of its own when it can be (no body, a buffered one, or one not read yet), and
          * that name is not coalesced onto that connection again.

@@ -71,7 +71,7 @@ public class SelfSignedSslContextSource implements SslContextSource {
                     : SslContexts.trustManagers(certificate);
             sslContext = SSLContext.getInstance("TLS");
             sslContext.init(keyManagers, trustManagers, null);
-            SslContexts.remember(sslContext, (X509TrustManager) trustManagers[0]);
+            SslContexts.rememberWithKeys(sslContext, (X509TrustManager) trustManagers[0]);
             keyMaterial = sendCerts ? new KeyMaterial(List.of(certificate), keyPair.getPrivate()) : null;
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("unable to create self-signed certificate", e);

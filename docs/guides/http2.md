@@ -217,7 +217,10 @@ sees does not change.
 
 - Requests that could not share a connection anyway: another route, MITM manager, or client of a private connection.
 - Names for which the MITM manager gives another `SSLContext`.
-- Connections that did not send their own name as SNI, or on which the proxy presented a client certificate.
+- Connections that did not send their own name as SNI.
+- An `SSLContext` with a client certificate, presented or not: it may be for some names only.
+- An `SSLContext` that `SslContexts`, `CertificateAuthority` or `BrowserProfile` did not make: its trust manager may
+  refuse one name and not another. The JDK's default context is shared, unless `javax.net.ssl.keyStore` is set.
 - Managers that override `configureServerSocket`.
 - Targets that are IP addresses.
 - Requests whose filters chose a [TLS identity](mitm.md#server-name-and-verification-host) (`proxyToServerTlsIdentity`).
