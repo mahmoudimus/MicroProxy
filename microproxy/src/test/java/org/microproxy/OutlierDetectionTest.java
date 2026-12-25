@@ -238,13 +238,15 @@ class OutlierDetectionTest {
     /** A route whose connection fails counts that failure in the group of the routes it was given. */
     @Test
     void aChainedProxyThatCannotBeReachedIsJudgedNextToItsRoutes() throws Exception {
-        HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        int closed;
-        try (java.net.ServerSocket s = new java.net.ServerSocket(0, 1, TestSupport.LOOPBACK)) {
-            closed = s.getLocalPort();
+        try (Socket refusing = TestSupport.refusingPort()) {
+            theFirstOfFiveIsEjected(refusing.getLocalPort());
         }
+    }
+
+    private void theFirstOfFiveIsEjected(int closed) {
+        HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
         List<ChainedProxy> five = new ArrayList<>();
-        five.add(ChainTestSupport.http(new java.net.InetSocketAddress(TestSupport.LOOPBACK, closed)));
+        five.add(ChainTestSupport.http(new InetSocketAddress(TestSupport.LOOPBACK, closed)));
         for (int i = 1; i < 5; i++) {
             HttpServer server = server(new AtomicInteger(200), new AtomicInteger(), "P" + i);
             five.add(ChainTestSupport.http(address(server)));

@@ -333,12 +333,10 @@ class BackendHealthTest {
 
     @Test
     void aRefusedConnectionFailsTheCheck() throws Exception {
-        int port;
-        try (ServerSocket s = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
-            port = s.getLocalPort();
-        }
+        Socket refusing = TestSupport.refusingPort();
+        closing.add(refusing);
         BackendHealth health = health(check(1, 1),
-                BackendHealth.http(server(), ReverseProxyMode.parse("http://127.0.0.1:" + port), "/healthz"));
+                BackendHealth.http(server(), ReverseProxyMode.parse("http://127.0.0.1:" + refusing.getLocalPort()), "/healthz"));
         assertFalse(health.check());
         assertEquals(List.of(false), changes);
     }

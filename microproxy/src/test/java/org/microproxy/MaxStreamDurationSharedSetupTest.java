@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
@@ -490,9 +489,8 @@ class MaxStreamDurationSharedSetupTest {
     /** The limit interrupted the second candidate's attempt: others wait for a connection by the first. */
     @Test
     void anotherCandidateIsUnderTheLimit() throws Exception {
-        try (ServerSocket closed = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
-            before.add(ChainTestSupport.http(new InetSocketAddress(TestSupport.LOOPBACK, closed.getLocalPort())));
-        }
+        Socket refusing = closing(TestSupport.refusingPort());
+        before.add(ChainTestSupport.http(new InetSocketAddress(TestSupport.LOOPBACK, refusing.getLocalPort())));
         start(Way.SERVER_THROUGH_HTTP1_PROXY);
         assertEquals(408, status(send(LIMITED)));
         assertAtItsLimit();

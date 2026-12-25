@@ -6,7 +6,7 @@ import static org.microproxy.MetricsAssertions.awaitValue;
 import static org.microproxy.MetricsAssertions.value;
 
 import java.io.IOException;
-import java.net.ServerSocket;
+import java.net.Socket;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -78,14 +78,10 @@ class SocksStatsTest {
             c.authenticate("alice", "secret");
             assertEquals(7, c.request(SocksClient.BIND, SocksClient.IPV4, new byte[] {127, 0, 0, 1}, 80));
         }
-        int closed;
-        try (ServerSocket s = new ServerSocket(0)) {
-            closed = s.getLocalPort();
-        }
-        try (SocksClient c = new SocksClient(proxy)) {
+        try (Socket refusing = TestSupport.refusingPort(); SocksClient c = new SocksClient(proxy)) {
             c.greet(SocksClient.USERNAME_PASSWORD);
             c.authenticate("alice", "secret");
-            assertEquals(5, c.connect("127.0.0.1", closed));
+            assertEquals(5, c.connect("127.0.0.1", refusing.getLocalPort()));
         }
         try (SocksClient c = new SocksClient(proxy)) {
             // SOCKS4 has no credentials to give the authenticator: refused, with SOCKS5's "not allowed"
