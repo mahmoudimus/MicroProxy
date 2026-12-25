@@ -558,8 +558,10 @@ final class DownstreamConnectionLimits {
         /** Guarded by the limits' lock. */
         private boolean released;
         private static final LongPredicate CLOSED = nanos -> false;
-        /** Who has requests on it, and how many. Guarded by itself, taken before the limits' lock. */
+        /** Who has requests on it, and how many. Guarded by {@link #usingLock}. */
         private final Map<Client, Using> using = new HashMap<>(4);
+        /** Taken before the limits' lock. (No monitor: a virtual thread that waits for that lock would keep its carrier.) */
+        private final ReentrantLock usingLock = new ReentrantLock();
 
         private static final class Using {
             final Client[] client;
@@ -609,20 +611,26 @@ final class DownstreamConnectionLimits {
         void begin(Permit place) {
             if (place == null) return;
             Client[] of = place.client;
-            synchronized (using) {
+            usingLock.lock();
+            try {
                 using.computeIfAbsent(first(of), c -> new Using(of)).requests++;
                 if (!using.containsKey(first(client))) countFor(of);
+            } finally {
+                usingLock.unlock();
             }
         }
 
         void end(Permit place) {
             if (place == null) return;
-            synchronized (using) {
+            usingLock.lock();
+            try {
                 Client of = first(place.client);
                 Using u = using.get(of);
                 if (u == null || --u.requests > 0) return;
                 using.remove(of);
                 if (!using.isEmpty() && !using.containsKey(first(client))) countFor(using.values().iterator().next().client);
+            } finally {
+                usingLock.unlock();
             }
         }
 

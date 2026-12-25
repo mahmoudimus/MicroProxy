@@ -130,6 +130,20 @@ class SlowReaderTest {
         eventually("ended", () -> sending.get() == 0);
     }
 
+    /** Once the pressure is over a client is waited for again, though the proxy had begun to look. */
+    @Test
+    void overHttp1ItIsWaitedForAgainOnceThereIsNoNeed() throws Exception {
+        start(Duration.ofSeconds(1));
+        pressure = 1;
+        big("h1");
+        eventually("ended", () -> sending.get() == 0);
+        pressure = 0;
+        Thread.sleep(200); // (More than ten refreshes.)
+        big("h1");
+        Thread.sleep(4_000);
+        assertEquals(1, sending.get(), "ended without need");
+    }
+
     /** Asks for {@code /big} and takes nothing of it; what it returns asks for something else, on the same connection where that can be. */
     private Callable<Integer> big(String protocol) throws Exception {
         Callable<Integer> small;
