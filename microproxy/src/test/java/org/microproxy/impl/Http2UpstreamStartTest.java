@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.mahmoudimus.http2.Http2Exception;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -210,35 +211,38 @@ class Http2UpstreamStartTest {
 
     /**
      * A server preface that is no SETTINGS is answered with a GOAWAY; a frame interceptor that
-     * throws an Error on it does not keep the connection, or its carrier, from closing. The Error
-     * is thrown, with the connection's failure.
+     * throws an Error on it keeps neither the GOAWAY from being sent nor the connection, or its
+     * carrier, from closing. The connection's own failure is thrown, and the Error counted as the
+     * interceptor's (and logged).
      */
     @Test
     void aGoAwayWhoseInterceptorThrowsAnErrorStillClosesTheConnection() throws Exception {
         // A PING, not SETTINGS: the server's preface is wrong.
         byte[] ping = {0, 0, 8, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         FakeSocket socket = new FakeSocket(ping, false);
-        Http2UpstreamConnection connection = connection(TestBootstrap.bootstrap().withHttp2Upstream(true)
+        Http2UpstreamConnection connection = connection(TestBootstrap.bootstrap().withHttp2Upstream(true).withMetrics(true)
                 .withFrameInterceptor((frame, direction, context) -> {
                     if (direction == FrameDirection.TO_SERVER && frame instanceof Http2Frame.GoAway) {
                         throw new AssertionError("interceptor failed on the GOAWAY");
                     }
                     return frame;
                 }), socket);
-        AssertionError e = assertThrows(AssertionError.class, connection::start);
-        assertEquals("interceptor failed on the GOAWAY", e.getMessage());
-        assertEquals(1, e.getSuppressed().length, "the connection's failure, kept");
-        assertInstanceOf(io.github.mahmoudimus.http2.Http2Exception.class, e.getSuppressed()[0]);
+        Http2Exception e = assertThrows(Http2Exception.class, connection::start);
+        assertTrue(e.isConnectionError(), e.toString());
+        assertEquals(1, org.microproxy.MetricsAssertions.value(server.getStats(), "hooks.frame_interceptor.errors"));
+        // (A GOAWAY: type 7 on stream 0, for the last stream 0, with the failure's code.)
+        String sent = java.util.HexFormat.of().formatHex(socket.written.toByteArray());
+        assertTrue(sent.contains("0700" + "00000000" + "00000000" + "%08x".formatted(e.errorCode().code())), sent);
         assertTrue(connection.isClosed(), "the connection");
         assertTrue(socket.isClosed(), "its carrier");
     }
 
     /**
-     * One Error instance thrown by the GOAWAY's interceptor and again by the carrier's close is
-     * thrown once, and the connection's bytes are still reported.
+     * An Error thrown by the GOAWAY's interceptor and again by the carrier's close is kept once, with the
+     * connection's failure, and the connection's bytes are still reported.
      */
     @Test
-    void oneErrorThrownTwiceIsThrownAndTheBytesAreReported() throws Exception {
+    void anErrorOfTheClosesIsKeptAndTheBytesAreReported() throws Exception {
         byte[] ping = {0, 0, 8, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         FakeSocket socket = new FakeSocket(ping, false);
         AssertionError shared = new AssertionError("shared");
@@ -270,8 +274,8 @@ class Http2UpstreamStartTest {
                 new InetSocketAddress("127.0.0.1", 443), null, impl.trackers);
         Http2UpstreamConnection connection = new Http2UpstreamConnection(impl, impl.http2Origins, carrier,
                 new Http2Origins.Key("test", "server.test:443"), null);
-        AssertionError e = assertThrows(AssertionError.class, connection::start);
-        org.junit.jupiter.api.Assertions.assertSame(shared, e);
+        Http2Exception e = assertThrows(Http2Exception.class, connection::start);
+        assertEquals(java.util.List.of(shared), java.util.List.of(e.getSuppressed()));
         assertTrue(connection.isClosed(), "the connection");
         assertTrue(socket.isClosed(), "its carrier");
         assertEquals(ping.length, received.get(), "the server's bytes, reported");

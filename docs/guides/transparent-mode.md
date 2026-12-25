@@ -137,6 +137,7 @@ The first row that applies decides. `ActivityTracker.transparentQuicFlowDecided`
 | An ignore or allow pattern leaves out the server or the SNI | passed on |
 | No `h3` in its ALPN, not a `--quic-hosts` host, and no `QuicInterceptor` (`on_quic_*`) | passed on |
 | No SNI (only inside CONNECT-UDP to an IP address), or no `CertificateAuthorityMitmManager` | passed on |
+| One of the filters' or the authenticator's answers fails | dropped ([When a hook fails](filters.md#when-a-hook-fails)) |
 | `MitmManager.shouldIntercept(hello, flow)` or `proxyToServerAllowMitm(hello)` / `on_client_hello` declines | passed on |
 | A `--quic-hosts` host, `h3` included | opened stream by stream |
 | ALPN offering `h3` | opened as HTTP/3 |

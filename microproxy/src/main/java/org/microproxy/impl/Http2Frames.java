@@ -1,13 +1,15 @@
 package org.microproxy.impl;
 
+import io.github.mahmoudimus.http2.ErrorCode;
 import io.github.mahmoudimus.http2.Frame;
 import io.github.mahmoudimus.http2.HeaderField;
-import java.lang.System.Logger.Level;
+import io.github.mahmoudimus.http2.Http2Exception;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import org.microproxy.FlowContext;
+import org.microproxy.HookFailedException;
 import org.microproxy.frames.Field;
 import org.microproxy.frames.FrameContext;
 import org.microproxy.frames.FrameDirection;
@@ -107,12 +109,12 @@ final class Http2Frames {
     /**
      * Shows {@code frame} to the interceptor and returns what to act on or send in its place, in
      * order: what the interceptor returned and added, checked and with END_STREAM where it belongs;
-     * or {@code frame} alone if the interceptor failed or broke a rule (which is logged). Called
-     * with no lock held, except for the HEADERS that open a stream to a server (under writeLock).
+     * or what {@link #unjudged} says if the interceptor failed or broke a rule. Called with no lock
+     * held, except for the HEADERS that open a stream to a server (under writeLock).
      *
      * @param flow the exchange the frame belongs to, or null
      */
-    List<Http2Frame> intercept(Http2Frame frame, FrameDirection direction, FlowContext flow) {
+    List<Http2Frame> intercept(Http2Frame frame, FrameDirection direction, FlowContext flow) throws Http2Exception {
         Context ctx = new Context(frame.streamId(), flow);
         HttpFrame result;
         ProtocolStats.HookStats stats = endpoint.server.stats.hooks.frameInterceptor;
@@ -121,11 +123,9 @@ final class Http2Frames {
             result = interceptor.intercept(frame, direction, ctx);
             stats.end(start);
             stats.frameOutcome(frame, result, !ctx.sent.isEmpty());
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             stats.failed(start);
-            LOG.log(Level.WARNING, endpoint.logPrefix + "frame interceptor failed on " + describe(frame, direction)
-                    + "; passing the frame on unchanged", e);
-            return List.of(frame);
+            return unjudged(frame, direction, flow, e);
         } finally {
             ctx.done = true;
         }
@@ -135,11 +135,37 @@ final class Http2Frames {
         emitted.addAll(ctx.sent);
         String problem = check(frame, emitted, direction);
         if (problem != null) {
-            LOG.log(Level.WARNING, endpoint.logPrefix + "frame interceptor result rejected for "
-                    + describe(frame, direction) + ": " + problem + "; passing the frame on unchanged");
-            return List.of(frame);
+            stats.errors.inc();
+            return unjudged(frame, direction, flow,
+                    new HookFailedException("", "result rejected for " + describe(frame, direction) + ": " + problem));
         }
         return withEndStream(frame, emitted);
+    }
+
+    /**
+     * What to act on when the interceptor gave no verdict on {@code frame}. DATA and HEADERS are not
+     * passed on: their stream is reset, and only that, as others may share the connection. SETTINGS of
+     * a client's connection end it. PRIORITY and extension frames are left out. The others may only
+     * be watched, or end a stream or the connection anyway, or are the SETTINGS of a server's
+     * connection, which no client sent and other clients depend on: they are acted on as they came.
+     */
+    private List<Http2Frame> unjudged(Http2Frame frame, FrameDirection direction, FlowContext flow, Throwable e)
+            throws Http2Exception {
+        HookFailures failures = endpoint.server.hookFailures;
+        boolean stream = isMessage(frame);
+        boolean connection = frame instanceof Http2Frame.Settings s && !s.ack() && direction.clientSide();
+        boolean dropped = frame instanceof Http2Frame.Priority || frame instanceof Http2Frame.Unknown;
+        if (!stream && !connection && !dropped) {
+            failures.watched(LOG, endpoint.logPrefix, "HTTP/2 frame", e);
+            return List.of(frame);
+        }
+        String closing = stream ? "resetting stream " + frame.streamId() : connection ? "closing the connection"
+                : "leaving out " + describe(frame, direction);
+        if (failures.passes(LOG, endpoint.logPrefix, "HTTP/2 frame", closing, dropped ? null : flow, e)) return List.of(frame);
+        if (dropped) return List.of();
+        throw HookFailures.caused(stream
+                ? Http2Exception.streamError(frame.streamId(), ErrorCode.INTERNAL_ERROR, "the frame hook failed")
+                : Http2Exception.connectionError(ErrorCode.INTERNAL_ERROR, ""));
     }
 
     private static String describe(Http2Frame frame, FrameDirection direction) {

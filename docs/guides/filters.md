@@ -98,6 +98,47 @@ These report progress and return nothing: `proxyToServerRequestSending`, `proxyT
 
 </details>
 
+## When a hook fails
+
+A hook that may change or drop traffic is a judgement. **One that throws means no**: what it was to judge is not passed on.
+Hooks that are only told of something do not disturb the traffic.
+
+| Hook that throws | What happens |
+|---|---|
+| `clientToProxyRequest`, `proxyToServerRequest`, `serverToProxyResponse`, `proxyToClientResponse` | the client's connection is closed, or its HTTP/2 or HTTP/3 stream reset. Nothing more is sent |
+| `proxyToServerAllowMitm()`, for a `CONNECT` | the client gets a `500` |
+| `proxyToServerAllowMitm(hello)`, `MitmManager.shouldIntercept` | the connection is closed; a QUIC flow is dropped |
+| `filterWebSocketFrame`, `filterWebSocketMessage(s)` | both sides get a close with code 1011 |
+| `TcpInterceptor.tcpStart`, `tcpMessage` | the tunnel is closed |
+| `UdpInterceptor.udpStart`, `udpMessage` | the flow is ended |
+| `QuicInterceptor.streamOpened`, `streamData`, `streamMessage` | the stream is reset |
+| `QuicInterceptor.quicStart`, `datagram` | the client's QUIC connection is closed |
+| `FrameInterceptor`, for `DATA` and `HEADERS` | [the stream is reset](frame-interception.md) |
+| `destinationAllowance` | no extra address is allowed |
+| timeouts, `retryPolicy`, `retryBackoff`, `proxyToServerTlsIdentity`, `proxyToServerMitmHandshake` | the proxy's own setting applies |
+| `webSocketFrameReceived`, activity trackers, `exchangeEnded`, the `End`, `Error` and `HalfClose` hooks | a line in the log |
+
+Failures of a hook are logged at most once in ten seconds, with the number left out. `hooks.<family>.errors`
+[counts them all](../reference/stats.md).
+
+> **`withHookFailureModeAllow(true)` (`--hook-failure-mode-allow`) passes the traffic on instead.** Use it only for hooks that
+> log or improve traffic, as a client can make most hooks fail. The rows for `clientToProxyRequest` and
+> `destinationAllowance` do not change. The proxy logs a warning when it starts.
+
+<details markdown>
+<summary>Messages that are too large or cannot be read</summary>
+
+- A request or response over the size a filter asked for: [Bodies](rewriting-bodies.md#in-a-filter).
+- A WebSocket frame over `withMaxWebSocketFrameBufferSize` closes the connection with 1009 when a filter may change or drop
+  frames. A filter whose `takesTruncatedWebSocketFrames()` is true gets it with `isTruncated()` and a `null` payload instead.
+- A WebSocket message over `withMaxWebSocketMessageSize` closes the connection with 1009.
+- With a filter that judges WebSocket frames or messages, framing that RFC 6455 forbids closes it with 1002. A server that
+  agrees on an extension the proxy does not know, or switches to another protocol, gets the client a `502`.
+- `WebSocketMessage.text()` replaces bytes that are not UTF-8. `textOrNull()` returns `null` for them.
+- Bytes that end a framed QUIC stream without being a whole message reset it.
+
+</details>
+
 ## Time limits for one request
 
 <a id="per-request-connect-timeout"></a>

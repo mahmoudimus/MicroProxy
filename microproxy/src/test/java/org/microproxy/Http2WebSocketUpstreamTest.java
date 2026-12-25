@@ -255,6 +255,41 @@ class Http2WebSocketUpstreamTest {
         }
     }
 
+    /** The server's 200 is a switch too: a message hook judges what follows, and one that fails lets nothing pass. */
+    @Test
+    void aFailingMessageHookOnAWebSocketToAnHttp2Server() throws Exception {
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.enableConnectProtocol = true;
+        List<String> got = new CopyOnWriteArrayList<>();
+        origin = new H2TestOrigin(Http2UpstreamTest.originContext(), options, s -> {
+            s.respond(200, false);
+            InputStream in = s.input();
+            while (true) {
+                WebSocketFrame frame = WebSocketTestSupport.readFrame(in);
+                got.add(frame.isClose() ? "close " + ((frame.payload()[0] & 0xff) << 8 | frame.payload()[1] & 0xff)
+                        : frame.payloadAsText());
+                if (frame.isClose()) return;
+                s.data(frame.toWire(false), false);
+            }
+        });
+        proxy = Http2UpstreamTest.mitm().withHttp2(true).withFiltersSource(HttpFilters.builder().onWebSocketMessage((m, c) -> {
+            if (m.text().contains("FORBIDDEN")) throw new IllegalStateException("broken hook");
+            return m;
+        }).build()).start();
+        try (H2TestClient c = H2TestClient.connect(proxy.getListenAddress(), "localhost:" + origin.port(),
+                Http2UpstreamTest.proxyCa.clientContext()).handshake()) {
+            c.headers(1, c.request("CONNECT", "/chat", ":protocol", "websocket", "sec-websocket-version", "13"), false);
+            Frame.Headers h = (Frame.Headers) c.awaitFrame(f -> f instanceof Frame.Headers x && x.streamId() == 1);
+            assertTrue(c.fields(h).contains(new HeaderField(":status", "200")));
+            c.data(1, WebSocketFrame.text("fine").toWire(true), false);
+            assertEquals("fine", WebSocketTestSupport.readFrame(new ByteArrayInputStream(
+                    readData(c, 1, WebSocketFrame.text("fine").toWire(false).length))).payloadAsText());
+            c.data(1, WebSocketFrame.text("FORBIDDEN").toWire(true), false);
+            TestSupport.eventually("the server to get the close", () -> got.size() == 2);
+            assertEquals(List.of("fine", "close 1011"), got);
+        }
+    }
+
     @Test
     void largeFramesCrossBothStreamWindowsAndKeepTheFrameBufferLimit() throws Exception {
         byte[] payload = new byte[400_000];

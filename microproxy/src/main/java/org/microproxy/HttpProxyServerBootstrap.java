@@ -1255,6 +1255,30 @@ public interface HttpProxyServerBootstrap {
         throw new UnsupportedOperationException(getClass().getName() + " does not support script call observers");
     }
 
+    /**
+     * Passes on what a hook was to judge when the hook fails, as Envoy's {@code failure_mode_allow}
+     * does for its external services. Off by default: a hook that may change or drop what it is given
+     * is a judgement, and one that throws, runs out of its time or budget, or returns what it may not,
+     * means no. Then nothing is passed on, and what carried it ends: a WebSocket with close code 1011,
+     * a raw TCP tunnel, a CONNECT-UDP flow, a QUIC stream (for a datagram, its connection), an HTTP/2 or
+     * HTTP/3 stream, and a {@code CONNECT} whose filters failed to say whether to intercept it.
+     *
+     * <p>A client can make most hooks fail, by bytes that are no text or a message that takes long to
+     * search. So turn this on only for hooks that merely record or improve traffic. A WebSocket frame
+     * over {@link #withMaxWebSocketFrameBufferSize} then reaches the frame hook without its payload too,
+     * rather than ending the connection (1009). Nothing passes while the JVM itself fails, by running out
+     * of memory say. It changes nothing for filters' request and response
+     * hooks, which always end the exchange when they fail, nor for WebSocket framing that RFC 6455
+     * forbids.
+     *
+     * @param allow whether traffic passes unjudged when its hook fails
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withHookFailureModeAllow(boolean allow) {
+        if (!allow) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support a hook failure mode");
+    }
+
     /** {@return the script call observer configured so far, or null} */
     default ScriptCallObserver getScriptCallObserver() {
         return null;

@@ -230,9 +230,9 @@ class Http3FramePipelineTest {
         assertThrows(IllegalStateException.class, () -> c.send(Http3Frame.data(new byte[0])));
     }
 
-    /** Results that break a rule: the original is written instead. */
+    /** Results that break a rule fail the stream; the original is written instead if that is asked for. */
     @Test
-    void illegalResultsAreReplacedByTheOriginal() throws Exception {
+    void illegalResultsAreNoVerdict() throws Exception {
         List<FrameInterceptor> illegal = List.of(
                 (f, d, c) -> f instanceof Http3Frame.Headers ? null : f,
                 (f, d, c) -> f instanceof Http3Frame.Headers h ? h.withHeader("Upper", "x") : f,
@@ -249,7 +249,11 @@ class Http3FramePipelineTest {
                 });
         List<Out> expected = runRequest((f, d, c) -> f, requestStream());
         for (FrameInterceptor i : illegal) {
-            List<Out> out = runRequest(i, requestStream());
+            assertThrows(IOException.class, () -> runRequest(i, requestStream()));
+            ByteArrayOutputStream written = new ByteArrayOutputStream();
+            Http3FramePipeline.builder(i).failureModeAllow(true).build()
+                    .requestStream(0, new ByteArrayInputStream(requestStream()), written);
+            List<Out> out = read(written.toByteArray(), false);
             assertEquals(types(expected), types(out));
             assertEquals(expected.get(0).fields, out.get(0).fields);
             assertEquals(expected.get(2).text(), out.get(2).text());
@@ -262,8 +266,18 @@ class Http3FramePipelineTest {
                 (f, d, c) -> f instanceof Http3Frame.MaxPushId ? new Http3Frame.MaxPushId(9) : f);
         for (FrameInterceptor i : control) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            Http3FramePipeline.builder(i).build().controlStream(2, new ByteArrayInputStream(controlStream()), out);
+            Http3FramePipeline.builder(i).failureModeAllow(true).build()
+                    .controlStream(2, new ByteArrayInputStream(controlStream()), out);
             assertArrayEquals(controlStream(), out.toByteArray());
+            // (MAX_PUSH_ID is only shown: it goes on whatever is returned.)
+            out.reset();
+            Http3FramePipeline closed = Http3FramePipeline.builder(i).build();
+            if (i == control.getLast()) {
+                closed.controlStream(2, new ByteArrayInputStream(controlStream()), out);
+                assertArrayEquals(controlStream(), out.toByteArray());
+            } else {
+                assertThrows(IOException.class, () -> closed.controlStream(2, new ByteArrayInputStream(controlStream()), out));
+            }
         }
     }
 

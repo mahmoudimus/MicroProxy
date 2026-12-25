@@ -420,6 +420,7 @@ final class AdminConfigDump {
         hooks.put("tcp", className(b.tcpInterceptor));
         hooks.put("udp", className(b.udpInterceptor));
         hooks.put("quic", className(b.quicInterceptor));
+        hooks.put("failure_mode_allow", b.hookFailureModeAllow);
         boot.put("interceptors", hooks);
         StatsRegistry registry = server.stats.registry;
         Map<String, Object> stats = new LinkedHashMap<>();

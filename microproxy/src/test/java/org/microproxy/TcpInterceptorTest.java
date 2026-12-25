@@ -455,9 +455,10 @@ class TcpInterceptorTest {
     }
 
     @Test
-    void aThrowingHookPassesTheBytesOn() throws Exception {
+    void withTheFailureModeThatAllowsItAThrowingHookPassesTheBytesOn() throws Exception {
         try (TestSupport.RawServer origin = lineEcho()) {
-            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withTcpInterceptor((m, ctx) -> {
+            HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withHookFailureModeAllow(true)
+                    .withTcpInterceptor((m, ctx) -> {
                 throw new IllegalStateException("broken hook");
             }));
             try (Socket s = tunnel(proxy, origin.port())) {

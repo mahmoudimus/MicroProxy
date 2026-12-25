@@ -458,6 +458,11 @@ public final class HttpFiltersChain implements HttpFiltersSource {
         }
 
         @Override
+        public boolean takesTruncatedWebSocketFrames() {
+            return members.stream().allMatch(HttpFilters::takesTruncatedWebSocketFrames);
+        }
+
+        @Override
         public WebSocketMessage filterWebSocketMessage(WebSocketMessage message, boolean fromClient) {
             WebSocketMessage m = message;
             for (HttpFilters member : members) {

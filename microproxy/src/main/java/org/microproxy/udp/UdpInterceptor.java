@@ -29,7 +29,8 @@ package org.microproxy.udp;
  * Within a direction, calls come in order, and the direction waits for each one.
  *
  * <p>Every flow gets {@link #udpStart} first, then its messages, then {@link #udpEnd}. A hook that
- * throws is logged; a throwing {@link #udpMessage} passes the datagram on unchanged.
+ * throws is logged; a throwing {@link #udpStart} or {@link #udpMessage} ends the flow, and nothing is
+ * passed on ({@link org.microproxy.HttpProxyServerBootstrap#withHookFailureModeAllow}).
  */
 @FunctionalInterface
 public interface UdpInterceptor {

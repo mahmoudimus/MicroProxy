@@ -408,7 +408,8 @@ public interface HttpFilters {
 
     /**
      * Whether this CONNECT request may be intercepted when a {@link MitmManager} is configured.
-     * Return false to tunnel the bytes untouched instead.
+     * Return false to tunnel the bytes untouched instead. If this throws, the {@code CONNECT} is
+     * refused with {@code 500}, as nobody has decided.
      *
      * @return whether this CONNECT may be intercepted
      */
@@ -423,7 +424,8 @@ public interface HttpFilters {
      * ClientHello}, after {@link #proxyToServerAllowMitm()}, the host rules ({@link
      * HttpProxyServerBootstrap#withIgnoreHosts}, {@link HttpProxyServerBootstrap#withAllowHosts})
      * and {@link MitmManager#shouldIntercept} have allowed interception; not called for clients
-     * that do not speak TLS. True by default.
+     * that do not speak TLS. True by default. If this throws, the connection is closed, as nobody has
+     * decided.
      *
      * @param clientHello the client's ClientHello, with its server name (SNI) and ALPN protocols
      * @return whether the connection may be intercepted
@@ -499,7 +501,8 @@ public interface HttpFilters {
     /**
      * Called for every WebSocket frame relayed after this request was upgraded ({@code 101
      * Switching Protocols} with {@code Upgrade: websocket}), including inside intercepted TLS
-     * sessions. Frames are observed, not modified: they are forwarded unchanged after this returns.
+     * sessions. Frames are observed, not modified: they are forwarded unchanged after this returns, or
+     * throws, which is logged.
      * The two directions are relayed on separate virtual threads, so this may be called
      * concurrently for client and server frames.
      *
@@ -545,12 +548,16 @@ public interface HttpFilters {
      *       again. The proxy keeps only permessage-deflate offers in the upgrade request's {@code
      *       Sec-WebSocket-Extensions}, since it could not read frames of other extensions.
      *   <li>A frame larger than {@link HttpProxyServerBootstrap#withMaxWebSocketFrameBufferSize(int)}
-     *       arrives {@linkplain WebSocketFrame#isTruncated() truncated}: returning it streams it
-     *       through, {@code null} discards it, and a replacement frame is sent in its place.
+     *       fails the connection with status 1009, unless {@link #takesTruncatedWebSocketFrames()}. It
+     *       then arrives {@linkplain WebSocketFrame#isTruncated() truncated}, its payload {@code null}:
+     *       returning it streams it through, {@code null} discards it, and a replacement frame is sent in
+     *       its place.
      *       Compressed frames, and frames of a message that {@link #filterWebSocketMessage} will
      *       see, are buffered up to {@link HttpProxyServerBootstrap#withMaxWebSocketMessageSize(int)}
      *       instead.
      *   <li>Like the observer, this is called concurrently for client and server frames.
+     *   <li>If it throws, nothing is forwarded, and both peers get a close frame with status 1011
+     *       ({@link HttpProxyServerBootstrap#withHookFailureModeAllow}).
      * </ul>
      *
      * @param fromClient true for client-to-server frames
@@ -560,6 +567,20 @@ public interface HttpFilters {
      */
     default WebSocketFrame filterWebSocketFrame(WebSocketFrame frame, boolean fromClient) {
         return frame;
+    }
+
+    /**
+     * Whether {@link #filterWebSocketFrame} is to see frames larger than {@link
+     * HttpProxyServerBootstrap#withMaxWebSocketFrameBufferSize(int)}, which arrive {@linkplain
+     * WebSocketFrame#isTruncated() truncated}: without their payload. By default (false) such a frame
+     * ends the connection with status 1009 (message too big), as a filter that looks for something in the
+     * payload would otherwise let it pass unread. Return true only from a filter that asks {@code
+     * isTruncated()} and decides without the payload.
+     *
+     * @return whether to give the filter frames without their payload
+     */
+    default boolean takesTruncatedWebSocketFrames() {
+        return false;
     }
 
     /**
@@ -583,6 +604,8 @@ public interface HttpFilters {
      *       joined or inflated, fails the connection: both peers get a close frame with status
      *       1009 (message too big).
      *   <li>Like the frame hooks, this is called concurrently for client and server messages.
+     *   <li>If it throws, nothing is forwarded, and both peers get a close frame with status 1011
+     *       ({@link HttpProxyServerBootstrap#withHookFailureModeAllow}).
      * </ul>
      *
      * @param message the whole message

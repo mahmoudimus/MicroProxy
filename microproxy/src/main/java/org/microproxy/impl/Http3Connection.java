@@ -389,6 +389,7 @@ final class Http3Connection extends Http3Endpoint {
         if (tracked != null) writer.afterWrite = tracked::drain;
         Http3StreamChannel stream = new Http3StreamChannel(this, reader, writer, flow);
         channel[0] = stream;
+        writer.onUnjudged = reader::unjudged;
         reader.onResetHere = () -> stream.endedByProxy = true;
         reader.onResetDone = stream::tellEnded;
         // (Not a tunnel's: its client closed it as a socket is closed, and what it sent may be on its way.)

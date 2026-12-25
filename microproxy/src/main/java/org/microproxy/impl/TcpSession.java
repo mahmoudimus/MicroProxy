@@ -74,6 +74,8 @@ final class TcpSession implements TcpContext {
     private volatile Runnable closeAll = () -> {};
     /** Counts {@code tcpMessage}'s calls; set before the session starts. */
     ProtocolStats.HookStats stats = ProtocolStats.HookStats.NOOP;
+    /** What becomes of bytes that a hook fails on; set before the session starts. */
+    HookFailures failures = HookFailures.CLOSED;
 
     TcpSession(TcpInterceptor interceptor, FlowContext flowContext, HostAndPort target, boolean tlsIntercepted,
             String sni, String alpn, String logPrefix) {
@@ -164,15 +166,18 @@ final class TcpSession implements TcpContext {
     // Called by Tunnel
     // ---------------------------------------------------------------------------------------
 
-    /** The tunnel is ready: {@code tcpStart}. */
+    /**
+     * The tunnel is ready: {@code tcpStart}. If that fails, nothing is relayed: what it was to
+     * prepare, {@code tcpMessage} may judge by.
+     */
     void start(Sink server, Sink client, Runnable closeAll) {
         toServer.sink = server;
         toClient.sink = client;
         this.closeAll = closeAll;
         try {
             interceptor.tcpStart(this);
-        } catch (RuntimeException e) {
-            LOG.log(Level.WARNING, logPrefix + "TCP interceptor's tcpStart threw", e);
+        } catch (Throwable e) {
+            if (!hookFailed(e)) fail(toServer, new IOException("the TCP hook failed", e));
         }
     }
 
@@ -187,9 +192,9 @@ final class TcpSession implements TcpContext {
             result = interceptor.tcpMessage(message, this);
             stats.end(start);
             stats.outcome(data, result == null || result.length == 0 ? null : result);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             stats.failed(start);
-            LOG.log(Level.WARNING, logPrefix + "TCP interceptor's tcpMessage threw; passing the bytes on", e);
+            if (!hookFailed(e)) throw new IOException("the TCP hook failed", e);
             result = data;
         } finally {
             out.hookThread = null;
@@ -208,6 +213,11 @@ final class TcpSession implements TcpContext {
         } finally {
             out.lock.unlock();
         }
+    }
+
+    /** Whether what the hook was given goes on as it came. */
+    private boolean hookFailed(Throwable e) {
+        return failures.passes(LOG, logPrefix, "TCP", "closing the tunnel", flowContext, e);
     }
 
     /** One direction reached end of stream: {@code tcpHalfClose}, then the end is passed on. */

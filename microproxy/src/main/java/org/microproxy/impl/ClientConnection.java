@@ -274,14 +274,50 @@ final class ClientConnection implements Runnable {
         return rewritesMessages(filters);
     }
 
+    /** Whether filters may change or drop a WebSocket's frames or messages, so that none may pass them unseen. */
+    private static boolean judgesWebSockets(HttpFilters filters) {
+        return rewritesFrames(filters) || rewritesMessages(filters);
+    }
+
+    /** Whether every filter that may change or drop frames takes ones too large to be shown whole. */
+    private static boolean takesTruncated(HttpFilters filters) {
+        if (filters instanceof HttpFiltersChain.Chained chain) {
+            return chain.members().stream().allMatch(ClientConnection::takesTruncated);
+        }
+        return !rewritesFrames(filters) || filters.takesTruncatedWebSocketFrames();
+    }
+
+    /** Whether the server's {@code Upgrade} says that it switched to WebSocket. */
+    private static boolean namesWebSocket(String upgrade) {
+        return upgrade != null && HttpHeaders.splitList(upgrade).stream().anyMatch(token -> token.equalsIgnoreCase("websocket"));
+    }
+
+    /**
+     * Refuses a {@code 101} that switches to something other than the WebSocket the client asked for:
+     * the filters that are to judge its frames would see nothing of it.
+     */
+    private void checkWebSocketAnswer(Exchange ex, HttpResponse response) throws ServerFailure {
+        if (response.status().code() == 101 && ex.kind == FlowRecord.Kind.WEBSOCKET && judgesWebSockets(ex.filters)
+                && !namesWebSocket(response.headers().get(HttpHeaderNames.UPGRADE))) {
+            throw webSocketRefused(ex, "the server switched to another protocol than WebSocket");
+        }
+    }
+
+    private ServerFailure webSocketRefused(Exchange ex, String problem) {
+        LOG.log(Level.DEBUG, ex.log + "refusing the server's 101: " + problem);
+        server.stats.webSocket.unjudged.inc();
+        return new ServerFailure("invalid WebSocket opening handshake", new IOException(problem));
+    }
+
     /**
      * The relay for a connection upgraded to a WebSocket, or null to relay its bytes untouched
      * when no filter looks at frames or messages. Filters that rewrite read payloads through
      * permessage-deflate as each hop agreed it: {@code serverExtensions} are the server's answer,
-     * {@code response} is what the client got.
+     * {@code response} is what the client gets.
      */
-    private WebSocketRelay webSocketRelay(HttpFilters filters, List<String> serverExtensions, HttpResponse response,
-            String log) {
+    private WebSocketRelay webSocketRelay(Exchange ex, List<String> serverExtensions, HttpResponse response)
+            throws ServerFailure {
+        HttpFilters filters = ex.filters;
         boolean observe = observesFrames(filters);
         boolean rewrite = rewritesFrames(filters);
         boolean messages = rewritesMessages(filters);
@@ -294,23 +330,29 @@ final class ClientConnection implements Runnable {
                 clientHop = PerMessageDeflate.agreed(
                         response.headers().getAllElements(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS));
             } catch (PerMessageDeflate.UnsupportedException e) {
-                // The offer only had what the relay reads; a server that answers otherwise gets its
-                // frames relayed as they are.
-                LOG.log(Level.WARNING, log + "WebSocket extensions the proxy cannot read (" + e.getMessage()
-                        + "); frames are only watched");
-                rewrite = false;
-                messages = false;
-                if (!observe) return null;
+                // The offer only had what the relay reads, and RFC 6455 section 4.1 has a client refuse such
+                // an answer too.
+                throw webSocketRefused(ex, "WebSocket extensions the proxy cannot read (" + e.getMessage() + ")");
             }
         }
         boolean watch = observe;
         boolean change = rewrite;
+        String log = ex.channel.logPrefix();
+        FailureLog watchers = server.watcherFailures;
         WebSocketRelay.FrameHandler frames = !watch && !change ? null : (frame, fromClient) -> {
-            if (watch) filters.webSocketFrameReceived(frame, fromClient);
+            if (watch) {
+                // Only told of it: what it throws is no verdict.
+                try {
+                    filters.webSocketFrameReceived(frame, fromClient);
+                } catch (Throwable e) {
+                    watchers.warn(LOG, "webSocketFrameReceived", log + "webSocketFrameReceived threw", e);
+                }
+            }
             return change ? filters.filterWebSocketFrame(frame, fromClient) : frame;
         };
         return new WebSocketRelay(frames, messages ? filters::filterWebSocketMessages : null,
-                server.maxWebSocketFrameBufferSize, server.maxWebSocketMessageSize, clientHop, serverHop, server.stats);
+                server.maxWebSocketFrameBufferSize, server.maxWebSocketMessageSize, clientHop, serverHop, server.stats,
+                change, change && !takesTruncated(filters) && !server.hookFailures.allow, server.hookFailures, ex.flow);
     }
 
     /**
@@ -6090,7 +6132,8 @@ final class ClientConnection implements Runnable {
             // proxy caused it: it closed this client connection, at its drain_timeout say, and
             // with it the server connections it owns, or the drain timeout of the retired
             // connection to the server cut the stream.)
-            if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason)) {
+            boolean judged = HookFailures.causedBy(reason);
+            if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason) && !judged) {
                 outlierResult(ex, conn, 503);
             }
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
@@ -6099,7 +6142,7 @@ final class ClientConnection implements Runnable {
             }
             conn.close();
             reportServerFailure(conn.flowContext, reason);
-            if (!headRead && retriable(ex) && !closedByProxy()) {
+            if (!headRead && retriable(ex) && !closedByProxy() && !judged) {
                 boolean refused = reason instanceof Http2UpstreamConnection.Unprocessed
                         || reason instanceof Http3UpstreamConnection.Unprocessed;
                 Retries.Failure failure = refused ? Retries.Failure.REFUSED_STREAM : Retries.Failure.RESET;
@@ -6660,6 +6703,7 @@ final class ClientConnection implements Runnable {
             return false;
         }
 
+        checkWebSocketAnswer(ex, response);
         if ("websocket".equals(ex.channel.tunnelProtocol()) && !conn.multiplexed()
                 && (response.status().code() == 101 || response.status().code() / 100 == 2)
                 && !WebSocketHandshake.valid(request, response)) {
@@ -6797,6 +6841,9 @@ final class ClientConnection implements Runnable {
             if (!ex.channel.multiplexed()) closeClientAfterResponse(ex);
             return false;
         }
+        boolean webSocket = switching && namesWebSocket(upgrade);
+        // Parsing buffers each frame before forwarding it, so only do it for filters that listen.
+        WebSocketRelay relay = webSocket ? webSocketRelay(ex, serverExtensions, finalResponse) : null;
         if (pump != null && pump.clientFailed()) {
             return clientLeft(ex, conn, pump);
         }
@@ -6868,11 +6915,6 @@ final class ClientConnection implements Runnable {
                 closeClientAfterResponse(ex);
                 return false;
             }
-            boolean webSocket = upgrade != null && HttpHeaders.splitList(upgrade).stream()
-                    .anyMatch(token -> token.equalsIgnoreCase("websocket"));
-            // Parsing buffers each frame before forwarding it, so only do it for filters that listen.
-            WebSocketRelay relay = webSocket ? webSocketRelay(filters, serverExtensions, finalResponse, ex.channel.logPrefix())
-                    : null;
             relayCounted(ex.channel, ex, conn, relay, null, server.name + "-upgrade-" + id,
                     webSocket ? null : server.stats.tunnel.raw);
             conn.close();
@@ -7227,8 +7269,13 @@ final class ClientConnection implements Runnable {
         }
         // An HTTP/2 stream's CONNECT is intercepted inside the stream (interceptStream), as an
         // HTTP/1 connection's is.
-        boolean mitm = server.mitmManager != null && mitmHostAndPort == null && server.reverseProxy == null
-                && ex.filters.proxyToServerAllowMitm() && mitmManager() != null;
+        boolean mitm;
+        try {
+            mitm = server.mitmManager != null && mitmHostAndPort == null && server.reverseProxy == null
+                    && decidesToIntercept(ex.filters::proxyToServerAllowMitm, ex.flow, ex.log) && mitmManager() != null;
+        } catch (Undecided e) {
+            return refuseUndecided(ex);
+        }
         if (mitm && server.hostRules != null && server.hostRules.ignoredByTarget(hostAndPort)) {
             // Whatever its SNI, the connection is ignored: no need to wait for its ClientHello.
             LOG.log(Level.DEBUG, ex.log + "tunnelling " + hostAndPort + ": an ignored host");
@@ -7574,7 +7621,7 @@ final class ClientConnection implements Runnable {
         Http3Options options = server.http3Options;
         UdpFlow flow = new UdpFlow(client, socket, target, address, ex.flow, ex.log, server.udpInterceptor,
                 options.connectUdpIdleTimeout(), options.connectUdpMaxQueued(), options.connectUdpMaxQueuedBytes(),
-                server.stats.hooks.udp, place);
+                server.stats.hooks.udp, server.hookFailures, place);
         // Before the answer: the client may send datagrams as soon as it reads it.
         if (!client.attach(flow)) {
             socket.close();
@@ -8136,7 +8183,17 @@ final class ClientConnection implements Runnable {
         flowContext.clientHello(hello);
         // (Inside an intercepted CONNECT stream, the stream's exchange is the CONNECT's.)
         if (ex.flow != flowContext) ex.flow.clientHello(hello);
-        String declined = declineReason(ex, hello, hostAndPort, target.port(), conn != null && conn.tlsPending);
+        String declined;
+        try {
+            declined = declineReason(ex, hello, hostAndPort, target.port(), conn != null && conn.tlsPending);
+        } catch (Undecided e) {
+            notIntercepted(ex);
+            releaseHttp2Claim(ex);
+            completeConnect(ex);
+            if (conn != null) conn.close();
+            ex.channel.close();
+            return false;
+        }
         if (declined != null) {
             return tunnelAfterPeek(ex, conn, hostAndPort, route, declined);
         }
@@ -8217,7 +8274,7 @@ final class ClientConnection implements Runnable {
      *     the client's protocols
      */
     private String declineReason(Exchange ex, ClientHello hello, String hostAndPort, int port,
-            boolean serverTlsPending) {
+            boolean serverTlsPending) throws Undecided {
         if (connectionMitm == null) {
             // A SOCKS client's connection, looked at for plain HTTP.
             return "no MITM manager";
@@ -8233,13 +8290,11 @@ final class ClientConnection implements Runnable {
             if (hello.alpnProtocols().contains(ACME_TLS)) return offered;
             if (!serverTlsPending) return offered + " and there is no server handshake to offer them to";
         }
-        try {
-            if (!connectionMitm.shouldIntercept(hello, ex.flow)) return "the MITM manager declined";
-            if (!ex.filters.proxyToServerAllowMitm(hello)) return "a filter declined";
-        } catch (RuntimeException e) {
-            LOG.log(Level.WARNING, ex.log + "deciding on interception by the ClientHello threw; tunnelling", e);
-            return "the decision failed";
+        MitmManager manager = connectionMitm;
+        if (!decidesToIntercept(() -> manager.shouldIntercept(hello, ex.flow), ex.flow, ex.log)) {
+            return "the MITM manager declined";
         }
+        if (!decidesToIntercept(() -> ex.filters.proxyToServerAllowMitm(hello), ex.flow, ex.log)) return "a filter declined";
         return null;
     }
 
@@ -8548,6 +8603,38 @@ final class ClientConnection implements Runnable {
         return false;
     }
 
+    /** Whether to intercept could not be decided: neither tunnelling nor intercepting would be what was decided. */
+    private static final class Undecided extends Exception {
+        Undecided(Throwable cause) {
+            super("deciding on interception failed", cause, false, false);
+        }
+    }
+
+    /** One of the two questions whether to intercept. */
+    private interface MitmQuestion {
+        boolean intercept();
+    }
+
+    /**
+     * The answer to {@code question}. One that fails gives none: a tunnel that no hook sees could be
+     * what a filter was to refuse, so there is none either, unless {@code hook_failure_mode_allow} is on.
+     */
+    private boolean decidesToIntercept(MitmQuestion question, FlowContext flow, String log) throws Undecided {
+        try {
+            return question.intercept();
+        } catch (Throwable e) {
+            server.stats.hooks.httpFilters.errors.inc();
+            if (server.hookFailures.passes(LOG, log, "interception", "refusing the connection", flow, e)) return false;
+            throw new Undecided(e);
+        }
+    }
+
+    /** The answer to a {@code CONNECT} that no filter could decide on. */
+    private boolean refuseUndecided(Exchange ex) throws IOException {
+        return respondDirect(ex, errorResponse(ex, HttpResponseStatus.INTERNAL_SERVER_ERROR, "Internal Server Error"), true,
+                ResponseSource.PROXY);
+    }
+
     /**
      * The TCP hooks for a raw tunnel to {@code target}, or null without a {@link TcpInterceptor}:
      * the tunnel then copies bytes as it always has. Its server name is the tunnel's own
@@ -8569,6 +8656,7 @@ final class ClientConnection implements Runnable {
         }
         TcpSession session = new TcpSession(interceptor, flow, target, tlsIntercepted, sni, alpn, logPrefix);
         session.stats = server.stats.hooks.tcp;
+        session.failures = server.hookFailures;
         return session;
     }
 
@@ -8640,7 +8728,13 @@ final class ClientConnection implements Runnable {
     private boolean forwardConnect(Exchange ex) throws IOException {
         HttpRequest request = ex.request;
         // Whether the tunnel's TLS is intercepted in turn, as a CONNECT to this proxy's would be.
-        boolean mitm = server.mitmManager != null && ex.filters.proxyToServerAllowMitm() && mitmManager() != null;
+        boolean mitm;
+        try {
+            mitm = server.mitmManager != null
+                    && decidesToIntercept(ex.filters::proxyToServerAllowMitm, ex.flow, ex.log) && mitmManager() != null;
+        } catch (Undecided e) {
+            return refuseUndecided(ex);
+        }
         List<String> credentials = request.headers().getAll(HttpHeaderNames.PROXY_AUTHORIZATION);
         modifyRequestHeadersToReflectProxying(request, false, false);
         for (String credential : credentials) request.headers().add(HttpHeaderNames.PROXY_AUTHORIZATION, credential);
@@ -9441,9 +9535,12 @@ final class ClientConnection implements Runnable {
         QuicDecision decision;
         try {
             decision = decideQuic(connect, hello, hostAndPort, canIntercept);
+        } catch (Undecided e) {
+            decision = new QuicDecision(QuicVerdict.DROP, "the decision failed");
         } catch (RuntimeException e) {
-            LOG.log(Level.WARNING, logPrefix + "deciding on a transparent QUIC flow threw; relaying it", e);
-            decision = new QuicDecision(QuicVerdict.RELAY, "the decision failed");
+            // (The authenticator and the filters' request hook are asked in there too.)
+            LOG.log(Level.WARNING, logPrefix + "deciding on a transparent QUIC flow threw; dropping it", e);
+            decision = new QuicDecision(QuicVerdict.DROP, "the decision failed");
         }
         if (decision.verdict() == QuicVerdict.INTERCEPT) {
             // The session's requests go to the server the SNI names, as an intercepted CONNECT's do;
@@ -9468,7 +9565,8 @@ final class ClientConnection implements Runnable {
         return decision;
     }
 
-    private QuicDecision decideQuic(HttpRequest connect, ClientHello hello, String hostAndPort, boolean canIntercept) {
+    private QuicDecision decideQuic(HttpRequest connect, ClientHello hello, String hostAndPort, boolean canIntercept)
+            throws Undecided {
         if (!server.trackers.isEmpty()) {
             HttpRequest snapshot = copy(connect);
             server.trackers.fire(t -> t.requestReceivedFromClient(flowContext, snapshot));
@@ -9507,7 +9605,10 @@ final class ClientConnection implements Runnable {
         }
         quicDestinationAllowance = destinationAllowance(filters, logPrefix);
         if (server.mitmManager == null) return new QuicDecision(QuicVerdict.RELAY, "no MITM manager");
-        if (!filters.proxyToServerAllowMitm()) return new QuicDecision(QuicVerdict.RELAY, "a filter declined (CONNECT)");
+        HttpFilters asked = filters;
+        if (!decidesToIntercept(asked::proxyToServerAllowMitm, flowContext, logPrefix)) {
+            return new QuicDecision(QuicVerdict.RELAY, "a filter declined (CONNECT)");
+        }
         if (mitmManager() == null) return new QuicDecision(QuicVerdict.RELAY, "no MITM manager for the connection");
         HostAndPort target = HostAndPort.parse(hostAndPort, 443);
         String sniName = hello.sni() == null ? null : new HostAndPort(hello.sni(), target.port()).toString();
@@ -9526,10 +9627,13 @@ final class ClientConnection implements Runnable {
         if (!canIntercept) {
             return new QuicDecision(QuicVerdict.RELAY, "no CertificateAuthorityMitmManager to issue a certificate for QUIC");
         }
-        if (!connectionMitm.shouldIntercept(hello, flowContext)) {
+        MitmManager manager = connectionMitm;
+        if (!decidesToIntercept(() -> manager.shouldIntercept(hello, flowContext), flowContext, logPrefix)) {
             return new QuicDecision(QuicVerdict.RELAY, "the MITM manager declined");
         }
-        if (!filters.proxyToServerAllowMitm(hello)) return new QuicDecision(QuicVerdict.RELAY, "a filter declined");
+        if (!decidesToIntercept(() -> asked.proxyToServerAllowMitm(hello), flowContext, logPrefix)) {
+            return new QuicDecision(QuicVerdict.RELAY, "a filter declined");
+        }
         if (http3) return new QuicDecision(QuicVerdict.INTERCEPT, null);
         return new QuicDecision(QuicVerdict.STREAMS, quicHost ? "a QUIC host" : "ALPN " + hello.alpnProtocols());
     }
@@ -9567,7 +9671,7 @@ final class ClientConnection implements Runnable {
             HostAndPort target = HostAndPort.parse(serverFlow.getServerHostAndPort(), 443);
             QuicSession session = new QuicSession(server.quicInterceptor, server.quicFraming, quic,
                     upstream.connection(), flowContext, target, serverFlow.getRemoteAddress(), masque, logPrefix,
-                    server.stats);
+                    server.stats, server.hookFailures);
             quicSession = session;
             if (!closed) session.run();
             completed = true;

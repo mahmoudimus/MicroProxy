@@ -3,13 +3,13 @@ package org.microproxy.impl;
 import io.github.mahmoudimus.http3.HeaderField;
 import io.github.mahmoudimus.http3.Http3Exception;
 import io.github.mahmoudimus.http3.Http3Settings;
-import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.microproxy.FlowContext;
+import org.microproxy.HookFailedException;
 import org.microproxy.frames.Field;
 import org.microproxy.frames.FrameContext;
 import org.microproxy.frames.FrameDirection;
@@ -28,7 +28,7 @@ import org.microproxy.frames.HttpFrame;
  * <p>Field sections are converted as field lists: the endpoint decodes a received section through
  * QPACK before calling {@link #onStream} and encodes what comes back as it sends it, so QPACK
  * state never depends on what the interceptor does. A result that breaks a rule, or an
- * interceptor that throws, is logged and the original frame acted on instead.
+ * interceptor that throws, is logged, and the frame's stream fails ({@link #onStream}).
  */
 final class Http3Frames {
 
@@ -56,11 +56,18 @@ final class Http3Frames {
 
     private final FrameInterceptor interceptor;
     private final ProtocolStats.HookStats stats;
+    private final HookFailures failures;
+    private final String logPrefix;
 
-    /** @param stats counts the interceptor's calls */
-    Http3Frames(FrameInterceptor interceptor, ProtocolStats.HookStats stats) {
+    /**
+     * @param stats counts the interceptor's calls
+     * @param failures what becomes of frames the interceptor fails on
+     */
+    Http3Frames(FrameInterceptor interceptor, ProtocolStats.HookStats stats, HookFailures failures, String logPrefix) {
         this.interceptor = Objects.requireNonNull(interceptor);
         this.stats = stats;
+        this.failures = failures;
+        this.logPrefix = logPrefix;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -101,7 +108,8 @@ final class Http3Frames {
     /**
      * Shows a frame of a request stream (a request, or the response to it) to the interceptor, and
      * returns what to act on in its place: what the interceptor returned and added, if it follows
-     * the rules, else the frame itself.
+     * the rules. If it does not, or the interceptor failed, the stream fails, and only that, as others
+     * may share the connection; an extension frame is left out.
      *
      * @param state where the message stands as acted on; moved on past what is returned
      * @param response whether the frames are a response's, whose interim (1xx) header sections
@@ -109,11 +117,21 @@ final class Http3Frames {
      */
     List<Http3Frame> onStream(Http3Frame frame, FrameDirection direction, Origin origin, long streamId, FlowContext flow,
             State[] state, boolean response) throws Http3Exception {
-        List<HttpFrame> emitted = intercept(frame, direction, origin, streamId, flow);
-        if (emitted != null) {
+        Throwable failure;
+        try {
+            List<HttpFrame> emitted = intercept(frame, direction, origin, streamId, flow);
             String problem = checkStream(frame, emitted, state, response);
             if (problem == null) return http3(emitted);
-            rejected(frame, streamId, problem);
+            failure = rejected(frame, problem);
+        } catch (Failed e) {
+            failure = e.getCause();
+        }
+        boolean dropped = frame instanceof Http3Frame.Unknown;
+        if (!failures.passes(LOG, logPrefix, HOOK, dropped ? "leaving out an extension frame" : "resetting stream " + streamId,
+                dropped ? null : flow, failure)) {
+            if (dropped) return List.of();
+            throw HookFailures.caused(Http3Exception.streamError(streamId,
+                    io.github.mahmoudimus.http3.Http3ErrorCode.H3_INTERNAL_ERROR, "the frame hook failed"));
         }
         State[] copy = {state[0]};
         String problem = advance(copy, frame, response);
@@ -130,17 +148,44 @@ final class Http3Frames {
      * stricter, SETTINGS sent may change only in extension settings, GOAWAY, MAX_PUSH_ID and
      * CANCEL_PUSH are read-only, and extension frames may be edited, dropped or added.
      */
-    List<Http3Frame> onControl(Http3Frame frame, FrameDirection direction, Origin origin, long streamId) {
-        List<HttpFrame> emitted = intercept(frame, direction, origin, streamId, null);
-        if (emitted == null) return List.of(frame);
-        String problem = checkControl(frame, emitted, direction.inbound());
-        if (problem == null) return http3(emitted);
-        rejected(frame, streamId, problem);
-        return List.of(frame);
+    List<Http3Frame> onControl(Http3Frame frame, FrameDirection direction, Origin origin, long streamId)
+            throws Http3Exception {
+        Throwable failure;
+        try {
+            List<HttpFrame> emitted = intercept(frame, direction, origin, streamId, null);
+            String problem = checkControl(frame, emitted, direction.inbound());
+            if (problem == null) return http3(emitted);
+            failure = rejected(frame, problem);
+        } catch (Failed e) {
+            failure = e.getCause();
+        }
+        boolean connection = frame instanceof Http3Frame.Settings && direction.clientSide();
+        boolean dropped = frame instanceof Http3Frame.Unknown;
+        if (!connection && !dropped) {
+            // Only watched, or a server's connection, which no client sent and others depend on.
+            failures.watched(LOG, logPrefix, HOOK, failure);
+            return List.of(frame);
+        }
+        if (failures.passes(LOG, logPrefix, HOOK, connection ? "closing the connection" : "leaving out an extension frame",
+                null, failure)) {
+            return List.of(frame);
+        }
+        if (dropped) return List.of();
+        throw Http3Exception.connectionError(io.github.mahmoudimus.http3.Http3ErrorCode.H3_INTERNAL_ERROR, "");
     }
 
-    /** What the interceptor returned and added, in order; null if it threw. */
-    private List<HttpFrame> intercept(Http3Frame frame, FrameDirection direction, Origin origin, long streamId, FlowContext flow) {
+    private static final String HOOK = "HTTP/3 frame";
+
+    /** The interceptor failed, with the cause. */
+    private static final class Failed extends Exception {
+        Failed(Throwable cause) {
+            super(null, cause, false, false);
+        }
+    }
+
+    /** What the interceptor returned and added, in order. */
+    private List<HttpFrame> intercept(Http3Frame frame, FrameDirection direction, Origin origin, long streamId, FlowContext flow)
+            throws Failed {
         Context ctx = new Context(origin, streamId, flow);
         HttpFrame result;
         long start = stats.start();
@@ -148,11 +193,9 @@ final class Http3Frames {
             result = interceptor.intercept(frame, direction, ctx);
             stats.end(start);
             stats.frameOutcome(frame, result, !ctx.sent.isEmpty());
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             stats.failed(start);
-            LOG.log(Level.WARNING, "frame interceptor failed on HTTP/3 " + frame.typeName() + " on stream " + streamId
-                    + "; passing the frame on unchanged", e);
-            return null;
+            throw new Failed(e);
         } finally {
             ctx.done = true;
         }
@@ -162,9 +205,9 @@ final class Http3Frames {
         return emitted;
     }
 
-    private static void rejected(Http3Frame frame, long streamId, String problem) {
-        LOG.log(Level.WARNING, "frame interceptor result rejected for HTTP/3 " + frame.typeName() + " on stream " + streamId
-                + ": " + problem + "; passing the frame on unchanged");
+    private HookFailedException rejected(Http3Frame frame, String problem) {
+        stats.errors.inc();
+        return new HookFailedException("", "result rejected for " + frame.typeName() + ": " + problem);
     }
 
     private static List<Http3Frame> http3(List<HttpFrame> emitted) {

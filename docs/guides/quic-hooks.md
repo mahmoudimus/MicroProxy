@@ -89,7 +89,8 @@ had sent it, and does not pass through the hooks.
   The two ids are usually the same.
 - A FIN, and a reset with its code, are passed on.
 - For STOP_SENDING, the other side is asked the same, and the stream is reset towards the side that asked.
-- If your code throws, the bytes are passed on unchanged.
+- If `streamData` or `streamOpened` throws, [the stream is reset](filters.md#when-a-hook-fails). If `quicStart` or
+  `datagram` throws, the connection is closed.
 - Bytes added inside a `streamData` call in the same direction follow the message.
 
 **Flow control** is end to end. A direction is read only as fast as the other side takes its bytes, and the proxy keeps
@@ -183,11 +184,11 @@ streams go on.
 <details markdown>
 <summary>Edge cases of framing</summary>
 
-- A hook that throws, or returns a payload the framer cannot frame, has the message passed on unchanged. For `u16`, that
-  is more than 65535 bytes.
+- A hook that throws, or returns a payload the framer cannot frame, resets the stream. For `u16`, that is more than 65535
+  bytes.
 - `u16` and `u32` lengths are big-endian. `varint` is written in its shortest form.
 - A message too large is noticed as soon as its length arrives, or when its line end does not come in time.
-- Bytes left when a side finishes its stream, not a whole message, are passed on before the FIN.
+- Bytes left when a side finishes its stream, not a whole message, reset it: no hook has seen them.
 - `QuicStreamContext.send` writes bytes as they are, not framed.
 - A direction keeps at most one message's bytes and one read. Without framing or a message hook, nothing is kept.
 - Datagrams are whole messages already, and go to `datagram` (`on_quic_datagram`).

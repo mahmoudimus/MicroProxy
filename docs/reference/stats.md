@@ -225,6 +225,7 @@ its packets in plain fields of its own (`QuicConnection.stats()`, see the
 | `websocket.sessions_active`, `sessions_total` | gauge, counter | WebSocket sessions open / opened |
 | `websocket.frames_rx`, `frames_tx`, `messages_rx`, `messages_tx` | counter | frames read and written, and messages joined for and sent after the message hook, of the sessions whose frames are parsed (those with frame or message hooks) |
 | `websocket.deflate_bytes_saved` | counter | bytes permessage-deflate saved on what the proxy compressed again |
+| `websocket.unjudged` | counter | WebSocket connections ended or refused because their frames could not be shown to a hook that may change or drop them |
 | `websocket.close_codes.<code>` | counter | Close frames by status code, `1000` to `1015` (`1005` when there is none) or `other` (`microproxy_close_code`) |
 
 ## Hooks
@@ -241,7 +242,7 @@ script's stats for a hook are made on its first call.
 
 | stat | type | meaning |
 |---|---|---|
-| `hooks.<family>.invocations`, `errors` | counter | calls, and calls that threw |
+| `hooks.<family>.invocations`, `errors` | counter | calls, and calls that failed: they threw, or returned what they may not. What they were to judge [is not passed on](../guides/filters.md#when-a-hook-fails) |
 | `hooks.<family>.drops`, `rewrites` | counter | calls that dropped what they were given (returned null or nothing) / replaced it, or answered for the server (not for `starlark`) |
 | `hooks.<family>.latency_us` | histogram | microseconds calls took, in buckets of 1, 5, 10, 25, ... 1000000 µs |
 | `hooks.starlark.<script>.<hook>.steps` | histogram | interpreter steps each call ran, in buckets of 10, 100, ... up to the step limit |

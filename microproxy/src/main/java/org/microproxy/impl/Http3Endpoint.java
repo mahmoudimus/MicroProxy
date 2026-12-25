@@ -145,7 +145,8 @@ abstract class Http3Endpoint {
         this.options = server.http3Options;
         this.role = role;
         this.frames = server.frameInterceptor == null ? null
-                : new Http3Frames(server.frameInterceptor, server.stats.hooks.frameInterceptor);
+                : new Http3Frames(server.frameInterceptor, server.stats.hooks.frameInterceptor, server.hookFailures,
+                        logPrefix);
         this.maxFieldSectionSize = profile != null && profile.maxFieldSectionSize() > 0 ? profile.maxFieldSectionSize()
                 : options.maxFieldSectionSize() > 0 ? options.maxFieldSectionSize()
                 : role == Http3StreamValidator.Role.SERVER ? server.requestFieldSectionSize(3)

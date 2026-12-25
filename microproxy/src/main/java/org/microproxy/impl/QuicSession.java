@@ -177,6 +177,8 @@ final class QuicSession implements QuicContext {
     private final ProtocolStats.HookStats streamStats;
     private final ProtocolStats.HookStats datagramStats;
     private final ProtocolStats.HookStats messageStats;
+    /** What becomes of what a hook fails on. */
+    private final HookFailures failures;
     /** Count the messages of framed streams, and the streams reset for what could not be framed. */
     private final ProtocolStats.QuicMessageStats messages;
     private final ReentrantLock lock = new ReentrantLock();
@@ -196,11 +198,13 @@ final class QuicSession implements QuicContext {
      * @param client the client's connection, accepted by the proxy
      * @param server the proxy's connection to the server
      * @param stats counts the hooks' calls and the framed messages
+     * @param failures what becomes of what a hook fails on
      */
     QuicSession(QuicInterceptor hooks, QuicFraming framing, QuicConnection client, QuicConnection server,
             FlowContext flow, HostAndPort target, InetSocketAddress serverAddress, boolean masque, String logPrefix,
-            ProxyStats stats) {
+            ProxyStats stats, HookFailures failures) {
         this.hooks = hooks;
+        this.failures = failures;
         this.framing = framing != null ? framing : QuicFraming.defaults();
         this.streamStats = stats.hooks.quicStream;
         this.datagramStats = stats.hooks.quicDatagram;
@@ -233,13 +237,16 @@ final class QuicSession implements QuicContext {
 
     /** Relays the connection until one side ends it, then closes the other, and calls the last hook. */
     void run() {
+        boolean relays = true;
         if (hooks != null) {
             try {
                 hooks.quicStart(this);
-            } catch (RuntimeException e) {
-                LOG.log(Level.WARNING, logPrefix + "QUIC interceptor's quicStart threw", e);
+            } catch (Throwable e) {
+                // (What it was to prepare, the hooks of the data may judge by.)
+                relays = hookFailed(e);
             }
         }
+        if (!relays) closeFailed();
         start("accept-client", () -> acceptStreams(true));
         start("accept-server", () -> acceptStreams(false));
         start("datagrams-to-server", () -> relayDatagrams(true));
@@ -364,8 +371,11 @@ final class QuicSession implements QuicContext {
                 if (hooks != null) {
                     try {
                         hooks.streamOpened(s);
-                    } catch (RuntimeException e) {
-                        LOG.log(Level.WARNING, logPrefix + "QUIC interceptor's streamOpened threw", e);
+                    } catch (Throwable e) {
+                        if (!hookFailed(e)) {
+                            s.end();
+                            continue;
+                        }
                     }
                 }
                 s.start();
@@ -392,9 +402,12 @@ final class QuicSession implements QuicContext {
                         result = hooks.datagram(new QuicDatagram(data, fromClient, Instant.now()), this);
                         datagramStats.end(start);
                         datagramStats.outcome(data, result);
-                    } catch (RuntimeException e) {
+                    } catch (Throwable e) {
                         datagramStats.failed(start);
-                        LOG.log(Level.WARNING, logPrefix + "QUIC interceptor's datagram threw; passing it on", e);
+                        if (!hookFailed(e)) {
+                            closeFailed();
+                            return;
+                        }
                     }
                 }
                 if (result != null) sendDatagram(to, result);
@@ -430,6 +443,18 @@ final class QuicSession implements QuicContext {
         } catch (IllegalStateException | IllegalArgumentException e) {
             // the peer takes no datagrams, or the path shrank
         }
+    }
+
+    /** Whether what a hook was given goes on as it came. */
+    private boolean hookFailed(Throwable e) {
+        return failures.passes(LOG, logPrefix, "QUIC", "ending its stream, or the connection of a datagram", flow, e);
+    }
+
+    /** Closes both connections, of this client alone, for a hook that failed on them as a whole. */
+    private void closeFailed() {
+        error.compareAndSet(null, new IOException("the QUIC hook failed"));
+        client.close(framing.errorCode(), "");
+        server.close(framing.errorCode(), "");
     }
 
     /** Closes both connections (code 0), ending the session: the proxy is stopping. */
@@ -571,14 +596,14 @@ final class QuicSession implements QuicContext {
                 while (true) {
                     int n = in.read(buf);
                     if (n < 0) {
-                        if (framer != null) leftover(d);
+                        if (framer != null && !leftover(d)) return;
                         finish(d);
                         return;
                     }
                     if (n > 0) {
                         count(d.fromClient, n);
                         if (framer == null) {
-                            message(d, Arrays.copyOf(buf, n));
+                            if (!message(d, Arrays.copyOf(buf, n))) return;
                         } else if (!frames(d, buf, n)) {
                             return;
                         }
@@ -606,8 +631,11 @@ final class QuicSession implements QuicContext {
             }
         }
 
-        /** Bytes read in one direction: through {@code streamData}, then to the other side. */
-        private void message(Direction d, byte[] data) throws IOException {
+        /**
+         * Bytes read in one direction: through {@code streamData}, then to the other side. False when
+         * the stream was reset instead, as the hook failed.
+         */
+        private boolean message(Direction d, byte[] data) throws IOException {
             byte[] result = data;
             if (hooks != null) {
                 d.hookThread = Thread.currentThread();
@@ -616,9 +644,9 @@ final class QuicSession implements QuicContext {
                     result = hooks.streamData(new QuicStreamMessage(data, d.fromClient, Instant.now()), this);
                     streamStats.end(start);
                     streamStats.outcome(data, result == null || result.length == 0 ? null : result);
-                } catch (RuntimeException e) {
+                } catch (Throwable e) {
                     streamStats.failed(start);
-                    LOG.log(Level.WARNING, logPrefix + "QUIC interceptor's streamData threw; passing the bytes on", e);
+                    if (!hookFailed(e)) return end();
                     result = data;
                 } finally {
                     d.hookThread = null;
@@ -628,7 +656,7 @@ final class QuicSession implements QuicContext {
             d.pending = null;
             d.lock.lock();
             try {
-                if (d.ended) return;
+                if (d.ended) return true;
                 if (result != null && result.length > 0) d.out.write(result);
                 if (added != null) {
                     for (byte[] bytes : added) {
@@ -638,20 +666,26 @@ final class QuicSession implements QuicContext {
             } finally {
                 d.lock.unlock();
             }
+            return true;
         }
 
         /**
          * Bytes read in one direction of a framed stream: kept until they make whole messages, each
          * of which goes through {@code streamMessage}. False when the stream was reset instead: a
-         * message too large, or bytes the framer cannot read.
+         * message too large, bytes the framer cannot read, or a hook that failed.
          */
         private boolean frames(Direction d, byte[] buf, int n) throws IOException {
-            for (byte[] whole : d.assembler.add(buf, 0, n)) framed(d, whole);
+            for (byte[] whole : d.assembler.add(buf, 0, n)) {
+                if (!framed(d, whole)) return false;
+            }
             return d.assembler.failure() == null || abort(d, d.assembler.failure());
         }
 
-        /** A whole message: through {@code streamMessage}, then what it returns, framed, to each side. */
-        private void framed(Direction d, byte[] whole) throws IOException {
+        /**
+         * A whole message: through {@code streamMessage}, then what it returns, framed, to each side.
+         * False when the stream was reset instead, as the hook failed.
+         */
+        private boolean framed(Direction d, byte[] whole) throws IOException {
             List<byte[]> same = new ArrayList<>();
             List<byte[]> other = new ArrayList<>();
             messages.messagesRx.inc();
@@ -674,14 +708,13 @@ final class QuicSession implements QuicContext {
                         if (m != null) (m.fromClient() == d.fromClient ? same : other).add(framer.frame(m.data()));
                     }
                 }
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
                 if (returned) {
                     messageStats.errors.inc(); // what it returned could not be framed: counted as called already
                 } else {
                     messageStats.failed(start);
                 }
-                LOG.log(Level.WARNING, logPrefix + "QUIC interceptor's streamMessage threw, or what it returned could"
-                        + " not be framed; passing the message on", e);
+                if (!hookFailed(e)) return end();
                 same = List.of(whole);
                 other = List.of();
             } finally {
@@ -691,7 +724,7 @@ final class QuicSession implements QuicContext {
             d.pending = null;
             d.lock.lock();
             try {
-                if (d.ended) return;
+                if (d.ended) return true;
                 for (byte[] bytes : same) {
                     if (bytes.length > 0) d.out.write(bytes);
                 }
@@ -712,12 +745,17 @@ final class QuicSession implements QuicContext {
                     LOG.log(Level.DEBUG, () -> logPrefix + "dropping a QUIC message for the other side: " + e.getMessage());
                 }
             }
+            return true;
         }
 
-        /** The source finished with bytes that are not a whole message: passed on as they are. */
-        private void leftover(Direction d) throws IOException {
+        /**
+         * The source finished with bytes that are not a whole message, which no hook has seen: false,
+         * as the stream is reset, unless they are to pass.
+         */
+        private boolean leftover(Direction d) throws IOException {
             byte[] rest = d.assembler.rest();
-            if (rest.length == 0) return;
+            if (rest.length == 0) return true;
+            if (!failures.allow) return abort(d, rest.length + " bytes at the end that are not a whole message");
             LOG.log(Level.DEBUG, () -> logPrefix + "QUIC stream " + clientSide.id() + " ended with " + rest.length
                     + " bytes that are not a whole message; passing them on");
             d.lock.lock();
@@ -726,6 +764,7 @@ final class QuicSession implements QuicContext {
             } finally {
                 d.lock.unlock();
             }
+            return true;
         }
 
         /**
@@ -738,6 +777,12 @@ final class QuicSession implements QuicContext {
             messages.framingErrors.inc();
             LOG.log(Level.INFO, logPrefix + "QUIC stream " + clientSide.id() + " to " + target + ": the "
                     + (d.fromClient ? "client" : "server") + " sent " + why + "; resetting the stream with code " + code);
+            return end();
+        }
+
+        /** Resets the stream towards both sides, and asks both to stop sending. Returns false. */
+        private boolean end() {
+            long code = framing.errorCode();
             // Both directions ended first, so that neither passes on what a peer does once it is told
             // (a server that finishes its side when its input is reset), then the resets and stops.
             Direction[] both = {toServer, toClient};

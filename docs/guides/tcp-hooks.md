@@ -53,7 +53,8 @@ WebSockets go to the [WebSocket hooks](websockets.md#websocket-frames-and-messag
 - `TcpContext` has the client connection's `connectionId()` and `clientAddress()`, the target's `host()` and `port()`,
   `sni()`, `alpn()` and `flowContext()`. `tlsIntercepted()` says whether the proxy opened the client's TLS.
 - A `TcpMessage` has a `timestamp()`. You may change `msg.data()` in place and return it.
-- `ctx.send` works at any time while that direction is open. If your code throws, the message is passed on unchanged.
+- `ctx.send` works at any time while that direction is open. If `tcpStart` or `tcpMessage`
+  throws, [the tunnel is closed](filters.md#when-a-hook-fails).
 - Bytes sent from a `tcpMessage` call in the same direction follow the message.
 - Within a direction, calls come in order, and the direction waits for each.
 - A declined ClientHello, or a server that speaks first, also makes a `CONNECT` a tunnel.

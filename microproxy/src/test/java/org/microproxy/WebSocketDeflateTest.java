@@ -278,12 +278,12 @@ class WebSocketDeflateTest {
     }
 
     @Test
-    void anExtensionTheProxyCannotReadLeavesFramesAsTheyAre() throws Exception {
+    void anExtensionTheProxyCannotReadIsRefused() throws Exception {
         startRewriting(TestBootstrap.bootstrap());
-        try (WebSocketPeer.Server server = new WebSocketPeer.Server("x-mystery");
-                WebSocketPeer client = WebSocketPeer.connect(proxy, server.port(), OFFER)) {
-            client.sendText("ping hello");
-            assertEquals("echo:ping hello", client.readMessage().text());
+        try (WebSocketPeer.Server server = new WebSocketPeer.Server("x-mystery")) {
+            java.io.IOException e = org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                    () -> WebSocketPeer.connect(proxy, server.port(), OFFER));
+            assertTrue(e.getMessage().contains("HTTP/1.1 502"), e.getMessage());
             assertTrue(seen.isEmpty(), seen.toString());
         }
     }

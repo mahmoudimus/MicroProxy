@@ -233,6 +233,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     boolean connectUdp;
     /** Sees every HTTP/2 and HTTP/3 frame; null for none. */
     FrameInterceptor frameInterceptor;
+    boolean hookFailureModeAllow;
     ScriptCallObserver scriptCallObserver;
     /** Sees the bytes of raw TCP tunnels; null for none. */
     TcpInterceptor tcpInterceptor;
@@ -376,6 +377,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.http3Options = http3Options;
         c.connectUdp = connectUdp;
         c.frameInterceptor = frameInterceptor;
+        c.hookFailureModeAllow = hookFailureModeAllow;
         c.scriptCallObserver = scriptCallObserver;
         c.tcpInterceptor = tcpInterceptor;
         c.udpInterceptor = udpInterceptor;
@@ -491,6 +493,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("keep_host_header")) withKeepHostHeader(bool(p, "keep_host_header"));
         if (p.containsKey("normalize_path")) withNormalizePath(bool(p, "normalize_path"));
         if (p.containsKey("merge_slashes")) withMergeSlashes(bool(p, "merge_slashes"));
+        if (p.containsKey("hook_failure_mode_allow")) withHookFailureModeAllow(bool(p, "hook_failure_mode_allow"));
         if (p.containsKey("path_with_escaped_slashes_action")) {
             withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.parse(p.getProperty("path_with_escaped_slashes_action")));
         }
@@ -1643,6 +1646,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withFrameInterceptor(FrameInterceptor interceptor) {
         this.frameInterceptor = interceptor;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withHookFailureModeAllow(boolean allow) {
+        this.hookFailureModeAllow = allow;
         return this;
     }
 

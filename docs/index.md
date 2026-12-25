@@ -85,6 +85,7 @@ A Java 21 proxy for HTTP/1, HTTP/2, HTTP/3 and SOCKS that can look inside TLS. I
 | [Open HTTPS (MITM)](guides/mitm.md) | Certificates made per host, and rules for what to leave alone. | `--mitm` |
 | [Filters](guides/filters.md) | Java hooks on requests and responses, streamed or whole. LittleProxy's API. | in Java |
 | [Scripts](guides/scripting.md) | The same in Starlark, sandboxed, reloaded when the file changes. | `--script <file.star>` |
+| [Failing hooks](guides/filters.md#when-a-hook-fails) | A filter, interceptor or script that fails lets nothing pass. | on; `--hook-failure-mode-allow` turns it off |
 | [Ready-made rules](guides/addons.md) | Serve local files, redirect, edit bodies and headers, block. mitmproxy's syntax. | `--map-local`, `--modify-body`, `--block-list` |
 | [Record and replay](guides/addons.md#har-files) | Save traffic as HAR, answer from it later. | `--save-har <file>`, `--server-replay` |
 | [WARC archives](guides/warc.md) | Archive traffic for web archive tools, and read it back. | see the guide |

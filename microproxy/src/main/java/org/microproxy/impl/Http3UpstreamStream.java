@@ -105,6 +105,7 @@ final class Http3UpstreamStream extends ServerConnection {
                     account.count(false, n);
                 });
         if (tracked != null) writer.afterWrite = tracked::drain;
+        writer.onUnjudged = reader::unjudged;
         reader.headRequest = headRequest;
         reader.flow = flowContext;
         writer.flow = flowContext;

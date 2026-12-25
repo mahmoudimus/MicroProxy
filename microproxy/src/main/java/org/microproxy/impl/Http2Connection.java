@@ -732,7 +732,15 @@ final class Http2Connection extends Http2Endpoint {
             case Frame.Data d -> {
                 int id = d.streamId();
                 int wire = d.flowControlledLength();
-                for (Http2Frame f : received(Http2Frames.toPublic(d))) {
+                List<Http2Frame> acted;
+                try {
+                    acted = received(Http2Frames.toPublic(d));
+                } catch (Http2Exception e) {
+                    // (The connection's window goes back, for its other streams.)
+                    onData(id, wire, EMPTY, false);
+                    throw e;
+                }
+                for (Http2Frame f : acted) {
                     if (f instanceof Http2Frame.Data x) {
                         onData(id, wire, x.data(), x.endStream());
                         wire = 0;
@@ -879,7 +887,20 @@ final class Http2Connection extends Http2Endpoint {
             return;
         }
         Frame.PrioritySpec priority = h.priority();
-        for (Http2Frame f : received(new Http2Frame.Headers(id, Http2Frames.fields(fields), h.endStream()))) {
+        List<Http2Frame> acted;
+        try {
+            acted = received(new Http2Frame.Headers(id, Http2Frames.fields(fields), h.endStream()));
+        } catch (Http2Exception e) {
+            // (The client opened the stream, whatever became of it: its next frames are late ones.)
+            stateLock.lock();
+            try {
+                if (id > lastStreamId) lastStreamId = id;
+            } finally {
+                stateLock.unlock();
+            }
+            throw e;
+        }
+        for (Http2Frame f : acted) {
             if (f instanceof Http2Frame.Headers x) {
                 onHeaders(id, x.endStream(), priority, Http2Frames.codecFields(x.fields()), null, false);
                 priority = null;
@@ -1651,6 +1672,11 @@ final class Http2Connection extends Http2Endpoint {
         }
         s.tellEnded();
         return code;
+    }
+
+    @Override
+    void unjudged(Http2Exception e) {
+        resetStream(e.streamId(), e.errorCode(), e);
     }
 
     /** Resets stream {@code id} for a stream error (or refuses it), telling its exchange. */
