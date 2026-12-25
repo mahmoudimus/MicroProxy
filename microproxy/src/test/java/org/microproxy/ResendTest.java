@@ -98,7 +98,6 @@ class ResendTest {
         private final CountDownLatch all = new CountDownLatch(ALL);
         private final CountDownLatch leave = new CountDownLatch(1);
         private final AtomicInteger leaving = new AtomicInteger();
-        private final AtomicInteger left = new AtomicInteger();
         /** The connections that ended after {@link #leave}: nothing more comes on them. */
         private final AtomicInteger over = new AtomicInteger();
         private final List<Socket> connections = new CopyOnWriteArrayList<>();
@@ -166,7 +165,6 @@ class ResendTest {
                         } else {
                             s.shutdownOutput();
                         }
-                        left.incrementAndGet();
                         try {
                             if (!s.isClosed() && in.read() >= 0) received.add(connection + " more");
                         } finally {
@@ -185,11 +183,9 @@ class ResendTest {
         }
 
         /** The server closes its connections, as the proxy can see from then on. */
-        void leave() throws InterruptedException {
+        void leave() {
             leave.countDown();
-            TestSupport.eventually("the server to close its connections", () -> left.get() == leaving.get());
-            // (A close goes on through another proxy, which tells nobody.)
-            if (throughAnotherProxy) Thread.sleep(300);
+            IdleLookProbe.awaitClosed(port(), leaving.get());
         }
 
         /** The requests, once the connections the server closed are gone. */
@@ -261,7 +257,6 @@ class ResendTest {
 
     private Relay relay;
     private boolean relayed;
-    private boolean throughAnotherProxy;
     private HttpProxyServer proxy;
     private Origin origin;
     private InetSocketAddress proxyAddress;
@@ -274,7 +269,6 @@ class ResendTest {
     private Client client(Way way, HttpProxyServerBootstrap bootstrap) throws Exception {
         boolean tls = way == Way.TLS_HTTP1 || way == Way.TLS_HTTP2 || way == Way.TLS_CHAINED
                 || way == Way.TLS_CHAINED_HTTP2;
-        throughAnotherProxy = way == Way.TLS_CHAINED || way == Way.TLS_CHAINED_HTTP2;
         origin = new Origin(tls);
         if (relayed) {
             relay = new Relay(origin.server.getLocalPort());

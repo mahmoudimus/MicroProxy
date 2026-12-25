@@ -1147,7 +1147,6 @@ class MaxStreamDurationSetupTest {
         try {
             AtomicInteger connections = new AtomicInteger();
             CountDownLatch leave = new CountDownLatch(1);
-            CountDownLatch left = new CountDownLatch(1);
             CountDownLatch closed = new CountDownLatch(1);
             TestSupport.RawServer server = closing(TestSupport.rawServer(s -> {
                 switch (connections.incrementAndGet()) {
@@ -1157,7 +1156,6 @@ class MaxStreamDurationSetupTest {
                         TestSupport.write(tls.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
                         leave.await();
                         s.close();
-                        left.countDown();
                     }
                     case 2 -> {
                         try {
@@ -1173,7 +1171,7 @@ class MaxStreamDurationSetupTest {
             Socket client = client();
             assertEquals(200, RawProxyClient.exchange(client, get("http://localhost/", "")).status());
             leave.countDown();
-            left.await();
+            org.microproxy.impl.IdleLookProbe.awaitClosed(server.port(), 1);
             assertEndsAtItsLimit(client, get("http://localhost/", LIMITED + "Content-Length: 0\r\n").replaceFirst("GET", method));
             assertTrue(closed.await(LATE_MILLIS, TimeUnit.MILLISECONDS), "the connection being set up was not closed");
             if (method.equals("POST")) {

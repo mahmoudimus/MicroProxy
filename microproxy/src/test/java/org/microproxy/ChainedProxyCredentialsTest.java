@@ -31,6 +31,7 @@ import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.IdleLookProbe;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /**
@@ -350,11 +351,13 @@ class ChainedProxyCredentialsTest {
                     "GET http://elsewhere.test/x HTTP/1.1\r\nHost: elsewhere.test\r\n\r\n");
             assertEquals(200, ChainTestSupport.status(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n")));
             if (!read) {
-                TestSupport.eventually("the server to close", () -> chained.ended.get() == 1);
-                // (Idle for long enough that the proxy looks.)
-                Thread.sleep(150);
+                IdleLookProbe.awaitClosed(target.address().getPort(), 1);
+                // (However short it was idle.)
+                IdleLookProbe.always(true);
             }
             assertEquals(read ? 502 : 403, ChainTestSupport.status(ChainTestSupport.connect(client, "elsewhere.test:443")));
+        } finally {
+            IdleLookProbe.always(false);
         }
         assertEquals(List.of(List.of("hop"), List.of("hop")),
                 target.seen.stream().map(r -> r.header("X-Hop")).toList());
@@ -363,8 +366,6 @@ class ChainedProxyCredentialsTest {
     /** A chained proxy that opens tunnels. */
     private final class Tunnels {
         final List<Seen> connects = new CopyOnWriteArrayList<>();
-        /** The tunnels whose target closed, as the proxy can see. */
-        final AtomicInteger ended = new AtomicInteger();
         final TestSupport.RawServer server = TestSupport.rawServer(s -> {
             Seen connect = read(s.getInputStream());
             connects.add(connect);
@@ -375,7 +376,6 @@ class ChainedProxyCredentialsTest {
                     try {
                         to.getInputStream().transferTo(s.getOutputStream());
                         s.shutdownOutput();
-                        ended.incrementAndGet();
                     } catch (IOException e) {
                         // the tunnel ended
                     }
