@@ -1648,6 +1648,11 @@ final class ClientConnection implements Runnable {
         this.pinnedServer = address;
     }
 
+    /** The connection is the session that {@code ex}, a CONNECT, opened: its requests are that one's user's, as a filter named it. */
+    private void sessionOf(Exchange ex) {
+        clientDetails.setUserName(ex.flow.getClientDetails().getUserName());
+    }
+
     /** Gives this session's connection the client of the exchange that opened it: the address a trusted hop gave, and the credential. */
     private void inheritClient(ClientFlowContext opener) {
         // (An HTTP/2 or HTTP/3 stream's user is its own, not the connection's: the opener's.)
@@ -2944,12 +2949,21 @@ final class ClientConnection implements Runnable {
         // Before anything reads its URL: a token in it is taken out.
         JwtAuthentication.Tokens tokens = server.jwt == null || implicitConnect || socksConnect != 0
                 || ProxyUtils.isCONNECT(request) ? null : server.jwt.arrived(request);
+        if (!agentTunnel) {
+            // (Logs take it for the path the client asked for, and only a proxy that rewrote that one may say so.
+            // Down an agent's tunnel, the relay has seen to it.)
+            request.headers().removeIf(name -> TunnelIdentity.sameField(name, RouteTable.ORIGINAL_PATH));
+        }
         if (server.proxyAuthenticator != null && mitmHostAndPort == null
                 && (channel.multiplexed() || mustAuthenticate(request, implicitConnect || socksConnect != 0))) {
             // To be authenticated: refused before that (its fields, its framing, its target, its
             // Host, overload, path normalization, ...), it is logged and counted as no one's, not as
             // the user of the request before it.
             channel.flowContext().unauthenticated();
+        } else {
+            // (Whom a filter names is the user of this request, not of the connection's next, which may be another
+            // client's behind the same hop, nor of its other streams.)
+            channel.flowContext().exchangeUser(clientDetails.getUserName());
         }
         // Header names first, for every protocol: what the trackers, authentication and filters see
         // has no dropped field, and a refused request reaches none of them. (A made-up CONNECT has
@@ -3003,6 +3017,12 @@ final class ClientConnection implements Runnable {
         // Its trailers too, once read, before they go on (outermost, for HeaderNameRules.refused).
         java.util.function.Predicate<String> not = tokens == null ? unwanted : unwanted == null ? server.jwt::writes : unwanted.or(server.jwt::writes);
         body = HeaderNameRules.checkTrailers(underscores, not, body, channel.flowContext(), server.stats.http);
+        // (From here on, what is changed in the head is taken out of the trailers: trailersToServer. What was taken out
+        // before is judged by its own rules: above, by TunnelIdentity.arrived, and the path before a rewrite here.)
+        if (body.hasBody()) {
+            HeaderChanges.track(request.headers(), agentTunnel ? name -> false
+                    : name -> TunnelIdentity.sameField(name, RouteTable.ORIGINAL_PATH));
+        }
         boolean keepAlive = channel.clientKeepAlive(request);
         if (http1RequestLimitReached(channel, request)) {
             // max_requests_per_connection: this is the last request; its response says Connection: close.
@@ -3163,6 +3183,7 @@ final class ClientConnection implements Runnable {
                     recordExchange(ex);
                 }
             }
+            ex.flow.ownUser(clientDetails.getUserName());
             // The credentials were for this proxy, whatever their scheme: never forward them. Inside
             // an intercepted session they are the intercepted server's (a CONNECT forwarded there).
             if (mitmHostAndPort == null) request.headers().remove(HttpHeaderNames.PROXY_AUTHORIZATION);
@@ -5226,7 +5247,7 @@ final class ClientConnection implements Runnable {
         }
         // A relay's MicroProxy-User is its own, whatever proxyToServerRequest filters set.
         if (ex.tunnelBackend != null) {
-            TunnelIdentity.toTunnel(ex.request, ex.flow.getClientDetails().getUserName());
+            userToTunnel(ex);
             TunnelIdentity.toldToTunnel(ex.request, ex.flow.getForwardedFields());
         }
         SessionFailure unreached = conn == null ? sessionFailure.get() : null;
@@ -5766,6 +5787,7 @@ final class ClientConnection implements Runnable {
      */
     private void tunnelRequestArrived(Exchange ex) {
         if (server.relay != null) {
+            ex.flow.relayed();
             ex.flow.exchangeUser(ex.streamAuthenticated ? ex.streamUser
                     : server.proxyAuthenticator != null ? clientDetails.getUserName() : null);
         }
@@ -5825,7 +5847,7 @@ final class ClientConnection implements Runnable {
         // Who the user is, for the agent to pass on (forwardUser): the exchange's own
         // (tunnelRequestArrived, updated by authorizeTunnelBackend), which proxyToServerRequest
         // filters see; set again after them.
-        TunnelIdentity.toTunnel(ex.request, ex.flow.getClientDetails().getUserName());
+        userToTunnel(ex);
         String host = ex.request.headers().get(HttpHeaderNames.HOST);
         if (host == null || host.isBlank()) {
             // (HTTP/1.0, or HTTP/2 or HTTP/3 without :authority.) The agent gets a valid authority.
@@ -5912,6 +5934,7 @@ final class ClientConnection implements Runnable {
             return null;
         }
         String name = ex.flow.getClientDetails().getUserName();
+        if (name != null && !name.isEmpty() && !TunnelIdentity.isFieldValue(name)) server.userNotSent(name);
         String user = name == null || name.isEmpty() || !TunnelIdentity.isFieldValue(name) ? null
                 : TunnelIdentity.fieldValue(name);
         InvertingProxyExchanges.Exchange offered = exchanges.offer(ex.tunnelBackend, user);
@@ -6565,6 +6588,7 @@ final class ClientConnection implements Runnable {
             Runnable finish = () -> {
                 stripRequestHeaders(request.headers());
                 traceUpstream(ex, request.headers());
+                if (request instanceof FullHttpRequest full) trailersToServer(ex, full.trailingHeaders());
                 HttpCodec.frame(request, !conn.multiplexed());
             };
             if (ex.hopChanges != null) ex.hopChanges.make(request, finish);
@@ -7195,7 +7219,7 @@ final class ClientConnection implements Runnable {
                 conn.chainedProxy.filterRequest(content);
             }
             try {
-                conn.writeContent(content);
+                writeContent(ex, conn, content);
             } catch (IOException e) {
                 throw new ServerWriteFailure(e);
             }
@@ -7472,14 +7496,31 @@ final class ClientConnection implements Runnable {
                 // No retry may follow it, so the retry before, if any, is over (Envoy drops its
                 // retry state on a 1xx): its max_retries slot goes back now, not when the body ends.
                 releaseRetry(ex);
-                // (Its Connection field is about the connection to the server, as a final response's is.)
-                applyConnectionTokens(response);
-                if (!server.transparent) ProxyUtils.stripHopByHopHeaders(response.headers());
+                interimToClient(ex, response);
                 writeToClient(ex.channel, () -> ex.channel.writeInformational(response));
                 continue;
             }
             return response;
         }
+    }
+
+    /**
+     * Makes of an interim ({@code 1xx}) response what the client gets. All that is done to the fields of a final
+     * response ({@link #relayResponse}) is done here too: what is taken from one would else reach the client in
+     * the other. No filter sees it. So where there are any, only its {@code Link} goes on, which is what a
+     * {@code 103} is for: nobody can tell which other field one of them would have removed.
+     */
+    private void interimToClient(Exchange ex, HttpResponse response) {
+        HttpHeaders headers = response.headers();
+        applyConnectionTokens(response);
+        if (ex.filters != NOOP) headers.removeIf(name -> !name.equalsIgnoreCase("Link"));
+        if (ex.routed != null) {
+            // (A 100 asks for the body and says no more: nothing is added to it.)
+            boolean tells = response.status().code() != 100;
+            RouteTable.change(headers, ex.routed.responseHeadersToRemove(), tells ? ex.routed.responseHeadersToAdd() : List.of());
+        }
+        if (!server.transparent) ProxyUtils.stripHopByHopHeaders(headers);
+        if (stripsAltSvcH3(ex)) AltSvc.stripHttp3(headers);
     }
 
     /** Relays a response (head and body) from the server to the client. */
@@ -7492,8 +7533,9 @@ final class ClientConnection implements Runnable {
                 ? response.headers().getAllElements(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS) : List.of();
         int upstreamStatus = conn.responseStatus(response);
         ex.flow.upstreamStatus(upstreamStatus);
-        if (server.http3Origins != null && ex.upstreamTls && !(conn instanceof Http3UpstreamStream)) {
-            // Before filters or the h3 stripping see it: the server may speak HTTP/3.
+        if (server.http3Origins != null && ex.upstreamTls && !(conn instanceof Http3UpstreamStream)
+                && conn.toNamesAddress()) {
+            // Before filters or the h3 stripping see it: the server may speak HTTP/3. (What is learned is for all.)
             server.http3Origins.learn(conn.hostAndPort, response.headers());
         }
         // (As a request's: before anything sees the response, or adds to it.)
@@ -7939,7 +7981,7 @@ final class ClientConnection implements Runnable {
             }
             if (eof) {
                 try {
-                    conn.writeEnd(ex.body.trailers());
+                    writeEnd(ex, conn);
                 } catch (IOException e) {
                     throw new ServerWriteFailure(e);
                 }
@@ -8012,7 +8054,7 @@ final class ClientConnection implements Runnable {
             pump.bodyRead = true;
         }
         try {
-            conn.writeEnd(ex.body.trailers());
+            writeEnd(ex, conn);
             turns.whole(System.nanoTime());
         } catch (IOException e) {
             if (pump != null && pump.abandoned) return false;
@@ -9586,6 +9628,7 @@ final class ClientConnection implements Runnable {
             }
         }
         // The CONNECT exchange is over; the requests that follow are exchanges of their own.
+        sessionOf(ex);
         endExchange(ex);
         try (DestinationGuard.Scope none = server.destinations.allowance(null)) {
             serveRequests();
@@ -10099,6 +10142,7 @@ final class ClientConnection implements Runnable {
             sessionTakesOver(conn);
         }
         // The CONNECT exchange is over; the requests inside the session are exchanges of their own.
+        sessionOf(ex);
         endExchange(ex);
         try (DestinationGuard.Scope none = server.destinations.allowance(null)) {
             if (server.http2 && "h2".equals(tls.getApplicationProtocol())) {
@@ -10149,6 +10193,7 @@ final class ClientConnection implements Runnable {
         // The CONNECT exchange is over for its filters; the session is a tunnel of its own now,
         // which the access log records, as the CONNECT's, when it closes.
         ex.deferRecord = true;
+        sessionOf(ex);
         endExchange(ex);
         if (!holdForTunnel(ex, conn)) {
             recordExchange(ex);
@@ -13872,6 +13917,37 @@ final class ClientConnection implements Runnable {
         for (String name : server.strippedRequestHeaders) {
             headers.remove(name);
         }
+    }
+
+    // A request's trailers go to a server in three ways, each after every filter: with a body that was held whole
+    // (send), with the last piece of one that filters see (writeContent), and after one that they do not (writeEnd).
+    // Nothing else may write a request's end.
+
+    private static void writeContent(Exchange ex, ServerConnection conn, HttpContent content) throws IOException {
+        if (content instanceof LastHttpContent last) trailersToServer(ex, last.trailingHeaders());
+        conn.writeContent(content);
+    }
+
+    private static void writeEnd(Exchange ex, ServerConnection conn) throws IOException {
+        conn.writeEnd(trailersToServer(ex, ex.body.trailers()));
+    }
+
+    /**
+     * Takes out of a request's trailers what was removed, replaced or added in its head since it arrived: by the
+     * proxy, a route, a filter or a script ({@link HeaderChanges}). Some servers read the ones as the others.
+     *
+     * @return {@code trailers}
+     */
+    private static HttpHeaders trailersToServer(Exchange ex, HttpHeaders trailers) {
+        if (trailers != null && !trailers.isEmpty()) HeaderChanges.apply(ex.request.headers(), trailers);
+        return trailers;
+    }
+
+    /** {@link TunnelIdentity#toTunnel} for the exchange's user. */
+    private void userToTunnel(Exchange ex) {
+        String user = ex.flow.getClientDetails().getUserName();
+        if (user != null && !user.isEmpty() && !TunnelIdentity.isFieldValue(user)) server.userNotSent(user);
+        TunnelIdentity.toTunnel(ex.request, user);
     }
 
     private static void addUpstreamProxyAuthorization(HttpHeaders headers, ChainedProxy proxy) {

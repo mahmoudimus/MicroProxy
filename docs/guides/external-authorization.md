@@ -37,7 +37,7 @@ MicroProxy.bootstrap().plusFiltersSource(authz).start();
 
 - **The service gets only the headers you name**, `Authorization` included. None are sent by default.
 - **Clients cannot fake the headers the service sets.** Their own copies of `allowedUpstreamHeaders` are removed from every
-  request, even when the service sends none.
+  request, even when the service sends none, and from its trailers.
 - Do not list those headers in `--strip-request-headers`. That runs last, and would remove the service's values.
 
 > **Turn on [path normalization](../security.md#paths-that-hide-from-your-rules) if the service decides by path.** The

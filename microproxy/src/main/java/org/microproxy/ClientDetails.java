@@ -19,6 +19,10 @@ public final class ClientDetails {
     /**
      * Sets the authenticated user name.
      *
+     * <p>A filter that sets it on {@link FlowContext#getClientDetails()} names the user of its own exchange: limits,
+     * logs and cookie jars go by it, and the connection's next request starts without it. A {@code CONNECT}'s user
+     * is that of the requests in its session too.
+     *
      * @param userName the authenticated user name, or {@code null} if unknown
      */
     public void setUserName(String userName) {

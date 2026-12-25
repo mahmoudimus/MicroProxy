@@ -256,25 +256,24 @@ public final class BrowserProfile {
         Objects.requireNonNull(headers, "headers");
         headers.remove(HttpHeaderNames.VIA);
         List<Map.Entry<String, String>> original = new ArrayList<>(headers.entries());
-        List<Map.Entry<String, String>> out = new ArrayList<>(original.size() + requestHeaders.size());
+        HttpHeaders out = new HttpHeaders();
         for (Map.Entry<String, String> browser : requestHeaders) {
             String name = browser.getKey();
             boolean sent = original.stream().anyMatch(e -> e.getKey().equalsIgnoreCase(name));
             boolean userAgent = name.equals("user-agent");
             if (sent && !(userAgent && replaceUserAgent)) {
                 for (Map.Entry<String, String> e : original) {
-                    if (e.getKey().equalsIgnoreCase(name)) out.add(e);
+                    if (e.getKey().equalsIgnoreCase(name)) out.add(e.getKey(), e.getValue());
                 }
             } else if (!name.equals("accept-encoding")) {
-                out.add(browser);
+                out.add(name, browser.getValue());
             }
         }
         for (Map.Entry<String, String> e : original) {
             boolean browsers = requestHeaders.stream().anyMatch(b -> b.getKey().equalsIgnoreCase(e.getKey()));
-            if (!browsers) out.add(e);
+            if (!browsers) out.add(e.getKey(), e.getValue());
         }
-        headers.clear();
-        for (Map.Entry<String, String> e : out) headers.add(e.getKey(), e.getValue());
+        headers.set(out);
     }
 
     /**

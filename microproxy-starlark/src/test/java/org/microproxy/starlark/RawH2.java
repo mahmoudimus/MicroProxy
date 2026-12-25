@@ -78,6 +78,20 @@ public final class RawH2 implements AutoCloseable {
         writer.flush();
     }
 
+    /** Sends a {@code POST} with {@code fields}, a body and {@code trailers}, each a list of name, value pairs. */
+    public void post(int stream, String path, List<String> fields, String body, List<String> trailers) throws IOException {
+        List<HeaderField> head = new ArrayList<>(List.of(new HeaderField(":method", "POST"), new HeaderField(":scheme", "http"),
+                new HeaderField(":authority", authority), new HeaderField(":path", path)));
+        for (int i = 0; i < fields.size(); i += 2) head.add(new HeaderField(fields.get(i), fields.get(i + 1)));
+        writer.writeHeaders(stream, encoder.encode(head), false);
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        writer.writeData(stream, b, 0, b.length, false);
+        List<HeaderField> last = new ArrayList<>();
+        for (int i = 0; i < trailers.size(); i += 2) last.add(new HeaderField(trailers.get(i), trailers.get(i + 1)));
+        writer.writeHeaders(stream, encoder.encode(last), true);
+        writer.flush();
+    }
+
     public void frame(Frame frame) throws IOException {
         writer.writeFrame(frame);
         writer.flush();

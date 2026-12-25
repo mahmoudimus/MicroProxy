@@ -309,6 +309,12 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     }
 
     @Override
+    boolean toNamesAddress() {
+        // (A coalesced one may be so by the server's word, in an ORIGIN frame.)
+        return !coalesced && connection.carrier.toNamesAddress();
+    }
+
+    @Override
     boolean toOwnAddress() {
         return connection.carrier.toOwnAddress();
     }

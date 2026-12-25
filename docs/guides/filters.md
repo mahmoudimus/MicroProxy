@@ -268,6 +268,9 @@ that asks for a password, which is sent before filters are made.
 `FullFlowContext` adds `getRemoteAddress()`, the server or chained proxy. `getHttpVersion()` is what the client speaks:
 HTTP/1.1, HTTP/2 or HTTP/3.
 
+A filter may name the user with `getClientDetails().setUserName(...)`. The name holds for that request, or for the session if
+the request is a `CONNECT`. Name it for each request.
+
 <details markdown>
 <summary>Where each address comes from</summary>
 

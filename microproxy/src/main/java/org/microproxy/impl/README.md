@@ -1374,7 +1374,7 @@ clusters drawn by weight. `RoutePath` (shared with `TunnelRouter`) is the path b
 and how both find a path whose route depends on escaped slashes.
 
 `RouteTable.route` also changes the request as its route says, before a cluster's endpoint is picked: its path
-(`RouteRewrite`), `x-envoy-original-path` (always removed first) and its header fields. `proxyToCluster` sets the `Host`:
+(`RouteRewrite`), `x-envoy-original-path` (a client's is removed as it arrives) and its header fields. `proxyToCluster` sets the `Host`:
 `Exchange.keepsHost` says that a retry leaves it. `Exchange.routed` is the route while the request is with its cluster,
 for the response's fields, which change before the filters see the head. A route without clusters gives `Answered`, and
 `answerByRoute` sends it. The scheme routes match is fixed as the request arrives (`Exchange.clientScheme`).
@@ -1485,7 +1485,8 @@ authentication and before the filters are made. It removes `MicroProxy-User` (an
 `_` spelling) and, on an agent with `stripAuthorization`, `Authorization`, and wraps the body so
 its trailers lose them too (`StrippedTrailers`). An agent keeps `MicroProxy-User` only with
 `forwardUser` on a request from one of its tunnels (`ClientConnection.agentTunnel`, set by
-`TunnelAgent.serve`). On a relay, `tunnelRequestArrived` gives the exchange's flow its own
+`TunnelAgent.serve`). `serveRequest` gives every exchange its own `ClientDetails`, so that a name a filter sets is that
+exchange's; `sessionOf` hands a CONNECT's to its session. On a relay, `tunnelRequestArrived` gives the exchange's flow its own
 `ClientDetails` (`ClientFlowContext.exchangeUser`, cleared by `startExchange`), starting as
 `Exchange.streamUser`, which `authenticateStream` records for an HTTP/2 or HTTP/3 stream, else the
 connection's authenticated user, else none: a name a filter sets stays that exchange's, never a

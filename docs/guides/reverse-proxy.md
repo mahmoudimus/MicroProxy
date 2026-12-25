@@ -337,8 +337,8 @@ ReverseRoutes.route().pathPrefix("/api").to(api)
 | `host_rewrite_literal:app.internal` | `hostRewriteLiteral(...)` | sends this `Host` |
 | `auto_host_rewrite:true` or `false` | `autoHostRewrite(...)` | sends the server's own name as `Host`, or the client's, whatever `--keep-host-header` says |
 | `request_headers_to_add:X-Env=blue` | `requestHeadersToAdd(...)` | sends this header in place of the client's |
-| `request_headers_to_append:X-Env=blue` | `requestHeadersToAppend(...)` | sends it after the client's |
-| `request_headers_to_remove:X-Env` | `requestHeadersToRemove(...)` | removes it |
+| `request_headers_to_append:X-Env=blue` | `requestHeadersToAppend(...)` | sends it after the client's. A trailer of that name from the client is removed, as for the others |
+| `request_headers_to_remove:X-Env` | `requestHeadersToRemove(...)` | removes it, from trailers too |
 | the same with `response_` | `responseHeaders...` | for responses, also the route's own |
 
 This makes `/service/foo/v1/api` into `/v1/api/instance/foo`:
@@ -348,8 +348,8 @@ This makes `/service/foo/v1/api` into `/v1/api/instance/foo`:
 ```
 
 - **The query stays** as it is.
-- **The server finds the path before** in `x-envoy-original-path`. A client cannot send that header: routes always
-  remove it.
+- **The server finds the path before** in `x-envoy-original-path`. A client cannot send that header: the proxy always
+  removes it, with or without routes.
 - **Who sees which path:** the server, mirrors, retries and `proxyToServerRequest` hooks see the new one. Everything
   before sees the client's: `clientToProxyRequest` filters, scripts, external authorization, rate limits, the cache,
   access logs and traces.
@@ -883,7 +883,7 @@ A forward proxy does none of this by default ([why](../security.md#paths-that-hi
 |---|---|---|
 | `keep`, the default of a forward proxy | `KEEP_UNCHANGED` | goes on as it is |
 | `reject`, the default of a reverse proxy | `REJECT_REQUEST` | gets `400` |
-| `redirect` | `UNESCAPE_AND_REDIRECT` | gets `307` to the path with real slashes |
+| `redirect` | `UNESCAPE_AND_REDIRECT` | gets `307` to the path with real slashes, but one at the start: `//host` would lead to another site |
 | `unescape` | `UNESCAPE_AND_FORWARD` | goes on with real slashes; do not use it when a later hop controls access by path |
 
 **Without these settings,** `--block-list` still refuses every spelling, and other URL rules (`~u`) remove dot segments. Your

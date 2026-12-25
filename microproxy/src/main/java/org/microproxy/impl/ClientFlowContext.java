@@ -29,7 +29,7 @@ import org.microproxy.http.HttpRequest;
  * made from it read the same record. Recording costs a few stores into fields allocated once per
  * connection (or stream).
  */
-final class ClientFlowContext extends FlowContext {
+final class ClientFlowContext extends FlowContext implements RelayedUser {
 
     /** What was told that the request was let in, until it is told of the end; null for none. The serving thread's. */
     private DownstreamConnectionLimits.Permit letInBy;
@@ -123,7 +123,7 @@ final class ClientFlowContext extends FlowContext {
      */
     private java.util.function.Supplier<RouteTable.Arrival> arrivingRoute;
     private RouteTable.Arrival arrivedOn = RouteTable.Arrival.NONE;
-    /** A relay's current exchange's own client details ({@link #exchangeUser}), or null for the connection's. */
+    /** The current exchange's own client details ({@link #exchangeUser}), or null for the connection's. */
     private volatile ClientDetails exchangeDetails;
     /** The current exchange is to be authenticated, and has not been yet ({@link #unauthenticated}). */
     private volatile boolean unauthenticated;
@@ -421,6 +421,7 @@ final class ClientFlowContext extends FlowContext {
             arrivedOn = RouteTable.Arrival.NONE;
         }
         exchangeDetails = null;
+        relayed = false;
         unauthenticated = false;
         // (A stream's own flow starts no one's, never the connection's.)
         if (ownStream) unauthenticated();
@@ -755,7 +756,7 @@ final class ClientFlowContext extends FlowContext {
     }
 
     /**
-     * Gives the current exchange (a relay's user request) client details of its own, with the
+     * Gives the current exchange client details of its own, with the
      * connection's client address and {@code user}, until the next exchange starts: the user its
      * filters and scripts set ({@link ClientDetails#setUserName}) stays the exchange's, not a later
      * one's on the connection, nor another stream's, which share the connection's details.
@@ -767,6 +768,25 @@ final class ClientFlowContext extends FlowContext {
         own.setClientAddress(super.getClientDetails().getClientAddress());
         own.setUserName(user);
         exchangeDetails = own;
+    }
+
+    /** Whether the exchange is a relay's. */
+    private volatile boolean relayed;
+
+    void relayed() {
+        relayed = true;
+    }
+
+    @Override
+    public boolean hasRelayedUser() {
+        if (!relayed) return false;
+        String user = getClientDetails().getUserName();
+        return user != null && !user.isEmpty();
+    }
+
+    /** {@link #exchangeUser}, unless the exchange has details of its own. */
+    void ownUser(String user) {
+        if (exchangeDetails == null) exchangeUser(user);
     }
 
     /** The current exchange's own client details ({@link #exchangeUser}), else the connection's. */

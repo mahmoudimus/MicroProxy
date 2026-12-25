@@ -46,7 +46,7 @@ import org.microproxy.impl.StoredResponse;
  * <ul>
  *   <li><b>Storing:</b> complete responses to {@code GET}, up to {@link Builder#maxEntrySize}, that
  *       are storable for a shared cache: not {@code no-store} or {@code private}, not to requests
- *       with {@code Authorization} or {@code Cookie} (unless {@code public} or {@code s-maxage}, or for
+ *       with {@code Authorization}, {@code Cookie} or {@code MicroProxy-User} (unless {@code public} or {@code s-maxage}, or for
  *       {@code Authorization} {@code must-revalidate}), not {@code Vary: *}, not setting cookies (whatever they say), and
  *       not those that say nothing of caching: neither a lifetime, nor {@code Last-Modified}, nor an
  *       {@code ETag}. What is stored for others is not given to a request with {@code Authorization}
@@ -844,12 +844,15 @@ public final class HttpCache implements HttpFiltersSource {
          * Whether a response with {@code cc} may be shared though the request's fields say who the client
          * is. For {@code Authorization} RFC 9111 section 3.5 names what permits it. A {@code Cookie} needs a
          * response that says it is for all: servers send {@code must-revalidate} with the pages behind a
-         * session's cookie, too.
+         * session's cookie, too. So it is with the user whom a relay names to its agent: a server that makes
+         * pages by it need not know that they are kept.
          */
         private boolean allows(CacheControl cc, HttpRequest req) {
             if (cc.has("public") || cc.has("s-maxage")) return true;
             // (A token that the proxy verified may be in no field any more. Without a context, who can tell.)
             return ctx != null && ctx.verifiedIdentity().isEmpty() && !req.headers().contains("Cookie")
+                    && !req.headers().contains(org.microproxy.AgentOptions.USER_HEADER)
+                    && !(ctx instanceof org.microproxy.impl.RelayedUser relay && relay.hasRelayedUser())
                     && (!req.headers().contains("Authorization") || cc.has("must-revalidate"));
         }
 

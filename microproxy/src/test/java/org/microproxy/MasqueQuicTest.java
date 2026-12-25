@@ -260,6 +260,47 @@ class MasqueQuicTest {
         assertEquals(List.of(HOST + " true null"), decisions);
     }
 
+    /** Another client's request on the proxy's TLS listener, and all that comes back. */
+    private String overTheListener(String request) throws Exception {
+        try (java.net.Socket plain = RawProxyClient.open(proxy.getListenAddress());
+                javax.net.ssl.SSLSocket tls = RawProxyClient.tls(plain, org.microproxy.tls.SslContexts.trustAll(), "localhost",
+                        proxy.getListenAddress().getPort())) {
+            TestSupport.write(tls.getOutputStream(), request);
+            return new String(tls.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    /** The server there is the client's choice: where the name speaks HTTP/3 is the name's own server's to say. */
+    @Test
+    void aServerAtAFlowsAddressTeachesNothingOfTheName() throws Exception {
+        H3TestOrigin h3 = new H3TestOrigin(originCa);
+        closeables.add(h3);
+        try (TestSupport.RawServer tcp = TestSupport.rawServer(s -> {
+            javax.net.ssl.SSLSocket t = (javax.net.ssl.SSLSocket) originCa.serverContext(HOST).getSocketFactory()
+                    .createSocket(s, null, s.getPort(), true);
+            t.setUseClientMode(false);
+            while (TestSupport.readUntil(t.getInputStream(), "\r\n\r\n").endsWith("\r\n\r\n")) {
+                TestSupport.write(t.getOutputStream(), "HTTP/1.1 200 OK\r\nAlt-Svc: h3=\":" + h3.port()
+                        + "\"; ma=60\r\nContent-Length: 8\r\n\r\nover tcp");
+            }
+        })) {
+            proxy = forwardProxy().start();
+            MasqueBridge bridge = flowTo("127.0.0.1", tcp.port());
+            try (H3TestClient inner = H3TestClient.connect(bridge.address(), HOST, proxyCa.getCertificate())) {
+                assertEquals("over tcp", inner.get("/hello").text());
+            }
+            String get = "GET https://" + HOST + ":" + tcp.port() + "/hello HTTP/1.1\r\nHost: " + HOST + ":" + tcp.port()
+                    + "\r\nConnection: close\r\n\r\n";
+            String other = overTheListener(get);
+            assertTrue(other.endsWith("over tcp"), other);
+            assertEquals(0, h3.requests.get(), "the flow's server sent another client's request to its port");
+            // (That one went to the name's own address, which may say so.)
+            String own = overTheListener(get);
+            assertTrue(own.endsWith("hello over h3"), own);
+            assertEquals(1, h3.requests.get());
+        }
+    }
+
     @Test
     void anIgnoredHostIsRelayed() throws Exception {
         H3TestOrigin origin = new H3TestOrigin(originCa);

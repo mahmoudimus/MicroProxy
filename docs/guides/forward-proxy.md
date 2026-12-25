@@ -294,6 +294,10 @@ then, as each server connection belongs to one client.
 
 **Sending**
 
+- The header names whoever connected to the proxy, or the PROXY header's source, and not the client that a [trusted
+  hop](../security.md#who-the-client-is) names in `X-Forwarded-For`. That hop sends the requests of many clients on one
+  connection, and they share the connection to the server, which can carry one name only. Behind such a hop, have the
+  server read `X-Forwarded-For` instead.
 - The header goes first on a direct connection, or through the tunnel of an HTTP chained proxy.
 - It is not sent through SOCKS chained proxies, or with plain requests to an HTTP chained proxy.
 
@@ -410,7 +414,7 @@ They are removed after every filter, so one that a filter added goes too. A tunn
   proxies.
 - **Filters**, `HttpLogger`'s "forwarded as" view and `ActivityTracker.requestReceivedFromClient` still see them.
   `requestSentToServer` does not.
-- `withStrippedRequestHeaders(names...)` replaces the list. Names match in any case.
+- `withStrippedRequestHeaders(names...)` replaces the list. Names match in any case, in trailers too.
 - The properties are `strip_tracing_headers=true` and `strip_request_headers=a,b`.
 
 </details>

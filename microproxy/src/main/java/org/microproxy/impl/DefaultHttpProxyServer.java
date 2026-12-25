@@ -2340,8 +2340,35 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
     }
 
+    /** The names a relay warned of, as shown: no more than {@link #MOST_UNSENT} in all. */
+    private final java.util.Set<String> unsentUsers = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final int MOST_UNSENT = 64;
+
+    /** The name {@code user}, which a login or a filter gave, cannot be sent as a header: says so once for each. */
+    void userNotSent(String user) {
+        if (unsentUsers.size() >= MOST_UNSENT) return;
+        StringBuilder shown = new StringBuilder();
+        for (int i = 0; i < user.length() && shown.length() < 64; i++) {
+            char c = user.charAt(i);
+            if (c < ' ' || c > '~' || c == '"' || c == '\\') shown.append(String.format("\\u%04x", (int) c));
+            else shown.append(c);
+        }
+        if (unsentUsers.add(shown.toString())) {
+            LOG.log(Level.WARNING, name + " does not send the user name \"" + shown + "\" to the backend: it has control characters, or"
+                    + " spaces at its ends. The backend sees requests without a user. This is said once for a name");
+        }
+    }
+
     /** Resolves what copies go to, on their threads: for the client whose request is copied. */
-    private final class MirrorTargets implements org.microproxy.extras.RequestMirror.TargetResolver {
+    private final class MirrorTargets implements org.microproxy.extras.RequestMirror.TargetResolver, Withheld {
+        @Override
+        public boolean withheld(String name) {
+            for (String stripped : strippedRequestHeaders) {
+                if (stripped.equalsIgnoreCase(name)) return true;
+            }
+            return false;
+        }
+
         @Override
         public InetSocketAddress resolve(String host, int port) throws IOException {
             return resolveMirrorTarget(host, port);
