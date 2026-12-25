@@ -215,12 +215,12 @@ class ResendTest {
         int send(String method, String path, String body) throws Exception;
     }
 
-    /** In front of a server: once {@link #cut}, holds all but three bytes of what comes until the proxy sends. */
+    /** In front of a server: once {@link #cut}, holds all but three bytes of what comes until it may send the {@link #rest}. */
     private static final class Relay {
         final TestSupport.RawServer server;
         private volatile boolean cutting;
         private final CountDownLatch cut = new CountDownLatch(1);
-        private final CountDownLatch sent = new CountDownLatch(1);
+        private final CountDownLatch rest = new CountDownLatch(1);
 
         Relay(int target) {
             server = TestSupport.rawServer(s -> {
@@ -229,7 +229,6 @@ class ResendTest {
                         try {
                             byte[] b = new byte[16_384];
                             for (int n; (n = s.getInputStream().read(b)) >= 0; ) {
-                                if (cutting) sent.countDown();
                                 to.getOutputStream().write(b, 0, n);
                             }
                             to.shutdownOutput();
@@ -243,7 +242,7 @@ class ResendTest {
                         s.getOutputStream().write(b, 0, first);
                         if (first == n) continue;
                         cut.countDown();
-                        sent.await();
+                        rest.await();
                         s.getOutputStream().write(b, first, n - first);
                     }
                 }
@@ -451,9 +450,30 @@ class ResendTest {
         if (inPieces) relay.cutting = true;
         // (Past the handshake, this is a KeyUpdate.)
         server.startHandshake();
-        // (The look ends inside the record: its rest comes once the request is written.)
-        if (inPieces) assertTrue(relay.cut.await(10, TimeUnit.SECONDS));
-        assertEquals(200, client.send("POST", "/pay", "a body"));
+        if (inPieces) {
+            // (The look begins inside the record: its rest comes once more than the first part is read for.)
+            assertTrue(relay.cut.await(10, TimeUnit.SECONDS));
+            java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+            IdleLookProbe.recordMillis(10_000);
+            IdleLookProbe.beforeRead(() -> {
+                if (reads.incrementAndGet() != 2) return;
+                // (Later than the millisecond that nothing at all is waited for.)
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                    relay.rest.countDown();
+                });
+            });
+        }
+        try {
+            assertEquals(200, client.send("POST", "/pay", "a body"));
+        } finally {
+            IdleLookProbe.beforeRead(null);
+            IdleLookProbe.recordMillis(0);
+        }
         assertEquals(200, client.send("POST", "/pay", null));
         assertEquals(List.of("0 GET /", "0 POST /pay a body", "0 POST /pay"), origin.received);
     }
