@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import org.microproxy.http.HttpRequest;
 
 /**
  * An agent's tunnel over HTTP/2 to the relay ({@link org.microproxy.AgentOptions#http2()}): a
@@ -46,6 +47,9 @@ import java.util.function.Consumer;
  * HTTP/2 server the agent is on it) must not: it writes too, and would wait for window that only
  * reading the connection can bring. What is read waits in memory, at most a window's worth, as the
  * window is given back only as the tunnel's reader takes the bytes.
+ *
+ * <p>{@link #through} opens a plain {@code CONNECT} tunnel through a chained proxy in the same way, for a
+ * health check: on a connection of its own too.
  */
 final class TunnelHttp2 implements StreamSocket.Stream {
 
@@ -56,6 +60,8 @@ final class TunnelHttp2 implements StreamSocket.Stream {
 
     private final Socket socket;
     private final String logPrefix;
+    /** The other side, for errors: the relay, or a chained proxy. */
+    private final String peer;
     private final FrameReader reader;
     private final FrameWriter writer;
     /** The tunnel's window, and the connection's, from when the relay has accepted it. */
@@ -103,9 +109,10 @@ final class TunnelHttp2 implements StreamSocket.Stream {
     /** The relay's 200 was read: the stream's DATA is the tunnel's. */
     private boolean answered;
 
-    private TunnelHttp2(Socket socket, String logPrefix, int initialWindow, int window) throws IOException {
+    private TunnelHttp2(Socket socket, String peer, String logPrefix, int initialWindow, int window) throws IOException {
         this.socket = socket;
         this.logPrefix = logPrefix;
+        this.peer = peer;
         this.window = window;
         this.reader = new FrameReader(socket.getInputStream());
         this.writer = new FrameWriter(new java.io.BufferedOutputStream(socket.getOutputStream(), MAX_DATA + 9));
@@ -126,7 +133,7 @@ final class TunnelHttp2 implements StreamSocket.Stream {
      */
     static StreamSocket open(Socket socket, TunnelDialer.Relay relay, String backend, String token, String instance,
             int initialWindow, int window, Consumer<String> awaited) throws IOException {
-        TunnelHttp2 t = new TunnelHttp2(socket, "[tunnel " + relay + "] ", initialWindow, Math.max(initialWindow, window));
+        TunnelHttp2 t = new TunnelHttp2(socket, "the relay", "[tunnel " + relay + "] ", initialWindow, Math.max(initialWindow, window));
         try {
             t.connect(relay, backend, token, instance, initialWindow, awaited);
         } catch (Http2Exception e) {
@@ -137,6 +144,79 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         return new StreamSocket(t, t.new Input(), t.new Output(), (InetSocketAddress) socket.getRemoteSocketAddress(),
                 (InetSocketAddress) socket.getLocalSocketAddress());
     }
+
+    /**
+     * Opens a tunnel through a chained proxy over {@code socket}, a connection to it on which HTTP/2 is
+     * spoken from here on. The caller bounds the time, by closing the socket, and closes it when this fails.
+     *
+     * @param connect the {@code CONNECT}, with the fields it has over HTTP/1.1
+     * @return the tunnel
+     * @throws RefusedByProxy if the proxy answers with another status than {@code 2xx}
+     */
+    static StreamSocket through(Socket socket, HttpRequest connect) throws IOException {
+        int window = Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE;
+        TunnelHttp2 t = new TunnelHttp2(socket, "the proxy", "[tunnel to " + connect.uri() + "] ", window, window);
+        try {
+            t.connectThrough(connect);
+        } catch (Http2Exception e) {
+            t.goAway(e.errorCode(), false);
+            throw e;
+        }
+        Thread.ofVirtual().name("microproxy-tunnel-h2-reader").start(t::readFrames);
+        return new StreamSocket(t, t.new Input(), t.new Output(), (InetSocketAddress) socket.getRemoteSocketAddress(),
+                (InetSocketAddress) socket.getLocalSocketAddress());
+    }
+
+    /** A chained proxy's refusal of a tunnel. */
+    static final class RefusedByProxy extends IOException {
+        private static final long serialVersionUID = 1L;
+        final int status;
+
+        private RefusedByProxy(int status) {
+            super("the proxy answered CONNECT with status " + status);
+            this.status = status;
+        }
+    }
+
+    private void connectThrough(HttpRequest connect) throws IOException {
+        writer.writeClientPreface();
+        writer.writeSettings(Map.of(Http2Settings.ENABLE_PUSH, 0L));
+        writer.flush();
+        reading = Thread.currentThread();
+        if (!(next() instanceof Frame.Settings first) || first.ack()) {
+            throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "the proxy's first frame is not its SETTINGS");
+        }
+        onSettings(first);
+        awaitStreams();
+        List<HeaderField> request = new ArrayList<>(List.of(new HeaderField(":method", "CONNECT"),
+                new HeaderField(":authority", connect.uri())));
+        request.addAll(ownFields(connect));
+        int status = ask(request);
+        if (status / 100 != 2) throw new RefusedByProxy(status);
+        answered = true;
+    }
+
+    /** Reads until the other side's SETTINGS allow a stream: they may say none at first. */
+    private void awaitStreams() throws IOException {
+        while (maxStreams == 0) {
+            onFrame(next());
+            IOException failed = failure();
+            if (failed != null) throw failed;
+        }
+    }
+
+    /** The fields of {@code request} that go on over HTTP/2: all but {@code Host} and those of the connection. */
+    static List<HeaderField> ownFields(HttpRequest request) {
+        List<HeaderField> fields = new ArrayList<>();
+        for (Map.Entry<String, String> h : request.headers()) {
+            String name = h.getKey().toLowerCase(java.util.Locale.ROOT);
+            if (!CONNECTION_FIELDS.contains(name)) fields.add(new HeaderField(name, h.getValue()));
+        }
+        return fields;
+    }
+
+    private static final java.util.Set<String> CONNECTION_FIELDS = java.util.Set.of("host", "connection", "proxy-connection",
+            "keep-alive", "te", "transfer-encoding", "upgrade");
 
     private void connect(TunnelDialer.Relay relay, String backend, String token, String instance, int initialWindow,
             Consumer<String> awaited) throws IOException {
@@ -157,18 +237,8 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         }
         onSettings(first);
         if (maxStreams == 0) awaited.accept("SETTINGS that allow a stream: the relay's say MAX_CONCURRENT_STREAMS=0");
-        while (maxStreams == 0) {
-            onFrame(next());
-            IOException failed = failure();
-            if (failed != null) throw failed;
-        }
+        awaitStreams();
         awaited.accept("the answer to the extended CONNECT");
-        lock.lock();
-        try {
-            flow.addStream(STREAM);
-        } finally {
-            lock.unlock();
-        }
         List<HeaderField> request = new ArrayList<>();
         request.add(new HeaderField(":method", "CONNECT"));
         request.add(new HeaderField(":protocol", TunnelHandshake.PROTOCOL));
@@ -179,24 +249,8 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         request.add(field(TunnelHandshake.BACKEND_HEADER, backend));
         if (token != null) request.add(field("Authorization", "Bearer " + token));
         if (instance != null) request.add(field(TunnelHandshake.INSTANCE_HEADER, instance));
-        // (The one thing the reading thread writes itself: nothing else is under way yet.)
-        write(() -> writer.writeHeaders(STREAM, encoder.encode(request), false));
-        while (true) {
-            Frame frame = next();
-            if (!(frame instanceof Frame.Headers answer) || answer.streamId() != STREAM) {
-                onFrame(frame);
-                IOException failed = failure();
-                if (failed != null) throw failed;
-                continue;
-            }
-            int status = Http2Headers.toResponse(STREAM, decoder.decode(STREAM, answer.fieldBlock())).status();
-            if (status / 100 == 1 && !answer.endStream()) continue;
-            if (status != 200) throw new TunnelHandshake.RefusedException(status);
-            if (answer.endStream()) {
-                throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "the relay's 200 ends the tunnel's stream");
-            }
-            break;
-        }
+        int status = ask(request);
+        if (status != 200) throw new TunnelHandshake.RefusedException(status);
         answered = true;
         // Only now the window a tunnel has: the relay is known to be one, and has taken the agent.
         int stream = window - initialWindow;
@@ -214,6 +268,37 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         });
     }
 
+    /**
+     * Sends {@code request}, a {@code CONNECT}, on the connection's stream and waits for the answer.
+     *
+     * @return the answer's status; a {@code 2xx} has left the stream open
+     */
+    private int ask(List<HeaderField> request) throws IOException {
+        lock.lock();
+        try {
+            flow.addStream(STREAM);
+        } finally {
+            lock.unlock();
+        }
+        // (The one thing the reading thread writes itself: nothing else is under way yet.)
+        write(() -> writer.writeHeaders(STREAM, encoder.encode(request), false));
+        while (true) {
+            Frame frame = next();
+            if (!(frame instanceof Frame.Headers answer) || answer.streamId() != STREAM) {
+                onFrame(frame);
+                IOException failed = failure();
+                if (failed != null) throw failed;
+                continue;
+            }
+            int status = Http2Headers.toResponse(STREAM, decoder.decode(STREAM, answer.fieldBlock())).status();
+            if (status / 100 == 1 && !answer.endStream()) continue;
+            if (status / 100 == 2 && answer.endStream()) {
+                throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, peer + "'s " + status + " ends the tunnel's stream");
+            }
+            return status;
+        }
+    }
+
     /** A field, its name in lower case as HTTP/2 has them. */
     private static HeaderField field(String name, String value) {
         return new HeaderField(name.toLowerCase(java.util.Locale.ROOT), value);
@@ -221,7 +306,7 @@ final class TunnelHttp2 implements StreamSocket.Stream {
 
     private Frame next() throws IOException {
         Frame frame = reader.readFrame();
-        if (frame == null) throw new EOFException("the relay closed the connection");
+        if (frame == null) throw new EOFException(peer + " closed the connection");
         return frame;
     }
 
@@ -276,13 +361,13 @@ final class TunnelHttp2 implements StreamSocket.Stream {
             }
             case Frame.RstStream r -> {
                 if (r.streamId() == STREAM) {
-                    fail(new SocketException("the relay reset the tunnel (error " + r.errorCode() + ")"));
+                    fail(new SocketException(peer + " reset the tunnel (error " + r.errorCode() + ")"));
                 }
             }
             case Frame.GoAway g -> {
                 // (With the tunnel's stream in it, the tunnel goes on until it ends itself.)
                 if (g.lastStreamId() < STREAM) {
-                    fail(new SocketException("the relay takes no tunnel on the connection (GOAWAY, error "
+                    fail(new SocketException(peer + " takes no tunnel on the connection (GOAWAY, error "
                             + g.errorCode() + ")"));
                 }
             }
@@ -293,7 +378,7 @@ final class TunnelHttp2 implements StreamSocket.Stream {
 
     private void onData(Frame.Data d) throws IOException {
         if (!answered) {
-            throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "DATA before the relay's answer");
+            throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "DATA before " + peer + "'s answer");
         }
         int length = d.flowControlledLength();
         int padding = length - d.data().length;
@@ -395,7 +480,7 @@ final class TunnelHttp2 implements StreamSocket.Stream {
         if (Thread.currentThread() != reading) {
             write(frames);
         } else if (!handed.offer(new HandedFrames.Entry(frames::run, null))) {
-            throw Http2Exception.connectionError(ErrorCode.ENHANCE_YOUR_CALM, "the relay reads no answers: "
+            throw Http2Exception.connectionError(ErrorCode.ENHANCE_YOUR_CALM, peer + " reads no answers: "
                     + HandedFrames.MAX + " frames wait to be written");
         }
     }

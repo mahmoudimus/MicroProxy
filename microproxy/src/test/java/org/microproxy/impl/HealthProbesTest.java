@@ -394,4 +394,34 @@ class HealthProbesTest {
         for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) lines.add(line);
         return lines;
     }
+
+    /** The request goes out once the peer's SETTINGS are acknowledged: its field block keeps to the table they allow. */
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.Timeout(30)
+    void anHttp2RequestKeepsToThePeersHeaderTable() throws Exception {
+        org.microproxy.TestSupport.RawServer server = org.microproxy.TestSupport.rawServer(s -> {
+            var reader = new io.github.mahmoudimus.http2.FrameReader(s.getInputStream());
+            var writer = new io.github.mahmoudimus.http2.FrameWriter(s.getOutputStream());
+            writer.writeSettings(java.util.Map.of(io.github.mahmoudimus.http2.Http2Settings.HEADER_TABLE_SIZE, 0L));
+            writer.flush();
+            reader.readClientPreface();
+            var decoder = new io.github.mahmoudimus.http2.HpackDecoder();
+            for (io.github.mahmoudimus.http2.Frame f; (f = reader.readFrame()) != null; ) {
+                if (f instanceof io.github.mahmoudimus.http2.Frame.Settings ack && ack.ack()) decoder.setMaxHeaderTableSize(0);
+                if (!(f instanceof io.github.mahmoudimus.http2.Frame.Headers h)) continue;
+                int status = 200;
+                try {
+                    decoder.decode(1, h.fieldBlock());
+                } catch (io.github.mahmoudimus.http2.Http2Exception e) {
+                    status = 599;
+                }
+                writer.writeHeaders(1, new io.github.mahmoudimus.http2.HpackEncoder().encode(java.util.List.of(
+                        new io.github.mahmoudimus.http2.HeaderField(":status", "" + status))), true);
+                writer.flush();
+            }
+        });
+        try (server; java.net.Socket socket = new java.net.Socket(org.microproxy.TestSupport.LOOPBACK, server.port())) {
+            assertEquals(200, HealthProbes.h2(socket, "a.test", "/up", "http"));
+        }
+    }
 }

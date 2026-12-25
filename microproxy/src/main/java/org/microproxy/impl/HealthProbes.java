@@ -7,6 +7,7 @@ import io.github.mahmoudimus.http2.FrameWriter;
 import io.github.mahmoudimus.http2.HeaderField;
 import io.github.mahmoudimus.http2.HpackDecoder;
 import io.github.mahmoudimus.http2.HpackEncoder;
+import io.github.mahmoudimus.http2.Http2Settings;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -273,7 +274,7 @@ final class HealthProbes {
                 continue;
             }
             try {
-                return exchange(dial, path, hostHeader, proxy, socket);
+                return exchange(server, dial, path, hostHeader, proxy, socket);
             } finally {
                 Tls.closeQuietly(socket);
             }
@@ -515,7 +516,13 @@ final class HealthProbes {
                     throw new ConnectException("chained proxy requires encryption but has no SSLContext");
                 }
                 active = Tls.clientHandshake(context, plain, remote.getHostString(), remote.getPort(), false,
-                        server.tlsProtocols, s -> proxy.configure(s, true), remaining(deadline),
+                        server.tlsProtocols, s -> {
+                            // (As a request offers it.)
+                            if (spokenToInHttp2(server, proxy)) {
+                                ClientConnection.offerAlpn(s, List.of(org.microproxy.ClientHello.H2, org.microproxy.ClientHello.HTTP_1_1));
+                            }
+                            proxy.configure(s, true);
+                        }, remaining(deadline),
                         new TlsLog.Peer(logPrefix(server), "chained proxy", remote.getHostString()));
                 active.setSoTimeout(remainingMillis(deadline));
             }
@@ -533,12 +540,23 @@ final class HealthProbes {
                         target.hostAndPort());
                 connect.headers().set(HttpHeaderNames.HOST, target.hostAndPort());
                 proxyAuthorization(connect, proxy);
-                new HttpCodec.HttpWriter(new BufferedOutputStream(active.getOutputStream(), 1024))
-                        .writeHead(connect, false);
-                int status = TunnelDialer.readConnectResponse(active.getInputStream());
+                int status;
+                if (overHttp2(server, proxy, active)) {
+                    try {
+                        active = TunnelHttp2.through(active, connect);
+                        status = 200;
+                    } catch (TunnelHttp2.RefusedByProxy e) {
+                        status = e.status;
+                    }
+                } else {
+                    new HttpCodec.HttpWriter(new BufferedOutputStream(active.getOutputStream(), 1024))
+                            .writeHead(connect, false);
+                    status = TunnelDialer.readConnectResponse(active.getInputStream());
+                }
                 if (status / 100 != 2) {
                     throw new ConnectException("chained proxy " + remote + " answered CONNECT with status " + status);
                 }
+                active.setSoTimeout(remainingMillis(deadline));
             }
             if (server.sendProxyProtocol && (proxy == null || type == ChainedProxyType.HTTP)) {
                 OutputStream out = active.getOutputStream();
@@ -614,14 +632,29 @@ final class HealthProbes {
         return new String[] {serverName, verifyHost};
     }
 
+    /** Whether requests reach the chained proxy {@code proxy} over HTTP/2, if its TLS, where it has it, chooses that. */
+    private static boolean spokenToInHttp2(DefaultHttpProxyServer server, ChainedProxy proxy) {
+        return server.http2Proxies != null && proxy.getChainedProxyType() == ChainedProxyType.HTTP && proxy.http2();
+    }
+
+    /** Whether HTTP/2 is spoken on {@code socket}, a connection to {@code proxy}: its TLS chose it, or it is known to. */
+    private static boolean overHttp2(DefaultHttpProxyServer server, ChainedProxy proxy, Socket socket) {
+        return spokenToInHttp2(server, proxy) && (!(socket instanceof SSLSocket tls)
+                || org.microproxy.ClientHello.H2.equals(tls.getApplicationProtocol()));
+    }
+
     /** Sends {@code GET path} on {@code socket}, open to the server (or an HTTP proxy, see {@link #open}). */
-    private static int exchange(Dial dial, String path, String hostHeader, ChainedProxy proxy, Socket socket)
+    private static int exchange(DefaultHttpProxyServer server, Dial dial, String path, String hostHeader, ChainedProxy proxy, Socket socket)
             throws IOException {
         ReverseProxyMode target = dial.connect();
         if (proxy != null && proxy.getChainedProxyType() == ChainedProxyType.HTTP && plainHttp(target)) {
             // (The absolute form names where the connection goes, as a request's does.)
             HttpRequest get = request(hostHeader, "http://" + target.hostHeader() + path);
             proxyAuthorization(get, proxy);
+            if (overHttp2(server, proxy, socket)) {
+                // (The server's name is the authority, as a request to a proxy has it.)
+                return h2(socket, target.hostHeader(), path, "http", TunnelHttp2.ownFields(get));
+            }
             return http1(socket, get);
         }
         if (target.h2c()) return h2(socket, hostHeader, path, "http");
@@ -727,28 +760,48 @@ final class HealthProbes {
 
     /**
      * {@code GET path} over HTTP/2 on {@code socket}: with prior knowledge ({@code scheme} {@code
-     * http}), or after TLS chose {@code h2} ({@code https}); the status of the answer. Frames are
+     * http}), or after TLS chose {@code h2} ({@code https}); the status of the answer. It is sent once
+     * the peer's SETTINGS allow a stream, and a GOAWAY that lets it go on does not end it. Frames are
      * read one at a time, no larger than HTTP/2's default largest, until the answer's head.
      */
     static int h2(Socket socket, String authority, String path, String scheme) throws IOException {
+        return h2(socket, authority, path, scheme, List.of(new HeaderField("user-agent", USER_AGENT)));
+    }
+
+    /** {@link #h2(Socket, String, String, String)}, with {@code fields} after the request's own. */
+    private static int h2(Socket socket, String authority, String path, String scheme, List<HeaderField> fields) throws IOException {
         OutputStream os = new BufferedOutputStream(socket.getOutputStream(), 4096);
         FrameWriter writer = new FrameWriter(os);
         FrameReader reader = new FrameReader(new BufferedInputStream(socket.getInputStream(), 16_384));
         HpackDecoder decoder = new HpackDecoder();
         writer.writeClientPreface();
         writer.writeSettings(Map.of());
-        byte[] block = new HpackEncoder().encode(List.of(new HeaderField(":method", "GET"),
+        List<HeaderField> request = new ArrayList<>(List.of(new HeaderField(":method", "GET"),
                 new HeaderField(":scheme", scheme), new HeaderField(":authority", authority),
-                new HeaderField(":path", path), new HeaderField("user-agent", USER_AGENT)));
-        writer.writeHeaders(1, block, true);
+                new HeaderField(":path", path)));
+        request.addAll(fields);
+        HpackEncoder encoder = new HpackEncoder();
         writer.flush();
+        boolean sent = false;
+        boolean settings = false; // (Whether the peer's first came: they allow streams unless they say otherwise.)
         try {
             while (true) {
                 Frame frame = reader.readFrame();
                 if (frame == null) throw new IOException("the server closed the connection before it answered");
                 switch (frame) {
                     case Frame.Settings s when !s.ack() -> {
+                        Long table = s.values().get(Http2Settings.HEADER_TABLE_SIZE);
+                        if (table != null) encoder.setMaxHeaderTableSize(table);
                         writer.writeSettingsAck();
+                        if (!sent && s.values().getOrDefault(Http2Settings.MAX_CONCURRENT_STREAMS, settings ? 0L : 1L) != 0) {
+                            writer.writeHeaders(1, encoder.encode(request), true);
+                            sent = true;
+                        }
+                        settings = true;
+                        writer.flush();
+                    }
+                    case Frame.Ping p when !p.ack() -> {
+                        writer.writePing(true, p.opaqueData());
                         writer.flush();
                     }
                     case Frame.Headers h when h.streamId() == 1 -> {
@@ -757,7 +810,7 @@ final class HealthProbes {
                     }
                     case Frame.RstStream r when r.streamId() == 1 ->
                         throw new IOException("the server reset the stream (" + ErrorCode.forCode(r.errorCode()) + ")");
-                    case Frame.GoAway g -> throw new IOException("the server sent GOAWAY ("
+                    case Frame.GoAway g when g.lastStreamId() < 1 -> throw new IOException("the server sent GOAWAY ("
                             + ErrorCode.forCode(g.errorCode()) + ")");
                     default -> {
                         // nothing to do
