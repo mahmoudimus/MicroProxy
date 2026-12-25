@@ -421,11 +421,16 @@ A window is 10 seconds (`rateWindow`).
 | Frames of unknown and reserved types (`PRIORITY_UPDATE` is one), and empty DATA frames, beyond 10 for each request stream | 1000 per window | `H3_EXCESSIVE_LOAD` | `maxUnknownFrames` |
 | Unidirectional streams of unknown and reserved types | 100 per window, each abandoned with `STOP_SENDING` | `H3_EXCESSIVE_LOAD` | `maxUnknownStreams` |
 | Requests the client reset, or stopped with `STOP_SENDING`, before their response completed (Rapid Reset) | 100 per window | `H3_EXCESSIVE_LOAD` | `maxRapidResets` |
+| A response stream whose client takes nothing, though its connection goes on | `idle_connection_timeout` | the stream is reset | `withIdleConnectionTimeout` |
+| A QPACK stream of which the client takes nothing, while instructions for it wait | `idle_connection_timeout` | `H3_EXCESSIVE_LOAD` | `withIdleConnectionTimeout` |
 | A connection with nothing to do | `idle_connection_timeout` (70 s), [sooner under pressure](overload-manager.md#timeouts-that-reduce_timeouts-scales) | QUIC's idle timeout closes it | `withIdleConnectionTimeout` |
 | A request stream waiting for request data | `stream_idle_timeout`. Unset: `idle_connection_timeout` | `408` (`SI`) before the response, else the stream is reset | `withStreamIdleTimeout`, [`stream_idle_timeout`](protocol-policies.md#request-and-stream-timeouts) |
 | A whole request, head and body, from the stream's opening | `request_timeout`, off by default | `408` before the response, else the stream is reset | `withRequestTimeout`, [`request_timeout`](protocol-policies.md#request-and-stream-timeouts) |
 
 Of the frames that request streams allow, those that have not come are kept for later, up to the limit.
+
+A video player that pauses for longer than `idle_connection_timeout` loses its response, as over HTTP/2, and has to ask for the
+rest. Raise the timeout if your players do not. Tunnels and WebSockets may pause.
 
 </details>
 

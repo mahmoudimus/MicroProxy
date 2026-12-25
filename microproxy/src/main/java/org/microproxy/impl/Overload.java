@@ -268,6 +268,11 @@ final class Overload implements NotificationListener {
         return watches[OverloadAction.REDUCE_TIMEOUTS.ordinal()] != null;
     }
 
+    /** {@return whether {@code reduce_timeouts} acts now, to whatever scale} */
+    boolean timeoutsReduced() {
+        return config != null && scale(OverloadAction.REDUCE_TIMEOUTS) > 0;
+    }
+
     /**
      * Has {@code changed} run after each refresh that changed the scale of {@code reduce_timeouts}, on
      * the refreshing thread: for waits in progress that are to follow it.

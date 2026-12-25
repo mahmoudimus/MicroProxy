@@ -10365,6 +10365,11 @@ final class ClientConnection implements Runnable {
         if (h3 != null) h3.limitIdleTimeout();
     }
 
+    /** Ends an HTTP/1 connection whose client takes nothing of a response ({@link Http1ClientChannel#cutIfStalled}). */
+    void cutIfStalled(long now, long limit) {
+        if (http1 != null) http1.cutIfStalled(now, limit);
+    }
+
     /** An HTTP/3 connection's {@link Http3Connection#idleLimitMillis()}; null for others. */
     Integer http3IdleLimit() {
         Http3Connection h3 = http3;

@@ -470,6 +470,19 @@ public final class QuicStream implements Closeable {
         }
     }
 
+    /** How long a write waits for room, in nanoseconds; 0 for as long as it takes. */
+    private volatile long writeTimeoutNanos;
+
+    /**
+     * Limits how long a write waits for the peer to take what was sent before. One that waited so long without a byte of its
+     * own going into the send buffer fails with a {@link java.net.SocketTimeoutException}; the stream stays as it is.
+     *
+     * @param timeout the limit, for waits that begin from now on; zero for none, as at first
+     */
+    public void setWriteTimeout(java.time.Duration timeout) {
+        writeTimeoutNanos = Math.max(0, timeout.toNanos());
+    }
+
     private final class Output extends OutputStream {
         boolean closed;
 
@@ -485,6 +498,8 @@ public final class QuicStream implements Closeable {
             while (data.hasRemaining()) {
                 driver.lock.lock();
                 try {
+                    long limit = writeTimeoutNanos;
+                    long left = limit;
                     while (true) {
                         if (closed) {
                             throw new IOException("stream " + id + " output is closed");
@@ -495,7 +510,16 @@ public final class QuicStream implements Closeable {
                             break;
                         } catch (StreamException e) {
                             switch (e.kind()) {
-                                case BLOCKED -> connection.await();
+                                case BLOCKED -> {
+                                    if (limit == 0) {
+                                        connection.await();
+                                    } else if (left <= 0) {
+                                        throw new java.net.SocketTimeoutException("the peer took nothing on stream " + id + " for "
+                                                + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(limit) + " ms");
+                                    } else {
+                                        left = connection.awaitNanos(left);
+                                    }
+                                }
                                 case STOPPED -> throw new QuicStreamException(QuicStreamException.Kind.STOPPED,
                                         e.errorCode());
                                 default -> {

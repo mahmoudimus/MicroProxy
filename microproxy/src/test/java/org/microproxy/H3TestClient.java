@@ -91,6 +91,12 @@ public final class H3TestClient implements AutoCloseable {
         boolean earlyData;
         /** What the client presents when the server asks for a certificate; null for none. */
         KeyMaterial certificate;
+        /** Which of the server's QPACK streams the client does not read, by its type, so that it opens no window there; -1 for none. */
+        long unread = -1;
+        /** How often the client shows that it is there, though it has nothing to send; null for never. */
+        Duration keepAlive;
+        /** What the server may send on each stream before the client has read of it. */
+        long streamWindow = 1 << 20;
         /** The signatures the client can check; null for the default ones. */
         SignatureScheme[] signatures;
     }
@@ -116,11 +122,17 @@ public final class H3TestClient implements AutoCloseable {
     private final String authority;
     private final boolean obeyFieldSectionSize;
 
+    /** How many acknowledgements it was told of that were not read ({@link #pretend}). */
+    volatile int pretended;
+    /** The type of the server's streams that are not read any more, or -1 for none ({@link Options#unread}). */
+    volatile long unread;
+
     private H3TestClient(QuicClient client, QuicConnection quic, Options options, String authority) throws IOException {
         this.client = client;
         this.quic = quic;
         this.authority = authority;
         this.obeyFieldSectionSize = options.obeyFieldSectionSize;
+        this.unread = options.unread;
         this.encoder = new QpackEncoder(options.encoderTableCapacity);
         this.decoder = new QpackDecoder(options.qpackMaxTableCapacity, options.qpackBlockedStreams);
         decoder.setMaxFieldSectionSize(options.maxFieldSectionSize);
@@ -164,7 +176,7 @@ public final class H3TestClient implements AutoCloseable {
             tls.clientCertificate(new CertifiedKey(options.certificate.chain(), options.certificate.privateKey()));
         }
         ClientConfig config = ClientConfig.builder(tls.build())
-                .transport(TransportConfig.builder().maxIdleTimeout(options.idleTimeout)
+                .transport(TransportConfig.builder().maxIdleTimeout(options.idleTimeout).streamReceiveWindow(options.streamWindow).keepAliveInterval(options.keepAlive)
                         .datagramReceiveBufferSize(options.datagrams ? 1 << 20 : 0).build())
                 .sessionCache(options.sessions != null ? options.sessions : SessionCache.none())
                 .build();
@@ -227,6 +239,7 @@ public final class H3TestClient implements AutoCloseable {
         try {
             InputStream in = s.getInputStream();
             long type = Http3StreamType.read(in);
+            if (type == unread) return;
             if (type == Http3StreamType.CONTROL) {
                 Http3FrameReader r = new Http3FrameReader(in);
                 for (Http3Frame f; (f = r.readFrame()) != null; ) {
@@ -261,7 +274,7 @@ public final class H3TestClient implements AutoCloseable {
                 }
             } else if (type == Http3StreamType.QPACK_ENCODER) {
                 byte[] buf = new byte[4096];
-                for (int n; (n = in.read(buf)) >= 0; ) {
+                for (int n; type != unread && (n = in.read(buf)) >= 0; ) {
                     decoderLock.lock();
                     try {
                         resumable.addAll(decoder.onEncoderStream(buf, 0, n));
@@ -273,9 +286,10 @@ public final class H3TestClient implements AutoCloseable {
                 }
             } else if (type == Http3StreamType.QPACK_DECODER) {
                 byte[] buf = new byte[4096];
-                for (int n; (n = in.read(buf)) >= 0; ) {
+                for (int n; type != unread && (n = in.read(buf)) >= 0; ) {
                     encoderLock.lock();
                     try {
+                        if (type == unread) return; // (That came as reading was to end.)
                         encoder.onDecoderStream(buf, 0, n);
                     } finally {
                         encoderLock.unlock();
@@ -355,6 +369,7 @@ public final class H3TestClient implements AutoCloseable {
                 encoderOut.write(instructions);
                 encoderOut.flush();
             }
+            pretend(streamId, section);
             return section;
         } finally {
             encoderLock.unlock();
@@ -382,6 +397,26 @@ public final class H3TestClient implements AutoCloseable {
         } finally {
             decoderLock.unlock();
         }
+    }
+
+    /**
+     * Without the server's acknowledgements, which are not read, the encoder would soon refer to its table no more, and the
+     * server have nothing to acknowledge. So it is told that they came. Holds encoderLock.
+     */
+    private void pretend(long streamId, byte[] section) throws IOException {
+        if (unread != Http3StreamType.QPACK_DECODER || section[0] == 0) return;
+        java.io.ByteArrayOutputStream ack = new java.io.ByteArrayOutputStream();
+        // (Section Acknowledgment, RFC 9204 section 4.4.1: the stream in a prefix of 7 bits.)
+        if (streamId < 127) {
+            ack.write((int) (0x80 | streamId));
+        } else {
+            ack.write(0xff);
+            long rest = streamId - 127;
+            for (; rest >= 128; rest >>= 7) ack.write((int) (rest & 127 | 128));
+            ack.write((int) rest);
+        }
+        encoder.onDecoderStream(ack.toByteArray(), 0, ack.size());
+        pretended++;
     }
 
     private void flushDecoder() throws IOException {
