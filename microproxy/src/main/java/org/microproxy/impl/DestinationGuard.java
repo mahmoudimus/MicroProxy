@@ -594,21 +594,18 @@ final class DestinationGuard {
         return false;
     }
 
-    /** Whether {@code address} is the wildcard, a loopback address or one of this host's interface addresses. */
+    /** The addresses of this host's own name. Replaceable by tests. */
+    volatile OwnName ownName = OwnName.HOST;
+
+    /** Whether {@code address} is the wildcard, a loopback address, or one of this host's interfaces' or own name's. */
     private boolean isLocal(InetAddress address) {
         if (address == null) return false;
         if (address.isAnyLocalAddress() || address.isLoopbackAddress()) return true;
         LocalAddresses current = locals;
         long now = System.nanoTime();
         if (current.addresses().isEmpty() || now - current.takenNanos() > 5_000_000_000L) {
+            // (The system lists the interfaces at once; the host's name is looked up elsewhere.)
             java.util.Set<InetAddress> found = new java.util.HashSet<>();
-            try {
-                InetAddress me = InetAddress.getLocalHost();
-                found.add(me);
-                found.addAll(java.util.Arrays.asList(InetAddress.getAllByName(me.getHostName())));
-            } catch (java.io.IOException | SecurityException e) {
-                // the host's own name does not resolve: the interfaces below are what is known
-            }
             try {
                 java.util.Enumeration<java.net.NetworkInterface> interfaces = java.net.NetworkInterface.getNetworkInterfaces();
                 while (interfaces != null && interfaces.hasMoreElements()) {
@@ -620,7 +617,7 @@ final class DestinationGuard {
             current = new LocalAddresses(now, java.util.Set.copyOf(found));
             locals = current;
         }
-        return current.addresses().contains(address);
+        return current.addresses().contains(address) || ownName.addresses().contains(address);
     }
 
     /**

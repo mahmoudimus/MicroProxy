@@ -31,6 +31,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.FlowRecord;
 import org.microproxy.HttpFiltersChain;
 import org.microproxy.HttpFiltersSource;
@@ -125,6 +127,63 @@ class ExternalAuthorizationTest {
         closeables.add(proxy::abort);
         if (filters instanceof AutoCloseable c) closeables.add(c);
         return proxy;
+    }
+
+    /**
+     * The service's name is looked up within the check's timeout, off the request's thread, and once for
+     * all checks that wait; its answer is used when it comes.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aNameThatIsNotLookedUpInTime(boolean grpc) throws Exception {
+        HttpServer service = service();
+        HttpServer origin = origin();
+        ExternalAuthorization authz = ExternalAuthorization.builder()
+                .service(URI.create((grpc ? "grpc" : "http") + "://localhost:" + service.getAddress().getPort()))
+                .timeout(Duration.ofMillis(300)).build();
+        AtomicInteger lookups = new AtomicInteger();
+        List<Boolean> virtual = new CopyOnWriteArrayList<>();
+        authz.names = host -> {
+            lookups.incrementAndGet();
+            virtual.add(Thread.currentThread().isVirtual());
+            try {
+                hang.await();
+            } catch (InterruptedException e) {
+                throw new IOException(e);
+            }
+            return java.net.InetAddress.getAllByName(host);
+        };
+        HttpProxyServer proxy = start(authz);
+        for (int i = 0; i < 2; i++) assertEquals(403, get(client(proxy), TestSupport.url(origin, "/")).statusCode());
+        assertEquals(1, lookups.get());
+        assertEquals(List.of(false), virtual);
+        assertEquals(0, originHits.get());
+        if (grpc) return;
+        hang.countDown();
+        TestSupport.eventually("the service is asked", () -> {
+            return get(client(proxy), TestSupport.url(origin, "/")).statusCode() == 200;
+        });
+    }
+
+    /** No thread for the lookup: that check fails, and does not leave the next ones waiting for nobody. */
+    @Test
+    void aLookupThatCannotBeginIsTriedAgain() throws Exception {
+        HttpServer service = service();
+        HttpServer origin = origin();
+        ExternalAuthorization authz = ExternalAuthorization.builder()
+                .service(URI.create("http://localhost:" + service.getAddress().getPort())).timeout(Duration.ofSeconds(20)).build();
+        java.util.concurrent.Executor real = authz.lookups;
+        AtomicInteger refused = new AtomicInteger();
+        authz.lookups = task -> {
+            if (refused.getAndIncrement() == 0) throw new java.util.concurrent.RejectedExecutionException("boom");
+            if (refused.get() == 2) throw new OutOfMemoryError("unable to create native thread");
+            real.execute(task);
+        };
+        HttpProxyServer proxy = start(authz);
+        assertEquals(403, get(client(proxy), TestSupport.url(origin, "/")).statusCode());
+        assertEquals(403, get(client(proxy), TestSupport.url(origin, "/")).statusCode());
+        assertEquals(200, get(client(proxy), TestSupport.url(origin, "/")).statusCode());
+        assertEquals(1, checks.size());
     }
 
     private static HttpResponse<String> get(HttpClient client, String url, String... headers) {

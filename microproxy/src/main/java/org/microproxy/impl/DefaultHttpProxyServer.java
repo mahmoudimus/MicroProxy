@@ -1233,6 +1233,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             }
         }
         state.set(ServerState.INITIALIZING);
+        // (What this host's own name is, before the first request: not for long, should its lookup hang.)
+        OwnName.HOST.learn(1, TimeUnit.SECONDS);
         if (config.adminAddress != null) {
             // First, as Envoy does: it answers (INITIALIZING) while the proxy's listeners are bound.
             try {

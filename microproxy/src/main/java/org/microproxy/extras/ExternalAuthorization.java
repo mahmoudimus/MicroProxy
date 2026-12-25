@@ -432,17 +432,72 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
      * follows a redirect ({@code Redirect.NEVER}), so nothing else is connected to. (The gRPC client
      * connects to the very addresses judged here.)
      */
-    private void checkServiceAddress() throws IOException {
-        if (!destinationPolicy.permitsAll()) serviceAddresses();
+    private void checkServiceAddress(long deadline) throws IOException, TimeoutException, InterruptedException {
+        if (!destinationPolicy.permitsAll()) serviceAddresses(deadline);
     }
 
+    /** The JDK's lookup: a native call that nothing cuts short, and that holds the carrier thread of a virtual one. */
+    interface NameLookup {
+        InetAddress[] addresses(String host) throws IOException;
+    }
+
+    /** Replaceable by tests. */
+    volatile NameLookup names = InetAddress::getAllByName;
+    /** Replaceable by tests. */
+    volatile java.util.concurrent.Executor lookups = LOOKUPS;
+    /** The lookup of the service's name in progress, which every check waits for; guarded by this. */
+    private CompletableFuture<InetAddress[]> lookup;
+
+    /**
+     * The addresses of the service's name {@code host}, in the resolver's order, by {@code deadline}: a
+     * check stops waiting then, and the lookup goes on for the next.
+     */
+    private InetAddress[] lookUp(String host, long deadline) throws IOException, TimeoutException, InterruptedException {
+        CompletableFuture<InetAddress[]> found;
+        synchronized (this) {
+            found = lookup;
+            if (found == null) {
+                CompletableFuture<InetAddress[]> begun = found = lookup = new CompletableFuture<>();
+                try {
+                    lookups.execute(() -> {
+                        InetAddress[] addresses = null;
+                        Throwable failure = null;
+                        try {
+                            addresses = names.addresses(host);
+                        } catch (Throwable e) {
+                            failure = e;
+                        }
+                        synchronized (this) {
+                            lookup = null;
+                        }
+                        if (failure == null) begun.complete(addresses);
+                        else begun.completeExceptionally(failure);
+                    });
+                } catch (RuntimeException | OutOfMemoryError e) { // (No thread could be made: the next check tries again.)
+                    lookup = null;
+                    begun.completeExceptionally(e);
+                }
+            }
+        }
+        try {
+            return found.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (ExecutionException e) {
+            throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
+        }
+    }
+
+    /** Platform threads for {@link #lookUp}, one for each filter at most; gone when idle. */
+    private static final java.util.concurrent.Executor LOOKUPS = new java.util.concurrent.ThreadPoolExecutor(0,
+            Integer.MAX_VALUE, 5, TimeUnit.SECONDS, new java.util.concurrent.SynchronousQueue<>(),
+            Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("microproxy-ext-authz-lookup").factory());
+
     /** The service's addresses, all of which may be connected to. */
-    private List<InetAddress> serviceAddresses() throws IOException {
+    private List<InetAddress> serviceAddresses(long deadline) throws IOException, TimeoutException, InterruptedException {
         String host = service.getHost();
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
         InetAddress literal = DestinationPolicy.parseLiteral(host);
         // (A literal is the configured address, as written; the one that is a metadata endpoint needs a CIDR too.)
-        InetAddress[] addresses = literal != null ? new InetAddress[] {literal} : InetAddress.getAllByName(host);
+        InetAddress[] addresses = literal != null ? new InetAddress[] {literal} : lookUp(host, deadline);
         if (!destinationPolicy.permitsAll()) {
             for (InetAddress address : addresses) {
                 DestinationPolicy.Verdict verdict = destinationPolicy.checkConfigured(address);
@@ -450,6 +505,18 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             }
         }
         return List.of(addresses);
+    }
+
+    /** {@link #serviceAddresses} for a gRPC call, on its own thread: the call ends at its time whatever this does. */
+    private List<InetAddress> callAddresses() throws IOException {
+        try {
+            return serviceAddresses(System.nanoTime() + timeout.toNanos());
+        } catch (TimeoutException e) {
+            throw new IOException("the name of the authorization service was not looked up in time", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new java.io.InterruptedIOException("the call's time is up");
+        }
     }
 
     private static IOException refused(DestinationPolicy.Verdict verdict) {
@@ -479,7 +546,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         synchronized (this) {
             if (grpcClient == null) {
                 if (closed) throw new IOException("the filter is closed");
-                grpcClient = new GrpcUnaryClient(service, this::serviceAddresses,
+                grpcClient = new GrpcUnaryClient(service, this::callAddresses,
                         ownClient == null ? null : ownClient.sslContext(),
                         ownClient == null ? null : ownClient.sslParameters(), clock);
             }
@@ -534,11 +601,13 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
 
     /** Sends {@code check} to the service; throws on any failure, a {@code 5xx} included. */
     Answer ask(java.net.http.HttpRequest check) throws IOException, InterruptedException, TimeoutException {
-        checkServiceAddress();
+        // (The lookup of its name and the call have the timeout together.)
+        long deadline = System.nanoTime() + timeout.toNanos();
+        checkServiceAddress(deadline);
         CompletableFuture<java.net.http.HttpResponse<byte[]>> pending = client().sendAsync(check, BODY);
         java.net.http.HttpResponse<byte[]> response;
         try {
-            response = pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            response = pending.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (TimeoutException | InterruptedException e) {
             pending.cancel(true);
             throw e;
