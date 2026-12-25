@@ -134,7 +134,7 @@ class ClientAddressProxyTest {
     @Test
     void theHopThatConnectedMayBeTheOneAProxyProtocolHeaderNames() throws Exception {
         // The load balancer's PROXY header names 10.0.0.5, a trusted hop of ours; its XFF names the client behind it.
-        proxy = recording("10.0.0.0/8").withAcceptProxyProtocol(true).start();
+        proxy = recording("10.0.0.0/8").withAcceptProxyProtocol(true).withProxyProtocolTrustedSources("127.0.0.1").start();
         String raw = TestSupport.rawExchange(proxy.getListenAddress(), "PROXY TCP4 10.0.0.5 198.51.100.1 51234 443\r\n"
                 + "GET " + url() + " HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 203.0.113.9\r\nConnection: close\r\n\r\n");
         assertTrue(raw.startsWith("HTTP/1.1 200"), raw);

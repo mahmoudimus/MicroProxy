@@ -43,7 +43,8 @@ protocols, [TCP hooks](tcp-hooks.md) see the bytes.
 
 **With `--server`, ask for a password too**, or the proxy does not start: anyone who can reach the port could use it. If a
 firewall decides who can, say so with `--allow-open-proxy` ([Security](../security.md#exposure-who-can-use-the-proxy)).
-From Java nothing is checked: `withAllowLocalOnly(false)` alone is an open proxy.
+From Java nothing is refused: `withAllowLocalOnly(false)` alone is an open proxy, and logs
+[a warning](../security.md#settings-that-weaken-a-protection).
 
 **Internal addresses are denied** with `403`: loopback, private networks, cloud instance metadata, and the proxy's own
 ports. Allow single ones with `--allow-internal`. `--allow-all-destinations` (`DestinationPolicy.permitAll()`) turns the
@@ -236,9 +237,11 @@ MicroProxy.bootstrap()
 Every connection must then start with the header. The address in it is the client from then on, in filters, logs and
 limits.
 
-**Name your load balancers** with `--proxy-protocol-trusted-sources`. Without it, a header from anyone counts, and
-the proxy logs a warning when it starts, unless it listens on a loopback address. With it, connections from others are
-closed.
+**Name your load balancers** with `--proxy-protocol-trusted-sources`. The proxy does not start without it, as anyone could
+then claim any address. Connections from others are closed.
+
+If a firewall lets nobody but the load balancers in, and their addresses change, use `--proxy-protocol-trusted-sources any`.
+It logs [a warning](../security.md#settings-that-weaken-a-protection).
 
 ### Load balancers and direct clients on one port
 
@@ -248,12 +251,8 @@ proxy does not advertise HTTP/3 then.
 
 `--proxy-protocol-mode optional` reads the header only when there is one.
 
-> **Optional PROXY protocol lets any client choose its address.** Any client that can reach the listener can send a
-header. > It is then logged, rate-limited and authorized as whatever address it names. > > Use it only where the clients
-that can connect directly are trusted: behind a load balancer, on a private network. And name > the load balancers with
-`--proxy-protocol-trusted-sources`.
-
-Clients without a header are then served as usual. One that is not a trusted source and sends a header is closed.
+Clients without a header are then served as usual. One that is not a trusted source and sends a header is closed. This mode
+needs `--proxy-protocol-trusted-sources` too.
 
 ### Pass the client's address on
 

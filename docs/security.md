@@ -56,8 +56,9 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | CONNECT-UDP reaches port 443 only. | `--connect-udp-port`, `--connect-udp-any-port` | [`CONNECT`](#which-connects-are-accepted) |
 | A request for another site inside an opened HTTPS session gets `421`. | cannot be turned off | [Host and SNI](#host-and-sni-consistency) |
 | The proxy follows no redirects itself. | cannot be turned off | [Redirects](#redirects) |
-| Headers that name the client are not believed. | `--trusted-proxies` | [Who the client is](#who-the-client-is) |
+| Headers that name the client are not believed. | `--trusted-proxies`, `--proxy-protocol-trusted-sources` | [Who the client is](#who-the-client-is) |
 | The admin API is off. On, it listens on `127.0.0.1`, and needs a token anywhere else. | `--admin-address`, `--admin-insecure` | [Admin security](observability/admin.md#security) |
+| So are the statistics. On, they listen on `127.0.0.1`. | `--stats-address` | [Metrics](observability/metrics.md) |
 
 ### What requests may look like
 
@@ -96,6 +97,70 @@ You have to turn these on:
 | Header names with `_` | `--headers-with-underscores drop` | some servers read `X_User` as `X-User` |
 | DNS validation | [`--dnssec`](guides/dnssec.md) | forged DNS answers are believed |
 
+### Settings that weaken a protection
+
+Some options take a protection away, for a test or an old client. A proxy that starts with one logs a line that says what it
+allows an attacker, and which option restores the protection:
+
+```text
+WARNING: MicroProxy security warning setting=allow_trace allows: a server that answers TRACE repeats the request, its
+cookies and passwords included, to whoever can make a client send one. To restore the protection: leave out --allow-trace
+```
+
+`curl -s localhost:9901/config_dump` lists them all under `security_warnings`. An empty list is what you want for a proxy
+that others use.
+
+<details markdown>
+<summary>Which settings are warned of</summary>
+
+| Setting | Flag |
+|---|---|
+| `allow_all_destinations`, `allow_internal` with an address of instance metadata | `--allow-all-destinations`, `--allow-internal` |
+| `allow_open_proxy`: a forward proxy beyond loopback without a login, from Java too | `--allow-open-proxy` |
+| `connect_any_port`, `connect_udp_any_port`, also as a range of most ports; `connect_ip_literals` | the flags of those names, `--connect-port`, `--connect-udp-port` |
+| `trusted_proxies` with half of the Internet or more | `--trusted-proxies` |
+| `global_downstream_max_connections`, `max_connections_per_client` of 0 | the flags of those names |
+| `shared_client_addresses` with half of the Internet or more | `--shared-client-addresses` |
+| `hook_failure_mode_allow` | `--hook-failure-mode-allow` |
+| `cache_single_user` | `--cache-single-user` |
+| `listener_client_ca` with a public CA; `withAuthenticateSslClients` with an `SSLContext` that trusts every certificate | `--listener-client-ca` |
+| a rule or pattern for servers that also finds one that others can name, as `bank.test` is found in `bank.test.evil.example` | `--ignore-hosts`, `--tcp-hosts`, `--quic-hosts`, `--modify-headers`, `--modify-body`, `--map-remote`, `--stickycookie` |
+| a login or admin token on a listener without TLS that is not on loopback (`proxy_auth_file`, `tunnel_user_auth`, `admin_token`) | `--proxy-auth-file`, `--tunnel-user-auth`, `--admin-token-file` |
+| `use_shared_server_connection_pool`: a client gets connections that others may have logged in on (NTLM, Negotiate) | `--shared-pool` |
+| `half_closed_clients` | `--half-closed-clients` |
+| `circuit_breakers` with a threshold said to be `unlimited`, not breakers left off | `--circuit-breakers`, `--circuit-breakers-for` |
+| `stream_idle_timeout` or `connect_timeout` of 0 | `--stream-idle-timeout`, `--connect-timeout` |
+| limits so high that they are none: `max_request_headers_kb` and the like over 1 MiB; `http2_max_concurrent_streams`, `http3_max_concurrent_streams`, `masque_max_udp_flows`, `decompress_requests_max_bytes`, the WebSocket sizes, and the limits in `Http2Options`, `Http3Options` and `RelayOptions`, from 64 times their default | the flags of those names |
+| in Java, `HttpLogger.redactNothing`, and an agent whose `trust` takes any certificate | none |
+| `local_rate_limit_shadow` | `--local-rate-limit-shadow` |
+| `decompress_requests_max_ratio` of 0 | `--decompress-requests-max-ratio` |
+| `strip_alt_svc_h3` of `false`, with interception or a transparent proxy | `--keep-alt-svc-h3` |
+| `mitm_trust_all` | `--mitm-trust-all` |
+| `allow_chunked_length`, `allow_trace` | the flags of those names |
+| `admin_insecure`, on an address that is not loopback | `--admin-insecure` |
+| `proxy_protocol_trusted_sources` of `any`, or with half of the Internet or more | `--proxy-protocol-trusted-sources` |
+| `stats_address`, if it is not loopback | `--stats-address` |
+| `http3_0rtt` | `--http3-0rtt` |
+| `quic_without_proxy_protocol` | `--quic-without-proxy-protocol` |
+| `tunnel_allow_plaintext` | `--tunnel-allow-plaintext` |
+| `ext_authz_failure_mode_allow` | `--ext-authz-failure-mode-allow` |
+| `stickycookie_shared` | `--stickycookie-shared` |
+| `tunnel_user_auth`: a relay with neither a user login nor access rules | `--tunnel-user-auth`, `--tunnel-backend-access` |
+| `fault_header_control` | `--fault-header-control` |
+| `tls_protocols` with a version below 1.2 | `--tls-protocols` |
+| `request_head_timeout`, `tls_handshake_timeout`, `idle_connection_timeout` of 0 | `--request-head-timeout`, `--tls-handshake-timeout`, `--idle-timeout` |
+| `max_headers_count` of 0 | `--max-headers-count` |
+| `serve_plain_http_after_connect`, `filter_connect_answer` set to `false` | `--policy` |
+
+- Each is logged once at the start, at WARNING, by `org.microproxy.impl.SecurityWarnings`. A clone logs only what the first
+  proxy did not. In a program that means it, turn that logger off.
+- What a [preset](guides/protocol-policies.md) turns off is named setting by setting. A field that you set to its safe value yourself is not.
+- A trust manager or a `MitmManager` of your own is not looked into.
+- The list has the certificates and trust that the proxy saw as it started. Reading it asks nothing and reloads nothing.
+- `--allow-hosts` is not warned of: it says which sites to open, and all others stay closed, as without `--mitm`.
+
+</details>
+
 ## How far the assurance goes
 
 The custom TLS and QUIC code has regression tests and formal models of limited scope. These are not an end-to-end security
@@ -130,14 +195,11 @@ microproxy: anyone who can reach 0.0.0.0:8080 could use this proxy without a log
 
 - **Authentication** covers HTTP and [SOCKS5](guides/socks.md#authentication) clients. A
   [script that authenticates](guides/scripting.md#authenticating-clients) refuses when it fails.
-- **PROXY protocol:** use `--accept-proxy-protocol` only where nothing but your load balancers can reach the listener.
+- **PROXY protocol** needs `--proxy-protocol-trusted-sources`, the addresses of your load balancers. A header from any other
+  peer closes its connection. `any` believes everyone: use it only where nothing but your load balancers can connect.
 - **The admin API** can drain and stop the proxy. `--admin-insecure` opens it without a token, and logs a warning.
-- **`--stats-port`** serves the statistics on every address, read-only and without a token. Use `--stats-address` to pick
-  one.
-
-> **Optional PROXY protocol lets a client claim any address.** With `--proxy-protocol-mode optional`, whoever can connect
-> can send a header. Use it only behind a load balancer on a trusted network, and name the load balancers with
-> `--proxy-protocol-trusted-sources`. A header from any other peer then closes its connection.
+- **The statistics** are read-only, but need no token, and name servers, backends and users. `--stats-port` serves them on
+  loopback only. Give `--stats-address` for another address, and let in only what reads them.
 
 <details markdown>
 <summary>What else protects the admin API, and how to log the real peer</summary>

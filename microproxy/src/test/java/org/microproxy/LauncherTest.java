@@ -966,7 +966,7 @@ class LauncherTest {
     @Test
     void acceptProxyProtocolRequiresTheHeader() throws IOException {
         HttpServer origin = origin(TestSupport.fixed(200, "ok"));
-        HttpProxyServer proxy = launch("--port", "0", "--accept-proxy-protocol");
+        HttpProxyServer proxy = launch("--port", "0", "--accept-proxy-protocol", "--proxy-protocol-trusted-sources", "127.0.0.1");
         String request = "GET " + url(origin, "/") + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
         assertFalse(TestSupport.rawExchange(proxy.getListenAddress(), request).startsWith("HTTP/1.1 200"));
         String withHeader = TestSupport.rawExchange(proxy.getListenAddress(),

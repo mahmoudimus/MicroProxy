@@ -2,6 +2,7 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -97,6 +98,27 @@ class LauncherAdminTest {
                 .getAddress().isAnyLocalAddress());
         // a loopback admin needs neither
         assertTrue(launch("--port", "0", "--admin-port", "0").getAdminAddress().getAddress().isLoopbackAddress());
+    }
+
+    @Test
+    void theStatsPortIsOnLoopbackAndAStatsAddressWhereItSays(@TempDir Path dir) throws IOException {
+        assertEquals("127.0.0.1", launch("--port", "0", "--stats-port", "0").getStatsListenerAddress().getAddress().getHostAddress());
+        assertTrue(launch("--port", "0", "--server", "--allow-open-proxy", "--stats-port", "0").getStatsListenerAddress().getAddress()
+                .isLoopbackAddress(), "--server opens the proxy, not the stats");
+        assertTrue(launch("--port", "0", "--stats-address", "0.0.0.0:0").getStatsListenerAddress().getAddress()
+                .isAnyLocalAddress());
+        Path file = Files.writeString(dir.resolve("p"), "port=0\nstats_port=0\n");
+        assertEquals("127.0.0.1", launch("--config", file.toString()).getStatsListenerAddress().getAddress().getHostAddress());
+    }
+
+    @Test
+    void theLauncherSaysWhereTheStatsAre() throws IOException {
+        java.net.InetSocketAddress stats = launch("--port", "0", "--stats-port", "0").getStatsListenerAddress();
+        assertTrue(console.toString(StandardCharsets.UTF_8).contains("Stats listening on " + stats));
+        assertTrue(console.toString(StandardCharsets.UTF_8).contains("--stats-address"), "who scrapes from elsewhere is refused");
+        console.reset();
+        launch("--port", "0", "--stats-address", "0.0.0.0:0");
+        assertFalse(console.toString(StandardCharsets.UTF_8).contains("--stats-address"));
     }
 
     @Test

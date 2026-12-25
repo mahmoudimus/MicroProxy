@@ -44,7 +44,7 @@ import org.microproxy.TestSupport;
  */
 class AdminFailClosedTest {
 
-    private static final Logger SERVER_LOG = Logger.getLogger(DefaultHttpProxyServer.class.getName());
+    private static final Logger SERVER_LOG = Logger.getLogger(SecurityWarnings.class.getName());
     private static final HttpClient HTTP = HttpClient.newHttpClient();
 
     private final List<String> warnings = new ArrayList<>();

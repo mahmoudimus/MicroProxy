@@ -122,7 +122,7 @@ class ServerNamesTest {
 
     @Test
     void theProxySaysWhichRulesAndNoValue() {
-        List<String> said = LooseServerRules.of(HttpFiltersChain.of(
+        List<LooseServerRules.Loose> said = LooseServerRules.of(HttpFiltersChain.of(
                 ModifyHeaders.of("|~d ^bank|Authorization|SECRET", "|~d ^bank|X-Gone|", "|~d bank.test|X-Fine|SECRET"),
                 ModifyBody.of("|~u bank|a|SECRET"), MapRemote.of("|~d bank$|a|SECRET"), StickyCookie.of("~d .bank"),
                 BlockList.of("|~d ^bank|403"), RewriteRules.builder()
@@ -133,6 +133,7 @@ class ServerNamesTest {
                         .add(RewriteRules.Rule.prefix("https://bank.test/").setRequestHeader("a", "SECRET")).build()));
         assertEquals(6, said.size(), said.toString());
         assertFalse(said.toString().contains("SECRET"), said.toString());
-        assertTrue(said.getFirst().startsWith("modify_headers: the header Authorization"), said.getFirst());
+        assertEquals("modify_headers", said.getFirst().setting());
+        assertTrue(said.getFirst().allows().startsWith("the header Authorization"), said.toString());
     }
 }

@@ -2869,7 +2869,7 @@ final class ClientConnection implements Runnable {
      */
     /** Whether this connection's requests each derive their client address from a trusted hop's fields ({@link #deriveClientAddress}). */
     private boolean derivesClientAddress() {
-        return !(server.trustedProxies.all() || mitmHostAndPort != null || implicitConnect || socksConnect != 0);
+        return !(server.trustedProxies.none() || mitmHostAndPort != null || implicitConnect || socksConnect != 0);
     }
 
     private void deriveClientAddress(ClientFlowContext flow, HttpRequest request) {
@@ -3249,7 +3249,7 @@ final class ClientConnection implements Runnable {
             named.add(field.getKey());
         }
         if (named == null) return;
-        if (!server.trustedProxies.all() && server.trustedProxies.trusts(flowContext.connectionClientAddress())) return;
+        if (server.trustedProxies.trusts(flowContext.connectionClientAddress())) return;
         named.forEach(request.headers()::remove);
     }
 
@@ -13725,7 +13725,7 @@ final class ClientConnection implements Runnable {
         if (authenticator.authenticateEveryRequest()) return true;
         if (madeUp) return false;
         if (authenticator.hasBindings()) return true;
-        return !server.trustedProxies.all() && server.trustedProxies.trusts(flowContext.connectionClientAddress());
+        return !server.trustedProxies.none() && server.trustedProxies.trusts(flowContext.connectionClientAddress());
     }
 
     /** Asks the authenticator about {@code ex}'s request: null if it may proceed, else the answer. */

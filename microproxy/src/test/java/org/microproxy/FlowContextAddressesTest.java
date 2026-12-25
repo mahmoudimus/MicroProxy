@@ -121,7 +121,7 @@ class FlowContextAddressesTest {
     @Test
     void aProxyHeadersDestinationIsNotTheLocalAddress() throws Exception {
         startOrigin();
-        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withFiltersSource(recording()).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withProxyProtocolTrustedSources("127.0.0.1").withFiltersSource(recording()).start();
         String uri = "http://" + originAuthority() + "/behind-lb";
         try (Socket s = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             write(s.getOutputStream(), "PROXY TCP4 203.0.113.7 198.51.100.9 40000 443\r\n");

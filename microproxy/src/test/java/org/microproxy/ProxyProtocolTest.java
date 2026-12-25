@@ -29,7 +29,7 @@ class ProxyProtocolTest {
     @Test
     void acceptedHeaderSetsClientAddressAndIsForwarded() throws Exception {
         AtomicReference<InetSocketAddress> clientAddress = new AtomicReference<>();
-        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withSendProxyProtocol(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withProxyProtocolTrustedSources("127.0.0.1").withSendProxyProtocol(true)
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void clientConnected(FlowContext ctx) {
@@ -56,7 +56,7 @@ class ProxyProtocolTest {
     @Test
     void binaryV2HeaderIsAccepted() throws Exception {
         AtomicReference<InetSocketAddress> clientAddress = new AtomicReference<>();
-        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withProxyProtocolTrustedSources("127.0.0.1")
                 .plusActivityTracker(new ActivityTrackerAdapter() {
                     @Override
                     public void clientConnected(FlowContext ctx) {
@@ -78,7 +78,7 @@ class ProxyProtocolTest {
 
     @Test
     void missingHeaderIsRejected() throws Exception {
-        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withProxyProtocolTrustedSources("127.0.0.1").start();
         String response = TestSupport.rawExchange(proxy.getListenAddress(),
                 "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
         assertEquals("", response);
@@ -88,7 +88,7 @@ class ProxyProtocolTest {
     void aHeaderWithAnAddressThatIsNotAStrictLiteralClosesTheConnectionAndLooksNothingUp() throws Exception {
         for (org.microproxy.ProxyProtocolMode mode : org.microproxy.ProxyProtocolMode.values()) {
             if (mode == org.microproxy.ProxyProtocolMode.OFF) continue;
-            proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(mode).start();
+            proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(mode).withProxyProtocolTrustedSources("127.0.0.1").start();
             java.util.List<String> looked = org.microproxy.impl.RecordingResolverProvider.record();
             try {
                 for (String bad : new String[] {"256.1.1.1", "1.2.3", "127.1", "2130706433", "0177.0.0.1", "a.example", "999999999999"}) {
@@ -138,7 +138,7 @@ class ProxyProtocolTest {
     /** LittleProxy canAcceptProxyProtocolHeader: accepting alone forwards nothing. */
     @Test
     void acceptOnlyDoesNotForwardTheHeader() throws Exception {
-        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).start();
+        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withProxyProtocolTrustedSources("127.0.0.1").start();
         CompletableFuture<String> received = new CompletableFuture<>();
         try (TestSupport.RawServer origin = recordingOrigin(received)) {
             String response = TestSupport.rawExchange(proxy.getListenAddress(),
@@ -153,7 +153,7 @@ class ProxyProtocolTest {
     @Test
     void acceptedTcp6HeaderIsForwardedAsTcp6() throws Exception {
         AtomicReference<InetSocketAddress> clientAddress = new AtomicReference<>();
-        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withSendProxyProtocol(true)
+        proxy = TestBootstrap.bootstrap().withPort(0).withAcceptProxyProtocol(true).withProxyProtocolTrustedSources("127.0.0.1").withSendProxyProtocol(true)
                 .withChainProxyManager((req, queue, details) -> {
                     clientAddress.set(details.getClientAddress());
                     queue.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
@@ -179,7 +179,7 @@ class ProxyProtocolTest {
     void headerIsReadBeforeTlsOnATlsListener() throws Exception {
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
         proxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(tls)
-                .withAcceptProxyProtocol(true).withSendProxyProtocol(true).start();
+                .withAcceptProxyProtocol(true).withProxyProtocolTrustedSources("127.0.0.1").withSendProxyProtocol(true).start();
         CompletableFuture<String> received = new CompletableFuture<>();
         try (TestSupport.RawServer origin = recordingOrigin(received);
                 Socket plain = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
@@ -201,7 +201,7 @@ class ProxyProtocolTest {
     void headerInsideTlsIsRejected() throws Exception {
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
         proxy = TestBootstrap.bootstrap().withPort(0).withSslContextSource(tls)
-                .withAcceptProxyProtocol(true).withSendProxyProtocol(true).start();
+                .withAcceptProxyProtocol(true).withProxyProtocolTrustedSources("127.0.0.1").withSendProxyProtocol(true).start();
         AtomicInteger originConnections = new AtomicInteger();
         try (TestSupport.RawServer origin = TestSupport.rawServer(s -> originConnections.incrementAndGet());
                 Socket plain = new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {

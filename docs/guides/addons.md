@@ -59,7 +59,7 @@ the cookies go with that user's requests only, from whichever client.
   [`--proxy-auth-file`](authentication.md).
 - Neither does an [agent](reverse-tunnels.md) of a relay, which cannot tell the relay's users apart.
   [External authorization](external-authorization.md) is no such login: it does not tell the proxy who a user is.
-- `--stickycookie-shared` has one jar for all clients, and logs a warning. **Each client then acts with the logins of every
+- `--stickycookie-shared` has one jar for all clients, and logs [a warning](../security.md#settings-that-weaken-a-protection). **Each client then acts with the logins of every
   other.** Use it only if all clients are yours.
 
 These are flags and Java classes only; a properties file does not take them.

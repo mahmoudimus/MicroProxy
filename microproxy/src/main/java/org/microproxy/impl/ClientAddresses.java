@@ -56,7 +56,7 @@ final class ClientAddresses {
      * The client address for a request that arrived from {@code peer}.
      *
      * @param peer the address that connected (after a PROXY header, the address it names)
-     * @param trusted the trusted hops; none (or {@link ProxyProtocol.TrustedSources#all()}) trusts nobody here
+     * @param trusted the trusted hops; {@link ProxyProtocol.TrustedSources#NONE} trusts nobody
      * @param header the one header the trusted hops write; the other is never read, however it came
      * @param forwardedFor the values of every {@code X-Forwarded-For} header, in order
      * @param forwarded the values of every {@code Forwarded} header, in order
@@ -64,7 +64,7 @@ final class ClientAddresses {
      */
     static InetSocketAddress derive(InetSocketAddress peer, ProxyProtocol.TrustedSources trusted, Header header,
             List<String> forwardedFor, List<String> forwarded) {
-        if (peer == null || trusted == null || trusted.all() || !trusted.trusts(peer)) return peer;
+        if (peer == null || trusted == null || trusted.none() || !trusted.trusts(peer)) return peer;
         // Only the header the trusted hops own: a client can write the other one, and would be believed.
         List<InetSocketAddress> chain = header == Header.FORWARDED ? chainOfForwarded(forwarded) : chainOfForwardedFor(forwardedFor);
         if (chain.isEmpty()) return peer;

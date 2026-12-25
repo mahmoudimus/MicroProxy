@@ -177,7 +177,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final boolean acceptProxyProtocol;
     /** The peers whose PROXY headers are honored. */
     final ProxyProtocol.TrustedSources proxyProtocolTrustedSources;
-    /** The hops whose {@code X-Forwarded-For} and {@code Forwarded} name the client; {@link ProxyProtocol.TrustedSources#all()} (none given) trusts none. */
+    /** The hops whose {@code X-Forwarded-For} and {@code Forwarded} name the client; {@link ProxyProtocol.TrustedSources#none()} trusts none. */
     final ProxyProtocol.TrustedSources trustedProxies;
     /** The one forwarding header the trusted hops write ({@code --trusted-proxy-header}). */
     final ClientAddresses.Header trustedProxyHeader;
@@ -333,6 +333,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     ExchangeDeadlines exchangeDeadlines;
     private volatile Thread acceptor;
     private final AcceptLoop<Socket> accepts;
+    /** What its certificate source and MITM manager said as it was made, for its security warnings. */
+    final SecurityWarnings.Seen seen;
     /** Whether the warning for an explicit EAGER server handshake with a browser profile was logged. */
     final AtomicBoolean warnedEagerBrowserProfile = new AtomicBoolean();
     private final AtomicBoolean stopping = new AtomicBoolean();
@@ -448,8 +450,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                         + " be served. Turn QUIC off, or say that they may be (Http3Options.quicWithoutProxyProtocol,"
                         + " --quic-without-proxy-protocol, quic_without_proxy_protocol)");
             }
-            LOG.log(Level.WARNING, "clients over QUIC are served without the PROXY header that TCP connections must have"
-                    + " (--quic-without-proxy-protocol): whoever reaches the UDP port goes round the load balancer");
         }
         if (b.http3 && b.reverseProxy != null && b.reverseProxy.rawTcp()) {
             throw new IllegalStateException("HTTP/3 (withHttp3, --http3, http3) is served by a reverse proxy only for an"
@@ -464,6 +464,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
         checkTunnels(b);
         checkClientCertificates(b);
+        this.seen = SecurityWarnings.Seen.of(b);
         this.http3Keys = b.http3 ? http3Keys(b) : null;
         this.http3ClientTrust = b.http3 && b.requiresClientCertificates()
                 ? http3ClientTrust(b.sslContextSource) : null;
@@ -650,7 +651,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.http2Options = b.http2Options;
         this.frameInterceptor = b.frameInterceptor;
         this.hookFailures = new HookFailures(b.hookFailureModeAllow);
-        if (hookFailures.warning() != null) LOG.log(Level.WARNING, hookFailures.warning());
         this.tcpInterceptor = b.tcpInterceptor;
         this.udpInterceptor = b.udpInterceptor;
         this.quicInterceptor = b.quicInterceptor;
@@ -761,17 +761,20 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 && chain.sources().stream().anyMatch(org.microproxy.cache.HttpCache.class::isInstance);
     }
 
+    /** Whether {@code b} has a cache that keeps pages of one user, behind a login or a cookie. */
+    static boolean cachesForOneUser(DefaultHttpProxyServerBootstrap b) {
+        java.util.stream.Stream<HttpFiltersSource> sources = b.filtersSource instanceof HttpFiltersChain chain
+                ? chain.sources().stream() : java.util.stream.Stream.of(b.filtersSource);
+        return b.httpCache != null && !b.httpCache.isShared() || sources.anyMatch(
+                s -> s instanceof org.microproxy.cache.HttpCache cache && !cache.isShared());
+    }
+
     /**
      * Refuses a cache that keeps one user's pages ({@link org.microproxy.cache.HttpCache.Builder#shared}
      * false) where the proxy may have more: it gives them to every client.
      */
     private static void checkSingleUserCache(DefaultHttpProxyServerBootstrap b) {
-        java.util.stream.Stream<HttpFiltersSource> sources = b.filtersSource instanceof HttpFiltersChain chain
-                ? chain.sources().stream() : java.util.stream.Stream.of(b.filtersSource);
-        if ((b.httpCache == null || b.httpCache.isShared()) && sources.noneMatch(
-                s -> s instanceof org.microproxy.cache.HttpCache cache && !cache.isShared())) {
-            return;
-        }
+        if (!cachesForOneUser(b)) return;
         String others = otherUsers(b);
         if (others == null) return;
         throw new IllegalStateException("a cache for a single user (--cache-single-user, cache_single_user,"
@@ -847,7 +850,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     /** Whether a route goes by a client's scheme that the URL the filters see does not have: a hop's word, or HTTP/3's. */
     private static boolean routesByScheme(DefaultHttpProxyServerBootstrap b) {
-        return b.reverseRoutes != null && (!b.trustedProxies.all() || b.http3)
+        return b.reverseRoutes != null && (!b.trustedProxies.none() || b.http3)
                 && b.reverseRoutes.routes().stream().anyMatch(r -> r.scheme().isPresent());
     }
 
@@ -1091,16 +1094,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     /**
      * Refuses QUIC next to a TLS listener whose source requires client certificates by itself
-     * ({@link SslContextSource#configure}), which only its TCP clients would then need, or may do so;
-     * and warns of a requirement that any certificate meets.
+     * ({@link SslContextSource#configure}), which only its TCP clients would then need, or may do so.
      */
     private static void checkClientCertificates(DefaultHttpProxyServerBootstrap b) {
         if (b.sslContextSource == null) return;
         SSLContext context = b.sslContextSource.getSslContext();
-        if (b.requiresClientCertificates() && SslContexts.trustsAll(SslContexts.trustManagerOf(context))) {
-            LOG.log(Level.WARNING, "the listener requires client certificates (withAuthenticateSslClients), but its"
-                    + " SSLContext trusts every certificate: any client can make one that is let in");
-        }
         if (!b.http3 && b.transparentQuicPort < 0 || b.requiresClientCertificates()) return;
         String configure = b.sslContextSource.getClass().getName() + ".configure";
         String instead = ": clients over QUIC (HTTP/3: withHttp3, --http3, http3; transparent QUIC:"
@@ -1205,6 +1203,17 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                             + " one or both"
                     : "the agent (withAgent) is not available yet: reverse tunnels are not implemented in this version");
         }
+        if (acceptProxyProtocol && proxyProtocolTrustedSources.none()) {
+            failedToStart(() -> {
+                if (pool != null) pool.closeAll();
+                state.set(ServerState.STOPPED);
+            });
+            throw new IllegalStateException("PROXY protocol headers are accepted (--accept-proxy-protocol,"
+                    + " --proxy-protocol-mode, withAcceptProxyProtocol) without saying from whom: any client could claim any"
+                    + " address, which limits, logs and rules then believe. Name the load balancers with"
+                    + " --proxy-protocol-trusted-sources (proxy_protocol_trusted_sources, withProxyProtocolTrustedSources),"
+                    + " as addresses or CIDR blocks, or say any if a firewall lets nobody else in");
+        }
         StickyCookie sticky = StickyCookie.find(config.filtersSource);
         if (sticky != null && !sticky.isSharedByAllClients() && config.proxyAuthenticator == null
                 && (config.agent != null || !AdminServer.isLoopback(config.address()))) {
@@ -1244,11 +1253,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 throw new UncheckedIOException("unable to bind the admin listener " + config.adminAddress, e);
             }
             LOG.log(Level.INFO, "{0} admin listening on {1}", name, admin.address());
-            if (config.adminToken == null && !AdminServer.isLoopback(config.adminAddress)) {
-                LOG.log(Level.WARNING, "{0} admin listener {1} is not loopback and has no token (--admin-insecure): anyone"
-                        + " who can reach it can stop or drain the proxy and change its log levels", name,
-                        AdminServer.hostPort(admin.address()));
-            }
         }
         if (config.statsAddress != null) {
             try {
@@ -1264,10 +1268,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             LOG.log(Level.INFO, "{0} stats listening on {1}", name, statsListener.address());
         }
         HttpProxyServer started;
-        if (sticky != null && sticky.isSharedByAllClients()) {
-            LOG.log(Level.WARNING, "{0} has one cookie jar for all clients (--stickycookie-shared): each of them acts with"
-                    + " the logins of every other", name);
-        }
         try {
             started = bind();
         } catch (RuntimeException e) {
@@ -1278,19 +1278,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             });
             throw e;
         }
-        if (acceptProxyProtocol && proxyProtocolTrustedSources.entries().isEmpty()
-                && !boundAddress.getAddress().isLoopbackAddress()) {
-            LOG.log(Level.WARNING, "{0} listener {1} accepts PROXY protocol headers from every peer: anyone who can reach it"
-                    + " can claim any client address. Name the load balancers in front of it with"
-                    + " --proxy-protocol-trusted-sources (proxy_protocol_trusted_sources, withProxyProtocolTrustedSources)",
-                    name, AdminServer.hostPort(boundAddress));
-        }
-        for (String rule : org.microproxy.extras.LooseServerRules.of(filtersSource)) LOG.log(Level.WARNING, name + " " + rule);
-        for (String rule : org.microproxy.extras.LooseServerRules.ofIgnoredHosts(config.ignoreHosts)) {
-            LOG.log(Level.WARNING, name + " " + rule);
-        }
-        for (String rule : org.microproxy.extras.LooseServerRules.ofTcpHosts("tcp_hosts", config.tcpHosts)) LOG.log(Level.WARNING, name + " " + rule);
-        for (String rule : org.microproxy.extras.LooseServerRules.ofTcpHosts("quic_hosts", config.quicHosts)) LOG.log(Level.WARNING, name + " " + rule);
         try {
             // Before the proxy is ready and accepts: a relay is not ready without its tunnel port.
             startTunnel();
@@ -1309,6 +1296,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             failedToStart(this::abort);
             throw e;
         }
+        SecurityWarnings.log(this);
         return started;
     }
 
@@ -1554,7 +1542,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     }
 
     private static boolean among(ProxyProtocol.TrustedSources sources, InetAddress address) {
-        return !sources.all() && sources.trusts(new InetSocketAddress(address, 0));
+        return sources.trusts(new InetSocketAddress(address, 0));
     }
 
     /** The most file descriptors the process may have, or -1 where the JVM does not know. */
@@ -1564,7 +1552,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     }
 
     /** The largest request head a client may send, in whichever protocol. */
-    private static long requestHeadBytes(DefaultHttpProxyServerBootstrap b) {
+    static long requestHeadBytes(DefaultHttpProxyServerBootstrap b) {
         // (Limits sums and multiplies no figure so large that it could overflow.)
         long most = (long) b.maxHeaderSize + b.maxInitialLineLength;
         for (int version = 1; version <= 3; version++) {

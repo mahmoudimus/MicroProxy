@@ -111,6 +111,9 @@ It does not touch the table below, except where that says so.
 > **`SslContexts.systemDefaultPlus()` without a certificate fails for every site.** If your list can be empty, use
 > `SslContexts.systemDefault()` then.
 
+Some of it takes a protection away. The proxy logs [a warning for each](security.md#settings-that-weaken-a-protection), with
+the setting that brings the protection back.
+
 <a id="what-littleproxy-compat-restores"></a>
 
 <details markdown>
@@ -189,8 +192,8 @@ MicroProxy.bootstrap()
 </details>
 
 > **PROXY protocol, optional mode.** LittleProxy only knew a required header. `--proxy-protocol-mode optional` also takes
-> connections without one, and then any client can claim any address. Read
-> [the warning](guides/forward-proxy.md#proxy-protocol) first.
+> connections without one. Both modes need `--proxy-protocol-trusted-sources`, the addresses of your load balancers
+> ([PROXY protocol](guides/forward-proxy.md#proxy-protocol)).
 
 ## Find the new name
 
@@ -213,7 +216,7 @@ MicroProxy.bootstrap()
 | `--dnssec true` | `--dnssec` ([DNSSEC](guides/dnssec.md)) |
 | `--transparent true` | `--transparent` |
 | `--allow_requests_to_origin_server true` | `--allow-requests-to-origin-server` |
-| `--allow_proxy_protocol true` | `--accept-proxy-protocol` |
+| `--allow_proxy_protocol true` | `--accept-proxy-protocol` with `--proxy-protocol-trusted-sources <addresses>` |
 | `--send_proxy_protocol true` | `--send-proxy-protocol` |
 | `--throttle_read_bytes_per_second`, `--throttle_write_bytes_per_second` | `--throttle <read> <write>` |
 | `--activity_log_format` | `--activity-log-format`, or [`--access-log <path>`](observability/access-logs.md) to write a file |
@@ -236,7 +239,7 @@ MicroProxy.bootstrap()
 | `max_initial_line_length`, `max_header_size`, `max_chunk_size` | the same |
 | `throttle_read_bytes_per_second`, `throttle_write_bytes_per_second` | the same |
 | `allow_requests_to_origin_server`, `send_proxy_protocol` | the same |
-| `allow_proxy_protocol` | the same, and also `optional`, `required` or `off` |
+| `allow_proxy_protocol` | the same, and also `optional`, `required` or `off`; needs `proxy_protocol_trusted_sources` |
 | `max_total_connections`, `max_connections_per_host`, `pool_shared_mitm_connections`, `pool_per_request_in_mitm` | the same |
 | `server_connection_pool_name` | not read. `server_connection_pool_type` has one value, `CONCURRENT_MAP` |
 | `authenticate_ssl_clients`, `ssl_clients_keystore_path` and the other `ssl_clients_` keys | not read. Use `listener_keystore` and `listener_keystore_password`, and `listener_client_ca` for client certificates |

@@ -176,10 +176,6 @@ public final class HttpCache implements HttpFiltersSource {
         this.maxEntrySize = b.maxEntrySize;
         java.util.Arrays.setAll(locks, i -> new java.util.concurrent.locks.ReentrantLock());
         this.shared = b.shared;
-        if (!shared) {
-            LOG.log(System.Logger.Level.WARNING, "the HTTP cache is for a single user (--cache-single-user): every"
-                    + " client of this proxy gets what it keeps, pages behind a login or a cookie among it");
-        }
         this.offline = b.offline;
         this.serveStaleOnError = b.serveStaleOnError;
         this.heuristicFraction = b.heuristicFraction;

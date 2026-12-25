@@ -63,7 +63,7 @@ class ProxyProtocolDetectionTest {
         assertTrue(trusted.trusts(new InetSocketAddress("198.51.100.77", 1)));
         assertFalse(trusted.trusts(new InetSocketAddress("198.51.101.1", 1)));
         assertFalse(trusted.trusts(InetSocketAddress.createUnresolved("10.0.0.1", 1)));
-        assertTrue(ProxyProtocol.TrustedSources.ALL.trusts(new InetSocketAddress("203.0.113.1", 1)));
+        assertTrue(ProxyProtocol.TrustedSources.ANY.trusts(new InetSocketAddress("203.0.113.1", 1)));
         assertTrue(ProxyProtocol.TrustedSources.parse(List.of("0.0.0.0/0")).trusts(new InetSocketAddress("8.8.8.8", 1)));
         assertFalse(ProxyProtocol.TrustedSources.parse(List.of("0.0.0.0/0")).trusts(new InetSocketAddress("2001:db8::2", 1)));
     }

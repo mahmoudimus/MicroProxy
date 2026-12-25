@@ -64,8 +64,6 @@ import org.microproxy.warc.WarcRecorder;
 /** Command-line entry point. Run with {@code --help} for options. */
 public final class Launcher {
 
-    private static final System.Logger LOG = System.getLogger(Launcher.class.getName());
-
     private static final String USAGE = """
             Usage: java -jar microproxy.jar [options]
 
@@ -330,10 +328,13 @@ public final class Launcher {
                                            0 = no waiting, the default), with full jitter
               --chained-proxy-backoff-deterministic <initial>[:<max>]  the same, without jitter:
                                            exactly initial, 2 x initial, 4 x initial, ... up to max
-              --accept-proxy-protocol      require a PROXY protocol header on inbound connections
+              --accept-proxy-protocol      require a PROXY protocol header on inbound connections;
+                                           needs --proxy-protocol-trusted-sources
               --proxy-protocol-mode <mode> off, required or optional (a header is read if one
-                                           comes; any client can then claim any address)
-              --proxy-protocol-trusted-sources <list>  IPs/CIDRs whose PROXY headers count
+                                           comes); needs --proxy-protocol-trusted-sources
+              --proxy-protocol-trusted-sources <list>  IPs/CIDRs of the load balancers, whose
+                                           PROXY headers count; insecure: any, with which whoever
+                                           can connect can claim any address
               --send-proxy-protocol        send a PROXY protocol v1 header upstream
               --trusted-proxies <list>     IPs/CIDRs of the hops whose X-Forwarded-For and
                                            Forwarded name the client (the right-most untrusted
@@ -420,9 +421,10 @@ public final class Launcher {
                                            admin path but /ready
               --admin-token-file <file>    the same, read from the file's first line
               --stats-port <port>          serve only /stats, /stats/prometheus, /ready and /live
-                                           (read-only, no token) on this port of every address, for
+                                           (read-only, no token) on this port of 127.0.0.1, for
                                            Prometheus and probes (implies --metrics)
-              --stats-address <host:port>  the same on one address
+              --stats-address <host:port>  the same on this address; if it is not loopback,
+                                           whoever can reach it can read them (logs a warning)
               --stats-paths <paths>        more paths for them: /metrics=/stats/prometheus,
                                            /health/liveness=/live
               --drain-time <seconds>       how long a drain lasts, and how long stopping (SIGTERM)
@@ -868,7 +870,7 @@ public final class Launcher {
     static HttpProxyServer start(String[] args, PrintStream console) throws IOException {
         Parsed parsed = parse(args, console);
         if (parsed == null) return null;
-        judged(parsed.bootstrap()).refuseOpenProxy().forEach(warning -> LOG.log(System.Logger.Level.WARNING, warning));
+        judged(parsed.bootstrap()).refuseOpenProxy();
         HttpProxyServer server = parsed.bootstrap().start();
         // Closed after the server's connections finish, so in-flight records are written.
         parsed.resources().forEach(server::closeOnStop);
@@ -878,6 +880,11 @@ public final class Launcher {
         console.println("MicroProxy listening on " + server.getListenAddress());
         if (server.getAdminAddress() != null) {
             console.println("Admin listening on " + server.getAdminAddress());
+        }
+        if (server.getStatsListenerAddress() != null) {
+            console.println("Stats listening on " + server.getStatsListenerAddress()
+                    + (server.getStatsListenerAddress().getAddress().isLoopbackAddress()
+                            ? ", for this machine only (--stats-address is for others)" : ""));
         }
         if (Simd.isVectorized()) {
             console.println("SIMD: " + Simd.ops().description());
@@ -1239,7 +1246,8 @@ public final class Launcher {
                 case "--admin-insecure" -> bootstrap.withAdminInsecure(true);
                 case "--admin-token" -> bootstrap.withAdminToken(value(queue, arg));
                 case "--admin-token-file" -> bootstrap.withAdminToken(firstLine(Path.of(value(queue, arg)), arg));
-                case "--stats-port" -> bootstrap.withStatsListener(new InetSocketAddress(intValue(queue, arg)));
+                case "--stats-port" -> bootstrap.withStatsListener(
+                        org.microproxy.impl.DefaultHttpProxyServerBootstrap.statsPort(intValue(queue, arg)));
                 case "--stats-address" -> bootstrap.withStatsListener(address(value(queue, arg), arg));
                 case "--stats-paths" -> bootstrap.withStatsListenerPaths(statsPaths(value(queue, arg)));
                 case "--drain-time" -> {
