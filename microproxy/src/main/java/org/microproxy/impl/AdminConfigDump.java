@@ -212,6 +212,7 @@ final class AdminConfigDump {
         timeouts.put("drain", duration(http1.drainTimeout()));
         timeouts.put("tls_handshake", duration(b.tlsHandshakeTimeout));
         boot.put("timeouts", timeouts);
+        boot.put("happy_eyeballs", Map.of("enabled", b.happyEyeballs, "delay", duration(b.happyEyeballsDelay)));
         Map<String, Object> socketBuffers = new LinkedHashMap<>();
         socketBuffers.put("upstream_receive", b.socketBuffers.upstreamReceive());
         socketBuffers.put("upstream_send", b.socketBuffers.upstreamSend());

@@ -241,6 +241,8 @@ MicroProxy.bootstrap()
 
 - **The address is judged, not the name**, each time a connection is made. A name that answers with a public address first
   and `127.0.0.1` later (DNS rebinding) is refused.
+- **Every address of a name is judged on its own** before it is [tried](guides/upstream-resilience.md#names-with-several-addresses).
+  If the first is refused, so is the name. A later one that is refused is passed over, counted and logged.
 - **An allowed name never opens instance metadata.** Only a block does: `--allow-internal 169.254.169.254/32`.
 - **The proxy's own ports stay closed**, even with `--allow-all-destinations`: its listener, admin, stats and tunnel ports.
   So do `0.0.0.0` and `::`.

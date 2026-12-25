@@ -99,6 +99,7 @@ A Java 21 proxy for HTTP/1, HTTP/2, HTTP/3 and SOCKS that can look inside TLS. I
 | Feature | What you get | Turn it on |
 |---|---|---|
 | [Circuit breakers, retries, ejection](guides/upstream-resilience.md) | Envoy's rules for servers that fail. | see the guide |
+| [Every address of a name](guides/upstream-resilience.md#names-with-several-addresses) | A dead address or a broken IPv6 network does not fail the request. | on by default |
 | [Rate limits](guides/rate-limiting.md) | Requests per client, host, user, header or your own key. | see the guide |
 | [Concurrency limits](guides/concurrency-limiting.md) | Requests in progress per key, with a bounded queue. | see the guide |
 | [Overload manager](guides/overload-manager.md) | Sheds load before the heap or the connections run out. | see the guide |

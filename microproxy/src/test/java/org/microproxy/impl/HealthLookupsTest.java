@@ -40,7 +40,8 @@ import org.microproxy.UpstreamCluster;
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class HealthLookupsTest {
 
-    private static final InetSocketAddress FOUND = new InetSocketAddress(TestSupport.LOOPBACK, 1);
+    private static final HappyEyeballs.Addresses FOUND =
+            HappyEyeballs.Addresses.given(new InetSocketAddress(TestSupport.LOOPBACK, 1));
 
     private final List<AutoCloseable> closing = new ArrayList<>();
     private final CountDownLatch release = new CountDownLatch(1);
@@ -53,7 +54,7 @@ class HealthLookupsTest {
     }
 
     /** A lookup as the JDK's: it heeds no interrupt. (Not for ever, or a check that waited for it would hang the build.) */
-    private InetSocketAddress hang() {
+    private HappyEyeballs.Addresses hang() {
         lookups.incrementAndGet();
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(40);
         boolean interrupted = false;
@@ -261,7 +262,7 @@ class HealthLookupsTest {
     @Test
     void aNameThatHangsTakesNoOtherMembersChecks() throws Exception {
         int port = ok();
-        HostResolver resolver = (host, p) -> host.equals("hang.test") ? hang() : new InetSocketAddress("127.0.0.1", p);
+        HostResolver resolver = (host, p) -> host.equals("hang.test") ? hang().first() : new InetSocketAddress("127.0.0.1", p);
         UpstreamCluster hanging = UpstreamCluster.builder("hangs", "http").endpoint("hang.test", 80)
                 .healthCheck(UpstreamCluster.HealthCheck.http("/health").withInterval(Duration.ofHours(1))
                         .withTimeout(Duration.ofMillis(20)).withHealthyThreshold(1).withUnhealthyThreshold(1)).build();
@@ -289,7 +290,7 @@ class HealthLookupsTest {
         int port = ok();
         boolean[] another = {true};
         DefaultHttpProxyServer server = start(TestBootstrap.bootstrap().withPort(0).withServerResolver((host, p) ->
-                        host.equals("proxy.test") ? hang() : new InetSocketAddress(host, p))
+                        host.equals("proxy.test") ? hang().first() : new InetSocketAddress(host, p))
                 .withChainProxyManager((request, proxies, client) -> {
                     proxies.add(at(InetSocketAddress.createUnresolved("proxy.test", 8080)));
                     if (another[0]) proxies.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
@@ -349,7 +350,7 @@ class HealthLookupsTest {
     /** Each kind of check, of a name or by way of a chained proxy's, ends at its deadline. */
     @Test
     void everyKindOfCheckEndsAtItsDeadline() {
-        HostResolver resolver = (host, port) -> hang();
+        HostResolver resolver = (host, port) -> hang().first();
         DefaultHttpProxyServer direct = start(TestBootstrap.bootstrap().withPort(0).withServerResolver(resolver));
         DefaultHttpProxyServer chained = start(TestBootstrap.bootstrap().withPort(0).withServerResolver(resolver)
                 .withChainProxyManager((request, proxies, client) ->

@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import org.microproxy.CredentialBinding;
 
 /**
@@ -178,6 +179,15 @@ final class DecisionLog {
     void destinationDenied() {
         Current c = CURRENT.get();
         if (c != null && c.log() == this) c.flow().destinationDenied();
+    }
+
+    /** {@return opens, on a thread that serves nothing yet, the scope this thread is in} */
+    Supplier<Scope> carry() {
+        Current c = CURRENT.get();
+        return () -> {
+            if (c != null) CURRENT.set(c);
+            return CURRENT::remove;
+        };
     }
 
     /** {@return the binding of the credential the request this thread serves authenticated with, or null for none} */

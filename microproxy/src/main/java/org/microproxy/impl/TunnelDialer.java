@@ -20,6 +20,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.X509TrustManager;
 import org.microproxy.AgentOptions;
+import org.microproxy.DefaultHostResolver;
 import org.microproxy.NoProxyRules;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.tls.SslContexts;
@@ -160,7 +161,11 @@ final class TunnelDialer {
         }
     }
 
+    private static final DefaultHostResolver RELAYS = new DefaultHostResolver();
+
     private final SSLContext context;
+    /** Connects to the addresses of a relay, or of the proxy, which the system looks up: they are the operator's. */
+    private final HappyEyeballs happyEyeballs;
     /** What is offered to a relay in TLS (ALPN). */
     private final String[] protocols;
     /** The outbound proxy, or null to dial every relay directly. */
@@ -176,7 +181,8 @@ final class TunnelDialer {
      * @throws IllegalStateException if there is no TLS context of the agent's and the JVM has no
      *     default, or the trust of the context cannot be combined with a client certificate
      */
-    TunnelDialer(AgentOptions options) {
+    TunnelDialer(AgentOptions options, HappyEyeballs happyEyeballs) {
+        this.happyEyeballs = happyEyeballs;
         SSLContext trust = options.trust();
         if (trust == null) {
             try {
@@ -229,10 +235,12 @@ final class TunnelDialer {
      * {@code https}, completes the TLS handshake with the relay.
      *
      * @param relay the relay
-     * @param connectTimeoutMillis how long the TCP connection may take; 0 for no limit
+     * @param connectTimeoutMillis how long the TCP connection may take, whatever number of the
+     *     name's addresses it tries; 0 for no limit
      * @param handshakeTimeout how long each TLS handshake may take; zero for no limit. It also
      *     bounds the proxy's answer to {@code CONNECT} ({@link #answerNanos})
-     * @param opening given the TCP socket before it connects, so that a stop can close it meanwhile
+     * @param opening given each TCP socket before it connects, so that a stop can close it meanwhile;
+     *     on any thread
      * @return the connection, TLS for {@code https}, ready for the upgrade
      * @throws ProxyRefusedException if the proxy answers {@code CONNECT} with a status other than
      *     {@code 2xx}, or not in HTTP/1
@@ -242,13 +250,9 @@ final class TunnelDialer {
     Socket dial(Relay relay, int connectTimeoutMillis, Duration handshakeTimeout, Consumer<Socket> opening)
             throws IOException {
         Via through = viaFor(relay);
-        Socket plain = new Socket();
-        opening.accept(plain);
+        Socket plain = connect(through == null ? relay.host() : through.host(),
+                through == null ? relay.port() : through.port(), Math.max(0, connectTimeoutMillis), opening);
         try {
-            plain.setTcpNoDelay(true);
-            InetSocketAddress to = through == null ? new InetSocketAddress(relay.host(), relay.port())
-                    : new InetSocketAddress(through.host(), through.port());
-            plain.connect(to, Math.max(0, connectTimeoutMillis));
             Socket carrier = through == null ? plain
                     : tunnel(through, relay, plain, connectTimeoutMillis, handshakeTimeout);
             if (!relay.tls()) return carrier;
@@ -261,6 +265,25 @@ final class TunnelDialer {
             Tls.closeQuietly(plain);
             throw e;
         }
+    }
+
+    private Socket connect(String host, int port, int timeoutMillis, Consumer<Socket> opening) throws IOException {
+        HappyEyeballs.Addresses addresses = HappyEyeballs.Addresses.of(host, port,
+                RELAYS.resolveAll(host, port));
+        return happyEyeballs.race(addresses, new HappyEyeballs.Dial() {
+            @Override
+            public Socket open() throws IOException {
+                Socket socket = new Socket();
+                opening.accept(socket);
+                socket.setTcpNoDelay(true);
+                return socket;
+            }
+
+            @Override
+            public void judge(InetSocketAddress address) {
+                // (The operator's own destination, as its first address is.)
+            }
+        }, () -> false).connect(timeoutMillis);
     }
 
     /**

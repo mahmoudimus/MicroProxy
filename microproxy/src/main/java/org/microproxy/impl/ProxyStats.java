@@ -674,6 +674,8 @@ final class ProxyStats {
         final Gauge cxActive;
         final Counter cxConnectFail;
         final Counter cxConnectTimeout;
+        /** Connections made to another address of a name than the resolver's first. */
+        final Counter cxOtherAddress;
         final Histogram cxConnectMs;
         final Counter cxHttp1;
         final Counter cxHttp2;
@@ -747,6 +749,8 @@ final class ProxyStats {
             cxActive = gauge(p + "upstream_cx_active", "Connections to the cluster open");
             cxConnectFail = counter(p + "upstream_cx_connect_fail", "Connection attempts that failed");
             cxConnectTimeout = counter(p + "upstream_cx_connect_timeout", "Connection attempts that timed out");
+            cxOtherAddress = counter(p + "upstream_cx_other_address",
+                    "Connections made to another address of the name than its first");
             cxConnectMs = histogram(p + "upstream_cx_connect_ms", "Milliseconds to connect");
             cxHttp1 = counter(p + "upstream_cx_http1_total", "Connections that carried HTTP/1");
             cxHttp2 = counter(p + "upstream_cx_http2_total", "Connections that carried HTTP/2");

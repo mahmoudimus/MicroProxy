@@ -243,6 +243,9 @@ public final class Launcher {
                                            an agent dial http:// relays, sending tokens in the clear
               --idle-timeout <seconds>     idle connection timeout (default 70, 0 = none)
               --connect-timeout <millis>   outbound connect timeout (default 40000)
+              --no-happy-eyeballs          connect only to the first address of a name
+              --happy-eyeballs-delay <millis>  how long an address has to connect before the
+                                           name's next one is tried too (default 250)
               --socket-upstream-receive-buffer <bytes>  SO_RCVBUF of connections to servers and
                                            chained proxies (default: the system's autotuning)
               --socket-upstream-send-buffer <bytes>  SO_SNDBUF of those connections
@@ -1148,6 +1151,9 @@ public final class Launcher {
                         bootstrap.withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.parse(value(queue, arg)));
                 case "--idle-timeout" -> bootstrap.withIdleConnectionTimeout(intValue(queue, arg));
                 case "--connect-timeout" -> bootstrap.withConnectTimeout(intValue(queue, arg));
+                case "--no-happy-eyeballs" -> bootstrap.withHappyEyeballs(false);
+                case "--happy-eyeballs-delay" ->
+                        bootstrap.withHappyEyeballsDelay(Duration.ofMillis(longValue(queue, arg)));
                 case "--socket-upstream-receive-buffer" -> bootstrap.withUpstreamReceiveBufferSize(intValue(queue, arg));
                 case "--socket-upstream-send-buffer" -> bootstrap.withUpstreamSendBufferSize(intValue(queue, arg));
                 case "--socket-client-send-buffer" -> bootstrap.withClientSendBufferSize(intValue(queue, arg));

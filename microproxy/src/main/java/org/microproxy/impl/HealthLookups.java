@@ -2,7 +2,6 @@ package org.microproxy.impl;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.util.HashMap;
 import java.util.Map;
@@ -72,7 +71,7 @@ final class HealthLookups {
     /** One lookup. */
     @FunctionalInterface
     interface Lookup {
-        InetSocketAddress run() throws IOException;
+        HappyEyeballs.Addresses run() throws IOException;
     }
 
     /**
@@ -86,7 +85,7 @@ final class HealthLookups {
 
     /** A lookup in progress. */
     private static final class Flight {
-        final CompletableFuture<InetSocketAddress> result = new CompletableFuture<>();
+        final CompletableFuture<HappyEyeballs.Addresses> result = new CompletableFuture<>();
         // Guarded by the places' lock.
         int waiting;
         /** Every check that waited has given up, and it was interrupted: that is no answer to one that came later. */
@@ -108,14 +107,14 @@ final class HealthLookups {
     }
 
     /**
-     * The address of {@code name}: what {@code lookup} finds, or the lookup of the same name already in
+     * The addresses of {@code name}: what {@code lookup} finds, or the lookup of the same name already in
      * progress.
      *
      * @param deadline when the check must be done, on {@link System#nanoTime}'s clock
      * @throws NoPlace if no place for the lookup came free in time
      * @throws SocketTimeoutException if the lookup did not end by the deadline
      */
-    InetSocketAddress resolve(Name name, Lookup lookup, long deadline) throws IOException {
+    HappyEyeballs.Addresses resolve(Name name, Lookup lookup, long deadline) throws IOException {
         long now = System.nanoTime();
         long placeBy = now + (deadline - now) / 2;
         try {
@@ -176,7 +175,7 @@ final class HealthLookups {
     }
 
     private void run(Name name, Flight flight, Lookup lookup) {
-        InetSocketAddress address = null;
+        HappyEyeballs.Addresses address = null;
         Throwable failure = null;
         try {
             address = lookup.run();

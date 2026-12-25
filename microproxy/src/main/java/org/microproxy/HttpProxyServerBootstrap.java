@@ -653,6 +653,32 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withConnectTimeout(int connectTimeoutMs);
 
     /**
+     * Whether the proxy tries the other addresses of a server's or chained proxy's name when one does
+     * not connect, or not within {@link #withHappyEyeballsDelay}, as RFC 8305 (Happy Eyeballs)
+     * says: IPv4 and IPv6 addresses in turn, the resolver's first at the front ({@link
+     * HostResolver#resolveAll}), at most four. On by default. The {@linkplain #withConnectTimeout
+     * connect timeout} is for all of them together, and they are one connection attempt to retries,
+     * circuit breakers, filters and stats. Off, only the first address is tried.
+     *
+     * @param enabled whether other addresses are tried
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withHappyEyeballs(boolean enabled) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support Happy Eyeballs");
+    }
+
+    /**
+     * How long an address has to connect before the next one is tried beside it ({@link
+     * #withHappyEyeballs}); 250 ms by default, as RFC 8305 recommends.
+     *
+     * @param delay the delay, at least 10 ms
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withHappyEyeballsDelay(Duration delay) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support Happy Eyeballs");
+    }
+
+    /**
      * Sets {@code SO_RCVBUF} on the connections to origin servers and chained proxies, before they
      * connect so that the TCP window scale is negotiated for it. Once the proxy stops reading
      * because a client is slow, the server keeps sending until this buffer and its own send buffer

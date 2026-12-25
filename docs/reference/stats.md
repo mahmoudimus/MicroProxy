@@ -57,6 +57,7 @@ tunnel's backend, bounded as clusters are (`--stats-max-clusters`; past it, `oth
 | `listener.<address>.downstream_cx_overload_reject` | counter | connections closed as accepted, before any read, by the [overload manager](../guides/overload-manager.md#actions-in-the-data-path)'s `reject_incoming_connections` (TCP, and QUIC connections of the HTTP/3 listener) |
 | `cluster.<cluster>.upstream_cx_total`, `_active` | counter, gauge | connections to servers or chained proxies |
 | `cluster.<cluster>.upstream_cx_connect_fail`, `_connect_timeout` | counter | connection attempts that failed (TCP, TLS, a chained proxy's refusal) / timed out. One that a request's [`max_stream_duration`](../guides/protocol-policies.md#max_stream_duration) cut short counts in both |
+| `cluster.<cluster>.upstream_cx_other_address` | counter | MicroProxy's: connections made to another address of the name than its first ([names with several addresses](../guides/upstream-resilience.md#names-with-several-addresses)) |
 | `cluster.<cluster>.upstream_cx_connect_ms` | histogram | TCP connect time (QUIC: the handshake) |
 | `cluster.<cluster>.upstream_cx_http1_total`, `_http2_total`, `_http3_total` | counter | connections by protocol (a chained proxy's HTTP/2 connections carry its tunnels and requests as streams: [HTTP/2 to chained proxies](../guides/chained-proxies.md#http2-to-chained-proxies)) |
 | `cluster.<cluster>.upstream_cx_destroy`, `_destroy_local`, `_destroy_remote`, `upstream_cx_length_ms` | counter, histogram | connections closed, by whom, and how long they were open |

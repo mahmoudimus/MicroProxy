@@ -144,6 +144,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final boolean otherUsers;
     /** Whether more than a request's URL decides where it goes, or who may have the answer: no cache can tell. */
     final boolean routesBeyondUrl;
+    /** Connects to the addresses {@link #resolve} finds. */
+    final HappyEyeballs happyEyeballs;
     /** Runs the lookups of {@link #serverResolver}, each for a limited time and so many at once. */
     final TimedLookups lookups;
     /** Enforces the destination policy ({@link org.microproxy.DestinationPolicy}) where connections are opened. */
@@ -534,6 +536,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (b.proxyAuthenticator != null) stats.credentials.prime(b.proxyAuthenticator.credentials().keySet());
         this.lookups = new TimedLookups(b.serverResolver, decisions::client, destinations::ofConfiguration);
         this.serverResolver = destinations.around(lookups);
+        this.happyEyeballs = new HappyEyeballs(b.happyEyeballs ? b.happyEyeballsDelay.toMillis() : 0);
         destinations.listensOn(this::ownTcpAddresses, this::ownUdpAddresses);
         // The destinations the operator configured need no allowance (the exact host:port).
         if (b.reverseProxy != null) destinations.operatorConfigured(b.reverseProxy.host(), b.reverseProxy.port());
@@ -2264,7 +2267,43 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * {@link ChainedProxyManager} or script chooses are judged by the whole policy, which an
      * operator opens for the proxy's address with an allowance.
      */
-    InetSocketAddress resolveChainedProxy(InetSocketAddress configured) throws IOException {
+    HappyEyeballs.Addresses resolveChainedProxy(InetSocketAddress configured) throws IOException {
+        return forChainedProxy(configured, host -> {
+            HappyEyeballs.Addresses found = configured.isUnresolved() ? resolve(host, configured.getPort())
+                    : HappyEyeballs.Addresses.given(destinations.checkConnect(configured, host));
+            destinations.verifyConnect(found.first(), host);
+            return found;
+        });
+    }
+
+    /** Judges another address of the chained proxy {@code configured} than the first, as {@link #resolveChainedProxy} did that. */
+    void judgeChainedProxy(InetSocketAddress configured, InetSocketAddress address) throws DestinationDeniedException {
+        try {
+            forChainedProxy(configured, host -> destinations.verifyConnect(destinations.checkConnect(address, host), host));
+        } catch (DestinationDeniedException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new IllegalStateException(e); // (Judging looks nothing up.)
+        }
+    }
+
+    /**
+     * What the proxy may connect to for {@code host}: all its addresses, of which the first is judged,
+     * or with {@linkplain HttpProxyServerBootstrap#withHappyEyeballs Happy Eyeballs} off that one.
+     */
+    HappyEyeballs.Addresses resolve(String host, int port) throws java.net.UnknownHostException {
+        return happyEyeballs.enabled() ? HappyEyeballs.Addresses.of(host, port, serverResolver.resolveAll(host, port))
+                : HappyEyeballs.Addresses.given(serverResolver.resolve(host, port));
+    }
+
+    /** Something done with a host name. */
+    @FunctionalInterface
+    private interface OfHost<T> {
+        T apply(String host) throws IOException;
+    }
+
+    /** Runs {@code step} with the host of the chained proxy {@code configured}, in the scopes its address is judged in. */
+    private <T> T forChainedProxy(InetSocketAddress configured, OfHost<T> step) throws IOException {
         String host = configured.getHostString();
         int port = configured.getPort();
         // (The proxies of an UpstreamProxyManager are the operator's: exempt in this scope only, whenever they are first used.)
@@ -2272,9 +2311,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (own) destinations.operatorConfigured(host, port); // (known, not yet exempt: only the scope below is)
         try (DestinationGuard.Scope scope = own ? destinations.operator(host, port) : DestinationGuard.Scope.NONE;
                 DestinationGuard.Scope hop = destinations.chainedProxyHop()) {
-            InetSocketAddress remote = configured.isUnresolved() ? serverResolver.resolve(host, port)
-                    : destinations.checkConnect(configured, host);
-            return destinations.verifyConnect(remote, host);
+            return step.apply(host);
         } catch (DestinationDeniedException e) {
             // (The proxy's address is the manager's or script's choice, not a name the client asked for.)
             throw new DestinationDeniedException(e.verdict(), e.getMessage(), false);

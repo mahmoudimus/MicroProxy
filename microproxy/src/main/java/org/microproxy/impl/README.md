@@ -1492,6 +1492,18 @@ backend (`ClientFlowContext.tunnelBackend`, in `proxyToTunnel`) and the agent
 (`TunnelRegistry.agentId` of the stream's connection, in `tunnelStream`); an agent's tunnel
 records its backend and `tunnel-<n>@<relay>`.
 
+## A name's addresses: `HappyEyeballs`
+
+`DefaultHttpProxyServer.resolve` gives `Addresses`: all of a name's, of which `DestinationGuard`
+judged the first. `connectVia`, `HealthProbes` and `TunnelDialer` hand them to a `Race`, whose
+`connect` returns the one connected socket. The caller's thread tries the first address, and the
+next as each fails. A timer (`Tls.afterDelay`, reset with each address) starts a virtual thread
+that does the same while an attempt hangs. `Race.lock` guards the queue and the winner; sockets are
+closed outside it, and closing one is what ends its connect. Every address but the first is judged
+right before its attempt, on whichever thread that is: `DestinationGuard.carry` takes the caller's
+scopes there. `remembered` only orders the addresses of the lookup at hand, so it can neither add
+one nor let one past the judge.
+
 ## Notes for later
 
 - CONNECT-UDP to an upstream MASQUE proxy (HTTP/3 chained proxies).

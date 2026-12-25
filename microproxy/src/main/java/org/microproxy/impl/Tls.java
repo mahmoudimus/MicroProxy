@@ -303,6 +303,11 @@ final class Tls {
     /** Closes sockets whose handshake overran its deadline. One daemon thread serves the whole JVM. */
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlines();
 
+    /** Runs {@code task}, which must wait for nothing, on the deadlines' thread in {@code nanos} from now. */
+    static ScheduledFuture<?> afterDelay(Runnable task, long nanos) {
+        return DEADLINES.schedule(task, nanos, TimeUnit.NANOSECONDS);
+    }
+
     private static ScheduledThreadPoolExecutor deadlines() {
         ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, r -> {
             Thread t = new Thread(r, "microproxy-tls-deadline");

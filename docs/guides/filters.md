@@ -161,7 +161,7 @@ HttpFilters.builder()
 
 | Builder | Hook | Limits | Otherwise |
 |---|---|---|---|
-| `connectTimeout` | `proxyToServerConnectTimeout()` | each TCP connect, to the server or a chained proxy | `withConnectTimeout` |
+| `connectTimeout` | `proxyToServerConnectTimeout()` | each connection attempt, to the server or a chained proxy, over [all its addresses](upstream-resilience.md#names-with-several-addresses) | `withConnectTimeout` |
 | `tlsHandshakeTimeout` | `proxyToServerTlsHandshakeTimeout()` | each TLS handshake with them | `withTlsHandshakeTimeout`, 10 seconds |
 | `retryBackoff` | `chainedProxyRetryBackoff()` | the wait before the next chained proxy | [`withChainedProxyRetryBackoff`](chained-proxies.md#retries-and-backoff) |
 
