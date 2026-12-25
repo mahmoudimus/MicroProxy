@@ -273,6 +273,16 @@ final class ProxyStats {
             registry.counter("connection_pool.validation_failure", "Idle connections found closed when about to be reused",
                     () -> pool.metrics().validationFailureCount());
         }
+        TimedLookups lookups = server.lookups;
+        registry.counter("dns.query_attempt", "Name lookups begun for requests", lookups.attempts::sum);
+        registry.counter("dns.query_success", "Name lookups that found an address", lookups.successes::sum);
+        registry.counter("dns.query_failure", "Name lookups that found none", lookups.failures::sum);
+        registry.counter("dns.query_timeout", "Name lookups without an answer in time", lookups.timeouts::sum);
+        registry.counter("dns.rq_pending_overflow", "Requests refused as too many name lookups were in progress",
+                lookups.overflows::sum);
+        registry.gauge("dns.query_active", "Name lookups that run, those no request waits for any more included",
+                lookups::running);
+        registry.gauge("dns.query_pending", "Name lookups that wait for others to end", lookups::waiting);
         if (httpCache != null) {
             registry.counter("cache.hits", "Requests answered from the cache without revalidation",
                     () -> httpCache.stats().hits());
@@ -293,7 +303,7 @@ final class ProxyStats {
      */
     static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "cluster", "connection_pool",
             "auth", "credential",
-            "destination", "hooks", "host", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
+            "destination", "dns", "hooks", "host", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
             "quic_transparent", "request_decompressor", "reverse_tunnel", "script", "server", "socks", "tls_inspector", "tunnel",
             "websocket",
             "overload");

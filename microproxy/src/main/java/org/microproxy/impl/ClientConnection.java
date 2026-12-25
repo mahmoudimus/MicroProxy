@@ -4292,6 +4292,9 @@ final class ClientConnection implements Runnable {
             throws IOException {
         try {
             return proxyRequestHoldingSlots(ex, hostAndPort, tls, priorKnowledge);
+        } catch (TimedLookups.TooManyLookups e) {
+            // (For HTTP/3 to the server: nothing was connected to. Over TCP it is answered where it connects.)
+            return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
         } finally {
             releaseUpstreamSlots(ex);
         }
@@ -5387,7 +5390,7 @@ final class ClientConnection implements Runnable {
      * is not known to, its QUIC handshake failed or timed out (now or recently), or the MITM
      * manager validates servers in a way QUIC cannot ({@link MitmManager#serverTrustManager}).
      */
-    private ServerConnection http3Stream(Exchange ex, String hostAndPort) {
+    private ServerConnection http3Stream(Exchange ex, String hostAndPort) throws TimedLookups.TooManyLookups {
         javax.net.ssl.X509TrustManager trust = null;
         MitmManager manager = connectionMitm;
         Http3UpstreamStream stream = null;
@@ -5410,6 +5413,8 @@ final class ClientConnection implements Runnable {
             Http3UpstreamStream made = stream;
             stream = null;
             return made;
+        } catch (TimedLookups.TooManyLookups e) {
+            throw e;
         } catch (IOException | RuntimeException e) {
             LOG.log(Level.DEBUG, ex.log + "no HTTP/3 stream to " + hostAndPort + ": " + e);
             return null;
@@ -12713,7 +12718,8 @@ final class ClientConnection implements Runnable {
 
     /** Classifies a failed connection attempt, as thrown by {@link #connect} or {@link #lease}. */
     private static ProxyFailure connectFailure(String hostAndPort, IOException e) {
-        if (e instanceof UpstreamCircuitBreakers.Overflow) {
+        if (e instanceof UpstreamCircuitBreakers.Overflow
+                || e instanceof UnresolvedChainedProxy && e.getCause() instanceof TimedLookups.TooManyLookups) {
             return new ProxyFailure.NoConnectionAvailable(hostAndPort);
         }
         if (e instanceof OutlierDetector.Ejected) {
@@ -12735,6 +12741,7 @@ final class ClientConnection implements Runnable {
      * refused.
      */
     private static ProxyFailure unresolved(String hostAndPort, UnknownHostException e) {
+        if (e instanceof TimedLookups.TooManyLookups) return new ProxyFailure.NoConnectionAvailable(hostAndPort);
         // A name that resolved to a denied address is answered as a name that did not resolve: a client
         // cannot tell the internal names from the unknown ones. (The log and the stats keep the reason.)
         return e instanceof DestinationDeniedException denied && !denied.byName()

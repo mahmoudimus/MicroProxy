@@ -1,6 +1,9 @@
 package org.microproxy.impl;
 
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
@@ -179,6 +182,30 @@ final class DecisionLog {
         if (principal == null) return null;
         CredentialBinding b = bindings.apply(principal);
         return b == null || b.isUnrestricted() ? null : b;
+    }
+
+    /**
+     * {@return whose request this thread serves: the user it logged in as, else the client's address
+     * (an IPv6 one's /64, in its /56 and /48), else, for what the proxy does of itself, one value for all}
+     */
+    TimedLookups.Asker client() {
+        Current c = CURRENT.get();
+        if (c == null || c.log() != this) return new TimedLookups.Asker(this, List.of());
+        String principal = c.flow().principal();
+        if (principal != null) return new TimedLookups.Asker(principal, List.of());
+        InetSocketAddress address = c.flow().getClientAddress();
+        return address == null || address.getAddress() == null ? new TimedLookups.Asker(this, List.of()) : client(address.getAddress());
+    }
+
+    /** An IPv6 network, by its first {@code length} bits. */
+    private record Network(long prefix, int length) {}
+
+    /** {@return the client at {@code address}: its /64 for an IPv6 one, which one host usually has to itself} */
+    static TimedLookups.Asker client(InetAddress address) {
+        if (!(address instanceof Inet6Address)) return new TimedLookups.Asker(address, List.of());
+        long network = java.nio.ByteBuffer.wrap(address.getAddress()).getLong();
+        return new TimedLookups.Asker(TunnelListener.key(address),
+                List.of(new Network(network >>> 8, 56), new Network(network >>> 16, 48)));
     }
 
     // ---------------------------------------------------------------------------------------

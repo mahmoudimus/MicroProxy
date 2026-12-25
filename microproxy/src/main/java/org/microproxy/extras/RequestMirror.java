@@ -146,14 +146,37 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     private final boolean hostSuffix;
     private final BiPredicate<HttpRequest, FlowContext> when;
     private final RandomGenerator random;
-    private final ReentrantLock randomLock = new ReentrantLock();
+    private final ReentrantLock randomLock;
 
-    private final LongAdder sent = new LongAdder();
-    private final LongAdder dropped = new LongAdder();
-    private final LongAdder failed = new LongAdder();
-    private final AtomicInteger active = new AtomicInteger();
+    private final LongAdder sent;
+    private final LongAdder dropped;
+    private final LongAdder failed;
+    private final AtomicInteger active;
+
+    /** {@code of} for one proxy, which resolves its copies' targets with {@code targets}: its settings and counts. */
+    private RequestMirror(RequestMirror of, TargetResolver targets) {
+        target = of.target;
+        percent = of.percent;
+        bufferBytes = of.bufferBytes;
+        maxInFlight = of.maxInFlight;
+        timeout = of.timeout;
+        hostSuffix = of.hostSuffix;
+        when = of.when;
+        random = of.random;
+        randomLock = of.randomLock;
+        sent = of.sent;
+        dropped = of.dropped;
+        failed = of.failed;
+        active = of.active;
+        this.targets = targets;
+    }
 
     private RequestMirror(Builder b) {
+        randomLock = new ReentrantLock();
+        sent = new LongAdder();
+        dropped = new LongAdder();
+        failed = new LongAdder();
+        active = new AtomicInteger();
         target = b.target;
         percent = b.percent;
         bufferBytes = b.bufferBytes;
@@ -434,12 +457,20 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             }
             if (active.compareAndSet(now, now + 1)) break;
         }
-        Copy copy = new Copy(head, request.method(), bodyLength(request), to);
+        Copy copy = null;
         try {
+            // (On this thread, whose request it is. Whatever a resolver throws is the copy's failure, not the request's.)
+            TargetResolver now = targets;
+            copy = new Copy(head, request.method(), bodyLength(request), to, now == null ? null : now.forThisRequest());
             Thread.ofVirtual().name("microproxy-mirror").start(copy);
         } catch (RuntimeException | OutOfMemoryError e) {
             active.decrementAndGet();
-            copy.settle(Outcome.FAILED, e.toString());
+            if (copy != null) {
+                copy.settle(Outcome.FAILED, e.toString());
+            } else {
+                failed.increment();
+                LOG.log(Level.DEBUG, "not mirroring " + Specs.logged(request) + ": " + e);
+            }
             return null;
         }
         return copy;
@@ -549,6 +580,8 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         /** The body's length as the request's head gives it ({@link #bodyLength}): -1 for chunked. */
         final long length;
         private final Endpoint to;
+        /** Taken on the request's thread; null to connect as the JDK resolves the target. */
+        private final TargetResolver resolver;
         private final LinkedBlockingQueue<Object> pieces = new LinkedBlockingQueue<>();
         /** Bytes queued and not yet written to the mirror. */
         private final AtomicLong buffered = new AtomicLong();
@@ -563,11 +596,12 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         /** The request's last piece has been seen (the connection's thread only). */
         volatile boolean ended;
 
-        Copy(String head, HttpMethod method, long length, Endpoint to) {
+        Copy(String head, HttpMethod method, long length, Endpoint to, TargetResolver resolver) {
             this.head = head;
             this.method = method;
             this.length = length;
             this.to = to;
+            this.resolver = resolver;
         }
 
         /** On the connection's thread: queues a copy of {@code content}, or abandons the copy. */
@@ -687,7 +721,6 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             socket = s;
             if (settled.get() && !headOnly) return;
             int millis = (int) Math.min(Integer.MAX_VALUE, Math.max(1, timeout.toMillis()));
-            TargetResolver resolver = targets;
             s.connect(resolver != null ? resolver.resolve(to.host(), to.port()) : new InetSocketAddress(to.host(), to.port()),
                     millis);
             s.setSoTimeout(millis);
@@ -793,8 +826,8 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
 
     /**
      * How the proxy running a mirror turns a copy's target into the address to connect to, and
-     * judges it ({@link org.microproxy.DestinationPolicy}): the proxy sets one when it starts
-     * ({@link #resolveTargetsWith}).
+     * judges it ({@link org.microproxy.DestinationPolicy}): each proxy has its own ({@link
+     * #resolvingWith}).
      */
     @FunctionalInterface
     public interface TargetResolver {
@@ -807,21 +840,42 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
          * @throws IOException if the target cannot be resolved, or its address is not allowed
          */
         java.net.InetSocketAddress resolve(String host, int port) throws IOException;
+
+        /**
+         * This resolver for the copy of the request that the calling thread serves, to be used on the
+         * copy's own thread.
+         *
+         * @return this by default
+         */
+        default TargetResolver forThisRequest() {
+            return this;
+        }
     }
 
     private volatile TargetResolver targets;
 
     /**
-     * Has copies connect to what {@code resolver} says. The proxy that runs the mirror calls this:
-     * its resolver, and its destination policy with it, apply to the mirror's own target (which the
-     * operator configured, and so needs no allowance) and to every target a filter or script chose
-     * for one request ({@link Choice#copyTo}), which the whole policy judges. Without one, copies
-     * connect as the JDK resolves the target.
+     * Has copies connect to what {@code resolver} says, where no proxy runs the mirror. Without one,
+     * they connect as the JDK resolves the target. A proxy uses its own ({@link #resolvingWith}).
      *
      * @param resolver the resolver, or null for none
      */
     public void resolveTargetsWith(TargetResolver resolver) {
         this.targets = resolver;
+    }
+
+    /**
+     * This mirror for one proxy: with its settings, counts and bound on copies in flight, but with
+     * {@code resolver} for its copies' targets. The proxy that runs the mirror calls this: its resolver,
+     * and its destination policy with it, apply to the mirror's own target (which the operator
+     * configured, and so needs no allowance) and to every target a filter or script chose for one
+     * request ({@link Choice#copyTo}), which the whole policy judges.
+     *
+     * @param resolver the proxy's resolver
+     * @return the mirror the proxy runs
+     */
+    public RequestMirror resolvingWith(TargetResolver resolver) {
+        return new RequestMirror(this, Objects.requireNonNull(resolver));
     }
 
     /** A mirror's address: a host name or IP address (an IPv6 one without brackets) and a port. */

@@ -139,7 +139,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * the {@link #destinations} guard, so that what it answers is judged each time it is asked.
      */
     final HostResolver serverResolver;
-    /** Bounds the lookups of {@link #serverResolver} an exchange makes by its duration limit. */
+    /** Runs the lookups of {@link #serverResolver}, each for a limited time and so many at once. */
     final TimedLookups lookups;
     /** Enforces the destination policy ({@link org.microproxy.DestinationPolicy}) where connections are opened. */
     final DestinationGuard destinations;
@@ -489,8 +489,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.mitmManager = b.relay != null ? null : b.mitmManager;
         // The cache runs last, so other filters see requests before it answers them; the mirror
         // just before it, so it copies requests as they leave the other filters.
+        // (The mirror as this proxy's: another proxy with the same one, a clone say, has its own resolver.)
         this.filtersSource = b.httpCache == null && b.requestMirror == null ? b.filtersSource
-                : HttpFiltersChain.of(b.filtersSource, b.requestMirror, b.httpCache);
+                : HttpFiltersChain.of(b.filtersSource, b.requestMirror == null ? null
+                        : b.requestMirror.resolvingWith(new MirrorTargets()), b.httpCache);
         stats.checkStatsSources(filtersSource);
         this.failureResponder = b.failureResponder;
         this.decisions = new DecisionLog();
@@ -506,7 +508,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (a != null) stats.credentials.of(name, a.credentials()).denied.inc();
         });
         if (b.proxyAuthenticator != null) stats.credentials.prime(b.proxyAuthenticator.credentials().keySet());
-        this.lookups = new TimedLookups(b.serverResolver);
+        this.lookups = new TimedLookups(b.serverResolver, decisions::client, destinations::ofConfiguration);
         this.serverResolver = destinations.around(lookups);
         destinations.listensOn(this::ownTcpAddresses, this::ownUdpAddresses);
         // The destinations the operator configured need no allowance (the exact host:port).
@@ -546,7 +548,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             } catch (IllegalArgumentException e) {
                 // not a host and port: nothing is implied
             }
-            b.requestMirror.resolveTargetsWith(this::resolveMirrorTarget);
         }
         this.localAddress = b.localAddress;
         this.limits = new HttpCodec.Limits(b.maxInitialLineLength, b.maxHeaderSize, b.maxChunkSize,
@@ -1955,6 +1956,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (pool != null) pool.closeAll();
             executor.shutdownNow();
             exchangeDeadlines.close();
+            lookups.close();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             await(() -> executor.awaitTermination(5, TimeUnit.SECONDS));
             // (After the client connections' threads, which make such connections. One of these may close
@@ -2011,6 +2013,24 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         try (DestinationGuard.Scope own = mirrorTarget != null && mirrorTarget.port() == port
                 && mirrorTarget.host().equalsIgnoreCase(host) ? destinations.operator(host, port) : DestinationGuard.Scope.NONE) {
             return destinations.verifyConnect(serverResolver.resolve(host, port), host);
+        }
+    }
+
+    /** Resolves what copies go to, on their threads: for the client whose request is copied. */
+    private final class MirrorTargets implements org.microproxy.extras.RequestMirror.TargetResolver {
+        @Override
+        public InetSocketAddress resolve(String host, int port) throws IOException {
+            return resolveMirrorTarget(host, port);
+        }
+
+        @Override
+        public org.microproxy.extras.RequestMirror.TargetResolver forThisRequest() {
+            TimedLookups.Asker client = lookups.client();
+            return (host, port) -> {
+                try (TimedLookups.Scope theirs = lookups.onBehalfOf(client)) {
+                    return resolveMirrorTarget(host, port);
+                }
+            };
         }
     }
 
