@@ -487,7 +487,7 @@ final class ByteReader {
             if (end >= 0) {
                 pos = end + 1;
                 length += end - start;
-                if (length > maxLength + 1) {
+                if (length > maxLength + 1L) {
                     throw new HttpParseException(tooLongStatus, "line too long");
                 }
                 if (sb == null) {
@@ -508,7 +508,7 @@ final class ByteReader {
             }
             pos = limit;
             length += pos - start;
-            if (length > maxLength + 1) {
+            if (length > maxLength + 1L) {
                 throw new HttpParseException(tooLongStatus, "line too long");
             }
             if (sb == null) sb = new StringBuilder(Math.min(maxLength, 256));

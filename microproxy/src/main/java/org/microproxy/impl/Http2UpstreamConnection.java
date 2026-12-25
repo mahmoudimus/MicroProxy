@@ -376,7 +376,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         // (A tunnel on another HTTP/2 connection's stream is no connection of the cluster's: that one is.)
         if (!carrier.overHttp2Stream()) carrier.cluster.cxHttp2.inc();
         this.maxHeaderListSize = options.maxHeaderListSize() > 0 ? options.maxHeaderListSize()
-                : server.limits.maxHeaderSize() + server.limits.maxInitialLineLength();
+                : clamped(server.limits.maxHeadSize());
         // (Last, once nothing here can fail: its carrier is told disconnected once the connection's last
         // bytes are reported, by start or the reading thread; see closeTracked.)
         carrier.disconnectsLater = true;
@@ -571,11 +571,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         // coalescing, they are ORIGIN frames.
         reader.setDeliverUnknownFrames(frames != null);
         reader.setDeliverOriginFrames(coalescing != null);
-        int maxBlock = Math.max(FrameReader.DEFAULT_MAX_HEADER_BLOCK_SIZE, maxHeaderListSize + 4096);
+        int maxBlock = maxHeaderBlock(maxHeaderListSize);
         reader.setMaxHeaderBlockSize(maxBlock);
         decoder = new HpackDecoder();
         decoder.setMaxHeaderListSize(maxHeaderListSize);
-        decoder.setMaxStringLength(maxBlock * 2);
+        decoder.setMaxStringLength(clamped(2L * maxBlock));
         startWriting(countedOut);
         Http2Settings ours = profile != null ? profile.localSettings() : Http2Settings.builder()
                 .enablePush(false)

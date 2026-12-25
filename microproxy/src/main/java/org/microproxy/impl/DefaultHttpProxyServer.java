@@ -1438,7 +1438,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      */
     long requestFieldSectionSize(int version) {
         int kib = policy(version).maxRequestHeadersKb();
-        return kib > 0 ? kib * 1024L : (long) limits.maxHeaderSize() + limits.maxInitialLineLength();
+        return kib > 0 ? kib * 1024L : limits.maxHeadSize();
     }
 
     @Override

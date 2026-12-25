@@ -24,6 +24,8 @@ import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.FieldSource;
 import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
@@ -490,5 +492,79 @@ class HeaderLimitsTest {
         assertEquals("hello over h3", ok.body());
         assertEquals(502, TestSupport.get(client, TestSupport.localhostUrl(origin.tcp(), "/fields/101")).statusCode());
         assertBadGateway(FlowRecord.Kind.HTTP1);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The largest limits
+    // ---------------------------------------------------------------------------------------
+
+    /** Sizes that any sum with another, or their double, takes past the largest {@code int}. */
+    private static final int[] LARGEST = {Integer.MAX_VALUE, Integer.MAX_VALUE - 1, Integer.MAX_VALUE - 8192, 1 << 30};
+
+    @ParameterizedTest
+    @FieldSource("LARGEST")
+    void theLargestLimitsRefuseNoRequest(int size) throws Exception {
+        start(b -> b.withMaxHeaderSize(size).withMaxInitialLineLength(size));
+        assertTrue(h1(h1Fields(5)).contains("fields=5 check=h1"));
+        try (H2TestClient h2 = h2()) {
+            h2.get(1, "/x", extra(5, "h2"));
+            assertEquals("fields=6 check=h2", h2.response(1).text());
+        }
+        try (H3TestClient h3 = h3()) {
+            assertEquals(200, h3.request("GET", "/x", h3Fields(5), null, List.of()).status());
+        }
+    }
+
+    @ParameterizedTest
+    @FieldSource("LARGEST")
+    void theLargestHeaderListRefusesNoRequest(int size) throws Exception {
+        start(b -> b.withHttp2Options(Http2Options.builder().maxHeaderListSize(size).build()));
+        try (H2TestClient h2 = h2()) {
+            h2.get(1, "/x", extra(5, "h2"));
+            assertEquals("fields=6 check=h2", h2.response(1).text());
+            // (More than the 64 KiB a field block may have at least.)
+            h2.get(3, "/x", "x-check", "x".repeat(90_000));
+            assertEquals(200, h2.response(3).status());
+        }
+    }
+
+    @ParameterizedTest
+    @FieldSource("LARGEST")
+    void theLargestLimitsRefuseNoHttp1Response(int size) throws Exception {
+        proxy = TestBootstrap.bootstrap().withPort(0).withMaxHeaderSize(size).withMaxInitialLineLength(size).start();
+        assertTrue(rawGet(proxy, h1Origin(5).port()).startsWith("HTTP/1.1 200 "));
+    }
+
+    @ParameterizedTest
+    @FieldSource("LARGEST")
+    void theLargestLimitsRefuseNoHttp2Response(int size) throws Exception {
+        H2TestOrigin origin = new H2TestOrigin(originCa.serverContext("localhost", "127.0.0.1"), s -> {
+            s.readBody();
+            s.respond(200, false, "x-f", "v");
+            s.data("over h2".getBytes(StandardCharsets.US_ASCII), true);
+        });
+        closeables.add(origin);
+        proxy = mitm().withHttp2Upstream(true).withMaxHeaderSize(size).start();
+        HttpResponse<String> r = TestSupport.get(TestSupport.client(proxy, proxyCa.clientContext()), origin.url("/x"));
+        assertEquals("200 over h2", r.statusCode() + " " + r.body());
+    }
+
+    @ParameterizedTest
+    @FieldSource("LARGEST")
+    void theLargestLimitsRefuseNoHttp3Response(int size) throws Exception {
+        var origin = TestSupport.onSamePort(() -> {
+            HttpsServer tcp = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"),
+                    TestSupport.fixed(200, "over tcp"));
+            closeables.add(() -> tcp.stop(0));
+            return tcp;
+        }, port -> {
+            H3TestOrigin h3 = new H3TestOrigin(originCa, port);
+            closeables.add(h3);
+            return h3;
+        });
+        proxy = mitm().withHttp3Upstream(true).withHttp3UpstreamHosts("^localhost:").withMaxHeaderSize(size).start();
+        HttpResponse<String> r = TestSupport.get(TestSupport.client(proxy, proxyCa.clientContext()),
+                TestSupport.localhostUrl(origin.tcp(), "/hello"));
+        assertEquals("200 hello over h3", r.statusCode() + " " + r.body());
     }
 }

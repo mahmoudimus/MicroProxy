@@ -63,6 +63,16 @@ abstract class Http2Endpoint {
 
     private static final System.Logger LOG = System.getLogger(Http2Endpoint.class.getName());
 
+    /** {@code size}, or the largest {@code int} for one over it. */
+    static int clamped(long size) {
+        return (int) Math.min(Integer.MAX_VALUE, size);
+    }
+
+    /** The largest encoded field block read, for header lists of at most {@code maxHeaderListSize}. */
+    static int maxHeaderBlock(int maxHeaderListSize) {
+        return clamped(Math.max(io.github.mahmoudimus.http2.FrameReader.DEFAULT_MAX_HEADER_BLOCK_SIZE, maxHeaderListSize + 4096L));
+    }
+
     /** The largest DATA frame sent, whatever the peer allows, so streams take turns. */
     static final int MAX_DATA_FRAME = 16_384;
     static final byte[] EMPTY = new byte[0];
