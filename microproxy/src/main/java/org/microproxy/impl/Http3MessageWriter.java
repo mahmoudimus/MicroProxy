@@ -69,6 +69,9 @@ final class Http3MessageWriter {
                 out.write(b, off, len);
             } catch (QuicStreamException e) {
                 throw noted(e);
+            } catch (java.net.SocketTimeoutException e) {
+                reset(Http3ErrorCode.H3_REQUEST_CANCELLED);
+                throw new BoundedOutput.Stalled("the client took nothing of the response for " + endpoint.server.idleTimeoutMillis() + " ms");
             }
         }
 
@@ -109,9 +112,18 @@ final class Http3MessageWriter {
         OutputStream os = stream.getOutputStream();
         // (To a server: only its connection would time out, and other streams keep that from idling.)
         if (!response) os = new BoundedOutput(os, () -> reset(Http3ErrorCode.H3_REQUEST_CANCELLED));
-        if (response) os = new Stoppable(os);
+        if (response) {
+            // (As over HTTP/2, where a stream waits no longer for window: other requests, or pings, keep the connection.)
+            stream.setWriteTimeout(java.time.Duration.ofMillis(endpoint.server.idleTimeoutMillis()));
+            os = new Stoppable(os);
+        }
         this.out = onBytes == null ? os : CountingStreams.counting(os, onBytes);
         this.writer = new Http3FrameWriter(out);
+    }
+
+    /** The stream is a tunnel from now on, whose client may pause for as long as the tunnel's own idle timeout lets it. */
+    void waitsForPeer() {
+        stream.setWriteTimeout(java.time.Duration.ZERO);
     }
 
     /** The code of the client's STOP_SENDING that a write of its response failed with, or -1. */

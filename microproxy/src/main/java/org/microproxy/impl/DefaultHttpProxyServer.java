@@ -1499,7 +1499,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private void goLive() {
         // A platform, non-daemon acceptor keeps the JVM alive while the proxy runs, like Netty's
         // event loops did; all per-connection work happens on (daemon) virtual threads.
-        overload.onTimeoutsScaled(() -> connections.forEach(ClientConnection::idleTimeoutScaled));
+        overload.onTimeoutsScaled(() -> {
+            connections.forEach(ClientConnection::idleTimeoutScaled);
+            if (looksForStalled.compareAndSet(false, true)) cutStalled();
+        });
         overload.start();
         // (Its HTTP/3 listener takes connections from now on too: bound before, it held them. First,
         // so that a failure to start it comes before the TCP listener serves.)
@@ -2056,6 +2059,31 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     int idleTimeoutMillis() {
         Duration d = idleConnectionTimeout;
         return d == null || d.isZero() || d.isNegative() ? 0 : (int) Math.min(Integer.MAX_VALUE, d.toMillis());
+    }
+
+    /** Whether {@link #cutStalled} is run again and again, as it is while {@code reduce_timeouts} acts. */
+    private final java.util.concurrent.atomic.AtomicBoolean looksForStalled = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * Ends the HTTP/1 connections whose clients have taken nothing of a response for the idle timeout: what they hold is needed.
+     * (HTTP/2 and HTTP/3 clients are waited for no longer than that at any time.) Then again, for as long as that is so.
+     */
+    private void cutStalled() {
+        int idle = idleTimeoutMillis();
+        if (idle == 0 || !overload.timeoutsReduced() || state.get() == ServerState.STOPPED) {
+            looksForStalled.set(false);
+            // (It may have begun to act again before that was said.)
+            if (idle > 0 && overload.timeoutsReduced() && state.get() != ServerState.STOPPED && looksForStalled.compareAndSet(false, true)) again(idle);
+            return;
+        }
+        long now = System.nanoTime();
+        long limit = TimeUnit.MILLISECONDS.toNanos(idle);
+        connections.forEach(c -> c.cutIfStalled(now, limit));
+        again(idle);
+    }
+
+    private void again(int idle) {
+        UpstreamConnectionLimits.schedule(this::cutStalled, TimeUnit.MILLISECONDS.toNanos(Math.clamp(idle / 4, 10, 1000)));
     }
 
     /**

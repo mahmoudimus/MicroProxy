@@ -160,6 +160,16 @@ public final class QuicConnection implements AutoCloseable {
         }
     }
 
+    /** Waits for a change as {@link #await} does, and returns what is left of {@code nanos}. */
+    long awaitNanos(long nanos) throws InterruptedIOException {
+        try {
+            return driver.changed.awaitNanos(nanos);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted");
+        }
+    }
+
     /** Waits for the connection to change. Called with the lock held. */
     void await() throws InterruptedIOException {
         try {

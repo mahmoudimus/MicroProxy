@@ -231,7 +231,7 @@ abstract class Http3Endpoint {
             controlLock.unlock();
         }
         if (profile != null && profile.lazyQpackStreams()) return; // opened by their first instruction
-        QuicStream enc = quic.openUnidirectionalStream();
+        QuicStream enc = openTableStream();
         encoderLock.lock();
         try {
             encoderOut = enc.getOutputStream();
@@ -239,7 +239,7 @@ abstract class Http3Endpoint {
         } finally {
             encoderLock.unlock();
         }
-        QuicStream dec = quic.openUnidirectionalStream();
+        QuicStream dec = openTableStream();
         decoderLock.lock();
         try {
             decoderOut = dec.getOutputStream();
@@ -580,18 +580,42 @@ abstract class Http3Endpoint {
         }
     }
 
+    /** For how long a write to one of the QPACK streams waits for the peer; zero for as long as it takes. */
+    java.time.Duration tableStreamTimeout() {
+        return java.time.Duration.ZERO;
+    }
+
+    private QuicStream openTableStream() throws IOException {
+        QuicStream s = quic.openUnidirectionalStream();
+        s.setWriteTimeout(tableStreamTimeout());
+        return s;
+    }
+
+    /**
+     * Writes to one of the QPACK streams, on which all field sections of the connection depend. If the peer takes nothing of
+     * it in time the connection ends: part of the instructions is gone, and with it what both ends know of the table.
+     */
+    private void writeInstructions(java.io.OutputStream out, byte[] bytes) throws IOException {
+        try {
+            out.write(bytes);
+            out.flush();
+        } catch (java.net.SocketTimeoutException e) {
+            // (On a thread of its own: this one holds locks.)
+            Thread.ofVirtual().name("microproxy-h3-close").start(() ->
+                    connectionError(Http3ErrorCode.H3_EXCESSIVE_LOAD, "no QPACK instruction was taken for " + tableStreamTimeout().toMillis() + " ms"));
+            throw new BoundedOutput.Stalled("the peer took no QPACK instruction for " + tableStreamTimeout().toMillis() + " ms");
+        }
+    }
+
     /** Sends the decoder's queued instructions; holds decoderLock. */
     private void flushDecoderStream() throws IOException {
         byte[] bytes = decoder.decoderStreamBytes();
         if (bytes.length > 0 && decoderOut == null && profile != null && profile.lazyQpackStreams()) {
-            QuicStream dec = quic.openUnidirectionalStream();
+            QuicStream dec = openTableStream();
             decoderOut = dec.getOutputStream();
             decoderOut.write(Http3StreamType.encode(Http3StreamType.QPACK_DECODER));
         }
-        if (bytes.length > 0 && decoderOut != null) {
-            decoderOut.write(bytes);
-            decoderOut.flush();
-        }
+        if (bytes.length > 0 && decoderOut != null) writeInstructions(decoderOut, bytes);
     }
 
     /**
@@ -611,14 +635,11 @@ abstract class Http3Endpoint {
             }
             byte[] instructions = encoder.encoderStreamBytes();
             if (instructions.length > 0 && encoderOut == null) {
-                QuicStream enc = quic.openUnidirectionalStream();
+                QuicStream enc = openTableStream();
                 encoderOut = enc.getOutputStream();
                 encoderOut.write(Http3StreamType.encode(Http3StreamType.QPACK_ENCODER));
             }
-            if (instructions.length > 0) {
-                encoderOut.write(instructions);
-                encoderOut.flush();
-            }
+            if (instructions.length > 0) writeInstructions(encoderOut, instructions);
             return section;
         } finally {
             encoderLock.unlock();

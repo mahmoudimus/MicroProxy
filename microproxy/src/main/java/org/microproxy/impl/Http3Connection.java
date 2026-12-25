@@ -302,6 +302,12 @@ final class Http3Connection extends Http3Endpoint {
         }
     }
 
+    /** As for a response: one client could else hold up what waits for its connection's fields. */
+    @Override
+    java.time.Duration tableStreamTimeout() {
+        return java.time.Duration.ofMillis(server.idleTimeoutMillis());
+    }
+
     /**
      * Limits QUIC's idle timeout to what {@code reduce_timeouts} makes of the idle connection timeout
      * now, and takes the limit away when that is the full one. The timeout was negotiated in the

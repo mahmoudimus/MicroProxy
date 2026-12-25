@@ -274,6 +274,7 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
             flow.tunnelBytes();
             writer.headers(Http3Messages.responseFields(code == 101 ? 200 : code, headers), false);
             writer.flush();
+            writer.waitsForPeer();
             return;
         }
         if (response instanceof FullHttpMessage full) {

@@ -129,6 +129,11 @@ At the full effect each timeout is down to its minimum, 2 seconds unless you set
 
 A minimum is a time in milliseconds, or a share of the configured timeout.
 
+While `reduce_timeouts` acts, an HTTP/1 client that takes nothing of a response for `idle_connection_timeout` (70 seconds) loses its
+connection. At other times the proxy waits for it. Such a client may only be slow: Linux tells the proxy of progress in steps of
+some 100 KB, so one that takes less than that in each `idle_connection_timeout` may be cut. With 70 seconds that is 1.5 KB a second;
+think of it before you set a short timeout. HTTP/2 and HTTP/3 clients have that limit at all times.
+
 <details markdown>
 <summary>When a new timeout applies, HTTP/3 connections, and what is not scaled</summary>
 

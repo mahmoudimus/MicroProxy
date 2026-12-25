@@ -75,6 +75,87 @@ final class Http1ClientChannel implements ClientChannel {
     /** The proxy closes the socket ({@link #closing()}), whoever ended the connection. */
     private volatile boolean closing;
     private OutputStream out;
+
+    /** The client's output, with when its write in progress began; null unless the proxy may have to know. */
+    private volatile Timed timed;
+
+    /**
+     * The client's output, which notes when a write begins. Nothing looks at it but {@link #cutIfStalled}: a write costs a
+     * reading of the clock and two atomic writes.
+     */
+    private final class Timed extends java.io.FilterOutputStream {
+        private static final long NONE = 0;
+        private static final long CUT = -1;
+        /** What a client has to take in the time it has: no more than the system's own step, some 100 KB. */
+        private static final int PIECE = 64 * 1024;
+
+        private final Socket socket;
+        /** When the write in progress began, odd; {@link #NONE}, or {@link #CUT}. */
+        private final java.util.concurrent.atomic.AtomicLong began = new java.util.concurrent.atomic.AtomicLong();
+        /** The connection is a tunnel, which has an idle timeout of its own. */
+        private volatile boolean tunnel;
+
+        Timed(OutputStream out, Socket socket) {
+            super(out);
+            this.socket = socket;
+            timed = this;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            write(new byte[] {(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            for (int n; len > 0; off += n, len -= n) {
+                n = Math.min(len, PIECE);
+                long now = System.nanoTime() | 1; // (Odd: neither of the other two, but for a moment in centuries.)
+                if (now == CUT || !began.compareAndSet(NONE, now)) {
+                    if (began.get() == CUT) throw stalled(null);
+                    // (Another thread writes, and is looked at.)
+                    out.write(b, off, n);
+                    continue;
+                }
+                IOException failure = null;
+                try {
+                    out.write(b, off, n);
+                } catch (IOException e) {
+                    failure = e;
+                }
+                if (!began.compareAndSet(now, NONE)) throw stalled(failure);
+                if (failure != null) throw failure;
+            }
+        }
+
+        private static BoundedOutput.Stalled stalled(IOException failure) {
+            BoundedOutput.Stalled e = new BoundedOutput.Stalled("the client took nothing of the response for too long");
+            if (failure != null) e.initCause(failure);
+            return e;
+        }
+
+        void cutIfStalled(long now, long limit) {
+            long at = began.get();
+            if (at == NONE || at == CUT || tunnel || now - at <= limit) return;
+            if (began.compareAndSet(at, CUT)) Thread.ofVirtual().name("microproxy-write-limit").start(() -> Tls.endOutput(socket));
+        }
+    }
+
+    /** The connection's bytes are a tunnel's from now on, whose client may pause. */
+    private void becomesTunnel() {
+        Timed t = timed;
+        if (t != null) t.tunnel = true;
+    }
+
+    /**
+     * Ends the connection's output if its client has taken nothing of a response for {@code limit} nanoseconds. That is for a
+     * proxy under pressure only: Linux tells a writer only when a client has taken some 100 KB, so one that reads slowly may
+     * seem to take nothing for long.
+     */
+    void cutIfStalled(long now, long limit) {
+        Timed t = timed;
+        if (t != null) t.cutIfStalled(now, limit);
+    }
     private HttpCodec.HttpWriter writer;
     /**
      * The version of the request being served: HTTP/1.0 clients get no interim responses and no
@@ -154,6 +235,7 @@ final class Http1ClientChannel implements ClientChannel {
         socket = s;
         InputStream is = s.getInputStream();
         OutputStream os = s.getOutputStream();
+        if (server.overload.reducesTimeouts()) os = new Timed(os, s);
         if (rxBytes != null) {
             is = CountingStreams.counting(is, rxBytes);
             os = CountingStreams.counting(os, txBytes);
@@ -916,6 +998,7 @@ final class Http1ClientChannel implements ClientChannel {
     @Override
     public void relay(ServerConnection conn, WebSocketRelay webSocket, TcpSession tcp, ClientFlowContext counted,
             String name) {
+        becomesTunnel();
         Tunnel.relay(clientStream(), out, () -> Tunnel.halfClose(socket),
                 conn.tunnelInput(), conn.tunnelOutput(), conn::endTunnelOutput,
                 () -> { close(); conn.close(); },
@@ -939,6 +1022,7 @@ final class Http1ClientChannel implements ClientChannel {
 
         @Override
         public InputStream capsules() {
+            becomesTunnel();
             return clientStream();
         }
 
