@@ -40,6 +40,7 @@ A Java 21 proxy for HTTP/1, HTTP/2, HTTP/3 and SOCKS that can look inside TLS. I
 <div class="mp-cols" markdown>
 
 - [Install it](getting-started/install.md) and [run it](getting-started/quick-start.md)
+- [Run it in a container](getting-started/docker.md)
 - [Change traffic in Java](getting-started/first-filter.md)
 - [Change it with a script](getting-started/first-script.md)
 - [Move from LittleProxy](migrating-from-littleproxy.md)

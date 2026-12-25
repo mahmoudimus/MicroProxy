@@ -24,7 +24,8 @@ java -jar microproxy.jar --help
 Every command in these pages runs this file. It has all features built in: HTTP/2, HTTP/3, `zstd`, scripts and OpenTelemetry.
 The smaller `microproxy-<version>.jar` in the same release is the core alone and has none of these.
 
-Now follow the [Quick start](quick-start.md).
+Now follow the [Quick start](quick-start.md). To run it as a service without installing Java, use the
+[container image](docker.md).
 
 <details markdown>
 <summary>With the GitHub CLI, checking the file, and the Maven coordinates</summary>
@@ -34,6 +35,8 @@ gh release download -R mahmoudimus/MicroProxy -p '*-all.jar' -O microproxy.jar
 ```
 
 - Each release has a `SHA256SUMS` file. Compare the line of the `-all` jar with `sha256sum microproxy.jar`.
+- From 0.13.0 on, `gh attestation verify microproxy.jar -R mahmoudimus/MicroProxy` shows that the project's own workflow
+  built it.
 - The same jar is `io.github.mahmoudimus:microproxy-starlark:<version>:all` on Maven Central.
 
 </details>

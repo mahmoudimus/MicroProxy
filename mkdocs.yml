@@ -100,6 +100,7 @@ nav:
   - Get started:
       - Install: getting-started/install.md
       - Quick start: getting-started/quick-start.md
+      - Run it in a container: getting-started/docker.md
       - Your first filter: getting-started/first-filter.md
       - Your first script: getting-started/first-script.md
       - Move from LittleProxy: migrating-from-littleproxy.md
