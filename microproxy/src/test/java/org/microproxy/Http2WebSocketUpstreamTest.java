@@ -332,11 +332,10 @@ class Http2WebSocketUpstreamTest {
                 window += update.increment();
             }
             while (c.connectionWindow <= 0) {
-                long before = c.connectionWindow;
                 Frame.WindowUpdate update = (Frame.WindowUpdate) c.awaitFrame(f ->
                         f instanceof Frame.WindowUpdate w && (w.streamId() == id || w.streamId() == 0));
+                // (The connection's is counted as it is read, which may have been before.)
                 if (update.streamId() == id) window += update.increment();
-                else assertTrue(c.connectionWindow > before);
             }
             int n = (int) Math.min(Math.min(Math.min(window, c.connectionWindow), 16_384), bytes.length - offset);
             c.data(id, java.util.Arrays.copyOfRange(bytes, offset, offset + n), end && offset + n == bytes.length);
