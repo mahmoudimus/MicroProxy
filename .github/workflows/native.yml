@@ -1,0 +1,46 @@
+name: Native image
+
+# Whether the metadata that a native image of the launcher needs is complete (scripts/ci/native_image.py), for whatever
+# touches the code: a class reached by its name can come from anywhere. No native image is built. One x64 runner for about
+# five minutes.
+
+on:
+  push:
+    branches: [main]
+    paths: ['**/src/main/**', '**/pom.xml', 'scripts/ci/native_image.py', '.github/workflows/native.yml',
+            'microproxy-starlark/src/test/java/org/microproxy/NativeBinaryTest.java']
+  pull_request:
+    paths: ['**/src/main/**', '**/pom.xml', 'scripts/ci/native_image.py', '.github/workflows/native.yml',
+            'microproxy-starlark/src/test/java/org/microproxy/NativeBinaryTest.java']
+  schedule:
+    # Twice a week, so that the caches outlive a week without pushes (see ci.yml)
+    - cron: '17 6 * * 1,4'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/maven-cache
+      - uses: ./.github/actions/download-cache
+        with:
+          name: graalvm
+          pins: scripts/ci/native_image.py
+      - uses: actions/setup-java@v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build the -all jar
+        run: mvn --batch-mode -DskipTests package
+      - name: Trace what the launcher reaches by name, and compare it with the metadata
+        run: python3 -I -B scripts/ci/native_image.py metadata

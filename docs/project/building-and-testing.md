@@ -94,3 +94,20 @@ too (`-Dmicroproxy.dns.live=true`). It also runs [h2spec](../guides/http2.md#con
 against the `h2c` listener, a check of the Maven Central sources and Javadoc, and the documentation build (`mkdocs build --strict`, the link check and the
 `llms.txt` check; see [Writing documentation](../CONTRIBUTING-DOCS.md)). `DocsDriftTest` fails
 when a launcher flag or a properties key is missing from the reference pages.
+
+## Native image
+
+A GraalVM native image of the launcher is **not supported yet**. In one, a waiting thread can miss its wake-up
+([oracle/graal#15051](https://github.com/oracle/graal/issues/15051)), and a connection then stalls. Run the jar with Java.
+
+The metadata an image would need is kept ready in `META-INF/native-image`. `.github/workflows/native.yml` checks it for changes
+to the code. When it says that something is missing, this adds it:
+
+```bash
+mvn -DskipTests package
+python3 scripts/ci/native_image.py metadata --write
+```
+
+For the script interpreter's classes, run
+`mvn test -Dtest=NativeImageMetadataTest -Dsurefire.failIfNoSpecifiedTests=false -Dmicroproxy.metadata.write=true` instead.
+`native_image.py build` makes an image, once there is a GraalVM that wakes its threads. Until then it refuses.

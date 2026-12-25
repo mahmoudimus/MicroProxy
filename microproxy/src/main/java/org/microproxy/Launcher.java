@@ -50,6 +50,7 @@ import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
 import org.microproxy.impl.KeyFiles;
 import org.microproxy.impl.ListenerCertificates;
+import org.microproxy.impl.NativeImage;
 import org.microproxy.impl.ProxyUtils;
 import org.microproxy.impl.RouteSettings;
 import org.microproxy.impl.TunnelSettings;
@@ -722,6 +723,7 @@ public final class Launcher {
         LastResort.install();
         HttpProxyServer server;
         try {
+            NativeImage.prepare();
             server = start(args, System.out);
         } catch (IllegalArgumentException | IllegalStateException e) {
             // A configuration the proxy refuses: say why, without a stack trace.
