@@ -469,10 +469,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // A relay serves its users as an origin: as a reverse proxy, which keeps their Host for
         // the agent (the tunnel's server is no host of its own to name).
         this.reverseProxy = b.relay != null ? RELAY_ORIGIN : b.reverseRoutes != null ? ROUTES_ORIGIN : b.reverseProxy;
-        this.routes = b.reverseRoutes == null ? null
-                : new RouteTable(b.reverseRoutes, n -> java.util.concurrent.ThreadLocalRandom.current().nextLong(n));
-        this.keepHostHeader = b.keepHostHeader || b.relay != null;
         this.pathNormalizer = PathNormalizer.of(b.normalizePath, b.mergeSlashes, b.pathWithEscapedSlashesAction);
+        this.routes = b.reverseRoutes == null ? null
+                : new RouteTable(b.reverseRoutes, n -> java.util.concurrent.ThreadLocalRandom.current().nextLong(n),
+                        pathNormalizer);
+        this.keepHostHeader = b.keepHostHeader || b.relay != null;
         if ((b.socksServer || b.socksDetection)
                 && (b.reverseProxy != null || b.reverseRoutes != null || b.sslContextSource != null)) {
             throw new IllegalStateException("SOCKS clients are served neither by a reverse proxy"
@@ -723,7 +724,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** The host a client that names none is taken to want: the first a route names, else the first endpoint's. */
     private static String firstHost(org.microproxy.ReverseRoutes routes) {
         return routes.routes().stream().flatMap(r -> r.host().stream()).findFirst()
-                .orElseGet(() -> routes.clusters().getFirst().endpoints().getFirst().host());
+                .or(() -> routes.clusters().stream().findFirst().map(c -> c.endpoints().getFirst().host())).orElse(null);
     }
 
     /** Refuses a bootstrap whose routes ({@code withReverseRoutes}) cannot be served. */
@@ -742,6 +743,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + RouteSettings.ROUTE_NAMES + ") cannot be combined"
                     + " with the HTTP cache (withHttpCache), which answers before routing and from entries keyed on"
                     + " the URL: one cluster's response could answer a request for another");
+        }
+        if (caches(b) && (!b.trustedProxies.all() || b.http3)
+                && b.reverseRoutes.routes().stream().anyMatch(r -> r.scheme().isPresent())) {
+            throw new IllegalStateException("a route by scheme (ReverseRoutes.RouteBuilder.scheme, scheme: in "
+                    + RouteSettings.ROUTE_NAMES + ") cannot be combined with the HTTP cache (withHttpCache) and trusted"
+                    + " proxies (withTrustedProxies) or HTTP/3 (withHttp3): the cache answers before routing, and"
+                    + " tells http from https by the connection alone");
         }
         for (org.microproxy.UpstreamCluster cluster : b.reverseRoutes.clusters()) {
             org.microproxy.UpstreamCluster.HealthCheck check = cluster.healthCheck();

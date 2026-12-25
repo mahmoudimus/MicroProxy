@@ -446,6 +446,8 @@ java -jar microproxy.jar --server --proxy-auth-file users.txt \
 - **Name the header your hops write**, with `--trusted-proxy-header` (`withTrustedProxyHeader`): `x-forwarded-for`, the
   default, or `forwarded`. Clients can write the other one, so it is never read.
 - The proxy forwards both headers as it got them.
+- **`X-Forwarded-Proto`** from a trusted hop says whether its client used `https`, for a reverse proxy's
+  [`scheme:` routes](guides/reverse-proxy.md#send-http-to-https). The hop must write it, not pass on the client's.
 
 <details markdown>
 <summary>How the header is read, and which API shows which address</summary>

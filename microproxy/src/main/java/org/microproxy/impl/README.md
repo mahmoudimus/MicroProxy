@@ -1359,6 +1359,15 @@ relay. `reverseProxyTarget` leaves the client's `Host`. After the `clientToProxy
 clusters drawn by weight. `RoutePath` (shared with `TunnelRouter`) is the path both routers see,
 and how both find a path whose route depends on escaped slashes.
 
+`RouteTable.route` also changes the request as its route says, before a cluster's endpoint is picked: its path
+(`RouteRewrite`), `x-envoy-original-path` (always removed first) and its header fields. `proxyToCluster` sets the `Host`:
+`Exchange.keepsHost` says that a retry leaves it. `Exchange.routed` is the route while the request is with its cluster,
+for the response's fields, which change before the filters see the head. A route without clusters gives `Answered`, and
+`answerByRoute` sends it. The scheme routes match is fixed as the request arrives (`Exchange.clientScheme`).
+
+`RouteRewrite.path` refuses what a client could not have sent: a result that is not normalized, starts with `//`, has
+an escaped slash the path had not, or differs from the rewrite of the path with its escaped slashes read as slashes.
+
 `ClusterTarget` is where the exchange goes now: its `ClusterBalancer.Lease` on an endpoint (the
 count `LEAST_REQUEST` reads) and the `DestinationGuard.operator` scope for exactly that
 `host:port`. `proxyToCluster` closes it however the exchange ends, so a WebSocket holds its lease

@@ -21,6 +21,7 @@ Nested objects, numbers and booleans in the dictionary are written as they are.
 |---|---|
 | `%START_TIME%`, `%START_TIME(fmt)%` | when the request started, UTC; default `2026-10-08T12:34:56.789Z`. `fmt` takes `%Y %y %C %m %d %e %j %H %I %M %S %p %b %B %a %A %u %w %z %Z %s %T %F %D %R`, and `%f` or `%1f`..`%9f` for fractions of a second |
 | `%REQ(X?Y):N%`, `%REQUEST_HEADER(...)%` | the request header `X`, else `Y`; pseudo-headers `:method`, `:path` (no scheme or authority), `:authority`, `:scheme`, `:protocol`. The request as the client sent it, but a full URL's host replaces its `Host` |
+| `%PATH(X:Y)%` | the path, with the query for `X` = `WQ` (the default) or without for `NQ`. `Y` says which: `ORIG_OR_PATH`, the default, is the client's; `PATH` is the one a reverse proxy's route [rewrote](../guides/reverse-proxy.md#change-requests-on-their-way) it to, or the client's if none did; `ORIG` is the client's if a route rewrote it, else `-` |
 | `%RESP(X?Y):N%`, `%RESPONSE_HEADER(...)%` | the response header (`:status` too) |
 | `%TRAILER(X?Y):N%`, `%RESPONSE_TRAILER(...)%` | the response trailer |
 | `%PROTOCOL%` | `HTTP/1.1`, `HTTP/1.0`, `HTTP/2` or `HTTP/3`: the client's |

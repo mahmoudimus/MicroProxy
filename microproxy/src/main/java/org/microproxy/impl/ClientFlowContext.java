@@ -136,6 +136,7 @@ final class ClientFlowContext extends FlowContext {
     private volatile InetSocketAddress upstreamLocalAddress;
     private volatile String upstreamCluster;
     private volatile String upstreamProtocol;
+    private volatile String rewrittenPath;
     private volatile SSLSession upstreamSslSession;
     /** The proxy's end of the client connection, or null. */
     private volatile InetSocketAddress localAddress;
@@ -302,6 +303,7 @@ final class ClientFlowContext extends FlowContext {
         upstreamLocalAddress = from.upstreamLocalAddress;
         upstreamCluster = from.upstreamCluster;
         upstreamProtocol = from.upstreamProtocol;
+        rewrittenPath = from.rewrittenPath;
         upstreamSslSession = from.upstreamSslSession;
         localAddress = from.localAddress;
         directClientAddress = from.directClientAddress;
@@ -385,6 +387,7 @@ final class ClientFlowContext extends FlowContext {
         upstreamLocalAddress = null;
         upstreamCluster = null;
         upstreamProtocol = null;
+        rewrittenPath = null;
         upstreamSslSession = null;
         resetScriptStats();
         trace = FlowTrace.NONE;
@@ -878,6 +881,15 @@ final class ClientFlowContext extends FlowContext {
 
     String upstreamProtocol() {
         return upstreamProtocol;
+    }
+
+    /** Records the path a route gave the request ({@link org.microproxy.FlowRecord#rewrittenPath()}). */
+    void rewrittenPath(String path) {
+        rewrittenPath = path;
+    }
+
+    String rewrittenPath() {
+        return rewrittenPath;
     }
 
     SSLSession upstreamSslSession() {

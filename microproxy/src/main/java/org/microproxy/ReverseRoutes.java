@@ -39,6 +39,12 @@ import java.util.regex.PatternSyntaxException;
  * a server gets the path the routes saw; one that would take another route if its escaped slashes or
  * backslashes ({@code %2F}, {@code %5C}) or raw backslashes were slashes is refused with {@code 400}.
  *
+ * <p>A route may also change what it sends on, as Envoy's routes do: the path ({@link
+ * RouteBuilder#pathRewrite}), the {@code Host} and header fields. Or it answers itself, with a
+ * {@link Redirect} or a {@link DirectResponse}, and names no cluster. Filters before the routes, the
+ * cache and access logs see the client's path; the {@code proxyToServerRequest} hooks, mirrors and
+ * the server see the rewritten one.
+ *
  * <p>So is, whatever the routes look at, a target with another scheme, or that is not a path, or
  * that has a {@code #} ({@code ftp://host/admin}, {@code admin}, {@code /admin#x}). The proxy makes
  * an {@code http://}, {@code https://}, {@code ws://} or {@code wss://} URI a path first ({@code /}
@@ -111,8 +117,344 @@ public final class ReverseRoutes {
         }
     }
 
-    /** One route: its conditions, all of which a request must meet, and its clusters. */
+    /** The host of a {@code Host} field, with its port, if any: names, IPv4 addresses and IPv6 ones in brackets. */
+    private static final Pattern AUTHORITY = Pattern.compile("(?:[A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+])(?::([0-9]{1,5}))?");
+
+    private static String checkPath(String path, String what) {
+        Objects.requireNonNull(path, what);
+        String bare = path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+        if (!path.equals("/")) RelayOptions.checkTunnelPath(bare, what);
+        return path;
+    }
+
+    /**
+     * What becomes of a request's path, without its query, which stays: Envoy's {@code
+     * prefix_rewrite} or {@code regex_rewrite}. A path that a rewrite leaves with dot segments, two
+     * slashes at its start, or an escaped slash it had not is refused with {@code 400}, and so is
+     * one that would become another if its escaped slashes were slashes.
+     *
+     * @param prefix what takes the place of the route's path prefix, by whole segments ({@code /api}
+     *     rewritten to {@code /} makes {@code /api/users} into {@code /users}), or of the whole path
+     *     when the route matches one ({@link RouteBuilder#path}, or {@link RouteBuilder#pathRegex}
+     *     without a prefix); or null
+     * @param regex the expression whose every match is replaced; or null
+     * @param substitution what takes the place of each match, with {@code \1} to {@code \9} for the
+     *     expression's groups and {@code \0} for the match; null with a prefix
+     */
+    public record PathRewrite(String prefix, Pattern regex, String substitution) {
+        /**
+         * Checks the rewrite.
+         *
+         * @param prefix the new prefix, or null
+         * @param regex the expression, or null
+         * @param substitution the substitution, or null
+         * @throws IllegalArgumentException if it is not one of the two, or a part is invalid
+         */
+        public PathRewrite {
+            if ((prefix == null) == (regex == null) || (regex == null) != (substitution == null)) {
+                throw new IllegalArgumentException("a path rewrite is a prefix_rewrite, or a regex_rewrite with its"
+                        + " substitution");
+            }
+            if (prefix != null) checkPath(prefix, "prefix_rewrite");
+            else checkSubstitution(regex, substitution);
+        }
+
+        /**
+         * A new prefix.
+         *
+         * @param prefix a normalized absolute path, such as {@code /v2} or {@code /}
+         * @return the rewrite
+         * @throws IllegalArgumentException if it is none
+         */
+        public static PathRewrite prefix(String prefix) {
+            return new PathRewrite(Objects.requireNonNull(prefix, "prefix"), null, null);
+        }
+
+        /**
+         * A substitution of each match of an expression in the path. The match is bounded as {@link
+         * RouteBuilder#pathRegex}'s is.
+         *
+         * @param regex a {@linkplain Pattern Java regular expression}, such as {@code
+         *     ^/service/([^/]+)(/.*)$}
+         * @param substitution what takes the place of a match, such as {@code \2/instance/\1}
+         * @return the rewrite
+         * @throws IllegalArgumentException if either is invalid
+         */
+        public static PathRewrite regex(String regex, String substitution) {
+            try {
+                return new PathRewrite(null, Pattern.compile(Objects.requireNonNull(regex, "regex")),
+                        Objects.requireNonNull(substitution, "substitution"));
+            } catch (PatternSyntaxException e) {
+                throw new IllegalArgumentException("regex_rewrite is not a regular expression: " + e.getMessage(), e);
+            }
+        }
+
+        private static void checkSubstitution(Pattern regex, String substitution) {
+            int groups = regex.matcher("").groupCount();
+            StringBuilder path = new StringBuilder("/x");
+            for (int i = 0; i < substitution.length(); i++) {
+                char c = substitution.charAt(i);
+                if (c != '\\') {
+                    path.append(c);
+                    continue;
+                }
+                char group = ++i < substitution.length() ? substitution.charAt(i) : 0;
+                if (group < '0' || group > '9') {
+                    throw new IllegalArgumentException("a substitution's backslash is followed by a group's number, \\0"
+                            + " to \\9: \"" + substitution + "\"");
+                }
+                if (group - '0' > groups) {
+                    throw new IllegalArgumentException("regex_rewrite has no group " + group + ": \"" + regex + "\"");
+                }
+                path.append('x');
+            }
+            // (Of what a path's segments may be, with any slashes: what comes together is judged for each request.)
+            RelayOptions.checkTunnelPath("/x" + path.toString().replaceAll("/+", "/x"), "a substitution");
+        }
+
+        @Override
+        public String toString() {
+            return prefix != null ? "prefix_rewrite:" + prefix
+                    : "regex_rewrite:" + RouteText.quoted(regex.pattern()) + " substitution:"
+                            + RouteText.quoted(substitution);
+        }
+    }
+
+    /**
+     * An answer that sends the client elsewhere, as Envoy's {@code RedirectAction}: to the URL it
+     * asked for, but for the parts given. Its {@code Location} is always an absolute URL. The host
+     * is the client's {@code Host} unless one is given. The client's port stays unless the
+     * redirect has a port, a host or another scheme than the request.
+     *
+     * <pre>{@code
+     * ReverseRoutes.route().scheme("http").redirect(ReverseRoutes.redirect().withScheme("https"))
+     * }</pre>
+     *
+     * @param scheme {@code http} or {@code https}; null for the request's
+     * @param host the host, without a port; null for the request's
+     * @param port the port; 0 for none given
+     * @param path the path, with a query, which then takes the place of the request's, or without; null for the request's
+     * @param pathRewrite how the request's path is rewritten; null for not at all
+     * @param responseCode 301, 302, 303, 307 or 308
+     * @param stripQuery whether the request's query is left out
+     */
+    public record Redirect(String scheme, String host, int port, String path, PathRewrite pathRewrite,
+            int responseCode, boolean stripQuery) {
+        private static final Pattern QUERY = Pattern.compile("(?:[A-Za-z0-9\\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*");
+
+        /**
+         * Checks the parts.
+         *
+         * @param scheme the scheme, or null
+         * @param host the host, or null
+         * @param port the port, or 0
+         * @param path the path, or null
+         * @param pathRewrite the path's rewrite, or null
+         * @param responseCode the status
+         * @param stripQuery whether the query is left out
+         * @throws IllegalArgumentException if a part is invalid, or both a path and a rewrite are given
+         */
+        public Redirect {
+            if (scheme != null && !scheme.equals("http") && !scheme.equals("https")) {
+                throw new IllegalArgumentException("scheme_redirect is http or https: \"" + scheme + "\"");
+            }
+            if (host != null) host = RelayOptions.checkHost(host, "host_redirect");
+            if (port < 0 || port > 65535) throw new IllegalArgumentException("port_redirect is 1 to 65535: " + port);
+            if (path != null) {
+                int query = path.indexOf('?');
+                checkPath(query < 0 ? path : path.substring(0, query), "path_redirect");
+                if (query >= 0 && !QUERY.matcher(path.substring(query + 1)).matches()) {
+                    throw new IllegalArgumentException("path_redirect has an invalid query: \"" + path + "\"");
+                }
+                if (pathRewrite != null) {
+                    throw new IllegalArgumentException("a redirect has one of path_redirect, prefix_rewrite and"
+                            + " regex_rewrite");
+                }
+            }
+            if (!Set.of(301, 302, 303, 307, 308).contains(responseCode)) {
+                throw new IllegalArgumentException("a redirect's response_code is 301, 302, 303, 307 or 308: "
+                        + responseCode);
+            }
+        }
+
+        /**
+         * This redirect with a scheme.
+         *
+         * @param scheme {@code http} or {@code https}
+         * @return the redirect
+         */
+        public Redirect withScheme(String scheme) {
+            return new Redirect(scheme, host, port, path, pathRewrite, responseCode, stripQuery);
+        }
+
+        /**
+         * This redirect with a host.
+         *
+         * @param host the host name or IPv4 address, without a port
+         * @return the redirect
+         */
+        public Redirect withHost(String host) {
+            return new Redirect(scheme, host, port, path, pathRewrite, responseCode, stripQuery);
+        }
+
+        /**
+         * This redirect with a port.
+         *
+         * @param port the port
+         * @return the redirect
+         */
+        public Redirect withPort(int port) {
+            return new Redirect(scheme, host, port, path, pathRewrite, responseCode, stripQuery);
+        }
+
+        /**
+         * This redirect with a path.
+         *
+         * @param path the path, with or without a query
+         * @return the redirect
+         */
+        public Redirect withPath(String path) {
+            return new Redirect(scheme, host, port, path, pathRewrite, responseCode, stripQuery);
+        }
+
+        /**
+         * This redirect with the request's path rewritten.
+         *
+         * @param rewrite how
+         * @return the redirect
+         */
+        public Redirect withPathRewrite(PathRewrite rewrite) {
+            return new Redirect(scheme, host, port, path, rewrite, responseCode, stripQuery);
+        }
+
+        /**
+         * This redirect with another status than 301.
+         *
+         * @param code 302, 303, 307 or 308
+         * @return the redirect
+         */
+        public Redirect withResponseCode(int code) {
+            return new Redirect(scheme, host, port, path, pathRewrite, code, stripQuery);
+        }
+
+        /**
+         * This redirect without the request's query. A query in {@link #withPath} stays.
+         *
+         * @return the redirect
+         */
+        public Redirect withoutQuery() {
+            return new Redirect(scheme, host, port, path, pathRewrite, responseCode, true);
+        }
+
+        private boolean changesNothing() {
+            return scheme == null && host == null && port == 0 && path == null && pathRewrite == null && !stripQuery;
+        }
+
+        @Override
+        public String toString() {
+            List<String> parts = new ArrayList<>();
+            if (scheme != null) parts.add("scheme_redirect:" + scheme);
+            if (host != null) parts.add("host_redirect:" + host);
+            if (port != 0) parts.add("port_redirect:" + port);
+            if (path != null) parts.add("path_redirect:" + path);
+            if (pathRewrite != null) parts.add(pathRewrite.toString());
+            parts.add("response_code:" + responseCode);
+            if (stripQuery) parts.add("strip_query:true");
+            return String.join(" ", parts);
+        }
+    }
+
+    /**
+     * An answer the route gives itself, as Envoy's {@code DirectResponseAction}: a status and a
+     * short plain text.
+     *
+     * @param status 200 to 299, or 400 to 599
+     * @param body the text, at most {@value #MAX_BODY} bytes in UTF-8; empty for none
+     */
+    public record DirectResponse(int status, String body) {
+        /** The longest body, in bytes, as Envoy's {@code max_direct_response_body_size_bytes}. */
+        public static final int MAX_BODY = 4096;
+
+        /**
+         * Checks both.
+         *
+         * @param status the status
+         * @param body the text
+         * @throws IllegalArgumentException if the status is out of range or has no body but one is
+         *     given, or the body is too long
+         */
+        public DirectResponse {
+            Objects.requireNonNull(body, "body");
+            if (status < 200 || status > 299 && status < 400 || status > 599) {
+                throw new IllegalArgumentException("direct_response is a status from 200 to 299 or 400 to 599: " + status);
+            }
+            if (!body.isEmpty() && (status == 204 || status == 205)) {
+                throw new IllegalArgumentException("a direct_response of " + status + " has no body");
+            }
+            if (body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_BODY) {
+                throw new IllegalArgumentException("a direct_response's body is at most " + MAX_BODY + " bytes");
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "direct_response:" + status + (body.isEmpty() ? "" : " body:" + RouteText.quoted(body));
+        }
+    }
+
+    /**
+     * A header field a route adds. Its value is sent as it is, and may be a secret of the
+     * server's: {@link #toString()} leaves it out.
+     *
+     * @param name the field's name
+     * @param value its value
+     * @param append whether it stands after the fields of its name that the message has, and not in their place
+     */
+    public record HeaderValue(String name, String value, boolean append) {
+        /** What says where a message goes, how it is framed or how the connection is used: the proxy's to write. */
+        private static final Set<String> NOT_A_ROUTES = Set.of("host", "content-length", "transfer-encoding",
+                "connection", "keep-alive", "proxy-connection", "te", "trailer", "upgrade", "expect", "http2-settings",
+                "proxy-authorization", "proxy-authenticate", "proxy-authentication-info", "x-envoy-original-path");
+
+        /**
+         * Checks both.
+         *
+         * @param name the name
+         * @param value the value
+         * @param append whether it is appended
+         * @throws IllegalArgumentException if the name is not a header name or one a route cannot
+         *     change, or the value has white space around it or a control character in it; the
+         *     message has no value in it
+         */
+        public HeaderValue {
+            checkName(name);
+            Objects.requireNonNull(value, "value");
+            if (!value.equals(value.strip()) || value.chars().anyMatch(c -> c < ' ' && c != '\t' || c == 127 || c > 255)) {
+                throw new IllegalArgumentException("the value of the header " + name + " has white space around it, or a"
+                        + " character no header value has");
+            }
+        }
+
+        static String checkName(String name) {
+            if (!HeaderMatch.TOKEN.matcher(Objects.requireNonNull(name, "name")).matches()) {
+                throw new IllegalArgumentException("not a header name in a route's header changes");
+            }
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (NOT_A_ROUTES.contains(lower) || lower.startsWith("sec-websocket-")) {
+                throw new IllegalArgumentException("a route cannot add or remove the header " + name);
+            }
+            return name;
+        }
+
+        @Override
+        public String toString() {
+            return name + "=[redacted]";
+        }
+    }
+
+    /** One route: its conditions, all of which a request must meet, and its clusters or its own answer. */
     public static final class Route {
+        private final String scheme;
         private final String host;
         private final String path;
         private final String pathPrefix;
@@ -122,8 +464,18 @@ public final class ReverseRoutes {
         private final RetryPolicy retryPolicy;
         private final Duration maxStreamDuration;
         private final List<HashPolicy> hashPolicies;
+        private final PathRewrite pathRewrite;
+        private final String hostRewriteLiteral;
+        private final Boolean autoHostRewrite;
+        private final Redirect redirect;
+        private final DirectResponse directResponse;
+        private final List<String> requestHeadersToRemove;
+        private final List<HeaderValue> requestHeadersToAdd;
+        private final List<String> responseHeadersToRemove;
+        private final List<HeaderValue> responseHeadersToAdd;
 
         private Route(RouteBuilder b) {
+            this.scheme = b.scheme;
             this.host = b.host;
             this.path = b.path;
             this.pathPrefix = b.pathPrefix;
@@ -133,7 +485,24 @@ public final class ReverseRoutes {
             this.retryPolicy = b.retryPolicy;
             this.maxStreamDuration = b.maxStreamDuration;
             this.hashPolicies = List.copyOf(b.hashPolicies);
+            this.pathRewrite = b.pathRewrite;
+            this.hostRewriteLiteral = b.hostRewriteLiteral;
+            this.autoHostRewrite = b.autoHostRewrite;
+            this.redirect = b.redirect;
+            this.directResponse = b.directResponse;
+            this.requestHeadersToRemove = List.copyOf(b.requestHeadersToRemove);
+            this.requestHeadersToAdd = List.copyOf(b.requestHeadersToAdd);
+            this.responseHeadersToRemove = List.copyOf(b.responseHeadersToRemove);
+            this.responseHeadersToAdd = List.copyOf(b.responseHeadersToAdd);
+            if (redirect != null || directResponse != null) {
+                checkAnswer();
+                return;
+            }
             if (clusters.isEmpty()) throw new IllegalArgumentException("a route has no cluster: " + this);
+            if (hostRewriteLiteral != null && autoHostRewrite != null) {
+                throw new IllegalArgumentException("a route has one of host_rewrite_literal and auto_host_rewrite, not"
+                        + " both: " + this);
+            }
             if (hashPolicies.stream().filter(p -> p.cookieTtl().isPresent()).count() > 1) {
                 throw new IllegalArgumentException("a route has more than one hash policy that gives a cookie (ttl_ms):"
                         + " a response sets one: " + this);
@@ -150,6 +519,26 @@ public final class ReverseRoutes {
             }
         }
 
+        /** Refuses a route that answers itself and also says where, or how, to send its requests. */
+        private void checkAnswer() {
+            if (!clusters.isEmpty()) {
+                throw new IllegalArgumentException("a route has both a cluster and a redirect or direct_response: " + this);
+            }
+            if (redirect != null && directResponse != null) {
+                throw new IllegalArgumentException("a route has both a redirect and a direct_response: " + this);
+            }
+            if (redirect != null && redirect.changesNothing()) {
+                throw new IllegalArgumentException("a route's redirect changes nothing, so it would lead back to the"
+                        + " route: " + this);
+            }
+            if (retryPolicy != null || maxStreamDuration != null || !hashPolicies.isEmpty() || pathRewrite != null
+                    || hostRewriteLiteral != null || autoHostRewrite != null || !requestHeadersToRemove.isEmpty()
+                    || !requestHeadersToAdd.isEmpty()) {
+                throw new IllegalArgumentException("a route that answers itself (a redirect or direct_response) sends no"
+                        + " request: of the settings for one it takes only response headers: " + this);
+            }
+        }
+
         /**
          * A route from its text, as {@code --reverse-route} and the {@code reverse_route.<n>}
          * properties give it: its conditions, an arrow and its clusters, with white space between
@@ -161,6 +550,7 @@ public final class ReverseRoutes {
          * }</pre>
          *
          * <ul>
+         *   <li>{@code scheme:http} and {@code scheme:https} for {@link RouteBuilder#scheme};
          *   <li>{@code host:<host>} for {@link RouteBuilder#host};
          *   <li>{@code path:<path>} for {@link RouteBuilder#path};
          *   <li>{@code prefix:<prefix>} for {@link RouteBuilder#pathPrefix};
@@ -183,7 +573,31 @@ public final class ReverseRoutes {
          *       turning the limit off;
          *   <li>{@code hash_policy:<policy>}, as many as needed and in order, for {@link
          *       RouteBuilder#hashPolicy} ({@link HashPolicy#parse}): {@code any -> api
-         *       hash_policy:header=x-user hash_policy:source_ip}.
+         *       hash_policy:header=x-user hash_policy:source_ip};
+         *   <li>{@code prefix_rewrite:<path>}, or {@code regex_rewrite:<regex>} with {@code
+         *       substitution:<text>}, for {@link RouteBuilder#pathRewrite};
+         *   <li>{@code host_rewrite_literal:<host>[:<port>]} and {@code auto_host_rewrite:true} or
+         *       {@code false};
+         *   <li>{@code request_headers_to_add:<name>=<value>}, in place of the client's, {@code
+         *       request_headers_to_append:<name>=<value>}, after the client's, and {@code
+         *       request_headers_to_remove:<name>}, and the same with {@code response_}, as many as needed.
+         * </ul>
+         *
+         * <p>A route that answers itself has options in place of clusters:
+         *
+         * <pre>{@code
+         * scheme:http -> https_redirect:true
+         * host:old.example.com -> host_redirect:new.example.com response_code:308
+         * path:/robots.txt -> direct_response:200 body:"User-agent: *"
+         * }</pre>
+         *
+         * <ul>
+         *   <li>{@code https_redirect:true} or {@code scheme_redirect:<scheme>}, {@code
+         *       host_redirect:<host>}, {@code port_redirect:<port>}, {@code path_redirect:<path>},
+         *       {@code response_code:<status>} and {@code strip_query:true} for a {@link Redirect},
+         *       with {@code prefix_rewrite} or {@code regex_rewrite} if one of these is there;
+         *   <li>{@code direct_response:<status>} and {@code body:<text>} for a {@link
+         *       DirectResponse}.
          * </ul>
          *
          * <p>A value ends at white space. One that has white space in it, or starts with a double
@@ -202,8 +616,13 @@ public final class ReverseRoutes {
             try {
                 return new RouteText(t).parse(clusters);
             } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("the route \"" + t + "\": " + e.getMessage(), e);
+                throw new IllegalArgumentException("the route \"" + RouteText.shown(t) + "\": " + e.getMessage(), e);
             }
+        }
+
+        /** {@return the scheme it matches, {@code http} or {@code https}; empty for any} */
+        public Optional<String> scheme() {
+            return Optional.ofNullable(scheme);
         }
 
         /** {@return the host it matches, in lower case and without a port; empty for any} */
@@ -251,10 +670,62 @@ public final class ReverseRoutes {
             return hashPolicies;
         }
 
-        /** {@return the route's text, which {@link #parse} reads back} */
+        /** {@return how the path of its requests is rewritten; empty for not at all} */
+        public Optional<PathRewrite> pathRewrite() {
+            return Optional.ofNullable(pathRewrite);
+        }
+
+        /** {@return the {@code Host} its requests are sent with; empty for what {@link #autoHostRewrite} says} */
+        public Optional<String> hostRewriteLiteral() {
+            return Optional.ofNullable(hostRewriteLiteral);
+        }
+
+        /**
+         * {@return whether its requests get their server's own name as {@code Host}, or keep the
+         * client's; empty for what the proxy does ({@link HttpProxyServerBootstrap#withKeepHostHeader})}
+         */
+        public Optional<Boolean> autoHostRewrite() {
+            return Optional.ofNullable(autoHostRewrite);
+        }
+
+        /** {@return the redirect it answers with; empty for none} */
+        public Optional<Redirect> redirect() {
+            return Optional.ofNullable(redirect);
+        }
+
+        /** {@return the fixed response it answers with; empty for none} */
+        public Optional<DirectResponse> directResponse() {
+            return Optional.ofNullable(directResponse);
+        }
+
+        /** {@return the names of the fields taken from its requests, before any are added, unmodifiable} */
+        public List<String> requestHeadersToRemove() {
+            return requestHeadersToRemove;
+        }
+
+        /** {@return the fields added to its requests, unmodifiable} */
+        public List<HeaderValue> requestHeadersToAdd() {
+            return requestHeadersToAdd;
+        }
+
+        /** {@return the names of the fields taken from its responses, before any are added, unmodifiable} */
+        public List<String> responseHeadersToRemove() {
+            return responseHeadersToRemove;
+        }
+
+        /** {@return the fields added to its responses, unmodifiable} */
+        public List<HeaderValue> responseHeadersToAdd() {
+            return responseHeadersToAdd;
+        }
+
+        /**
+         * {@return the route's text, which {@link #parse} reads back, but for the values of the
+         * header fields it adds, which may be secrets: {@code [redacted]} stands for each}
+         */
         @Override
         public String toString() {
             List<String> parts = new ArrayList<>();
+            if (scheme != null) parts.add("scheme:" + scheme);
             if (host != null) parts.add("host:" + host);
             if (path != null) parts.add("path:" + path);
             if (pathPrefix != null) parts.add("prefix:" + pathPrefix);
@@ -279,7 +750,21 @@ public final class ReverseRoutes {
             }
             if (maxStreamDuration != null) options.append(" max_stream_duration_ms:").append(maxStreamDuration.toMillis());
             for (HashPolicy p : hashPolicies) options.append(" hash_policy:").append(p);
-            return (parts.isEmpty() ? "any" : String.join(" ", parts)) + " -> " + String.join(", ", to) + options;
+            if (pathRewrite != null) options.append(' ').append(pathRewrite);
+            if (hostRewriteLiteral != null) options.append(" host_rewrite_literal:").append(hostRewriteLiteral);
+            if (autoHostRewrite != null) options.append(" auto_host_rewrite:").append(autoHostRewrite);
+            if (redirect != null) options.append(' ').append(redirect);
+            if (directResponse != null) options.append(' ').append(directResponse);
+            for (String h : requestHeadersToRemove) options.append(" request_headers_to_remove:").append(h);
+            for (HeaderValue h : requestHeadersToAdd) {
+                options.append(h.append() ? " request_headers_to_append:" : " request_headers_to_add:").append(h);
+            }
+            for (String h : responseHeadersToRemove) options.append(" response_headers_to_remove:").append(h);
+            for (HeaderValue h : responseHeadersToAdd) {
+                options.append(h.append() ? " response_headers_to_append:" : " response_headers_to_add:").append(h);
+            }
+            return (parts.isEmpty() ? "any" : String.join(" ", parts)) + " ->" + (to.isEmpty() ? "" : " ")
+                    + String.join(", ", to) + options;
         }
     }
 
@@ -287,7 +772,19 @@ public final class ReverseRoutes {
     private static final class RouteText {
         /** A route's options, in the order its text has them. */
         private static final List<String> OPTIONS = List.of("retry_on", "num_retries", "per_try_timeout_ms",
-                "retriable_status_codes", "max_stream_duration_ms", "hash_policy");
+                "retriable_status_codes", "max_stream_duration_ms", "hash_policy", "prefix_rewrite", "regex_rewrite",
+                "substitution", "host_rewrite_literal", "auto_host_rewrite", "https_redirect", "scheme_redirect",
+                "host_redirect", "port_redirect", "path_redirect", "response_code", "strip_query", "direct_response",
+                "body", "request_headers_to_add", "request_headers_to_append", "request_headers_to_remove",
+                "response_headers_to_add", "response_headers_to_append", "response_headers_to_remove");
+        /** The options that make a route without a cluster a redirect. */
+        private static final Set<String> REDIRECT = Set.of("https_redirect", "scheme_redirect", "host_redirect",
+                "port_redirect", "path_redirect", "response_code", "strip_query");
+        /** An option about headers, however it is misspelt, up to its value. */
+        private static final Pattern HEADERS = Pattern.compile("(?:\\w*header\\w+|\\w+header):\"?[^\\s=\"]*");
+
+        /** An option as the text has it. */
+        private record Word(String raw, String name, String value) {}
 
         private final String text;
         private int at;
@@ -306,6 +803,12 @@ public final class ReverseRoutes {
             return bare ? value : '"' + value.replace("\"", "\"\"") + '"';
         }
 
+        /** A route's text for an error: up to the first value of a header it adds, which may be a secret. */
+        static String shown(String text) {
+            java.util.regex.Matcher m = HEADERS.matcher(text);
+            return m.find() ? text.substring(0, m.end()) + " [...]" : text;
+        }
+
         Route parse(Collection<UpstreamCluster> clusters) {
             RouteBuilder route = route();
             Set<String> given = new HashSet<>();
@@ -313,15 +816,16 @@ public final class ReverseRoutes {
                 String kind = until(':');
                 boolean value = at < text.length() && text.charAt(at) == ':';
                 if (value) at++;
-                if (value ? !Set.of("host", "path", "prefix", "regex", "header").contains(kind) : !kind.equals("any")) {
+                if (value ? !Set.of("scheme", "host", "path", "prefix", "regex", "header").contains(kind) : !kind.equals("any")) {
                     throw new IllegalArgumentException("\"" + kind + (value ? ":" : "") + "\" is not a condition"
-                            + " (expected host:<host>, path:<path>, prefix:<prefix>, regex:<regex>,"
+                            + " (expected host:<host>, path:<path>, prefix:<prefix>, regex:<regex>, scheme:<scheme>,"
                             + " header:<name>[=<value>] or any)");
                 }
                 if (!given.add(kind) && !kind.equals("header")) {
                     throw new IllegalArgumentException(kind + " is given twice");
                 }
                 switch (kind) {
+                    case "scheme" -> route.scheme(value(kind));
                     case "host" -> route.host(value(kind));
                     case "path" -> route.path(value(kind));
                     case "prefix" -> route.pathPrefix(value(kind));
@@ -338,50 +842,152 @@ public final class ReverseRoutes {
                 throw new IllegalArgumentException("any stands alone, without other conditions");
             }
             // (The options start at the first word with a colon: a cluster's name has none.)
-            String rest = text.substring(at).strip();
-            String[] words = rest.isEmpty() ? new String[0] : rest.split("\\s+");
+            List<Word> words = words();
             int first = 0;
-            while (first < words.length && words[first].indexOf(':') < 0) first++;
-            String to = String.join(" ", java.util.Arrays.copyOfRange(words, 0, first));
-            for (String c : to.split(",", -1)) cluster(route, c.strip(), clusters);
-            options(route, java.util.Arrays.copyOfRange(words, first, words.length));
+            while (first < words.size() && words.get(first).value() == null) first++;
+            String to = String.join(" ", words.subList(0, first).stream().map(Word::raw).toList());
+            List<Word> options = words.subList(first, words.size());
+            Set<String> names = new HashSet<>(options.stream().map(Word::name).toList());
+            boolean answers = names.contains("direct_response") || names.stream().anyMatch(REDIRECT::contains);
+            if (to.isEmpty() && !answers && (names.contains("prefix_rewrite") || names.contains("regex_rewrite"))) {
+                throw new IllegalArgumentException("the route names no cluster; for a redirect to the rewritten path, add"
+                        + " response_code:301");
+            }
+            if (!to.isEmpty() || !answers) {
+                for (String c : to.split(",", -1)) cluster(route, c.strip(), clusters);
+            }
+            options(route, options);
             return route.build();
         }
 
+        /** The words after the arrow. An option's value is quoted as a condition's is. */
+        private List<Word> words() {
+            List<Word> words = new ArrayList<>();
+            while (true) {
+                while (at < text.length() && white(text.charAt(at))) at++;
+                if (at == text.length()) return words;
+                int start = at;
+                String name = until(':');
+                String value = null;
+                if (at < text.length() && text.charAt(at) == ':') {
+                    at++;
+                    value = at == text.length() || white(text.charAt(at)) ? "" : value(name);
+                }
+                words.add(new Word(text.substring(start, at), name, value));
+            }
+        }
+
         /** The route's options ({@link Route#parse}), each {@code <name>:<value>}. */
-        private static void options(RouteBuilder route, String[] words) {
-            Set<String> given = new HashSet<>();
+        private static void options(RouteBuilder route, List<Word> words) {
+            Map<String, String> given = new LinkedHashMap<>();
             RetryPolicy.Builder retry = null;
-            for (String word : words) {
-                int colon = word.indexOf(':');
-                String name = colon < 0 ? word : word.substring(0, colon);
-                String value = colon < 0 ? "" : word.substring(colon + 1);
-                if (colon < 0 || !OPTIONS.contains(name)) {
-                    throw new IllegalArgumentException("\"" + word + "\" is not an option (expected "
+            String header = null;
+            for (Word word : words) {
+                String name = word.name();
+                String value = word.value();
+                if (value == null || !OPTIONS.contains(name)) {
+                    // (What comes after a header may be the rest of its value, which may be a secret.)
+                    String raw = word.raw();
+                    int equals = raw.indexOf('=');
+                    throw new IllegalArgumentException((header != null ? "what follows " + header
+                            : "\"" + (equals < 0 ? raw : raw.substring(0, equals)) + "\"") + " is not an option (expected "
                             + String.join(", ", OPTIONS.stream().map(o -> o + ":<value>").toList())
-                            + "; commas separate clusters, and a value has no white space)");
+                            + "; commas separate clusters, and a value with white space goes in double quotes)");
                 }
-                if (value.isEmpty()) throw new IllegalArgumentException(name + " has no value");
-                if (name.equals("hash_policy")) {
-                    // (As many as needed, in order.)
-                    route.hashPolicy(HashPolicy.parse(value));
-                    continue;
+                if (value.isEmpty() && !name.equals("substitution")) {
+                    throw new IllegalArgumentException(name + " has no value");
                 }
-                if (!given.add(name)) throw new IllegalArgumentException(name + " is given twice");
-                if (name.equals("max_stream_duration_ms")) {
-                    route.maxStreamDuration(Duration.ofMillis(millis(name, value)));
-                    continue;
-                }
-                if (retry == null) retry = RetryPolicy.builder();
+                // (As many as needed, in order.)
                 switch (name) {
-                    case "retry_on" -> retry.retryOn(RetryPolicy.parseRetryOn(value));
-                    case "num_retries" -> retry.numRetries(count(name, value));
-                    case "per_try_timeout_ms" -> retry.perTryTimeout(Duration.ofMillis(millis(name, value)));
-                    case "retriable_status_codes" -> retry.retriableStatusCodes(RetryPolicy.parseStatusCodes(value));
-                    default -> throw new AssertionError(name);
+                    case "hash_policy" -> route.hashPolicy(HashPolicy.parse(value));
+                    case "request_headers_to_add", "request_headers_to_append", "response_headers_to_add",
+                            "response_headers_to_append" -> {
+                        header = name;
+                        int equals = value.indexOf('=');
+                        if (equals < 0) throw new IllegalArgumentException(name + " is <name>=<value>");
+                        String field = value.substring(0, equals);
+                        HeaderValue h = new HeaderValue(field, value.substring(equals + 1), name.endsWith("append"));
+                        (name.startsWith("request") ? route.requestHeadersToAdd : route.responseHeadersToAdd).add(h);
+                    }
+                    case "request_headers_to_remove" -> route.requestHeadersToRemove(value);
+                    case "response_headers_to_remove" -> route.responseHeadersToRemove(value);
+                    default -> {
+                        if (given.putIfAbsent(name, value) != null) {
+                            throw new IllegalArgumentException(name + " is given twice");
+                        }
+                    }
+                }
+            }
+            for (Map.Entry<String, String> option : given.entrySet()) {
+                String name = option.getKey();
+                String value = option.getValue();
+                switch (name) {
+                    case "max_stream_duration_ms" -> route.maxStreamDuration(Duration.ofMillis(millis(name, value)));
+                    case "host_rewrite_literal" -> route.hostRewriteLiteral(value);
+                    case "auto_host_rewrite" -> route.autoHostRewrite(flag(name, value));
+                    case "retry_on", "num_retries", "per_try_timeout_ms", "retriable_status_codes" -> {
+                        if (retry == null) retry = RetryPolicy.builder();
+                        switch (name) {
+                            case "retry_on" -> retry.retryOn(RetryPolicy.parseRetryOn(value));
+                            case "num_retries" -> retry.numRetries(count(name, value));
+                            case "per_try_timeout_ms" -> retry.perTryTimeout(Duration.ofMillis(millis(name, value)));
+                            default -> retry.retriableStatusCodes(RetryPolicy.parseStatusCodes(value));
+                        }
+                    }
+                    default -> { }
                 }
             }
             if (retry != null) route.retryPolicy(retry.build());
+            PathRewrite rewrite = rewrite(given);
+            if (given.containsKey("direct_response")) {
+                route.directResponse(count("direct_response", given.get("direct_response")), given.getOrDefault("body", ""));
+            } else if (given.containsKey("body")) {
+                throw new IllegalArgumentException("body goes with direct_response");
+            }
+            if (given.keySet().stream().anyMatch(REDIRECT::contains)) {
+                route.redirect(redirect(given, rewrite));
+            } else if (rewrite != null) {
+                route.pathRewrite(rewrite);
+            }
+        }
+
+        private static PathRewrite rewrite(Map<String, String> given) {
+            String prefix = given.get("prefix_rewrite");
+            String regex = given.get("regex_rewrite");
+            String substitution = given.get("substitution");
+            if (prefix != null && regex != null) {
+                throw new IllegalArgumentException("a route has one of prefix_rewrite and regex_rewrite");
+            }
+            if ((regex == null) != (substitution == null)) {
+                throw new IllegalArgumentException("regex_rewrite and substitution go together");
+            }
+            return prefix != null ? PathRewrite.prefix(prefix) : regex != null ? PathRewrite.regex(regex, substitution) : null;
+        }
+
+        private static Redirect redirect(Map<String, String> given, PathRewrite rewrite) {
+            String scheme = given.get("scheme_redirect");
+            String https = given.get("https_redirect");
+            if (https != null && scheme != null) {
+                throw new IllegalArgumentException("a redirect has one of https_redirect and scheme_redirect, not"
+                        + " both");
+            }
+            if (https != null && flag("https_redirect", https)) scheme = "https";
+            String port = given.get("port_redirect");
+            if (port != null && !port.matches("0*[1-9][0-9]{0,4}")) {
+                throw new IllegalArgumentException("port_redirect is 1 to 65535: \"" + port + "\"");
+            }
+            String query = given.get("strip_query");
+            return new Redirect(scheme, given.get("host_redirect"), port == null ? 0 : Integer.parseInt(port),
+                    given.get("path_redirect"), rewrite,
+                    given.containsKey("response_code") ? count("response_code", given.get("response_code")) : 301,
+                    query != null && flag("strip_query", query));
+        }
+
+        private static boolean flag(String name, String value) {
+            if (!value.equals("true") && !value.equals("false")) {
+                throw new IllegalArgumentException(name + " is true or false: \"" + value + "\"");
+            }
+            return value.equals("true");
         }
 
         /** A count, from 0 to {@link Integer#MAX_VALUE}. */
@@ -487,8 +1093,184 @@ public final class ReverseRoutes {
         private RetryPolicy retryPolicy;
         private Duration maxStreamDuration;
         private final List<HashPolicy> hashPolicies = new ArrayList<>();
+        private String scheme;
+        private PathRewrite pathRewrite;
+        private String hostRewriteLiteral;
+        private Boolean autoHostRewrite;
+        private Redirect redirect;
+        private DirectResponse directResponse;
+        private final List<String> requestHeadersToRemove = new ArrayList<>();
+        private final List<HeaderValue> requestHeadersToAdd = new ArrayList<>();
+        private final List<String> responseHeadersToRemove = new ArrayList<>();
+        private final List<HeaderValue> responseHeadersToAdd = new ArrayList<>();
 
         private RouteBuilder() {}
+
+        /**
+         * Matches the scheme the client used: whether its connection to the proxy is TLS (HTTP/3
+         * always is). Behind one of the {@linkplain HttpProxyServerBootstrap#withTrustedProxies
+         * trusted proxies}, it is what that one says in {@code X-Forwarded-Proto}, or in {@code
+         * Forwarded} if {@linkplain HttpProxyServerBootstrap#withTrustedProxyHeader that is its
+         * header}: the last value there. Without that field the
+         * connection counts, and a value that cannot be read is {@code http}. Such a field from anyone else says nothing, nor does the scheme in a
+         * request's target. The proxy in front must write the field itself: one it passes on is
+         * the client's.
+         *
+         * @param scheme {@code http} or {@code https}
+         * @return this builder
+         * @throws IllegalArgumentException if it is neither
+         */
+        public RouteBuilder scheme(String scheme) {
+            if (!Objects.requireNonNull(scheme, "scheme").equals("http") && !scheme.equals("https")) {
+                throw new IllegalArgumentException("a route's scheme is http or https: \"" + scheme + "\"");
+            }
+            this.scheme = scheme;
+            return this;
+        }
+
+        /**
+         * Rewrites the path of the requests this route sends on. The server gets the path before,
+         * with its query, in {@code x-envoy-original-path}; a client's own field of that name never
+         * goes on. The rewritten path is not routed again.
+         *
+         * @param rewrite how
+         * @return this builder
+         */
+        public RouteBuilder pathRewrite(PathRewrite rewrite) {
+            this.pathRewrite = Objects.requireNonNull(rewrite, "rewrite");
+            return this;
+        }
+
+        /**
+         * Sends the requests with this {@code Host}, whichever server they go to. TLS still names
+         * and checks the server's own name.
+         *
+         * @param host the host, with a port if it needs one
+         * @return this builder
+         * @throws IllegalArgumentException if it is not a host with or without a port
+         */
+        public RouteBuilder hostRewriteLiteral(String host) {
+            java.util.regex.Matcher m = AUTHORITY.matcher(Objects.requireNonNull(host, "host"));
+            if (!m.matches() || m.group(1) != null && (Integer.parseInt(m.group(1)) < 1 || Integer.parseInt(m.group(1)) > 65535)) {
+                throw new IllegalArgumentException("host_rewrite_literal is <host>[:<port>]: \"" + host + "\"");
+            }
+            this.hostRewriteLiteral = host;
+            return this;
+        }
+
+        /**
+         * Whether the requests get the name of the server they go to as their {@code Host}, or
+         * keep the client's, whatever {@link HttpProxyServerBootstrap#withKeepHostHeader} says.
+         *
+         * @param rewrite true for the server's
+         * @return this builder
+         */
+        public RouteBuilder autoHostRewrite(boolean rewrite) {
+            this.autoHostRewrite = rewrite;
+            return this;
+        }
+
+        /**
+         * Answers the requests that match with a redirect, in place of a cluster.
+         *
+         * @param redirect the redirect ({@link ReverseRoutes#redirect()})
+         * @return this builder
+         */
+        public RouteBuilder redirect(Redirect redirect) {
+            this.redirect = Objects.requireNonNull(redirect, "redirect");
+            return this;
+        }
+
+        /**
+         * Answers the requests that match with a fixed response, in place of a cluster.
+         *
+         * @param status 200 to 299, or 400 to 599
+         * @param body the plain text to send; empty for none
+         * @return this builder
+         * @throws IllegalArgumentException if either is invalid ({@link DirectResponse})
+         */
+        public RouteBuilder directResponse(int status, String body) {
+            this.directResponse = new DirectResponse(status, body);
+            return this;
+        }
+
+        /**
+         * Adds a header field to the requests, in place of any there are of its name: many servers
+         * read the first, which would be the client's. Several of one name all go on.
+         *
+         * @param name the name
+         * @param value the value, sent as it is
+         * @return this builder
+         * @throws IllegalArgumentException if either is invalid, or the field is the proxy's to write ({@link HeaderValue})
+         */
+        public RouteBuilder requestHeadersToAdd(String name, String value) {
+            requestHeadersToAdd.add(new HeaderValue(name, value, false));
+            return this;
+        }
+
+        /**
+         * Adds a header field to the requests, after those of its name that the client sent.
+         *
+         * @param name the name
+         * @param value the value, sent as it is
+         * @return this builder
+         * @throws IllegalArgumentException if either is invalid, or the field is the proxy's to write ({@link HeaderValue})
+         */
+        public RouteBuilder requestHeadersToAppend(String name, String value) {
+            requestHeadersToAdd.add(new HeaderValue(name, value, true));
+            return this;
+        }
+
+        /**
+         * Removes a header field from the requests.
+         *
+         * @param name the name
+         * @return this builder
+         * @throws IllegalArgumentException if it is not a header name, or the field is the proxy's to write
+         */
+        public RouteBuilder requestHeadersToRemove(String name) {
+            requestHeadersToRemove.add(HeaderValue.checkName(name));
+            return this;
+        }
+
+        /**
+         * Adds a header field to the responses, the route's own answer included, before the filters see
+         * them, in place of any there are of its name.
+         *
+         * @param name the name
+         * @param value the value, sent as it is
+         * @return this builder
+         * @throws IllegalArgumentException if either is invalid, or the field is the proxy's to write ({@link HeaderValue})
+         */
+        public RouteBuilder responseHeadersToAdd(String name, String value) {
+            responseHeadersToAdd.add(new HeaderValue(name, value, false));
+            return this;
+        }
+
+        /**
+         * Adds a header field to the responses, after those of its name that the server sent.
+         *
+         * @param name the name
+         * @param value the value, sent as it is
+         * @return this builder
+         * @throws IllegalArgumentException if either is invalid, or the field is the proxy's to write ({@link HeaderValue})
+         */
+        public RouteBuilder responseHeadersToAppend(String name, String value) {
+            responseHeadersToAdd.add(new HeaderValue(name, value, true));
+            return this;
+        }
+
+        /**
+         * Removes a header field from the responses.
+         *
+         * @param name the name
+         * @return this builder
+         * @throws IllegalArgumentException if it is not a header name, or the field is the proxy's to write
+         */
+        public RouteBuilder responseHeadersToRemove(String name) {
+            responseHeadersToRemove.add(HeaderValue.checkName(name));
+            return this;
+        }
 
         /**
          * Gives the requests this route takes a retry policy of their own, instead of the proxy's
@@ -579,10 +1361,7 @@ public final class ReverseRoutes {
          * @throws IllegalArgumentException if it is not a normalized absolute path
          */
         public RouteBuilder path(String path) {
-            Objects.requireNonNull(path, "path");
-            String bare = path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
-            if (!path.equals("/")) RelayOptions.checkTunnelPath(bare, "a route's path");
-            this.path = path;
+            this.path = checkPath(path, "a route's path");
             return this;
         }
 
@@ -701,8 +1480,9 @@ public final class ReverseRoutes {
          * Builds the route.
          *
          * @return the route
-         * @throws IllegalArgumentException if it has no cluster, only clusters of weight 0, or one
-         *     twice, or hash policies but no cluster that balances by hash
+         * @throws IllegalArgumentException if it has neither a cluster nor an answer of its own, or
+         *     both, only clusters of weight 0, or one twice, or hash policies but no cluster that
+         *     balances by hash
          */
         public Route build() {
             return new Route(this);
@@ -742,6 +1522,15 @@ public final class ReverseRoutes {
      */
     public static RouteBuilder route() {
         return new RouteBuilder();
+    }
+
+    /**
+     * Starts a redirect to the URL the client asked for, with status 301, to be given what changes in it.
+     *
+     * @return the redirect
+     */
+    public static Redirect redirect() {
+        return new Redirect(null, null, 0, null, null, 301, false);
     }
 
     /**
