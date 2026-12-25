@@ -1512,6 +1512,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
         LOG.log(Level.INFO, "{0} listening on {1}", name, boundAddress);
         limitLog.started(downstreamLimits.limits(), requestHeadBytes);
+        SocketMemory memory = SocketMemory.ofProcess();
+        limitLog.sockets(memory, memory.advice(maxHeap(), downstreamLimits.limits().files(), pairs(),
+                Math.max(0, config.globalDownstreamMaxConnections), socketBuffers), config.securityWarningsTold);
     }
 
     private void acceptLoop() {
@@ -1660,6 +1663,27 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private static long maxDescriptors() {
         return java.lang.management.ManagementFactory.getOperatingSystemMXBean()
                 instanceof com.sun.management.UnixOperatingSystemMXBean os ? os.getMaxFileDescriptorCount() : -1;
+    }
+
+    /**
+     * The most connections of clients, or to servers if those are more; 0 if either has no limit. A circuit breaker's is one
+     * for each server, so that it is one for all only where a single server is known.
+     */
+    int pairs() {
+        int clients = downstreamLimits.limits().global();
+        int servers = config.circuitBreakers.thresholds().maxConnections();
+        boolean one = reverseProxy != null && routes == null && chainProxyManager == null && config.circuitBreakers.hosts().isEmpty();
+        return clients <= 0 || !one || servers == org.microproxy.CircuitBreakers.UNLIMITED ? 0 : Math.max(clients, servers);
+    }
+
+    /** The JVM's maximum heap. {@link Runtime#maxMemory()} leaves out what the serial collector keeps empty. */
+    static long maxHeap() {
+        try {
+            return Long.parseLong(java.lang.management.ManagementFactory.getPlatformMXBean(
+                    com.sun.management.HotSpotDiagnosticMXBean.class).getVMOption("MaxHeapSize").getValue());
+        } catch (RuntimeException | LinkageError e) {
+            return Runtime.getRuntime().maxMemory(); // another JVM
+        }
     }
 
     /** The largest request head a client may send, in whichever protocol. */

@@ -1,6 +1,7 @@
 package org.microproxy.impl;
 
 import java.lang.System.Logger.Level;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
@@ -46,6 +47,22 @@ final class LimitLog {
                         String.valueOf(limits.perClient()), String.valueOf(limits.clientBytes() >> 20), limits.files() == 0 ? ""
                                 : ", and " + limits.files() / 4 + " file descriptors with the connections to servers for it");
             }
+        }
+    }
+
+    /**
+     * Says what is missing for the memory of sockets to stay within the kernel's limit for this process ({@link
+     * SocketMemory#advice}), if something is that is not among what was {@code told} of the server or of one it is a clone of.
+     */
+    void sockets(SocketMemory memory, String advice, Set<String> told) {
+        if (advice == null || !told.add("socket_memory: " + advice)) return;
+        try {
+            LOG.log(Level.WARNING, "{0} may be ended by the kernel under load from slow clients: its memory limit, {1} MB, counts the"
+                    + " buffers of sockets too, which the limits on connections and their memory do not. To keep them within it: {2}."
+                    + " See https://mahmoudimus.github.io/MicroProxy/getting-started/docker/#how-much-memory", name,
+                    String.valueOf(memory.limit() >> 20), advice);
+        } catch (RuntimeException | StackOverflowError e) {
+            // (A logger that fails: the proxy serves already.)
         }
     }
 
