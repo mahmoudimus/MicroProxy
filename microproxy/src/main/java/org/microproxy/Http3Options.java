@@ -888,7 +888,7 @@ public final class Http3Options {
         public Builder connectUdpReleaseWait(Duration wait) {
             Objects.requireNonNull(wait, "connectUdpReleaseWait");
             if (wait.isNegative()) throw new IllegalArgumentException("connectUdpReleaseWait must not be negative: " + wait);
-            connectUdpReleaseWait = wait;
+            connectUdpReleaseWait = org.microproxy.impl.Durations.capped(wait);
             return this;
         }
 
@@ -1038,7 +1038,7 @@ public final class Http3Options {
         private static Duration positive(Duration d, String what) {
             Objects.requireNonNull(d, what);
             if (d.isNegative() || d.isZero()) throw new IllegalArgumentException(what + " must be positive: " + d);
-            return d;
+            return org.microproxy.impl.Durations.capped(d);
         }
     }
 }

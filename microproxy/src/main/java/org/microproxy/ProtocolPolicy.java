@@ -907,7 +907,7 @@ public final class ProtocolPolicy {
         private static Duration nonNegative(String name, Duration value) {
             Objects.requireNonNull(value, name);
             if (value.isNegative()) throw new IllegalArgumentException(name + " must not be negative: " + value);
-            return value;
+            return org.microproxy.impl.Durations.capped(value);
         }
 
         /** Marks what is set so far as a built-in preset's ({@link ProtocolPolicy#mitmServerHandshakeExplicit()}). */

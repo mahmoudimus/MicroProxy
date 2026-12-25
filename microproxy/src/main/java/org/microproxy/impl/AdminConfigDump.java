@@ -175,7 +175,7 @@ final class AdminConfigDump {
         DefaultHttpProxyServerBootstrap b = server.config;
         Map<String, Object> boot = new LinkedHashMap<>();
         boot.put("name", b.name);
-        boot.put("security_warnings", SecurityWarnings.of(server).stream().map(SecurityWarnings.Warning::dump).toList());
+        boot.put("security_warnings", SecurityWarnings.list(server).stream().map(SecurityWarnings.Warning::dump).toList());
         boot.put("address", AdminServer.hostPort(server.getListenAddress()));
         boot.put("mode", b.relay != null ? "relay" : b.agent != null ? "agent"
                 : b.reverseProxy != null || b.reverseRoutes != null ? "reverse" : b.socksServer ? "socks5" : b.transparent ? "transparent" : "regular");
