@@ -47,7 +47,7 @@ public final class CachedResponse {
      *
      * @param key the URL the response was stored under
      * @param vary for each field named by {@code Vary} (lower-cased), the request's normalized value,
-     *     or {@code null} if the request lacked it
+     *     or {@code null} if the request lacked it; a name that begins with a colon is the cache's own
      *
      * @param status the HTTP status code
      * @param reason the HTTP reason phrase
@@ -165,8 +165,8 @@ public final class CachedResponse {
      * This response with header fields updated by a {@code 304} to {@code request}'s conditions: the
      * variant for that request's values, of the fields that {@code Vary} names now.
      */
-    CachedResponse revalidated(HttpHeaders notModified, org.microproxy.http.HttpRequest request, long newRequestTime,
-            long newResponseTime) {
+    CachedResponse revalidated(HttpHeaders notModified, org.microproxy.http.HttpRequest request, Map<String, String> own,
+            java.util.Set<String> ownNames, long newRequestTime, long newResponseTime) {
         HttpHeaders merged = headers.copy();
         notModified = notModified.copy();
         describeStored(notModified);
@@ -176,7 +176,7 @@ public final class CachedResponse {
             if (NOT_UPDATED.contains(lower) || HOP_BY_HOP.contains(lower) || lower.equals("set-cookie")) continue;
             merged.set(name, notModified.getAll(name));
         }
-        return new CachedResponse(key, HttpCache.varyValues(merged, request), status, reason, merged, body, newRequestTime,
+        return new CachedResponse(key, HttpCache.varyValues(merged, request, own, ownNames), status, reason, merged, body, newRequestTime,
                 newResponseTime);
     }
 

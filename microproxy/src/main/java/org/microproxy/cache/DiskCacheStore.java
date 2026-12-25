@@ -182,6 +182,19 @@ public final class DiskCacheStore implements CacheStore {
         return out;
     }
 
+    /** What is known of a variant without its file. */
+    record Kept(Map<String, String> vary, long responseTime) {}
+
+    /** {@code key}'s variants; no file is read. */
+    List<Kept> kept(String key) {
+        lock.lock();
+        try {
+            return index.getOrDefault(key, Map.of()).values().stream().map(m -> new Kept(m.vary(), m.responseTime())).toList();
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** @param response null for none; @param ids the {@linkplain CachedResponse#id ids} of all variants there are, read or not */
     record Found(CachedResponse response, Set<Long> ids) {}
 
