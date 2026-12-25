@@ -13,6 +13,7 @@ import io.github.mahmoudimus.http2.FrameWriter;
 import io.github.mahmoudimus.http2.HeaderField;
 import io.github.mahmoudimus.http2.HpackDecoder;
 import io.github.mahmoudimus.http2.HpackEncoder;
+import io.github.mahmoudimus.http2.Http2Settings;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -164,6 +165,69 @@ class GrpcHealthTest {
         assertEquals(HealthProbes.USER_AGENT, call.get("user-agent"));
         // The prefix (not compressed, 13 bytes), then field 1, length-delimited: "pkg.Service".
         assertEquals("000000000d0a0b706b672e53657276696365", HexFormat.of().formatHex(call.body()));
+    }
+
+    /** The next frame that is not an acknowledgement. */
+    private static Frame next(FrameReader in) throws IOException {
+        while (true) {
+            Frame f = in.readFrame();
+            if (f == null) throw new IOException("the check went away");
+            if (!(f instanceof Frame.Settings s && s.ack())) return f;
+        }
+    }
+
+    /** Fails unless the check has nothing to send by now: a PING's answer comes next. */
+    private static void nothingYet(FrameReader in, FrameWriter out) throws IOException {
+        out.writePing(false, 7);
+        out.flush();
+        Frame f = next(in);
+        if (!(f instanceof Frame.Ping p) || !p.ack()) throw new IOException("sent too early: " + f);
+    }
+
+    /** What the server's SETTINGS say is kept to: no stream at first, no header table, and no more DATA than it gives window for. */
+    @Test
+    void theServersSettingsAreKeptTo() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        TestSupport.RawServer s = TestSupport.rawServer(socket -> {
+            try {
+                socket.setSoTimeout(20_000);
+                FrameReader in = new FrameReader(new BufferedInputStream(socket.getInputStream()));
+                FrameWriter out = new FrameWriter(new BufferedOutputStream(socket.getOutputStream()));
+                out.writeSettings(Map.of(Http2Settings.MAX_CONCURRENT_STREAMS, 0L, Http2Settings.HEADER_TABLE_SIZE, 0L,
+                        Http2Settings.INITIAL_WINDOW_SIZE, 10L));
+                out.flush();
+                in.readClientPreface();
+                next(in); // its SETTINGS
+                nothingYet(in, out);
+                out.writeSettings(Map.of(Http2Settings.MAX_CONCURRENT_STREAMS, 1L, Http2Settings.INITIAL_WINDOW_SIZE, 0L));
+                out.flush();
+                HpackDecoder decoder = new HpackDecoder();
+                decoder.setMaxHeaderTableSize(0);
+                Frame.Headers head = (Frame.Headers) next(in);
+                log.add(decoder.decode(1, head.fieldBlock()).getFirst().value() + " " + head.endStream());
+                nothingYet(in, out);
+                for (int window : new int[] {5, 100}) {
+                    if (window == 5) out.writeSettings(Map.of(Http2Settings.INITIAL_WINDOW_SIZE, 5L));
+                    else out.writeWindowUpdate(1, window);
+                    out.flush();
+                    Frame.Data d = (Frame.Data) next(in);
+                    log.add(HexFormat.of().formatHex(d.data()) + " " + d.endStream());
+                    nothingYet(in, out);
+                }
+                answering(status(1), "0").answer(out, new HpackEncoder());
+                out.flush();
+            } catch (IOException | RuntimeException e) {
+                log.add(e.toString());
+                throw e;
+            }
+            done.await();
+        });
+        closing.add(s);
+        try {
+            assertNull(check(s, "pkg.Service"));
+        } finally {
+            assertEquals(List.of("POST false", "000000000d false", "0a0b706b672e53657276696365 true"), log);
+        }
     }
 
     @Test

@@ -62,16 +62,13 @@ final class GrpcHealth {
         HpackDecoder decoder = new HpackDecoder();
         writer.writeClientPreface();
         writer.writeSettings(Map.of());
-        byte[] block = new HpackEncoder().encode(List.of(new HeaderField(":method", "POST"),
+        writer.flush();
+        List<HeaderField> request = List.of(new HeaderField(":method", "POST"),
                 new HeaderField(":scheme", scheme), new HeaderField(":path", HealthProbes.GRPC_CHECK_PATH),
                 new HeaderField(":authority", authority), new HeaderField("content-type", "application/grpc"),
-                new HeaderField("te", "trailers"), new HeaderField("user-agent", HealthProbes.USER_AGENT)));
-        writer.writeHeaders(1, block, false);
-        byte[] message = frame(request(serviceName));
-        writer.writeData(1, message, 0, message.length, true);
-        writer.flush();
+                new HeaderField("te", "trailers"), new HeaderField("user-agent", HealthProbes.USER_AGENT));
         try {
-            return answer(socket, reader, writer, decoder, deadline);
+            return answer(socket, reader, writer, decoder, new Request(writer, request, frame(request(serviceName))), deadline);
         } finally {
             try {
                 writer.writeGoAway(0, ErrorCode.NO_ERROR, new byte[0]);
@@ -82,8 +79,59 @@ final class GrpcHealth {
         }
     }
 
+    /** The call as it goes out: once the server's SETTINGS allow a stream, its message as the stream's window lets it. */
+    private static final class Request {
+        private final FrameWriter writer;
+        private final List<HeaderField> head;
+        private final byte[] message;
+        private final HpackEncoder encoder = new HpackEncoder();
+        private boolean first = true;
+        private boolean open;
+        private int at;
+        /** The stream's window. (The connection's, at its first size, has room for the longest message.) */
+        private long window = Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE;
+        private long initialWindow = window;
+
+        Request(FrameWriter writer, List<HeaderField> head, byte[] message) {
+            this.writer = writer;
+            this.head = head;
+            this.message = message;
+        }
+
+        void settings(Frame.Settings s) throws IOException {
+            Long table = s.values().get(Http2Settings.HEADER_TABLE_SIZE);
+            if (table != null) encoder.setMaxHeaderTableSize(table);
+            long initial = s.values().getOrDefault(Http2Settings.INITIAL_WINDOW_SIZE, initialWindow);
+            window += initial - initialWindow;
+            initialWindow = initial;
+            writer.writeSettingsAck();
+            // (Streams are allowed unless the first SETTINGS say otherwise.)
+            if (!open && s.values().getOrDefault(Http2Settings.MAX_CONCURRENT_STREAMS, first ? 1L : 0L) != 0) {
+                writer.writeHeaders(1, encoder.encode(head), false);
+                open = true;
+            }
+            first = false;
+            send();
+        }
+
+        void window(int more) throws IOException {
+            window += more;
+            send();
+        }
+
+        private void send() throws IOException {
+            int n = (int) Math.min(message.length - at, window);
+            if (open && n > 0) {
+                writer.writeData(1, message, at, n, at + n == message.length);
+                at += n;
+                window -= n;
+            }
+            writer.flush();
+        }
+    }
+
     private static String answer(Socket socket, FrameReader reader, FrameWriter writer, HpackDecoder decoder,
-            long deadline) throws IOException {
+            Request request, long deadline) throws IOException {
         long read = 0;
         boolean settings = false;
         ResponseHeaders head = null;
@@ -105,10 +153,8 @@ final class GrpcHealth {
                 settings = true;
             }
             switch (frame) {
-                case Frame.Settings s when !s.ack() -> {
-                    writer.writeSettingsAck();
-                    writer.flush();
-                }
+                case Frame.Settings s when !s.ack() -> request.settings(s);
+                case Frame.WindowUpdate w when w.streamId() == 1 -> request.window(w.increment());
                 case Frame.Ping p when !p.ack() -> {
                     writer.writePing(true, p.opaqueData());
                     writer.flush();
