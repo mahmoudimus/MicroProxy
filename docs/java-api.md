@@ -51,3 +51,10 @@ Your IDE shows the same Javadoc when it downloads the sources and Javadoc jars.
 - `org.microproxy.ActivityTracker`: see [Activity tracking](observability/activity-tracking.md).
 - `org.microproxy.MitmManager` and `org.microproxy.tls`: see [MITM](guides/mitm.md).
 - `org.microproxy.extras`: the addons, loggers, recorders and limiter.
+
+## Native access
+
+With the `quic` module, HTTP/3 calls the system's socket functions, and Java prints `A restricted method in
+java.lang.foreign.Linker has been called`. The jar for `java -jar` allows that itself, from Java 22 on. In a program of your own,
+start Java with `--enable-native-access=ALL-UNNAMED`. A later Java is to refuse these calls without it: HTTP/3 then goes on
+through Java's own sockets, without the network's early signs of congestion (ECN).
