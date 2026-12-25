@@ -440,7 +440,15 @@ public interface HttpFilters {
     default void proxyToServerConnectionFailed() {}
 
     /**
-     * Called once the connection to the server (or chained proxy) is ready for traffic.
+     * Called once the connection to the server (or chained proxy) is ready for traffic. Only the request that a new
+     * connection is made for is told of it: others, of other clients too, may use the connection after it without this
+     * call. So this is no place to refuse a server to some requests: {@link #proxyToServerRequest} is, which sees each
+     * of them.
+     *
+     * <p>If this throws, or another of the hooks that are called while a connection is made ({@link
+     * #proxyToServerResolutionStarted}, {@link #proxyToServerResolutionSucceeded}, {@link
+     * #proxyToServerConnectionStarted}, {@link #proxyToServerConnectionSSLHandshakeStarted}), the request goes nowhere,
+     * and the connection is closed before anybody uses it. No other address, chained proxy or protocol is tried.
      *
      * @param serverContext the server connection context
      */

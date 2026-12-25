@@ -6002,23 +6002,27 @@ final class ClientConnection implements Runnable {
                     () -> {
                         HappyEyeballs.Addresses ahead = ex.peekPreResolved(hostAndPort);
                         return server.happyEyeballs.order(ahead != null ? ahead : resolveServer(hostAndPort, ex)).getFirst();
-                    }, routedCluster(ex), TimeUnit.MILLISECONDS.toNanos(streamWaitMillis(ex)), ex::durationLeft);
+                    }, routedCluster(ex), TimeUnit.MILLISECONDS.toNanos(streamWaitMillis(ex)), ex::durationLeft,
+                    made -> approveHttp3(ex, hostAndPort, made));
             if (stream == null) return null;
-            if (stream.newConnection && ex.ownAddress) stream.madeToOwnAddress();
-            if (stream.newConnection) connected(ex, stream);
+            if (stream.newConnection) {
+                Http3UpstreamStream first = stream;
+                recordUpstream(ex, first);
+                server.trackers.fire(t -> t.serverConnected(first.flowContext, first.remoteAddress));
+            }
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, ex.log + "new stream on the HTTP/3 connection to " + hostAndPort);
             stream.chosenKey = chosenKey(ex, hostAndPort);
             Http3UpstreamStream made = stream;
             stream = null;
             return made;
-        } catch (TimedLookups.TooManyLookups e) {
+        } catch (TimedLookups.TooManyLookups | RefusedByHook e) {
             throw e;
         } catch (IOException | RuntimeException e) {
             if (e instanceof Http3UpstreamConnection.NoStream) ex.waitedForHttp3 = hostAndPort;
             LOG.log(Level.DEBUG, ex.log + "no HTTP/3 stream to " + hostAndPort + ": " + e);
             return null;
         } finally {
-            // (A hook told of its connection threw, an Error too.)
+            // (What followed threw, an Error too.)
             if (stream != null) stream.close();
         }
     }
@@ -11620,7 +11624,7 @@ final class ClientConnection implements Runnable {
                 conn.holdCircuitBreakerSlot(connectionSlot);
                 slotHeld = true;
                 if (proxy != null) {
-                    proxy.connectionSucceeded();
+                    connectHook(ex, "ChainedProxy.connectionSucceeded", proxy::connectionSucceeded);
                 }
                 ex.failedAttempts = failures;
                 connected(ex, conn);
@@ -12263,8 +12267,44 @@ final class ClientConnection implements Runnable {
     private void connected(Exchange ex, ServerConnection conn) {
         ex.flow.clearTransportFailure();
         recordUpstream(ex, conn);
-        ex.filters.proxyToServerConnectionSucceeded(conn.flowContext);
+        connectHook(ex, "proxyToServerConnectionSucceeded", () -> ex.filters.proxyToServerConnectionSucceeded(conn.flowContext));
         server.trackers.fire(t -> t.serverConnected(conn.flowContext, conn.remoteAddress));
+    }
+
+    /**
+     * As {@link #connected}, for an HTTP/3 connection that others will share: asks {@code ex}'s filters before anybody has it,
+     * so that none they refuse is ever used. The rest is done once {@code ex} has its stream.
+     */
+    private void approveHttp3(Exchange ex, String hostAndPort, Http3UpstreamConnection made) {
+        // (Before anybody shares it.)
+        if (ex.ownAddress) made.ownAddress = true;
+        ex.flow.clearTransportFailure();
+        ex.flow.upstream(made.remote, null, hostAndPort, null);
+        ex.flow.upstreamProtocol("HTTP/3");
+        FullFlowContext context = new FullFlowContext(ex.flow, hostAndPort, null, made.remote);
+        connectHook(ex, "proxyToServerConnectionSucceeded", () -> ex.filters.proxyToServerConnectionSucceeded(context));
+    }
+
+    /**
+     * Runs {@code hook}, one that is told where a connection to a server goes as it is made. If it throws, whatever it is, the
+     * request goes nowhere: {@link RefusedByHook}, or the error itself.
+     */
+    private void connectHook(Exchange ex, String name, Runnable hook) {
+        try {
+            hook.run();
+        } catch (Error e) {
+            connectHookFailed(ex);
+            throw e;
+        } catch (Throwable e) {
+            connectHookFailed(ex);
+            throw new RefusedByHook(name, e);
+        }
+    }
+
+    private void connectHookFailed(Exchange ex) {
+        HookFailures.mark(ex.flow, "connection");
+        ProtocolStats.HookStats hooks = server.stats.hooks.httpFilters;
+        hooks.failed(hooks.start());
     }
 
     /** The longest all backoff waits of one request may add up to by default: 30 s or the connect timeout. */
@@ -12416,7 +12456,9 @@ final class ClientConnection implements Runnable {
      */
     private InetSocketAddress chosenAddress(Exchange ex, String hostAndPort) {
         if (!hostAndPort.equals(ex.chosenFor)) {
-            InetSocketAddress chosen = ex.filters.proxyToServerResolutionStarted(hostAndPort);
+            InetSocketAddress[] answer = new InetSocketAddress[1];
+            connectHook(ex, "proxyToServerResolutionStarted", () -> answer[0] = ex.filters.proxyToServerResolutionStarted(hostAndPort));
+            InetSocketAddress chosen = answer[0];
             InetSocketAddress pinned = pinnedServer;
             boolean ofFlow = false;
             if (chosen == null && pinned != null && hostAndPort.equalsIgnoreCase(mitmHostAndPort)) {
@@ -12502,7 +12544,8 @@ final class ClientConnection implements Runnable {
         }
         // An address a filter chose (or the flow's pinned server) is judged like any other.
         if (found == null) found = HappyEyeballs.Addresses.given(server.destinations.checkConnect(remote, target.host()));
-        filters.proxyToServerResolutionSucceeded(hostAndPort, found.first());
+        InetSocketAddress resolved = found.first();
+        connectHook(ex, "proxyToServerResolutionSucceeded", () -> filters.proxyToServerResolutionSucceeded(hostAndPort, resolved));
         return found;
     }
 
@@ -12662,7 +12705,7 @@ final class ClientConnection implements Runnable {
 
         // A real attempt starts: its failure is told to filters as its own.
         ex.connectionFailedTold = false;
-        filters.proxyToServerConnectionStarted();
+        connectHook(ex, "proxyToServerConnectionStarted", filters::proxyToServerConnectionStarted);
         Socket plain = null;
         try {
             // (What the chained proxy is, taken before the socket connects: none of its code runs
@@ -12716,7 +12759,7 @@ final class ClientConnection implements Runnable {
                 if (context == null) {
                     throw new ConnectException("chained proxy requires encryption but has no SSLContext");
                 }
-                filters.proxyToServerConnectionSSLHandshakeStarted();
+                connectHook(ex, "proxyToServerConnectionSSLHandshakeStarted", filters::proxyToServerConnectionSSLHandshakeStarted);
                 try {
                     ex.flow.markFirst(ClientFlowContext.TLS_START);
                     active = Tls.clientHandshake(context, plain, remote.getHostString(), remote.getPort(), false,
@@ -12875,6 +12918,9 @@ final class ClientConnection implements Runnable {
             // (A server that does not speak TLS was reached: it is tunnelled to instead. A
             // rejected name is the same attempt again, without SNI: counted if that fails.)
             if (!(e instanceof NotTlsServer) && !(e instanceof SniRejected)) cluster.connectFailed(e);
+            throw e;
+        } catch (RefusedByHook e) {
+            Tls.closeQuietly(plain);
             throw e;
         } catch (RuntimeException e) {
             Tls.closeQuietly(plain);
@@ -13110,7 +13156,7 @@ final class ClientConnection implements Runnable {
                 // A new stream on a connection made before: as a new connection to the proxy would be.
                 ex.connectionFailedTold = false;
                 try {
-                    ex.filters.proxyToServerConnectionStarted();
+                    connectHook(ex, "proxyToServerConnectionStarted", ex.filters::proxyToServerConnectionStarted);
                 } catch (RuntimeException | Error e) {
                     // (The stream taken goes back to the connection.)
                     stream.close();
@@ -13290,7 +13336,7 @@ final class ClientConnection implements Runnable {
      */
     private SSLSocket serverTls(Exchange ex, Socket active, HostAndPort target, String sniHost, String hostAndPort,
             FullFlowContext serverContext, List<String> alpn) throws IOException {
-        ex.filters.proxyToServerConnectionSSLHandshakeStarted();
+        connectHook(ex, "proxyToServerConnectionSSLHandshakeStarted", ex.filters::proxyToServerConnectionSSLHandshakeStarted);
         MitmManager manager = connectionMitm;
         SSLContext context = serverTlsContext(manager, target, serverContext);
         ex.serverTlsContext = context;

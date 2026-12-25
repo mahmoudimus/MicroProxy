@@ -74,6 +74,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     final Http3Origins origins;
     /** As {@link ServerConnection#ownAddress}. */
     volatile boolean ownAddress;
+    /** Another was made for all while the filters decided about this one, which serves the exchange it was made for alone. */
+    volatile boolean alone;
     /** The key the connection is shared under. */
     final String key;
     final String hostAndPort;
