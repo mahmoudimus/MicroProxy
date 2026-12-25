@@ -29,8 +29,8 @@ mvn -B javadoc:aggregate-no-fork@api-docs -Dmaven.javadoc.skip=true
 
 ## On javadoc.io
 
-The jars on Maven Central ship with their Javadoc, so every released version of every module is
-browsable on javadoc.io:
+The jars on Maven Central ship with their Javadoc, so every version of every module that is there
+(0.12.0 is on GitHub only) is browsable on javadoc.io:
 
 - [io.github.mahmoudimus:microproxy](https://javadoc.io/doc/io.github.mahmoudimus/microproxy)
 - [io.github.mahmoudimus:microproxy-otel](https://javadoc.io/doc/io.github.mahmoudimus/microproxy-otel)

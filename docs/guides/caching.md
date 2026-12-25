@@ -39,7 +39,8 @@ Complete `GET` responses up to 8 MiB that a cache for several users may keep. Th
   `Authorization`, unless marked one of these or `must-revalidate`. Such requests are not answered from the cache either, on
   the same terms;
 - responses that set cookies, even with `public`. The standard allows those, but every client would get the same cookie;
-- responses that say nothing of caching: no `max-age` or `Expires`, no `Last-Modified` and no `ETag`;
+- responses that say nothing of caching: no `max-age` or `Expires`, no `Last-Modified` and no `ETag`. In a reverse proxy the last
+  two are not enough, as the server [is told the client's address](#behind-a-load-balancer);
 - what was fetched with a [destination allowance](../security.md#which-servers-clients-can-reach-ssrf), because others may not be
   allowed to reach that server;
 - responses with neither a `Content-Length` nor `chunked` from an HTTP/1 server. They end when the connection does, and nothing

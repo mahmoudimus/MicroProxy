@@ -24,6 +24,9 @@ $ curl -x http://127.0.0.1:8080 -U "$(cat users.txt)" -I http://example.com/
 HTTP/1.1 200 OK
 ```
 
+The log has a warning (`setting=proxy_auth_file`): passwords cross this listener in clear text. The proxy cannot see that only
+your own machine reaches the port. If others are to, give it [a certificate](../guides/forward-proxy.md#tls-listener) first.
+
 What follows the image's name are [the proxy's flags](../reference/cli.md), the same as without a container.
 
 > **`--publish 8080:8080` opens the port to every network your machine is on**, past most host firewalls. Write
@@ -186,7 +189,9 @@ kubectl apply -f microproxy.yaml
 ```
 
 The kubelet asks from outside the pod, so the stats port listens on every address here. It is read-only and has no login. The
-NetworkPolicy keeps other pods away from it, if your cluster's network enforces those. To let Prometheus in, add a rule with
+NetworkPolicy keeps other pods away from it, if your cluster's network enforces those. The log has a warning for this
+(`setting=stats_address`), and one for the passwords, which cross the cluster's network in clear text
+(`setting=proxy_auth_file`): the second goes with `--listener-cert` and `--listener-key`. To let Prometheus in, add a rule with
 port 9902 and its pods.
 
 With `--mitm`, all replicas need the same CA. Make one with the image, put `microproxy-ca.p12` and `microproxy-ca.pem` into
@@ -214,7 +219,8 @@ Give passwords as files, never as flags or environment variables: those show in 
 ## Watch it and stop it
 
 - **Logs** go to the container's output: `docker logs microproxy`. Add `--access-log -` for a line per request. With
-  `--mitm` these lines have the addresses of the HTTPS requests too, so mind who can read the log.
+  `--mitm` these lines have the addresses of the HTTPS requests too, without the values in their queries, so mind who can read
+  the log.
 - **Health:** `docker ps` shows `healthy` once `/ready` answers. The check is in the image and needs no shell or curl.
 - **Stop:** `docker stop` lets requests in progress finish, for 8 of the 10 seconds Docker waits. For more time give both:
   `--drain-time 60`, and `--stop-timeout 70` before the image's name.
@@ -228,7 +234,8 @@ Give passwords as files, never as flags or environment variables: those show in 
   as `-XX:+UseZGC` or `--add-modules jdk.incubator.vector` ([SIMD](../guides/performance.md#simd-optional)), the JVM logs that
   it cannot use the image's class cache. It then starts without it, a little later.
 - The listener takes IPv4 and IPv6. Clients that come in over a port Docker publishes may all seem to have the address of
-  Docker's gateway. That matters for limits per client.
+  Docker's gateway. That matters for limits per client, and for the address that a reverse proxy
+  [tells your server](../security.md#what-your-servers-are-told). `--network host` keeps the clients' own.
 - **Connection reset, or an empty reply:** your settings file lacks `allow_local_only = false`, so the proxy listens inside
   the container only.
 - **`unhealthy`, but it works:** your settings file lacks `stats_address = 127.0.0.1:9902`. If you use another port, name it

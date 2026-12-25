@@ -37,7 +37,7 @@ gh release download -R mahmoudimus/MicroProxy -p '*-all.jar' -O microproxy.jar
 - Each release has a `SHA256SUMS` file. Compare the line of the `-all` jar with `sha256sum microproxy.jar`.
 - From 0.13.0 on, `gh attestation verify microproxy.jar -R mahmoudimus/MicroProxy` shows that the project's own workflow
   built it.
-- The same jar is `io.github.mahmoudimus:microproxy-starlark:<version>:all` on Maven Central.
+- The same jar is `io.github.mahmoudimus:microproxy-starlark:<version>:all` on Maven Central, but for 0.12.0, which is on GitHub only.
 
 </details>
 
@@ -45,7 +45,7 @@ gh release download -R mahmoudimus/MicroProxy -p '*-all.jar' -O microproxy.jar
 
 The snippets show the version these pages describe. If it ends in `-SNAPSHOT`, it is not released: use the newest one on
 [Maven Central](https://repo1.maven.org/maven2/io/github/mahmoudimus/microproxy/), or
-[build it](#building-from-source).
+[build it](#building-from-source). Version 0.12.0 is not on Maven Central, only on GitHub.
 
 <div class="mp-tabs" markdown>
 

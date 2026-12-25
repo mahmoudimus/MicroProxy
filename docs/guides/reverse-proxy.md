@@ -182,8 +182,9 @@ A route may have several conditions, and all must hold:
 - **Steer with a filter:** routes run after `clientToProxyRequest`, so a filter or script can set a header that a route
   looks at. **A client can send that header too: remove or overwrite it in the filter.**
 
-**Rules on paths need care.** Routes match `/x/../admin` and `/%61dmin` as `/admin`, and the server gets `/admin`. They
-do not resolve `//` or `..;x`: turn on [path normalization](#path-normalization) when access depends on paths.
+**Rules on paths** hold for other spellings too. `/x/../admin`, `/%61dmin`, `//admin` and `/x/..;y/admin` are `/admin` to
+your routes and to the server, and a path with `%2F` gets `400`. That is [path normalization](#path-normalization): leave it on
+when access depends on paths.
 
 **Prefer prefixes to regular expressions.** Clients choose the paths, and Java's engine backtracks. A match that takes
 too long is given up with `400`. Write `++` rather than nested repetition.
@@ -193,7 +194,8 @@ too long is given up with `400`. Write `++` rather than nested repetition.
 
 These get `400`:
 
-- a path that would take another route if `%2F`, `%5C` or its backslashes were slashes;
+- a path with `%2F` or `%5C`, and with [`--path-with-escaped-slashes keep`](#path-normalization) still one that would take
+  another route if these were slashes;
 - a target that is no path, has another scheme or has a `#`: `GET ftp://host/admin`, `GET admin/users`, `GET /admin#x`;
 - a request that names two different hosts;
 - a path whose regular expression match looks at more than a million characters, or runs out of stack.
@@ -221,7 +223,7 @@ Put this route first. What came over `https` goes on to the next one:
 **Command line**
 
 ```bash
-java -jar microproxy.jar --port 80 \
+java -jar microproxy.jar --port 80 --server \
     --trusted-proxies 10.0.0.0/8 \
     --reverse-cluster 'web=http://10.0.0.1:8080' \
     --reverse-route 'scheme:http -> https_redirect:true' \
@@ -232,6 +234,7 @@ java -jar microproxy.jar --port 80 \
 
 ```java
 MicroProxy.bootstrap().withPort(80)
+        .withAllowLocalOnly(false)
         .withTrustedProxies("10.0.0.0/8")
         .withReverseRoutes(ReverseRoutes.of(
                 ReverseRoutes.route().scheme("http")
@@ -252,8 +255,8 @@ Location: https://www.example.com/a?b=c
   [`--trusted-proxies`](../security.md#who-the-client-is), as here. Its `X-Forwarded-Proto` then says what the client
   used, or its `Forwarded` with `--trusted-proxy-header forwarded`. **It must write that header itself.** The last
   value counts. If it only passes headers on, that is the client's own, and any client can say `https`.
-- **On a plain listener**, with TLS on another proxy, leave `--trusted-proxies` out. Everything is `http`, and
-  `X-Forwarded-Proto` is ignored: anyone can send it.
+- **Without `--trusted-proxies`** a request on a plain listener is `http`, whatever its `X-Forwarded-Proto` says: anyone can
+  send it. Behind another proxy that ends TLS all requests are then redirected, again and again.
 - **A login is not asked for first.** A redirect that changes only the scheme, and perhaps the port, is sent before
   any password, filter or limit. Over `http` a password would be in clear.
 - **A trusted proxy that sends no scheme** leaves it to its connection to you: `https` over TLS, else `http`. All its
@@ -351,8 +354,8 @@ This makes `/service/foo/v1/api` into `/v1/api/instance/foo`:
 - **The server finds the path before** in `x-envoy-original-path`. A client cannot send that header: routes always
   remove it.
 - **Who sees which path:** the server, mirrors, retries and `proxyToServerRequest` hooks see the new one. Everything
-  before sees the client's: `clientToProxyRequest` filters, scripts, external authorization, rate limits, the cache,
-  access logs and traces.
+  before sees the one that [normalization](#path-normalization) left: `clientToProxyRequest` filters, scripts, external
+  authorization, rate limits and the cache. Access logs and traces have the path as it came.
 - **A rewritten path is not routed again.** With `substitution:/\1` a client may reach any path of that cluster, also
   one that another route is for.
 
