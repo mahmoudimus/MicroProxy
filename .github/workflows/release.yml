@@ -5,11 +5,13 @@ on:
     branches: [main]
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   release-please:
+    permissions:
+      contents: write
+      pull-requests: write
     runs-on: ubuntu-24.04
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
@@ -31,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.release-please.outputs.tag_name }}
       - uses: ./.github/actions/maven-cache
       - uses: actions/setup-java@v6.0.1
@@ -38,10 +41,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: mvn --batch-mode verify
-      - name: Attach jars to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-please.outputs.tag_name }}
+      - name: Stage release jars
         run: |
           mkdir dist
           cp zstd-decoder/target/zstd-decoder-*.jar \
@@ -54,12 +54,37 @@ jobs:
              microproxy-starlark/target/microproxy-starlark-*.jar dist/
           rm -f dist/*-tests.jar
           (cd dist && sha256sum ./*.jar > SHA256SUMS)
-          gh release upload "$TAG" dist/* --clobber
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-jars
+          path: dist/
+          if-no-files-found: error
+
+  attach:
+    needs: [release-please, jars]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: release-jars
+          path: dist
+      - name: Attach jars to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: gh release upload "$TAG" dist/* --clobber
 
   central:
-    needs: [release-please, jars]
+    needs: [release-please, attach]
     if: needs.release-please.outputs.release_created == 'true'
     uses: ./.github/workflows/central.yml
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}
-    secrets: inherit
+    secrets:
+      MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+      MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+      MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+      MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
