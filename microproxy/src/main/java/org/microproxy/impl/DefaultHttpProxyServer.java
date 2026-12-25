@@ -109,6 +109,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     static final ReverseProxyMode ROUTES_ORIGIN = new ReverseProxyMode("http", "routes.invalid", 80);
     /** Picks the cluster of a reverse proxy's requests ({@code withReverseRoutes}); null without routes. */
     final RouteTable routes;
+    /** Checks the JSON Web Tokens of a reverse proxy's requests ({@code withJwtProviders}); null without providers. */
+    final JwtAuthentication jwt;
     /** The lookups of the strict DNS clusters among {@link #routes}; null for none. */
     final ClusterDns clusterDns;
     /** The active health checks of the clusters among {@link #routes} that have one; null for none. */
@@ -499,7 +501,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.pathNormalizer = PathNormalizer.of(b.normalizesPath(), b.mergesSlashes(), b.escapedSlashes());
         this.routes = b.reverseRoutes == null ? null
                 : new RouteTable(b.reverseRoutes, n -> java.util.concurrent.ThreadLocalRandom.current().nextLong(n),
-                        pathNormalizer);
+                        pathNormalizer, b.keepHostHeader);
         this.keepHostHeader = b.keepHostHeader || b.relay != null;
         if ((b.socksServer || b.socksDetection)
                 && (b.reverseProxy != null || b.reverseRoutes != null || b.sslContextSource != null)) {
@@ -549,6 +551,16 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 }
             }
         }
+        // (Exempt for the fetch alone, not for a request that some filter sends there.)
+        for (org.microproxy.JwtProvider p : b.jwtProviders) {
+            p.remoteJwks().ifPresent(u -> destinations.operatorConfigured(u.getHost(), u.getPort() < 0 ? 443 : u.getPort()));
+        }
+        this.jwt = b.jwtProviders.isEmpty() ? null : new JwtAuthentication(b.jwtProviders, b.jwtBypassCorsPreflight,
+                p -> {
+                    javax.net.ssl.SSLContext trust = HealthProbes.jwksTrust(p);
+                    return () -> HealthProbes.body(this, p.remoteJwks().orElseThrow(), trust, JwtKeys.MAX_BYTES,
+                            System.nanoTime() + JwksSource.TIMEOUT.toNanos());
+                }, stats.jwt(), System::nanoTime, System::currentTimeMillis);
         this.clusterDns = routes == null ? null : ClusterDns.of(routes.balancers(),
                 b.clusterLookup != null ? b.clusterLookup : ClusterDns.lookupOf(b.serverResolver),
                 this::admitsMember, this::leftClusters);
@@ -799,6 +811,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (b.proxyProtocolMode != ProxyProtocolMode.OFF) {
             return "A proxy that takes PROXY headers has a load balancer's clients: leave the option out";
         }
+        if (!b.jwtProviders.isEmpty()) return "JSON Web Tokens tell users apart: leave the option out";
         if (b.proxyAuthenticator == null) {
             InetSocketAddress address = b.address();
             return address.getAddress() != null && address.getAddress().isLoopbackAddress() ? null
@@ -817,8 +830,55 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 .or(() -> routes.clusters().stream().findFirst().map(c -> c.endpoints().getFirst().host())).orElse(null);
     }
 
+    /** Refuses a bootstrap whose routes and providers of tokens leave a route open that may not be meant to be. */
+    private static void checkJwt(DefaultHttpProxyServerBootstrap b) {
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        for (org.microproxy.JwtProvider p : b.jwtProviders) names.add(p.name());
+        String settings = "(withJwtProviders, --jwt-provider, jwt_provider.<name>)";
+        if (b.reverseRoutes == null) {
+            if (names.isEmpty()) return;
+            throw new IllegalStateException("JWT providers " + settings + " check a reverse proxy's requests by its"
+                    + " routes, and there are none (withReverseRoutes, " + RouteSettings.ROUTE_NAMES + ")");
+        }
+        for (org.microproxy.ReverseRoutes.Route r : b.reverseRoutes.routes()) {
+            if (r.jwt().isEmpty() && !names.isEmpty() && !r.clusters().isEmpty()) {
+                throw new IllegalStateException("the route \"" + r + "\" does not say which tokens it needs, and there are"
+                        + " JWT providers " + settings + ": add jwt:<provider>, or jwt:none if anyone may use it");
+            }
+            for (String p : r.jwt().map(org.microproxy.ReverseRoutes.JwtRule::providers).orElse(java.util.List.of())) {
+                if (!names.contains(p)) {
+                    throw new IllegalStateException("the route \"" + r + "\" names the JWT provider " + p + ", which there is"
+                            + " none of " + settings + (names.isEmpty() ? "" : "; there are: " + String.join(", ", names)));
+                }
+            }
+        }
+        java.util.List<org.microproxy.ReverseRoutes.Route> routes = b.reverseRoutes.routes();
+        for (org.microproxy.ReverseRoutes.Route r : routes) {
+            org.microproxy.ReverseRoutes.Route to = r.jwtClientChooses() ? null : RouteTable.alwaysTo(routes, r);
+            if (to != null) {
+                throw new IllegalStateException("the route \"" + r + "\" rewrites its requests' paths into those of the route \""
+                        + to + "\", which asks for other tokens: give both the same jwt:, or add jwt_client_chooses:true to the first"
+                        + " if that is meant, as for a page that is open under another name");
+            }
+        }
+        for (int i = 0; i < routes.size(); i++) {
+            for (org.microproxy.ReverseRoutes.Route later : routes.subList(i + 1, routes.size())) {
+                String how = RouteTable.walkedRound(routes.get(i), later, b.keepHostHeader);
+                if (how == null) continue;
+                String both = "the routes \"" + routes.get(i) + "\" and \"" + later + "\" ask for different tokens, and a"
+                        + " client chooses between them by " + how;
+                if (!routes.get(i).jwtClientChooses()) {
+                    throw new IllegalStateException(both + ": give both the same jwt:, or say jwt_client_chooses:true on"
+                            + " the first if that is meant, as when a filter sets the header and removes the client's");
+                }
+                // (Warned of: SecurityWarnings.)
+            }
+        }
+    }
+
     /** Refuses a bootstrap whose routes ({@code withReverseRoutes}) cannot be served. */
     private static void checkRoutes(DefaultHttpProxyServerBootstrap b) {
+        checkJwt(b);
         if (b.reverseRoutes == null) return;
         String other = b.relay != null ? "a relay (withRelay, --mode relay), whose requests go down its agents' tunnels"
                 : b.agent != null ? "an agent (withAgent, --mode agent:<uri>), whose requests go to its one target"
@@ -1303,6 +1363,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         try {
             // Before the proxy accepts (and after it binds, so that an answer that is the proxy itself is no member).
             if (clusterDns != null) clusterDns.start();
+            if (jwt != null) jwt.start();
             // (After the first lookups: their members are checked too.)
             if (clusterHealth != null) clusterHealth.start();
             goLive();
@@ -2159,6 +2220,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         closeListeners();
         takeInterrupt();
         if (clusterDns != null) clusterDns.close();
+        if (jwt != null) jwt.close();
         if (clusterHealth != null) clusterHealth.close();
         if (outlierDetector != null) outlierDetector.checks.close();
         toDraining();

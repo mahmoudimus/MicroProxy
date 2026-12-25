@@ -814,7 +814,8 @@ public final class HttpCache implements HttpFiltersSource {
          */
         private boolean allows(CacheControl cc, HttpRequest req) {
             if (cc.has("public") || cc.has("s-maxage")) return true;
-            return !req.headers().contains("Cookie")
+            // (A token that the proxy verified may be in no field any more. Without a context, who can tell.)
+            return ctx != null && ctx.verifiedIdentity().isEmpty() && !req.headers().contains("Cookie")
                     && (!req.headers().contains("Authorization") || cc.has("must-revalidate"));
         }
 

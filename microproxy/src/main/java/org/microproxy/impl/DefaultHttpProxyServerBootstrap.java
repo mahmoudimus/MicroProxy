@@ -110,6 +110,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** The fixed upstream in reverse proxy mode; null for a forward proxy. */
     ReverseProxyMode reverseProxy;
     org.microproxy.ReverseRoutes reverseRoutes;
+    List<org.microproxy.JwtProvider> jwtProviders = List.of();
+    boolean jwtBypassCorsPreflight;
     boolean keepHostHeader;
     /**
      * Path normalization: Envoy's normalize_path, merge_slashes and path_with_escaped_slashes_action;
@@ -327,6 +329,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.allowHosts = allowHosts;
         c.reverseProxy = reverseProxy;
         c.reverseRoutes = reverseRoutes;
+        c.jwtProviders = jwtProviders;
+        c.jwtBypassCorsPreflight = jwtBypassCorsPreflight;
         c.keepHostHeader = keepHostHeader;
         c.normalizePath = normalizePath;
         c.mergeSlashes = mergeSlashes;
@@ -542,6 +546,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
                     .log(System.Logger.Level.WARNING, warning));
         }
         if (p.containsKey("socks")) withSocksDetection(bool(p, "socks"));
+        if (p.containsKey("jwt_bypass_cors_preflight")) withJwtBypassCorsPreflight(bool(p, "jwt_bypass_cors_preflight"));
         if (p.containsKey("keep_host_header")) withKeepHostHeader(bool(p, "keep_host_header"));
         if (p.containsKey("normalize_path")) withNormalizePath(bool(p, "normalize_path"));
         if (p.containsKey("merge_slashes")) withMergeSlashes(bool(p, "merge_slashes"));
@@ -1375,6 +1380,22 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withReverseRoutes(org.microproxy.ReverseRoutes routes) {
         this.reverseRoutes = routes;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withJwtProviders(org.microproxy.JwtProvider... providers) {
+        java.util.Set<String> names = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (org.microproxy.JwtProvider p : providers) {
+            if (!names.add(p.name())) throw new IllegalArgumentException("two JWT providers are named " + p.name());
+        }
+        this.jwtProviders = List.of(providers);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withJwtBypassCorsPreflight(boolean bypass) {
+        this.jwtBypassCorsPreflight = bypass;
         return this;
     }
 

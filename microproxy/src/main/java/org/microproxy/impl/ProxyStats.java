@@ -375,6 +375,43 @@ final class ProxyStats {
     // ---------------------------------------------------------------------------------------
 
     /** {@code http.<prefix>.*}: requests and client connections, as Envoy's HTTP connection manager counts them. */
+    /** Registers the counts of the proxy's {@link JwtAuthentication}. */
+    JwtStats jwt() {
+        return new JwtStats(registry, http.prefix + "jwt_authn.");
+    }
+
+    /** Counts of a reverse proxy's {@link JwtAuthentication}, named as Envoy's {@code jwt_authn}. */
+    static final class JwtStats {
+        private final StatsRegistry registry;
+        private final String prefix;
+        final Counter allowed;
+        final Counter denied;
+        final Counter corsPreflightBypassed;
+        final Counter jwksFetchSuccess;
+        final Counter jwksFetchFailed;
+        final Counter cacheHit;
+        final Counter cacheMiss;
+        final Counter rateLimited;
+
+        JwtStats(StatsRegistry registry, String prefix) {
+            allowed = registry.counter(prefix + "allowed", "Requests with the token their route needs, or allowed without one");
+            denied = registry.counter(prefix + "denied", "Requests refused for their token, or the lack of one");
+            corsPreflightBypassed = registry.counter(prefix + "cors_preflight_bypassed", "CORS preflights that needed no token");
+            jwksFetchSuccess = registry.counter(prefix + "jwks_fetch_success", "Key sets fetched");
+            jwksFetchFailed = registry.counter(prefix + "jwks_fetch_failed", "Fetches of a key set that failed or gave no usable key");
+            cacheHit = registry.counter(prefix + "jwt_cache_hit", "Tokens known to be genuine from before");
+            cacheMiss = registry.counter(prefix + "jwt_cache_miss", "Tokens that had to be verified");
+            rateLimited = registry.counter(prefix + "rate_limited", "Tokens not looked at, as they had to wait too long for their turn");
+            this.registry = registry;
+            this.prefix = prefix;
+        }
+
+        /** Has {@code seconds} read as the age of the keys fetched longest ago. */
+        void jwksAge(java.util.function.LongSupplier seconds) {
+            registry.gauge(prefix + "jwks_age_seconds", "Seconds since a provider's keys were last fetched, of the longest", seconds);
+        }
+    }
+
     static final class HttpStats {
         private static final ResponseFlag[] FLAGS = ResponseFlag.values();
 

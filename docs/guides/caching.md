@@ -35,8 +35,9 @@ The response header `Cache-Status` tells what happened: `MicroProxy; hit; ttl=42
 Complete `GET` responses up to 8 MiB that a cache for several users may keep. These are not stored:
 
 - `no-store`, `private` and `Vary: *`;
-- answers to requests with `Cookie`, unless marked `public` or `s-maxage`, and to requests with `Authorization`, unless marked
-  one of these or `must-revalidate`. Such requests are not answered from the cache either, on the same terms;
+- answers to requests with `Cookie` or a [verified token](jwt.md), unless marked `public` or `s-maxage`, and to requests with
+  `Authorization`, unless marked one of these or `must-revalidate`. Such requests are not answered from the cache either, on
+  the same terms;
 - responses that set cookies, even with `public`. The standard allows those, but every client would get the same cookie;
 - responses that say nothing of caching: no `max-age` or `Expires`, no `Last-Modified` and no `ETag`;
 - what was fetched with a [destination allowance](../security.md#which-servers-clients-can-reach-ssrf), because others may not be

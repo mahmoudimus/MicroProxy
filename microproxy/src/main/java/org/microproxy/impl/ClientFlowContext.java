@@ -171,6 +171,7 @@ final class ClientFlowContext extends FlowContext {
     private volatile String upstreamCluster;
     private volatile String upstreamProtocol;
     private volatile String rewrittenPath;
+    private volatile org.microproxy.VerifiedIdentity verifiedIdentity;
     private volatile SSLSession upstreamSslSession;
     /** The proxy's end of the client connection, or null. */
     private volatile InetSocketAddress localAddress;
@@ -347,6 +348,7 @@ final class ClientFlowContext extends FlowContext {
         upstreamCluster = from.upstreamCluster;
         upstreamProtocol = from.upstreamProtocol;
         rewrittenPath = from.rewrittenPath;
+        verifiedIdentity = from.verifiedIdentity;
         upstreamSslSession = from.upstreamSslSession;
         localAddress = from.localAddress;
         directClientAddress = from.directClientAddress;
@@ -431,6 +433,7 @@ final class ClientFlowContext extends FlowContext {
         upstreamCluster = null;
         upstreamProtocol = null;
         rewrittenPath = null;
+        verifiedIdentity = null;
         upstreamSslSession = null;
         resetScriptStats();
         trace = FlowTrace.NONE;
@@ -1010,6 +1013,16 @@ final class ClientFlowContext extends FlowContext {
 
     String upstreamProtocol() {
         return upstreamProtocol;
+    }
+
+    /** Says who sent the exchange's request, once a token of it is verified ({@link JwtAuthentication}); null for no one. */
+    void verifiedIdentity(org.microproxy.VerifiedIdentity identity) {
+        verifiedIdentity = identity;
+    }
+
+    @Override
+    public Optional<org.microproxy.VerifiedIdentity> verifiedIdentity() {
+        return Optional.ofNullable(verifiedIdentity);
     }
 
     /** Records the path a route gave the request ({@link org.microproxy.FlowRecord#rewrittenPath()}). */

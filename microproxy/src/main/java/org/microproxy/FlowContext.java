@@ -804,6 +804,18 @@ public class FlowContext {
     }
 
     /**
+     * Who sent the exchange's request, as a token says that the proxy verified ({@link
+     * HttpProxyServerBootstrap#withJwtProviders}). The filters find it there when they are made.
+     * Nothing but the proxy's own check sets it, and it is the request's alone: each request of a
+     * connection has its own, or none.
+     *
+     * @return the identity; empty when the request's route asks for no token, or allows it to be missing
+     */
+    public Optional<VerifiedIdentity> verifiedIdentity() {
+        return root == this ? Optional.empty() : root.verifiedIdentity();
+    }
+
+    /**
      * The reverse route ({@link HttpProxyServerBootstrap#withReverseRoutes}) the exchange's
      * request matches as the client sent it: known while the filters are made, before they can
      * change the request, so the route the request then takes may be another. Its cluster is drawn

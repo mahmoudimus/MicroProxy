@@ -67,4 +67,9 @@ public final class ConnectionLimitsProbe {
     public static int trackedClients(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).downstreamLimits.trackedClients();
     }
+
+    /** {@return how many users have logged in on {@code proxy}'s client connections, by a password or a token} */
+    public static int users(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).downstreamLimits.trackedUsers();
+    }
 }

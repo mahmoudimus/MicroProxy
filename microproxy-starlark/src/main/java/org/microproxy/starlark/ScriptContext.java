@@ -68,7 +68,7 @@ public final class ScriptContext implements Structure {
                     "script_stats", "client_hello", "forwarded_via", "socks_version", "transparent_quic", "early_data",
                     "protocol",
                     "failure", "response_flags", "response_code_details", "trace_id", "span_id", "tunnel_backend", "route",
-                    "client_cert");
+                    "client_cert", "identity");
 
     private final InetSocketAddress client;
     private final String user;
@@ -156,6 +156,8 @@ public final class ScriptContext implements Structure {
                 X509Certificate certificate = flow == null ? null : flow.getClientCertificate();
                 yield certificate == null ? Starlark.NONE : clientCert(certificate);
             }
+            case "identity" -> flow == null ? Starlark.NONE
+                    : flow.verifiedIdentity().<Object>map(ScriptContext::identity).orElse(Starlark.NONE);
             default -> null;
         };
     }
@@ -184,6 +186,32 @@ public final class ScriptContext implements Structure {
         m.put("dns_names", StarlarkList.immutableCopyOf(dns));
         m.put("uris", StarlarkList.immutableCopyOf(uris));
         return Dict.immutableCopyOf(m);
+    }
+
+    /** {@code ctx.identity}: who sent the request, by a token the proxy verified. */
+    private static Dict<String, Object> identity(org.microproxy.VerifiedIdentity identity) {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("id", orNone(identity.id().orElse(null)));
+        m.put("provider", identity.provider());
+        m.put("subject", orNone(identity.subject().orElse(null)));
+        m.put("claims", value(identity.claims()));
+        return Dict.immutableCopyOf(m);
+    }
+
+    /** A claim's value for a script: whole numbers exactly, others as the text the token has. */
+    private static Object value(Object claim) {
+        return switch (claim) {
+            case null -> Starlark.NONE;
+            case java.util.Map<?, ?> map -> {
+                java.util.Map<Object, Object> m = new java.util.LinkedHashMap<>();
+                map.forEach((k, v) -> m.put(k, value(v)));
+                yield Dict.immutableCopyOf(m);
+            }
+            case List<?> list -> StarlarkList.immutableCopyOf(list.stream().map(ScriptContext::value).toList());
+            case java.math.BigInteger i -> StarlarkInt.of(i);
+            case java.math.BigDecimal d -> d.toString();
+            default -> claim;
+        };
     }
 
     /** {@code ctx.route}: a reverse route as a dict of its text and the names of its clusters. */

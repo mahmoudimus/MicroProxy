@@ -35,6 +35,7 @@ import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.IdentityText;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsSource;
 
@@ -236,7 +237,9 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource, o
         String lower = k.toLowerCase(Locale.ROOT);
         if (lower.equals("client") || lower.equals("host") || lower.equals("user")) return lower;
         if (lower.startsWith("header:") && !k.substring(7).isBlank()) return "header:" + k.substring(7).strip();
-        throw new IllegalArgumentException("unknown key " + key + "; expected client, host, user or header:<name>");
+        if (lower.startsWith("jwt:")) return "jwt:" + IdentityText.Reference.parse(k.substring(4));
+        throw new IllegalArgumentException("unknown key " + key + "; expected client, host, user, header:<name> or"
+                + " jwt:<provider>.<claim>");
     }
 
     /** The key function a {@link #keySpec} names. */
@@ -245,7 +248,7 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource, o
             case "client" -> byClientIp();
             case "host" -> byHost();
             case "user" -> byUser();
-            default -> byHeader(spec.substring(7));
+            default -> spec.startsWith("jwt:") ? byVerifiedClaim(spec.substring(4)) : byHeader(spec.substring(7));
         };
     }
 
@@ -321,6 +324,24 @@ public final class LocalRateLimiter implements HttpFiltersSource, StatsSource, o
         if (name.isBlank()) throw new IllegalArgumentException("blank header name");
         String header = name.strip();
         return (request, flow) -> request.headers().get(header);
+    }
+
+    /**
+     * Keys requests by a claim of the token the proxy verified ({@link
+     * FlowContext#verifiedIdentity()}), and those without one by their client's IP address.
+     *
+     * @param claim the provider's name, a dot and the claim's name ({@link
+     *     org.microproxy.VerifiedIdentity#claim}), such as {@code corp.sub}: another provider's
+     *     identities have no such claim
+     * @return a function extracting the claim, else the client's IP address
+     * @throws IllegalArgumentException if that is no such name
+     */
+    public static BiFunction<HttpRequest, FlowContext, String> byVerifiedClaim(String claim) {
+        IdentityText.Reference reference = IdentityText.Reference.parse(claim);
+        return (request, flow) -> {
+            String key = reference.key(flow);
+            return key != null ? key : clientIp(flow);
+        };
     }
 
     private static String clientIp(FlowContext flow) {

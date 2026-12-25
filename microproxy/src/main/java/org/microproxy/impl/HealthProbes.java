@@ -44,6 +44,7 @@ import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.HttpHeaderNames;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpRequest;
+import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpVersion;
 
 /**
@@ -251,6 +252,64 @@ final class HealthProbes {
         }, () -> false);
     }
 
+    /**
+     * What {@code provider}'s keys are fetched by: its own certificate authorities, else the JDK's,
+     * and no client certificate. Never the MITM manager's, which may trust servers it should not:
+     * whoever gives the proxy its keys can be anyone.
+     *
+     * @throws IllegalStateException if the file has no certificates
+     */
+    static SSLContext jwksTrust(org.microproxy.JwtProvider provider) {
+        if (provider.remoteJwksCaFile().isEmpty()) return org.microproxy.tls.SslContexts.systemDefault();
+        try {
+            return org.microproxy.tls.SslContexts.trusting(TunnelSettings.loadCertificates(provider.remoteJwksCaFile().get())
+                    .toArray(java.security.cert.X509Certificate[]::new));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("the remote_jwks_ca_file of the JWT provider " + provider.name() + ": "
+                    + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * The body of the {@code 200} that {@code url}, an {@code https} one of the operator's, answers
+     * a {@code GET} with, over HTTP/1.1: reached as a server is, by the operator's destination
+     * rules, the chained proxies and what {@code trust} trusts, whatever the MITM manager does. A redirect is an answer like any
+     * other status: a failure.
+     *
+     * @param max the longest body
+     */
+    static byte[] body(DefaultHttpProxyServer server, java.net.URI url, SSLContext trust, int max, long deadline) throws IOException {
+        ReverseProxyMode target = ReverseProxyMode.parse("https://" + url.getHost() + ":"
+                + (url.getPort() < 0 ? 443 : url.getPort()));
+        String path = (url.getRawPath() == null || url.getRawPath().isEmpty() ? "/" : url.getRawPath())
+                + (url.getRawQuery() == null ? "" : "?" + url.getRawQuery());
+        return within(limit -> {
+            Dial dial = Dial.of(server, target);
+            IOException last = new ConnectException("the chained proxy manager offers no route to " + target);
+            for (ChainedProxy candidate : route(server, HttpMethod.GET, target.hostHeader(), path)) {
+                ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
+                Socket socket;
+                try {
+                    socket = open(server, dial, proxy, deadline, limit, true, Alpn.HTTP_1_1, trust);
+                } catch (SocketTimeoutException e) {
+                    throw e;
+                } catch (IOException e) {
+                    last = e;
+                    continue;
+                }
+                try {
+                    HttpRequest get = request(target.hostHeader(), path);
+                    get.headers().set(HttpHeaderNames.USER_AGENT, "MicroProxy");
+                    get.headers().set("Accept", "application/json");
+                    return body(socket, get, max);
+                } finally {
+                    Tls.closeQuietly(socket);
+                }
+            }
+            throw last;
+        });
+    }
+
     private static int http(DefaultHttpProxyServer server, Dial dial, String path, String host, long deadline,
             Limit limit) throws IOException {
         String hostHeader = host != null ? host : dial.named().hostHeader();
@@ -262,7 +321,7 @@ final class HealthProbes {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
-                socket = open(server, dial, proxy, deadline, limit, false, false);
+                socket = open(server, dial, proxy, deadline, limit, false, Alpn.ANY);
             } catch (SocketTimeoutException e) {
                 throw skipped != null ? skipped : e;
             } catch (HealthLookups.NoPlace e) {
@@ -305,7 +364,7 @@ final class HealthProbes {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
-                socket = open(server, dial, proxy, deadline, limit, true, false);
+                socket = open(server, dial, proxy, deadline, limit, true, Alpn.ANY);
             } catch (SocketTimeoutException e) {
                 throw skipped != null ? skipped : e;
             } catch (HealthLookups.NoPlace e) {
@@ -359,7 +418,7 @@ final class HealthProbes {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
             Socket socket;
             try {
-                socket = open(server, dial, proxy, deadline, limit, true, true);
+                socket = open(server, dial, proxy, deadline, limit, true, Alpn.H2);
             } catch (SocketTimeoutException e) {
                 throw skipped != null ? skipped : e;
             } catch (HealthLookups.NoPlace e) {
@@ -419,6 +478,28 @@ final class HealthProbes {
         return -1;
     }
 
+    /** What TLS with a server offers to speak: what requests offer, or one protocol alone. */
+    private enum Alpn { ANY, H2, HTTP_1_1 }
+
+    /** What {@code get} is answered on {@code socket}, if that is a {@code 200} with at most {@code max} bytes. */
+    private static byte[] body(Socket socket, HttpRequest get, int max) throws IOException {
+        new HttpCodec.HttpWriter(new BufferedOutputStream(socket.getOutputStream(), 1024)).writeHead(get, false);
+        HttpCodec.Limits limits = new HttpCodec.Limits(8192, MAX_HEAD, 8192, 100);
+        ByteReader in = new ByteReader(socket.getInputStream(), 8192);
+        HttpResponse response = HttpCodec.readResponse(in, limits);
+        for (int interim = 0; response != null && response.status().code() / 100 == 1 && interim < 10; interim++) {
+            response = HttpCodec.readResponse(in, limits);
+        }
+        if (response == null) throw new IOException("the server closed the connection before it answered");
+        if (response.status().code() != 200) throw new IOException("status " + response.status().code());
+        MessageBody body = new HttpCodec.BodyReader(in, Framing.forResponse(response, HttpMethod.GET), limits);
+        byte[] bytes = new byte[max + 1];
+        int length = 0;
+        for (int n; length <= max && (n = body.read(bytes, length, bytes.length - length)) >= 0; ) length += n;
+        if (length > max) throw new IOException("over " + max + " bytes");
+        return java.util.Arrays.copyOf(bytes, length);
+    }
+
     /** Ends the check's connection at the check's deadline: a server that answers a byte at a time has no more time. */
     static final class Limit implements AutoCloseable {
         private Tls.TimeLimit of;
@@ -472,19 +553,25 @@ final class HealthProbes {
      * A connection to the server, directly or through {@code proxy}: past the proxy's TLS, its
      * {@code CONNECT} or SOCKS handshake, the PROXY header, and the TLS with an {@code https}
      * server, if any; or, through an HTTP proxy to an {@code http} server and unless {@code
-     * tunnel}, to the proxy itself. With {@code h2Only}, TLS offers ALPN {@code h2} alone. A failure
+     * tunnel}, to the proxy itself. TLS offers {@code alpn}. A failure
      * here is the route's, which the next one takes over from.
      */
     private static Socket open(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
-            boolean tunnel, boolean h2Only) throws IOException {
+            boolean tunnel, Alpn alpn) throws IOException {
+        return open(server, dial, proxy, deadline, limit, tunnel, alpn, null);
+    }
+
+    /** As the other, but trusting an {@code https} server by {@code trust}, if that is not null. */
+    private static Socket open(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
+            boolean tunnel, Alpn alpn, SSLContext trust) throws IOException {
         // (The server is the operator's own: exempt in this scope, on this thread, for it alone.)
         try (DestinationGuard.Scope own = dial.scope().get()) {
-            return openIn(server, dial, proxy, deadline, limit, tunnel, h2Only);
+            return openIn(server, dial, proxy, deadline, limit, tunnel, alpn, trust);
         }
     }
 
     private static Socket openIn(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
-            boolean tunnel, boolean h2Only) throws IOException {
+            boolean tunnel, Alpn alpn, SSLContext trust) throws IOException {
         ReverseProxyMode target = dial.connect();
         HappyEyeballs.Addresses addresses;
         InetSocketAddress configured = proxy == null ? null : proxy.getChainedProxyAddress();
@@ -564,7 +651,7 @@ final class HealthProbes {
                 out.write(ProxyProtocol.encodeV1((InetSocketAddress) plain.getLocalSocketAddress(), remote));
                 out.flush();
             }
-            if (target.tls()) active = serverTls(server, dial, active, deadline, h2Only);
+            if (target.tls()) active = serverTls(server, dial, active, deadline, alpn, trust);
             return active;
         } catch (IOException | RuntimeException e) {
             Tls.closeQuietly(plain);
@@ -595,17 +682,17 @@ final class HealthProbes {
      * org.microproxy.MitmManager#configureServerSocket(SSLSocket)}: a check has no client's flow);
      * the dial's identity, else the named server's name, as SNI (unless SNI cannot carry it) and as
      * the name the certificate is checked against; offering ALPN {@code h2} and {@code http/1.1}
-     * when HTTP/2 to servers is on, and nothing otherwise; {@code h2} alone with {@code h2Only}.
+     * when HTTP/2 to servers is on, and nothing otherwise; {@code h2} alone, or nothing, if {@code offer} says so. With {@code trust}, that context, and nothing of the manager's.
      */
     private static SSLSocket serverTls(DefaultHttpProxyServer server, Dial dial, Socket socket, long deadline,
-            boolean h2Only) throws IOException {
-        String[] alpn = h2Only ? new String[] {"h2"}
+            Alpn offer, SSLContext trust) throws IOException {
+        String[] alpn = offer == Alpn.H2 ? new String[] {"h2"} : offer == Alpn.HTTP_1_1 ? null
                 : server.http2Origins != null ? new String[] {"h2", "http/1.1"} : null;
         String[] names = tlsNames(dial);
         String serverName = names[0];
         String verifyHost = names[1];
-        org.microproxy.MitmManager manager = server.mitmManager;
-        SSLSocket tls = Tls.clientHandshake(tlsContext(server, dial.connect()), socket, verifyHost,
+        org.microproxy.MitmManager manager = trust != null ? null : server.mitmManager;
+        SSLSocket tls = Tls.clientHandshake(trust != null ? trust : tlsContext(server, dial.connect()), socket, verifyHost,
                 dial.connect().port(), serverName, true, server.tlsProtocols, s -> {
                     if (alpn != null) {
                         SSLParameters params = s.getSSLParameters();

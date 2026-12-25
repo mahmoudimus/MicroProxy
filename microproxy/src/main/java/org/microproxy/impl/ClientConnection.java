@@ -935,6 +935,10 @@ final class ClientConnection implements Runnable {
         ServerConnection routeMatchedOn;
         /** The {@code Set-Cookie} the server's response gets for a cookie a hash policy made ({@link RequestHash}); null for none. */
         String hashCookie;
+        /** The JSON Web Tokens the request arrived with ({@link JwtAuthentication}); null where none are looked for. */
+        JwtAuthentication.Tokens tokens;
+        /** The rule for them that the request has met ({@link ClientConnection#authorize}); null before one was looked at. */
+        org.microproxy.ReverseRoutes.JwtRule jwtRule;
         /** The scheme a reverse proxy's client used ({@link ClientConnection#clientScheme}), for its routes; null without routes. */
         String clientScheme;
         /** The route that sent the request to its cluster, while it is there, for what it changes in the response. */
@@ -1682,7 +1686,7 @@ final class ClientConnection implements Runnable {
      * (null if that has no name), or needed none. False if the connection has made room for another's
      * meanwhile and is being closed: the request goes no further ({@link #placeLost}).
      */
-    private boolean letIn(Exchange ex, boolean login, String user) {
+    private boolean letIn(Exchange ex, boolean login, Object user) {
         DownstreamConnectionLimits.Permit permit = permit();
         if (permit != null) {
             if (login) permit.login(user);
@@ -1694,6 +1698,9 @@ final class ClientConnection implements Runnable {
         ex.channel.requestAccepted();
         return true;
     }
+
+    /** Who a verified token names ({@link org.microproxy.VerifiedIdentity#id}), for the client connection limits. */
+    private record TokensUser(String id) {}
 
     /** Ends {@code ex} on a connection whose place another has: unprocessed, where the protocol can say so. */
     private boolean placeLost(Exchange ex) {
@@ -2931,6 +2938,9 @@ final class ClientConnection implements Runnable {
                 && (server.reverseProxy == null || ProxyUtils.reverseHostRefusal(request) == null)) {
             ProxyUtils.hostFromTarget(request);
         }
+        // Before anything reads its URL: a token in it is taken out.
+        JwtAuthentication.Tokens tokens = server.jwt == null || implicitConnect || socksConnect != 0
+                || ProxyUtils.isCONNECT(request) ? null : server.jwt.arrived(request);
         if (server.proxyAuthenticator != null && mitmHostAndPort == null
                 && (channel.multiplexed() || mustAuthenticate(request, implicitConnect || socksConnect != 0))) {
             // To be authenticated: refused before that (its fields, its framing, its target, its
@@ -2977,7 +2987,8 @@ final class ClientConnection implements Runnable {
         }
         if (snapshot != null) body = new CountedBody(body, channel.flowContext());
         // Its trailers too, once read, before they go on (outermost, for HeaderNameRules.refused).
-        body = HeaderNameRules.checkTrailers(underscores, body, channel.flowContext(), server.stats.http);
+        body = HeaderNameRules.checkTrailers(underscores, tokens == null ? null : server.jwt::writes, body,
+                channel.flowContext(), server.stats.http);
         boolean keepAlive = channel.clientKeepAlive(request);
         if (http1RequestLimitReached(channel, request)) {
             // max_requests_per_connection: this is the last request; its response says Connection: close.
@@ -3004,6 +3015,7 @@ final class ClientConnection implements Runnable {
                 server.policy(channel.flowContext().getHttpVersion().majorVersion()));
         ex.trace = trace;
         ex.logRequest = snapshot;
+        ex.tokens = tokens;
         ex.kind = kind(channel);
         ex.implicit = implicitConnect;
         ex.socks = socksConnect;
@@ -3165,6 +3177,25 @@ final class ClientConnection implements Runnable {
             }
         }
 
+        if (ex.tokens != null) {
+            // Before the request counts as let in, or takes a place; and before the filters, which know who it
+            // is then, and answer (a cache) only whom the route lets in.
+            // (Nor one whose path hides which route that is: no filter answers it.)
+            RouteTable.Arrival arrival = server.routes.arriving(request, ex.clientScheme);
+            HttpResponse refusal = arrival.refused() ? errorResponse(ex, HttpResponseStatus.BAD_REQUEST,
+                    "Bad Request: the route of the request is ambiguous")
+                    : arrival.route() == null ? null : authorize(ex, arrival.route());
+            if (refusal != null) {
+                requestStarted(ex);
+                try {
+                    return respondDirect(ex, refusal, true, ResponseSource.PROXY);
+                } finally {
+                    // Refused before its filters were made: no exchangeEnded, but a record.
+                    recordExchange(ex);
+                }
+            }
+        }
+
         if (!placeForTunnel(ex)) {
             requestStarted(ex);
             try {
@@ -3175,7 +3206,11 @@ final class ClientConnection implements Runnable {
             }
         }
         // (A relay's backends may each ask for a login of their own: authorizeTunnelBackend.)
-        if (server.relay == null && !letIn(ex, server.proxyAuthenticator != null, ex.flow.principal())) {
+        Object user = ex.flow.principal();
+        org.microproxy.VerifiedIdentity identity = ex.flow.verifiedIdentity().orElse(null);
+        // (Whom a token names is somebody else than a user of the same name.)
+        if (user == null && identity != null) user = identity.id().map(id -> new TokensUser(id)).orElse(null);
+        if (server.relay == null && !letIn(ex, server.proxyAuthenticator != null || identity != null, user)) {
             requestStarted(ex);
             try {
                 return placeLost(ex);
@@ -4561,6 +4596,11 @@ final class ClientConnection implements Runnable {
         } finally {
             if (ex.framing != null) ex.framing.restore(ex.request.headers(), restore);
         }
+        // (The route the filters left it on may ask for other tokens than the one it arrived on.)
+        org.microproxy.ReverseRoutes.Route taken = decision instanceof RouteTable.Matched m ? m.route()
+                : decision instanceof RouteTable.Answered a ? a.route() : null;
+        HttpResponse refusal = taken == null || ex.tokens == null ? null : authorize(ex, taken);
+        if (refusal != null) return respondDirect(ex, refusal, true, ResponseSource.PROXY);
         switch (decision) {
             case RouteTable.Matched m -> {
                 cluster = m.cluster();
@@ -4582,6 +4622,9 @@ final class ClientConnection implements Runnable {
             }
             case RouteTable.Refused r -> {
                 return respondFailure(ex, new ProxyFailure.BadRequest(r.reason()), true);
+            }
+            case RouteTable.Denied d -> {
+                return denyOtherRule(ex, d.route(), d.other());
             }
         }
         // A cluster that balances by hash picks by the request's (its route's policies'); others ignore them.
@@ -4630,6 +4673,52 @@ final class ClientConnection implements Runnable {
             if (said != null) return said;
         }
         return ex.flow.getClientSslSession() != null || ex.channel instanceof Http3StreamChannel ? "https" : "http";
+    }
+
+    /**
+     * Has {@code ex}'s request meet {@code route}'s rule for tokens, unless it has met the same one:
+     * the request then goes on as the token's provider says, and is known by its identity.
+     *
+     * @return the answer to a request the rule refuses, else null
+     */
+    private HttpResponse authorize(Exchange ex, org.microproxy.ReverseRoutes.Route route) {
+        org.microproxy.ReverseRoutes.JwtRule rule = RouteTable.rule(route);
+        if (rule.equals(ex.jwtRule)) return null;
+        ex.jwtRule = rule;
+        if (ex.logRequest != null && !rule.providers().isEmpty()) {
+            // (The access log's own copy: what trackers were given stays theirs.)
+            HttpRequest logged = copy(ex.logRequest);
+            server.jwt.hide(rule, logged.headers());
+            ex.logRequest = logged;
+        }
+        JwtAuthentication.Outcome outcome = server.jwt.authorize(rule, ex.tokens, ex.request, ex.body != null && ex.body.hasBody(),
+                ex.flow.getClientAddress());
+        ex.flow.verifiedIdentity(outcome.identity());
+        JwtToken.Status status = outcome.status();
+        if (status == JwtToken.Status.OK) return null;
+        ex.flow.setResponseCodeDetails("jwt_authn_access_denied{" + status.text.replace(' ', '_') + "}");
+        FullHttpResponse answer = errorResponse(ex, HttpResponseStatus.valueOf(status.code), status.text);
+        if (status == JwtToken.Status.TOO_MANY) {
+            ex.flow.addResponseFlag(ResponseFlag.RATE_LIMITED);
+            return answer;
+        }
+        // (RFC 6750 section 3. Not the URL, as a realm: the client's text is not for a header.)
+        String error = switch (status) {
+            case MISSING, NO_KEYS -> "";
+            case SEVERAL -> ", error=\"invalid_request\"";
+            default -> ", error=\"invalid_token\"";
+        };
+        answer.headers().set(HttpHeaderNames.WWW_AUTHENTICATE, "Bearer realm=\""
+                + server.name.replaceAll("[^ -~]|[\"\\\\]", "_") + "\"" + error);
+        return answer;
+    }
+
+    /** Answers {@code 403} to a request that route {@code route} makes one of route {@code other}, whose tokens it was not asked for. */
+    private boolean denyOtherRule(Exchange ex, int route, int other) throws IOException {
+        server.decisions.denied(DecisionLog.Kind.AUTH, "jwt_other_rule", null, null, "route", "" + route, "leads_to", "" + other);
+        ex.flow.setResponseCodeDetails("jwt_other_rule");
+        return respondDirect(ex, errorResponse(ex, HttpResponseStatus.FORBIDDEN, "Forbidden: another route asks for other tokens there"),
+                true, ResponseSource.PROXY);
     }
 
     /** Answers {@code ex} as its route says: a redirect to {@code location}, or, without one, its fixed response. */
@@ -5103,6 +5192,12 @@ final class ClientConnection implements Runnable {
         if (!uriBefore.equals(ex.request.uri())
                 || !Objects.equals(hostBefore, ex.request.headers().get(HttpHeaderNames.HOST))) {
             ex.flow.ownUpstream();
+            // (No filter makes it a request that another route asks other tokens for, once its own has let it in.)
+            int other = ex.routed == null || ex.tokens == null ? 0 : server.routes.otherRuleOf(ex.routed, ex.request, ex.clientScheme);
+            if (other > 0) {
+                giveBack(conn);
+                return denyOtherRule(ex, server.routes.number(ex.routed), other);
+            }
         }
         // A relay's MicroProxy-User is its own, whatever proxyToServerRequest filters set.
         if (ex.tunnelBackend != null) TunnelIdentity.toTunnel(ex.request, ex.flow.getClientDetails().getUserName());

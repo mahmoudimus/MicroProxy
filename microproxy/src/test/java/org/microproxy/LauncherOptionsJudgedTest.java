@@ -103,6 +103,14 @@ class LauncherOptionsJudgedTest {
         m.put("--proxy-protocol-trusted-sources any --accept-proxy-protocol", List.of("proxy_protocol_trusted_sources"));
         m.put("--trusted-proxies 0.0.0.0/0", List.of("trusted_proxies"));
         m.put("--log-query-values", List.of("log_query_values"));
+        // (A space that is part of a value is a no-break one here.)
+        String keys = Files.writeString(dir.resolve("keys.json"), new JwtTestSupport.Signer("k", "ES256").jwks()).toString();
+        String provider = "corp=issuer:https://id.test\u00a0audiences:api\u00a0local_jwks:" + keys;
+        String routes = " --reverse-cluster api=http://127.0.0.1:9 --reverse-route any\u00a0->\u00a0api\u00a0jwt:corp";
+        m.put("--jwt-provider " + provider + "\u00a0require_expiration:false" + routes, List.of("jwt_provider.corp"));
+        m.put("--jwt-bypass-cors-preflight --jwt-provider " + provider + routes, List.of("jwt_bypass_cors_preflight"));
+        m.put("--reverse-route header:X-Internal=1\u00a0->\u00a0api\u00a0jwt:none\u00a0jwt_client_chooses:true --jwt-provider " + provider + routes,
+                List.of("jwt_client_chooses"));
         return m;
     }
 
@@ -152,7 +160,7 @@ class LauncherOptionsJudgedTest {
             "--proxy-protocol-mode", "--qlog-max-files", "--quic-congestion", "--quic-framing",
             "--quic-max-message-size", "--quic-message-error-code", "--request-timeout", "--retriable-status-codes",
             "--retry-backoff", "--retry-budget", "--retry-max-replay-bytes", "--retry-on", "--reverse",
-            "--reverse-cluster", "--reverse-route", "--save-har-filter", "--save-har-max-body", "--save-har-stream",
+            "--reverse-cluster", "--save-har-filter", "--save-har-max-body", "--save-har-stream",
             "--send-proxy-protocol", "--server-replay", "--server-replay-extra", "--server-replay-ignore-content",
             "--server-replay-ignore-host", "--server-replay-ignore-params", "--server-replay-ignore-payload-params",
             "--server-replay-ignore-port", "--server-replay-kill-extra", "--server-replay-no-refresh",
@@ -202,7 +210,9 @@ class LauncherOptionsJudgedTest {
     @Test
     void thoseThatWeakenAProtectionAreWarnedOf() throws Exception {
         for (Map.Entry<String, List<String>> e : weakening().entrySet()) {
-            Launcher.Parsed parsed = Launcher.parse(("--port 0 " + e.getKey()).split(" "), new PrintStream(new ByteArrayOutputStream()));
+            String[] args = ("--port 0 " + e.getKey()).split(" ");
+            for (int i = 0; i < args.length; i++) args[i] = args[i].replace('\u00a0', ' ');
+            Launcher.Parsed parsed = Launcher.parse(args, new PrintStream(new ByteArrayOutputStream()));
             assertEquals(e.getValue(), BootstrapView.securityWarnings(parsed.bootstrap()), e.getKey());
             for (AutoCloseable c : parsed.resources()) c.close();
         }

@@ -162,6 +162,7 @@ nav:
       - Overview: security.md
       - Who may use it:
           - Proxy authentication: guides/authentication.md
+          - JSON Web Tokens: guides/jwt.md
           - External authorization: guides/external-authorization.md
       - DNSSEC: guides/dnssec.md
       - Cryptography:

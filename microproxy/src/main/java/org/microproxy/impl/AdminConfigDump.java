@@ -181,6 +181,12 @@ final class AdminConfigDump {
                 : b.reverseProxy != null || b.reverseRoutes != null ? "reverse" : b.socksServer ? "socks5" : b.transparent ? "transparent" : "regular");
         boot.put("reverse_proxy", b.reverseProxy == null ? null : b.reverseProxy.toString());
         if (b.reverseRoutes != null) boot.put("reverse_routes", routes(b.reverseRoutes));
+        if (!b.jwtProviders.isEmpty()) {
+            // (Without a URL's query, which may hold a secret.)
+            boot.put("jwt_providers", b.jwtProviders.stream()
+                    .map(p -> p.toString().replaceAll("(remote_jwks:[^ ?]*)\\?\\S*", "$1?" + REDACTED)).toList());
+            boot.put("jwt_bypass_cors_preflight", b.jwtBypassCorsPreflight);
+        }
         boot.put("keep_host_header", b.keepHostHeader);
         Map<String, Object> pathNormalization = new LinkedHashMap<>();
         pathNormalization.put("normalize_path", b.normalizesPath());

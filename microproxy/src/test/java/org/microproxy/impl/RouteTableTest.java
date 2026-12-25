@@ -49,6 +49,7 @@ class RouteTableTest {
         return switch (table.route(request, "http")) {
             case RouteTable.Matched m -> m.cluster().name();
             case RouteTable.NoRoute n -> "-";
+            case RouteTable.Denied d -> "denied " + d.route() + " " + d.other();
             case RouteTable.Refused r -> "400";
             case RouteTable.Answered a -> a.location();
             case RouteTable.Loop l -> "508";

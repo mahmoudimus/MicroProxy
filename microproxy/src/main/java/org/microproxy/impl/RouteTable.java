@@ -9,6 +9,7 @@ import java.util.regex.Pattern;
 import org.microproxy.ReverseRoutes;
 import org.microproxy.ReverseRoutes.HeaderMatch;
 import org.microproxy.ReverseRoutes.HeaderValue;
+import org.microproxy.ReverseRoutes.JwtRule;
 import org.microproxy.ReverseRoutes.PathRewrite;
 import org.microproxy.ReverseRoutes.Redirect;
 import org.microproxy.ReverseRoutes.Route;
@@ -67,6 +68,14 @@ final class RouteTable {
     }
 
     /**
+     * The route's rewrite makes a request of it that another route asks other tokens for ({@code 403}).
+     *
+     * @param route the route's number, from 1
+     * @param other that route's
+     */
+    record Denied(int route, int other) implements Decision {}
+
+    /**
      * The request is refused ({@code 400}).
      *
      * @param reason why, without anything of the request in it
@@ -90,6 +99,13 @@ final class RouteTable {
     /** Each route's clusters, in its order. */
     private final List<List<ClusterBalancer>> clusters = new ArrayList<>();
     private final boolean pathRoutes;
+    /** Whether routes differ in the tokens they need ({@link Route#jwt()}): no path may be read as another's then. */
+    private final boolean rules;
+    /** Whether a route that needs other tokens than another is for one host: no odd {@code Host} may be taken for another then. */
+    private final boolean hostRules;
+    /** The hosts that routes are for. */
+    private final List<String> hosts;
+    private final boolean keepHostHeader;
     /** The routes' clusters, each once. */
     private final List<ClusterBalancer> balancers;
     private final ClusterBalancer.Random random;
@@ -101,6 +117,12 @@ final class RouteTable {
     private final PathNormalizer normalizer;
 
     RouteTable(ReverseRoutes options, ClusterBalancer.Random random, PathNormalizer normalizer) {
+        this(options, random, normalizer, false);
+    }
+
+    /** @param keepHostHeader whether servers get the client's {@code Host}, unless a route says otherwise */
+    RouteTable(ReverseRoutes options, ClusterBalancer.Random random, PathNormalizer normalizer, boolean keepHostHeader) {
+        this.keepHostHeader = keepHostHeader;
         this.routes = options.routes();
         this.normalizer = normalizer;
         this.toHttps = routes.stream().anyMatch(RouteTable::isToHttps);
@@ -118,6 +140,9 @@ final class RouteTable {
                     || route.pathRewrite().isPresent() || route.redirect().isPresent();
         }
         this.pathRoutes = paths;
+        this.rules = routes.stream().map(RouteTable::rule).distinct().count() > 1;
+        this.hostRules = rules && routes.stream().anyMatch(r -> r.host().isPresent());
+        this.hosts = routes.stream().flatMap(r -> r.host().stream()).distinct().toList();
         this.balancers = clusters.stream().flatMap(List::stream).distinct().toList();
     }
 
@@ -212,7 +237,7 @@ final class RouteTable {
      * {@link #REFUSED}: as {@link #route} decides, without changing the request.
      */
     private int decide(HttpRequest request, String scheme, String uri) {
-        if (ProxyUtils.pathRefusal(request) != null || TunnelRouter.ambiguousHost(request)) return REFUSED;
+        if (ProxyUtils.pathRefusal(request) != null || TunnelRouter.ambiguousHost(request) || oddHost(request)) return REFUSED;
         String host = TunnelRouter.host(request.headers().get(HttpHeaderNames.HOST));
         RoutePath path = pathRoutes ? RoutePath.of(uri) : null;
         try {
@@ -220,7 +245,7 @@ final class RouteTable {
             if (path != null && path.lenient() != null && match != match(request, scheme, host, path.lenient())) {
                 return REFUSED;
             }
-            return match;
+            return otherRule(match, request, scheme, host, path) ? REFUSED : match;
         } catch (TooCostly | StackOverflowError e) {
             return REFUSED;
         }
@@ -250,6 +275,7 @@ final class RouteTable {
         String refusal = ProxyUtils.pathRefusal(request);
         if (refusal != null) return new Refused(refusal);
         if (TunnelRouter.ambiguousHost(request)) return new Refused("the request names more than one host");
+        if (oddHost(request)) return new Refused("the Host can be read as one with another rule for tokens");
         String host = TunnelRouter.host(request.headers().get(HttpHeaderNames.HOST));
         RoutePath path = pathRoutes ? RoutePath.of(uri) : null;
         int match;
@@ -257,6 +283,9 @@ final class RouteTable {
             match = match(request, scheme, host, path == null ? null : path.path());
             if (path != null && path.lenient() != null && match != match(request, scheme, host, path.lenient())) {
                 return new Refused("an escaped slash or backslash in the path makes its route ambiguous");
+            }
+            if (otherRule(match, request, scheme, host, path)) {
+                return new Refused("the path can be read as one with another rule for tokens");
             }
         } catch (TooCostly | StackOverflowError e) {
             return new Refused("the path is too costly to match");
@@ -279,6 +308,15 @@ final class RouteTable {
             if (to == null) return new Refused("the route's rewrite makes no valid path of the path");
         }
         if (route.redirect().isPresent()) return redirect(route, request, scheme, path, to);
+        if (to != null || route.hostRewriteLiteral().isPresent()) {
+            int other;
+            try {
+                other = leadsTo(route, request, scheme, host, to == null ? uri : to);
+            } catch (TooCostly | StackOverflowError e) {
+                return new Refused("the path is too costly to match");
+            }
+            if (other >= 0) return new Denied(match + 1, other + 1);
+        }
         HttpHeaders headers = request.headers();
         headers.remove(ORIGINAL_PATH);
         if (to != null) {
@@ -303,7 +341,7 @@ final class RouteTable {
     private static boolean isToHttps(Route route) {
         Redirect r = route.redirect().orElse(null);
         return r != null && "https".equals(r.scheme()) && r.host() == null && r.path() == null && r.pathRewrite() == null
-                && !r.stripQuery();
+                && !r.stripQuery() && rule(route).providers().isEmpty();
     }
 
     /** The answer of a route that redirects; {@code to} is the rewritten path, null for none. */
@@ -325,6 +363,202 @@ final class RouteTable {
             if (!h.append()) headers.remove(h.name());
         }
         for (HeaderValue h : add) headers.add(h.name(), h.value());
+    }
+
+    /** Whether the request's {@code Host} is one that servers may read differently ({@code admin.test\\}), where rules go by it. */
+    private boolean oddHost(HttpRequest request) {
+        if (!hostRules) return false;
+        String host = request.headers().get(HttpHeaderNames.HOST);
+        return host != null && !host.isBlank() && !RouteRewrite.isPlainHost(host);
+    }
+
+    /** The tokens {@code route}'s requests need. */
+    static JwtRule rule(Route route) {
+        return route.jwt().orElse(JwtRule.NONE);
+    }
+
+    /**
+     * What a client that wants to be asked for other tokens than {@code route} asks for can change to
+     * get to {@code later} instead, for the same thing: a header, the scheme, or a {@code Host} that no
+     * server learns of; null if it cannot, or the rules are the same.
+     */
+    static String walkedRound(Route route, Route later, boolean keepHostHeader) {
+        if (route.clusters().isEmpty() || later.clusters().isEmpty() || rule(route).equals(rule(later))) return null;
+        if (!mayBothMatch(route, later)) return null;
+        if (!route.headers().isEmpty() && !route.headers().equals(later.headers())) return "a header";
+        if (route.scheme().isPresent() && !route.scheme().equals(later.scheme())) return "the scheme";
+        boolean told = route.host().isPresent() && keepsHost(route, keepHostHeader) && keepsHost(later, keepHostHeader);
+        return !route.host().equals(later.host()) && !told && oneServer(route, later) ? "the Host" : null;
+    }
+
+    /**
+     * The number of the route whose rule {@code sent}, a request that {@code taken} was taken for, would have to
+     * meet if a client asked for it as it is sent now, after a filter changed it: 0 for none that it has not met.
+     */
+    int otherRuleOf(Route taken, HttpRequest sent, String scheme) {
+        String uri = ProxyUtils.isAbsoluteUri(sent.uri()) ? ProxyUtils.serverTarget(sent.method(), sent.uri()) : sent.uri();
+        try {
+            return leadsTo(taken, sent, scheme, TunnelRouter.host(sent.headers().get(HttpHeaderNames.HOST)), uri) + 1;
+        } catch (TooCostly | StackOverflowError e) {
+            return routes.size();
+        }
+    }
+
+    /** {@return the number of {@code route}, from 1} */
+    int number(Route route) {
+        return routes.indexOf(route) + 1;
+    }
+
+    /**
+     * The index of a route that asks for tokens which {@code route} does not, for what its servers get: the
+     * path of {@code uri}, or what a server may read it as. -1 if there is none, or a client may choose.
+     */
+    private int leadsTo(Route route, HttpRequest request, String scheme, String host, String uri) {
+        if (!rules || route.jwtClientChooses() || route.clusters().isEmpty()) return -1;
+        java.util.Set<String> paths = new java.util.LinkedHashSet<>();
+        RoutePath path = RoutePath.of(uri);
+        if (path == null) {
+            paths.add(null);
+        } else {
+            paths.add(path.path());
+            if (path.lenient() != null) paths.add(path.lenient());
+            paths.addAll(path.readings());
+        }
+        java.util.Set<String> asked = new java.util.LinkedHashSet<>();
+        asked.add(host);
+        // (A server that is not told the client's Host serves the same whatever it was: a client could have sent any.)
+        if (!keepsHost(route, keepHostHeader)) asked.addAll(hosts);
+        for (String p : paths) {
+            for (String h : asked) {
+                int other = match(request, scheme, h, p);
+                if (other >= 0 && routes.get(other) != route && !covers(rule(route), rule(routes.get(other)))
+                        && oneServer(route, routes.get(other))) {
+                    return other;
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** Whether a request that met {@code met} meets {@code asked} too. */
+    static boolean covers(JwtRule met, JwtRule asked) {
+        return asked.providers().isEmpty() || !met.providers().isEmpty() && asked.providers().containsAll(met.providers())
+                && (asked.allowMissing() || !met.allowMissing());
+    }
+
+    /** Whether two routes send requests to one cluster, or to one server in two. */
+    private static boolean oneServer(Route a, Route b) {
+        for (WeightedCluster x : a.clusters()) {
+            for (WeightedCluster y : b.clusters()) {
+                if (x.cluster().name().equalsIgnoreCase(y.cluster().name())) return true;
+                for (UpstreamCluster.Endpoint e : x.cluster().endpoints()) {
+                    for (UpstreamCluster.Endpoint f : y.cluster().endpoints()) {
+                        if (e.port() == f.port() && e.host().equalsIgnoreCase(f.host())) return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** How a route's rewrite of the path has to do with the routes that ask for other tokens. */
+    enum Leads {
+        /** Not at all. */
+        NOWHERE,
+        /** Some of its requests may become ones that another route asks other tokens for. */
+        SOMETIMES,
+        /** All of them do. */
+        ALWAYS
+    }
+
+    /**
+     * Whether the rewrite of {@code route}, one of {@code routes}, makes requests of its own that another asks
+     * other tokens for: as far as a prefix it puts in tells; an expression may make any path.
+     */
+    static Leads leads(List<Route> routes, Route route) {
+        return alwaysTo(routes, route) != null ? Leads.ALWAYS : mayLead(routes, route) ? Leads.SOMETIMES : Leads.NOWHERE;
+    }
+
+    /** Whether some request of {@code route} may become one that another route asks other tokens for ({@link #leads}). */
+    private static boolean mayLead(List<Route> routes, Route route) {
+        boolean[] sometimes = new boolean[1];
+        return leading(routes, route, sometimes) != null || sometimes[0];
+    }
+
+    /** The route that asks other tokens for all that {@code route}'s rewrite makes ({@link Leads#ALWAYS}); null for none. */
+    static Route alwaysTo(List<Route> routes, Route route) {
+        return leading(routes, route, new boolean[1]);
+    }
+
+    private static Route leading(List<Route> routes, Route route, boolean[] sometimes) {
+        PathRewrite rewrite = route.pathRewrite().orElse(null);
+        if (rewrite == null || route.clusters().isEmpty()) return null;
+        for (Route other : routes) {
+            boolean stricter = other != route && !other.clusters().isEmpty() && !covers(rule(route), rule(other)) && oneServer(route, other);
+            if (rewrite.regex() != null) {
+                sometimes[0] |= stricter;
+                continue;
+            }
+            boolean whole = route.path().isPresent() || route.pathPrefix().isEmpty() && route.pathRegex().isPresent();
+            String to = rewrite.prefix().length() > 1 && rewrite.prefix().endsWith("/") && !whole
+                    ? rewrite.prefix().substring(0, rewrite.prefix().length() - 1) : rewrite.prefix();
+            String prefix = other.pathPrefix().orElse("/");
+            boolean all = other.path().isEmpty() ? other.pathRegex().isEmpty() && (prefix.equals("/") || RoutePath.under(to, prefix))
+                    : whole && other.path().get().equals(to);
+            boolean some = all || !whole && (to.equals("/") || RoutePath.under(other.path().orElse(prefix), to)) || other.pathRegex().isPresent();
+            if (!some) continue;
+            // (Another route's other conditions may hold or not, unless they are this one's.)
+            all &= route.headers().containsAll(other.headers()) && (other.scheme().isEmpty() || other.scheme().equals(route.scheme()))
+                    && (other.host().isEmpty() || other.host().equals(route.host()));
+            sometimes[0] |= stricter;
+            // (The first that takes them all is the one they become a request of.)
+            if (all) return stricter && !sometimesBefore(routes, route, other, to, whole) ? other : null;
+        }
+        return null;
+    }
+
+    /** Whether a route before {@code last} may take some of what {@code route} puts under {@code to}. */
+    private static boolean sometimesBefore(List<Route> routes, Route route, Route last, String to, boolean whole) {
+        for (Route other : routes) {
+            if (other == last) return false;
+            String at = other.path().or(other::pathPrefix).orElse("/");
+            if (other.pathRegex().isPresent() || RoutePath.under(to, at) || at.equals("/") || !whole && (to.equals("/") || RoutePath.under(at, to))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean keepsHost(Route route, boolean keepHostHeader) {
+        return route.hostRewriteLiteral().isEmpty() && !route.autoHostRewrite().orElse(!keepHostHeader);
+    }
+
+    /** Whether one path can match both routes; expressions are taken to match any. */
+    private static boolean mayBothMatch(Route a, Route b) {
+        for (Route[] pair : new Route[][] {{a, b}, {b, a}}) {
+            String path = pair[0].path().or(pair[0]::pathPrefix).orElse(null);
+            String prefix = pair[1].pathPrefix().orElse(null);
+            boolean outside = path != null && prefix != null && !prefix.equals("/") && !RoutePath.under(path, prefix);
+            if (outside && (pair[0].path().isPresent() || !RoutePath.under(prefix, path) && !path.equals("/"))) return false;
+        }
+        return a.path().isEmpty() || b.path().isEmpty() || a.path().equals(b.path());
+    }
+
+    /**
+     * Whether a server that reads {@code path} its own way ({@link RoutePath#readings}) serves what
+     * another route, with another rule for tokens, is there for: {@code //admin} for {@code /admin}.
+     * Of routes that answer themselves, no server serves anything.
+     */
+    private boolean otherRule(int match, HttpRequest request, String scheme, String host, RoutePath path) {
+        if (!rules || path == null || match < 0 || routes.get(match).clusters().isEmpty()) return false;
+        for (String reading : path.readings()) {
+            int other = match(request, scheme, host, reading);
+            if (other >= 0 && !routes.get(other).clusters().isEmpty()
+                    && !rule(routes.get(other)).equals(rule(routes.get(match)))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The index of the first route that matches, or -1. */

@@ -1379,6 +1379,13 @@ and how both find a path whose route depends on escaped slashes.
 for the response's fields, which change before the filters see the head. A route without clusters gives `Answered`, and
 `answerByRoute` sends it. The scheme routes match is fixed as the request arrives (`Exchange.clientScheme`).
 
+`JwtAuthentication` checks JSON Web Tokens. `serveRequest` calls `arrived` before the tracer and the trackers: it notes
+the tokens, takes those in the URL out, and removes the fields only providers write. `authorize` runs for the route the
+request arrives on, before the filters are made, and in `proxyToCluster` again if they left it on a route with another
+`JwtRule` (`Exchange.jwtRule`). It sets `ClientFlowContext.verifiedIdentity`, which nothing else does. `RouteTable`
+refuses a path that has another rule in another reading (`RoutePath.readings`). State belongs to a provider's
+`JwtVerifier`, not to routes: its `JwksSource` and its verified tokens, which go with it.
+
 `RouteRewrite.path` refuses what a client could not have sent: a result that is not normalized, starts with `//`, has
 an escaped slash the path had not, or differs from the rewrite of the path with its escaped slashes read as slashes.
 

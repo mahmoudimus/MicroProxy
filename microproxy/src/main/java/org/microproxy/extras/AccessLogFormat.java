@@ -652,6 +652,8 @@ public final class AccessLogFormat {
                 case "MP_SOCKS_VERSION" -> number(r -> r.context().socksVersion().orElse(-1));
                 case "MP_FORWARDED_VIA" -> text(r -> r.context().forwardedVia().orElse(null));
                 case "MP_FLOW" -> text(r -> r.kind().label());
+                case "MP_IDENTITY" -> text(r -> r.context().verifiedIdentity().flatMap(i -> i.id()).orElse(null));
+                case "MP_JWT" -> verifiedClaim(arg);
                 case "MP_USER" -> text(r -> r.context().getClientDetails().getUserName());
                 case "MP_URL" -> text(r -> urls.apply(HttpLogger.withoutUserInformation(url(r))));
                 case "MP_UPSTREAM_STATUS" -> number(r -> r.context().upstreamStatus().orElse(-1));
@@ -703,6 +705,17 @@ public final class AccessLogFormat {
                 String v = lookup.apply(r, first);
                 return v != null || second == null ? v : lookup.apply(r, second);
             });
+        }
+
+        /** {@code MP_JWT(<provider>.<claim>)}. */
+        private static Operator verifiedClaim(String arg) {
+            try {
+                org.microproxy.impl.IdentityText.Reference claim =
+                        org.microproxy.impl.IdentityText.Reference.parse(arg == null ? "" : arg.strip());
+                return text(r -> claim.text(r.context()));
+            } catch (IllegalArgumentException e) {
+                return UNKNOWN;
+            }
         }
 
         /** Envoy's {@code PATH(X:Y)}: with or without the query, and before or after a route rewrote it. */

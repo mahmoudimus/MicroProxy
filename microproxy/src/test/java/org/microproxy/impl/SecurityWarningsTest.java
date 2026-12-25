@@ -704,4 +704,47 @@ class SecurityWarningsTest {
         }
         assertEquals(List.of(), warned());
     }
+
+    /** What a provider of tokens takes that it need not, and what a route lets a client choose. */
+    @Test
+    void eachWeakeningOfTokensIsOneLine(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path keys = java.nio.file.Files.writeString(dir.resolve("keys.json"),
+                new org.microproxy.JwtTestSupport.Signer("k", "ES256").jwks());
+        List<org.microproxy.UpstreamCluster> clusters = List.of(org.microproxy.UpstreamCluster.parse("api=http://127.0.0.1:9"));
+        java.util.function.BiFunction<String, String, Consumer<HttpProxyServerBootstrap>> with = (provider, first) -> b -> {
+            List<org.microproxy.ReverseRoutes.Route> routes = new ArrayList<>();
+            if (first != null) routes.add(org.microproxy.ReverseRoutes.Route.parse(first, clusters));
+            routes.add(org.microproxy.ReverseRoutes.Route.parse("any -> api jwt:corp", clusters));
+            b.withJwtProviders(org.microproxy.JwtProvider.parse("corp=issuer:https://id.test local_jwks:\"" + keys + "\" " + provider))
+                    .withReverseRoutes(org.microproxy.ReverseRoutes.of(routes));
+        };
+        start(apply(plain(), with.apply("audiences:api clock_skew_seconds:300", null)));
+        start(apply(plain(), with.apply("audiences:api", "path:/open -> api jwt:none")));
+        // (Preflights are let past the providers that there are.)
+        start(plain().withJwtBypassCorsPreflight(true));
+        assertEquals(List.of(), warned());
+        warnsOf("jwt_provider.corp", with.apply("audiences:*", null));
+        warnsOf("jwt_provider.corp", with.apply("audiences:api require_expiration:false", null));
+        warnsOf("jwt_provider.corp", with.apply("audiences:api clock_skew_seconds:301", null));
+        warnsOf("jwt_bypass_cors_preflight", b -> with.apply("audiences:api", null).accept(b.withJwtBypassCorsPreflight(true)));
+        warnsOf("jwt_client_chooses", with.apply("audiences:api", "header:X-Internal=1 -> api jwt:none jwt_client_chooses:true"));
+        warnsOf("jwt_client_chooses", with.apply("audiences:api", "path:/help -> api prefix_rewrite:/x jwt:none jwt_client_chooses:true"));
+        // Said without need, it opens nothing.
+        start(apply(plain(), with.apply("audiences:api", "path:/open -> api jwt:none jwt_client_chooses:true")));
+        assertEquals(List.of(), warned());
+        // Each weakness of a provider has a line of its own.
+        start(apply(plain(), with.apply("audiences:* require_expiration:false", null)));
+        assertEquals(List.of("jwt_provider.corp", "jwt_provider.corp"), warned());
+        logged.clear();
+        // Keys that a server withdrew, for more than a week.
+        HttpProxyServer server = start(apply(plain(), b -> b.withJwtProviders(org.microproxy.JwtProvider.parse(
+                "corp=issuer:https://id.test audiences:api remote_jwks:https://127.0.0.1:1/ max_stale_ms:604800000"))
+                .withReverseRoutes(org.microproxy.ReverseRoutes.of(List.of(org.microproxy.ReverseRoutes.Route.parse("any -> api jwt:corp", clusters))))));
+        assertEquals(List.of("jwt_provider.corp"), dumped(server).stream().map(m -> m.get("setting")).toList());
+    }
+
+    private static HttpProxyServerBootstrap apply(HttpProxyServerBootstrap b, Consumer<HttpProxyServerBootstrap> settings) {
+        settings.accept(b);
+        return b;
+    }
 }

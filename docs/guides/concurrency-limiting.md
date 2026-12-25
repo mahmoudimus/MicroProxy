@@ -19,7 +19,7 @@ For anything more, use `ConcurrencyLimiter` from Java:
 
 ```java
 ConcurrencyLimiter limiter = ConcurrencyLimiter.builder()
-        .key(ConcurrencyLimiter.byUser())       // or byClientIp(), byTargetHost()
+        .key(ConcurrencyLimiter.byUser())       // or byClientIp(), byTargetHost(), byVerifiedClaim("corp.sub")
         .permits(8)                             // for each key
         .permits(user -> user.equals("batch") ? 32 : null)   // null: the 8 above
         .queue(16, Duration.ofSeconds(2))       // up to 16 wait up to 2 seconds

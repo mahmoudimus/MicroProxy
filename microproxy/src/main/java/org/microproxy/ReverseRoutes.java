@@ -452,6 +452,59 @@ public final class ReverseRoutes {
         }
     }
 
+    /**
+     * Which tokens a route's requests need, by the {@link JwtProvider}s that vouch for them.
+     *
+     * @param providers the names of the providers, a token of any of which will do; empty for no
+     *     token needed, nor looked at
+     * @param allowMissing whether a request without a token goes on too; one with a token that does
+     *     not count never does
+     */
+    public record JwtRule(List<String> providers, boolean allowMissing) {
+        /** No token is needed: {@code jwt:none}. */
+        public static final JwtRule NONE = new JwtRule(List.of(), false);
+
+        /**
+         * Checks the names.
+         *
+         * @param providers the providers' names
+         * @param allowMissing whether a token may be missing
+         * @throws IllegalArgumentException if a name is given twice or is none, or a token may be
+         *     missing but no provider is named
+         */
+        public JwtRule {
+            providers = List.copyOf(providers);
+            for (String p : providers) JwtProvider.builder(p);
+            if (Set.copyOf(providers).size() != providers.size()) {
+                throw new IllegalArgumentException("jwt names a provider twice: " + String.join(",", providers));
+            }
+            if (allowMissing && providers.isEmpty()) {
+                throw new IllegalArgumentException("jwt has allow_missing but names no provider");
+            }
+        }
+
+        /**
+         * A rule from its text, as a route's {@code jwt:} has it: {@code none}, or names after
+         * commas, with {@code allow_missing} at the end if a token may be missing.
+         *
+         * @param text the text
+         * @return the rule
+         * @throws IllegalArgumentException if it is none
+         */
+        public static JwtRule parse(String text) {
+            if (text.equals("none")) return NONE;
+            List<String> names = new ArrayList<>(List.of(text.split(",", -1)));
+            boolean allowMissing = names.getLast().equals("allow_missing");
+            if (allowMissing) names.removeLast();
+            return new JwtRule(names, allowMissing);
+        }
+
+        @Override
+        public String toString() {
+            return providers.isEmpty() ? "none" : String.join(",", providers) + (allowMissing ? ",allow_missing" : "");
+        }
+    }
+
     /** One route: its conditions, all of which a request must meet, and its clusters or its own answer. */
     public static final class Route {
         private final String scheme;
@@ -464,6 +517,8 @@ public final class ReverseRoutes {
         private final RetryPolicy retryPolicy;
         private final Duration maxStreamDuration;
         private final List<HashPolicy> hashPolicies;
+        private final JwtRule jwt;
+        private final boolean jwtClientChooses;
         private final PathRewrite pathRewrite;
         private final String hostRewriteLiteral;
         private final Boolean autoHostRewrite;
@@ -485,6 +540,8 @@ public final class ReverseRoutes {
             this.retryPolicy = b.retryPolicy;
             this.maxStreamDuration = b.maxStreamDuration;
             this.hashPolicies = List.copyOf(b.hashPolicies);
+            this.jwt = b.jwt;
+            this.jwtClientChooses = b.jwtClientChooses;
             this.pathRewrite = b.pathRewrite;
             this.hostRewriteLiteral = b.hostRewriteLiteral;
             this.autoHostRewrite = b.autoHostRewrite;
@@ -535,7 +592,7 @@ public final class ReverseRoutes {
                     || hostRewriteLiteral != null || autoHostRewrite != null || !requestHeadersToRemove.isEmpty()
                     || !requestHeadersToAdd.isEmpty()) {
                 throw new IllegalArgumentException("a route that answers itself (a redirect or direct_response) sends no"
-                        + " request: of the settings for one it takes only response headers: " + this);
+                        + " request: of the settings for one it takes only response headers and jwt: " + this);
             }
         }
 
@@ -574,6 +631,9 @@ public final class ReverseRoutes {
          *   <li>{@code hash_policy:<policy>}, as many as needed and in order, for {@link
          *       RouteBuilder#hashPolicy} ({@link HashPolicy#parse}): {@code any -> api
          *       hash_policy:header=x-user hash_policy:source_ip};
+         *   <li>{@code jwt:<provider>}, several after commas, {@code allow_missing} the last if need
+         *       be, or {@code jwt:none}, for {@link RouteBuilder#jwt}, and {@code
+         *       jwt_client_chooses:true} for {@link RouteBuilder#jwtClientChooses};
          *   <li>{@code prefix_rewrite:<path>}, or {@code regex_rewrite:<regex>} with {@code
          *       substitution:<text>}, for {@link RouteBuilder#pathRewrite};
          *   <li>{@code host_rewrite_literal:<host>[:<port>]} and {@code auto_host_rewrite:true} or
@@ -670,6 +730,16 @@ public final class ReverseRoutes {
             return hashPolicies;
         }
 
+        /** {@return the tokens its requests need; empty for nothing said, which is as {@code jwt:none}} */
+        public Optional<JwtRule> jwt() {
+            return Optional.ofNullable(jwt);
+        }
+
+        /** {@return whether a client may choose between this route's tokens and another's ({@link RouteBuilder#jwtClientChooses})} */
+        public boolean jwtClientChooses() {
+            return jwtClientChooses;
+        }
+
         /** {@return how the path of its requests is rewritten; empty for not at all} */
         public Optional<PathRewrite> pathRewrite() {
             return Optional.ofNullable(pathRewrite);
@@ -750,6 +820,8 @@ public final class ReverseRoutes {
             }
             if (maxStreamDuration != null) options.append(" max_stream_duration_ms:").append(maxStreamDuration.toMillis());
             for (HashPolicy p : hashPolicies) options.append(" hash_policy:").append(p);
+            if (jwt != null) options.append(" jwt:").append(jwt);
+            if (jwtClientChooses) options.append(" jwt_client_chooses:true");
             if (pathRewrite != null) options.append(' ').append(pathRewrite);
             if (hostRewriteLiteral != null) options.append(" host_rewrite_literal:").append(hostRewriteLiteral);
             if (autoHostRewrite != null) options.append(" auto_host_rewrite:").append(autoHostRewrite);
@@ -769,14 +841,15 @@ public final class ReverseRoutes {
     }
 
     /** Reads a route's text ({@link Route#parse}). */
-    private static final class RouteText {
+    static final class RouteText {
         /** A route's options, in the order its text has them. */
         private static final List<String> OPTIONS = List.of("retry_on", "num_retries", "per_try_timeout_ms",
                 "retriable_status_codes", "max_stream_duration_ms", "hash_policy", "prefix_rewrite", "regex_rewrite",
                 "substitution", "host_rewrite_literal", "auto_host_rewrite", "https_redirect", "scheme_redirect",
                 "host_redirect", "port_redirect", "path_redirect", "response_code", "strip_query", "direct_response",
                 "body", "request_headers_to_add", "request_headers_to_append", "request_headers_to_remove",
-                "response_headers_to_add", "response_headers_to_append", "response_headers_to_remove");
+                "response_headers_to_add", "response_headers_to_append", "response_headers_to_remove",
+                "jwt", "jwt_client_chooses");
         /** The options that make a route without a cluster a redirect. */
         private static final Set<String> REDIRECT = Set.of("https_redirect", "scheme_redirect", "host_redirect",
                 "port_redirect", "path_redirect", "response_code", "strip_query");
@@ -784,7 +857,7 @@ public final class ReverseRoutes {
         private static final Pattern HEADERS = Pattern.compile("(?:\\w*header\\w+|\\w+header):\"?[^\\s=\"]*");
 
         /** An option as the text has it. */
-        private record Word(String raw, String name, String value) {}
+        record Word(String raw, String name, String value) {}
 
         private final String text;
         private int at;
@@ -861,7 +934,7 @@ public final class ReverseRoutes {
         }
 
         /** The words after the arrow. An option's value is quoted as a condition's is. */
-        private List<Word> words() {
+        List<Word> words() {
             List<Word> words = new ArrayList<>();
             while (true) {
                 while (at < text.length() && white(text.charAt(at))) at++;
@@ -924,6 +997,8 @@ public final class ReverseRoutes {
                 switch (name) {
                     case "max_stream_duration_ms" -> route.maxStreamDuration(Duration.ofMillis(millis(name, value)));
                     case "host_rewrite_literal" -> route.hostRewriteLiteral(value);
+                    case "jwt" -> route.jwt(JwtRule.parse(value));
+                    case "jwt_client_chooses" -> route.jwtClientChooses(flag(name, value));
                     case "auto_host_rewrite" -> route.autoHostRewrite(flag(name, value));
                     case "retry_on", "num_retries", "per_try_timeout_ms", "retriable_status_codes" -> {
                         if (retry == null) retry = RetryPolicy.builder();
@@ -1094,6 +1169,8 @@ public final class ReverseRoutes {
         private Duration maxStreamDuration;
         private final List<HashPolicy> hashPolicies = new ArrayList<>();
         private String scheme;
+        private JwtRule jwt;
+        private boolean jwtClientChooses;
         private PathRewrite pathRewrite;
         private String hostRewriteLiteral;
         private Boolean autoHostRewrite;
@@ -1125,6 +1202,47 @@ public final class ReverseRoutes {
                 throw new IllegalArgumentException("a route's scheme is http or https: \"" + scheme + "\"");
             }
             this.scheme = scheme;
+            return this;
+        }
+
+        /**
+         * Lets only requests through that carry a token of one of these providers ({@link
+         * HttpProxyServerBootstrap#withJwtProviders}).
+         *
+         * @param providers the providers' names
+         * @return this builder
+         * @throws IllegalArgumentException if there are none, or one is given twice
+         */
+        public RouteBuilder jwt(String... providers) {
+            if (providers.length == 0) throw new IllegalArgumentException("jwt names no provider");
+            return jwt(new JwtRule(List.of(providers), false));
+        }
+
+        /**
+         * Says which tokens the requests need. A proxy with providers does not start with a route
+         * to a cluster that says nothing: {@link JwtRule#NONE} says that none is needed.
+         *
+         * @param rule the rule
+         * @return this builder
+         */
+        public RouteBuilder jwt(JwtRule rule) {
+            this.jwt = Objects.requireNonNull(rule, "rule");
+            return this;
+        }
+
+        /**
+         * Allows this route another {@linkplain #jwt(JwtRule) rule} than one below it that a client
+         * gets to by leaving out, or adding, a header, or with another scheme or {@code Host}. The
+         * proxy does not start with such routes otherwise: a client would go where less is asked. So
+         * it is with a route whose path rewrite leads into another's paths: without this, each such
+         * request is refused.
+         * It is safe if a filter sets the header, and removes the client's own.
+         *
+         * @param allowed whether it is allowed
+         * @return this builder
+         */
+        public RouteBuilder jwtClientChooses(boolean allowed) {
+            this.jwtClientChooses = allowed;
             return this;
         }
 
