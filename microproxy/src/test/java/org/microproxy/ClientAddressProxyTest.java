@@ -175,7 +175,7 @@ class ClientAddressProxyTest {
             exchange.close();
         });
         try {
-            ExternalAuthorization authz = ExternalAuthorization.builder().destinationPolicy(DestinationPolicy.permitAll())
+            ExternalAuthorization authz = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(DestinationPolicy.permitAll())
                     .service(URI.create(TestSupport.url(service, ""))).build();
             proxy = TestBootstrap.bootstrap().withPort(0).withMetrics(true).withTrustedProxies("127.0.0.1")
                     .withFiltersSource(authz).start();
