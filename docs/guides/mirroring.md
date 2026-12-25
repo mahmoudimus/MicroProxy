@@ -51,8 +51,9 @@ copied. `CONNECT` and WebSocket upgrades never are.
   supported.
 - `-shadow` goes before a port: `api.example.com-shadow:8443`.
 - Left out: `Connection` and what it names, `Keep-Alive`, `Proxy-Connection`, `Proxy-Authorization`, `TE`, `Trailer`, `Upgrade`,
-  `Expect` and `HTTP2-Settings`.
-- The body is copied while the client sends it. A known `Content-Length` is kept, otherwise the copy is chunked, with trailers.
+  `Expect` and `HTTP2-Settings`, and what `--strip-request-headers` and `--strip-tracing-headers` keep from servers.
+- The body is copied while the client sends it. A known `Content-Length` is kept, otherwise the copy is chunked, with the
+  trailers that the server gets. A body that a filter had read whole goes with its length, without trailers.
 - The proxy reads a body only while it sends it to the server. If the server is down or answers early, the copy lacks its end and is
   dropped. A request without a body is copied in any case.
 - Copies go straight to the mirror, not through [chained proxies](chained-proxies.md).

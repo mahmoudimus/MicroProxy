@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.microproxy.PathWithEscapedSlashesAction;
 import org.microproxy.impl.PathNormalizer.Result;
@@ -279,6 +280,14 @@ class PathNormalizerTest {
         assertEquals("/a/b", redirect.normalize("/a%5Cb").location());
         PathNormalizer redirectOnly = PathNormalizer.of(false, false, PathWithEscapedSlashesAction.UNESCAPE_AND_REDIRECT);
         assertEquals("/a\\b", redirectOnly.normalize("/a%5Cb").location());
+        // (A browser would go to the host evil.test for //evil.test, and for /\\evil.test.)
+        for (String path : List.of("/%2Fevil.test/x", "/%5Cevil.test/x", "/%5C%2f%5cevil.test/x", "//%2Fevil.test/x", "%2F%2Fevil.test/x")) {
+            for (boolean normalize : new boolean[] {true, false}) {
+                PathNormalizer unmerged = PathNormalizer.of(normalize, false, PathWithEscapedSlashesAction.UNESCAPE_AND_REDIRECT);
+                if (path.startsWith("/")) assertEquals("/evil.test/x", unmerged.normalize(path).location(), path);
+                assertEquals("/evil.test/x", unmerged.normalize("http://h.test/" + path).location(), path);
+            }
+        }
         // Without escaped slashes, a request is normalized and forwarded, not redirected.
         assertEquals("/admin", forwarded(redirect, "/a/../admin"));
     }

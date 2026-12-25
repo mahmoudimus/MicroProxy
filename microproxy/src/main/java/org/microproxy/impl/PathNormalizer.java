@@ -124,7 +124,10 @@ final class PathNormalizer {
         String location = null;
         if (verdict == Verdict.REDIRECT) {
             String rest = normalized.substring(start);
-            location = rest.startsWith("/") ? rest : "/" + rest;
+            // (With one slash first, of either kind: //host or /\\host sends a browser to that host.)
+            int from = 0;
+            while (from < rest.length() && "/\\".indexOf(rest.charAt(from)) >= 0) from++;
+            location = "/" + rest.substring(from);
         }
         return new Result(verdict, normalized, location);
     }

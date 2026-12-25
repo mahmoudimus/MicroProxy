@@ -960,7 +960,7 @@ public interface HttpProxyServerBootstrap {
      * upstream: after all filters, so headers that filters added are removed too. It applies to
      * plain requests, requests inside intercepted (MITM) sessions, upgrade requests, and the
      * {@code CONNECT} requests sent to HTTP chained proxies; the bytes of an uninspected tunnel
-     * are never touched. Replaces the names set so far; no names turns it off.
+     * are never touched. Trailers of these names are removed too. Replaces the names set so far; no names turns it off.
      *
      * @param names the request header names to strip before forwarding
      * @return this bootstrap

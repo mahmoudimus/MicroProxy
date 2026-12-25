@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import org.microproxy.impl.HeaderChanges;
 
 /**
  * An ordered, case-insensitive multimap of header fields. The original spelling and order of
@@ -23,6 +24,35 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
 
     private final ArrayList<String> names = new ArrayList<>();
     private final ArrayList<String> values = new ArrayList<>();
+    /** The names that were removed, replaced or added since {@link #track}, each once, and the proxy's own rule; or null. */
+    private Changes changes;
+
+    private static final class Changes {
+        final ArrayList<String> names = new ArrayList<>(4);
+        final Predicate<String> always;
+        /** What {@link #removeIf} was given, each once and at most {@link #MOST_RULES}; null for none. */
+        ArrayList<Predicate<String>> rules;
+        /** {@link #clear} removed whatever there might have been. */
+        boolean all;
+
+        Changes(Predicate<String> always) {
+            this.always = always;
+        }
+    }
+
+    static {
+        HeaderChanges.accessBy(new HeaderChanges.Access() {
+            @Override
+            public void track(HttpHeaders headers, Predicate<String> always) {
+                if (headers.changes == null) headers.changes = new Changes(always);
+            }
+
+            @Override
+            public boolean isChanged(HttpHeaders headers, String name) {
+                return headers.isChanged(name);
+            }
+        });
+    }
 
     /**
      * Creates an empty header collection.
@@ -39,6 +69,64 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
         copy.names.addAll(names);
         copy.values.addAll(values);
         return copy;
+    }
+
+    private static final int MOST_RULES = 64;
+    private static final java.util.concurrent.atomic.AtomicBoolean SAID_TOO_MANY = new java.util.concurrent.atomic.AtomicBoolean();
+
+    private static System.Logger log() {
+        return System.getLogger(HttpHeaders.class.getName());
+    }
+
+    private boolean isChanged(String name) {
+        Changes c = changes;
+        if (c == null) return false;
+        if (c.all || c.always.test(name) || contains(c.names, name)) return true;
+        if (c.rules == null) return false;
+        for (int i = 0; i < c.rules.size(); i++) {
+            try {
+                // (One not to be seen yet, see contains, throws and so removes.)
+                if (c.rules.get(i).test(name)) return true;
+            } catch (RuntimeException e) {
+                log().log(System.Logger.Level.DEBUG, "a predicate given to removeIf threw when asked about a trailer, which is removed", e);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Keeps {@code rule}, which may match trailers that no header had the name of. */
+    private void removesBy(Predicate<String> rule) {
+        Changes c = changes;
+        if (c == null || c.all) return;
+        if (c.rules == null) c.rules = new ArrayList<>(2);
+        for (Predicate<String> kept : c.rules) {
+            if (kept == rule) return;
+        }
+        if (c.rules.size() < MOST_RULES) {
+            c.rules.add(rule);
+            return;
+        }
+        c.all = true;
+        if (SAID_TOO_MANY.compareAndSet(false, true)) {
+            log().log(System.Logger.Level.WARNING, "a request's headers were given more than " + MOST_RULES + " predicates to remove by"
+                    + " (HttpHeaders.removeIf): its trailers do not go to the server. This is said once");
+        }
+    }
+
+    private void changed(String name) {
+        Changes c = changes;
+        // (A removal of null removes nothing.)
+        if (c != null && name != null && !contains(c.names, name)) c.names.add(name);
+    }
+
+    private static boolean contains(List<String> names, String name) {
+        // (The end of a body may go out on a thread of its own, and a filter may still change the head, which has gone:
+        // that changes nothing, but must not fail either. So by index, and an element that is not to be seen yet is null.)
+        for (int i = 0; i < names.size(); i++) {
+            if (name.equalsIgnoreCase(names.get(i))) return true;
+        }
+        return false;
     }
 
     /**
@@ -69,6 +157,7 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
     public HttpHeaders add(String name, Object value) {
         names.add(validateName(name));
         values.add(validateValue(String.valueOf(value)));
+        changed(name);
         return this;
     }
 
@@ -93,9 +182,11 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
      * @return these headers
      */
     public HttpHeaders add(HttpHeaders other) {
-        for (int i = 0; i < other.names.size(); i++) {
+        // (These may be the other ones.)
+        for (int i = 0, size = other.names.size(); i < size; i++) {
             names.add(other.names.get(i));
             values.add(other.values.get(i));
+            changed(other.names.get(i));
         }
         return this;
     }
@@ -110,6 +201,7 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
     public HttpHeaders set(String name, Object value) {
         validateName(name);
         String v = validateValue(String.valueOf(value));
+        changed(name);
         int first = indexOf(name);
         if (first < 0) {
             names.add(name);
@@ -141,8 +233,15 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
      */
     public HttpHeaders set(HttpHeaders other) {
         if (other != this) {
-            clear();
-            add(other);
+            if (changes != null) {
+                HttpHeaders before = copy();
+                java.util.stream.Stream.concat(before.names().stream(), other.names().stream())
+                        .filter(name -> !before.getAll(name).equals(other.getAll(name))).forEach(this::changed);
+            }
+            names.clear();
+            values.clear();
+            names.addAll(other.names);
+            values.addAll(other.values);
         }
         return this;
     }
@@ -227,8 +326,10 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
      * @param namePredicate the predicate tested against each name in its original spelling
      */
     public void removeIf(Predicate<String> namePredicate) {
+        removesBy(namePredicate);
         for (int i = names.size() - 1; i >= 0; i--) {
             if (namePredicate.test(names.get(i))) {
+                changed(names.get(i));
                 names.remove(i);
                 values.remove(i);
             }
@@ -291,6 +392,7 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
      */
     public boolean remove(String name) {
         int before = names.size();
+        changed(name);
         removeFrom(name, 0);
         return names.size() != before;
     }
@@ -301,6 +403,7 @@ public final class HttpHeaders implements Iterable<Map.Entry<String, String>> {
      * @return these headers
      */
     public HttpHeaders clear() {
+        if (changes != null) changes.all = true;
         names.clear();
         values.clear();
         return this;

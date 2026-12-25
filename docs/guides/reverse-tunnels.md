@@ -389,8 +389,8 @@ listed a `403`. Neither reaches the agent. Every request is checked.
 The relay removes any `MicroProxy-User` a user sends, and sets its own.
 
 - **Take `MicroProxy-User` only from the agent.** Anyone else who can reach your service can send the field too.
-- **Mark answers that depend on the user** `Cache-Control: private` or `no-store`, as for any shared cache. With
-  `Vary: MicroProxy-User` alone, the relay's cache never serves them to another user, but it stores them.
+- **Mark answers that depend on the user** `Cache-Control: private` or `no-store`, as for any shared cache. The caches of
+  the relay and the agent keep no answer to a request with `MicroProxy-User`, unless it is marked `public` or `s-maxage`.
 - **A [mirror](mirroring.md) on the relay gets `MicroProxy-User` and `Authorization` too.** Keep its target on a trusted
   network, or leave sensitive requests out with `RequestMirror.Builder.when(...)` or `req.mirror = False`.
 
@@ -402,7 +402,8 @@ The relay removes any `MicroProxy-User` a user sends, and sets its own.
 - The relay removes the user's field in any case, every copy, in trailers, and as `MicroProxy_User`, which some servers read
   as the same variable (`HTTP_MICROPROXY_USER`).
 - A filter cannot change the field in `proxyToServerRequest`. The relay sets it again afterwards.
-- A name outside ASCII (`José`) goes as UTF-8. One with control characters, or with spaces at either end, is not sent.
+- A name outside ASCII (`José`) goes as UTF-8. One with control characters, or with spaces at either
+  end, is not sent: your service sees a request without a user, and the relay logs a warning once for the name.
 - The agent keeps the field only on requests from a tunnel, never on those from its own listener, and never in trailers.
 - `Authorization` is removed before the agent's filters run, in trailers too. A filter may set another for the backend.
 

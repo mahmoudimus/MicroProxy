@@ -116,6 +116,8 @@ final class H3TestOrigin implements AutoCloseable {
     private final ReentrantLock lock = new ReentrantLock();
     private final List<Throwable> errors = new ArrayList<>();
     private final List<String> requestLines = new ArrayList<>();
+    /** The trailers of the requests that had some. */
+    final List<List<HeaderField>> requestTrailers = new java.util.concurrent.CopyOnWriteArrayList<>();
     /**
      * The type of each unidirectional stream that was accepted, by the stream's id: in the order the client
      * opened them (of one connection). It is {@link #NO_TYPE} until the type is read, and stays so for a
@@ -445,6 +447,7 @@ final class H3TestOrigin implements AutoCloseable {
                             }
                         } else {
                             trailers = fields;
+                            requestTrailers.add(fields);
                         }
                     }
                     case Http3Frame.Data d -> body.write(d.data());

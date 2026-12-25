@@ -76,6 +76,19 @@ The [Starlark API](../reference/starlark-api.md) says when each one runs and wha
 A proxy that `upstream` returns needs [`--allow-internal`](../security.md#which-servers-clients-can-reach-ssrf) when it is on
 your own machine or network.
 
+### Removing request headers
+
+Remove a header that servers must not get from clients without looking first whether it is there:
+
+```python
+def on_request(req, ctx):
+    req.headers.remove("X-User")        # not: if "X-User" in req.headers: ...
+```
+
+A client may send it after the body, as a trailer, where some servers read it as a header. What a hook removes from
+`req.headers`, or sets or adds there, is removed from the trailers too. A hook that finds no such header and removes nothing lets the
+trailer pass.
+
 ## Hiding data in responses
 
 Ask for the body with `buffer_response`, then change it in `on_response`:

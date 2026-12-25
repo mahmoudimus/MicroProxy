@@ -45,8 +45,10 @@ import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.LastHttpContent;
+import org.microproxy.impl.HeaderChanges;
 import org.microproxy.impl.HeldBytes;
 import org.microproxy.impl.ProxyUtils;
+import org.microproxy.impl.Withheld;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsSource;
 
@@ -73,7 +75,8 @@ import org.microproxy.stats.StatsSource;
  *       HTTP/1.1}). Its {@code Host} is the request's with {@code -shadow} appended to the host
  *       name, before any port ({@code api.example.com:8443} becomes {@code
  *       api.example.com-shadow:8443}), as Envoy does; {@link Builder#hostSuffix(boolean)
- *       hostSuffix(false)} keeps it as it is. Hop-by-hop headers are not copied.
+ *       hostSuffix(false)} keeps it as it is. Hop-by-hop headers are not copied, nor what the proxy
+ *       keeps from servers ({@link org.microproxy.HttpProxyServerBootstrap#withStrippedRequestHeaders}).
  *   <li>The copy starts when the proxy is about to contact the server, before it connects: its head
  *       goes to the mirror at once, and a request without a body is complete then, so it is
  *       copied whether or not the server can be reached.
@@ -397,6 +400,8 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         final boolean drawn;
         private boolean decided;
         private Copy copy;
+        /** The headers of the request that is copied. */
+        private HttpHeaders head;
 
         Exchange(FlowContext flow, boolean drawn) {
             this.flow = flow;
@@ -424,6 +429,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
                 // The exchange's per-route config, after a choice made for the request itself.
                 if (choice == null && flow != null) choice = flow.filterConfig(Choice.class).orElse(null);
                 if (choice != null ? !choice.copy || !sampled(choice.percent) : !drawn) return null;
+                head = request.headers();
                 copy = start(request, choice != null && choice.target != null ? choice.target : target);
                 // Without a body the request is whole now, whatever happens to it on the way to the server.
                 if (copy != null && !(request instanceof FullHttpRequest) && copy.length == 0) copy.end(null);
@@ -431,7 +437,12 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             Copy c = copy;
             if (c == null || c.ended) return null;
             if (httpObject instanceof HttpContent content) c.offer(content.content());
-            if (httpObject instanceof LastHttpContent last) c.end(last.trailingHeaders());
+            if (httpObject instanceof LastHttpContent last) {
+                // (As the server gets them: the filters before may have changed the head until now.)
+                HttpHeaders trailers = last.trailingHeaders().copy();
+                HeaderChanges.apply(head, trailers);
+                c.end(trailers);
+            }
             return null;
         }
 
@@ -528,7 +539,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             String name = h.getKey();
             String lower = name.toLowerCase(Locale.ROOT);
             if (name.isEmpty() || name.charAt(0) == ':' || NOT_COPIED.contains(lower)
-                    || connectionOptions.contains(lower) || !valid(name) || !valid(h.getValue())) {
+                    || connectionOptions.contains(lower) || withheld(name) || !valid(name) || !valid(h.getValue())) {
                 continue;
             }
             out.append(name).append(": ").append(h.getValue()).append("\r\n");
@@ -872,6 +883,11 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     }
 
     private volatile TargetResolver targets;
+
+    /** Whether the proxy that runs the mirror keeps the header {@code name} from servers, as it writes a request. */
+    private boolean withheld(String name) {
+        return targets instanceof Withheld proxy && proxy.withheld(name);
+    }
 
     /**
      * Has copies connect to what {@code resolver} says, where no proxy runs the mirror. Without one,

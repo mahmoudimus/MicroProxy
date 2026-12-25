@@ -79,6 +79,9 @@ To see or change the frames themselves, use [frame interception](frame-intercept
 - Chunked trailers become a trailing HEADERS frame.
 - A response with `Content-Length: 0` is one HEADERS frame.
 - `100 Continue` goes only to a client that asked for it. Other 1xx responses, such as `103 Early Hints`, are passed on.
+  They get the route's changes to response headers and lose `h3` in `Alt-Svc`, as final responses do. Filters and scripts do
+  not see them. Where there are any, a `1xx` therefore passes with its status and `Link` only: a header that a filter takes
+  out of responses must not get out this way.
 
 **Requests to an HTTP/2 server**
 
@@ -243,6 +246,10 @@ connection of its own if it has no body, a buffered one, or one the server refus
 
 gRPC works through `--mitm` with no further settings: unary and streaming calls, and error responses that are only
 trailers. Trailers go end to end, also to and from HTTP/1 clients, in the chunked body.
+What a filter, a script, a route or a setting removes from a request's headers, replaces or adds there, is removed from its
+trailers too, as some servers read them as headers. Remove such a header without looking first whether it is there: a client may
+send it in the trailers only. After `clear()` no
+trailer passes, not even an upload's checksum: replace all headers with `set(all)`, or remove them by name.
 
 **A filter that reads the pieces of request bodies stops two-way streaming.** The whole request is then sent before the
 response is read, so that filters are never called from two threads at once. Without one, both directions flow at the

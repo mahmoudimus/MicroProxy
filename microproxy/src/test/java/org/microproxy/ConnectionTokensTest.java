@@ -453,12 +453,15 @@ class ConnectionTokensTest {
     void anInterimAnswersTokensActToo(boolean transparent) throws Exception {
         origin.script("/hint", "HTTP/1.1 103 Early Hints\r\nConnection: X-Own, keep-alive\r\nKeep-Alive: timeout=5\r\nX-Own: 1\r\nLink: </a.css>; rel=preload\r\n\r\n"
                 + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withTransparent(transparent).withFiltersSource(adding(new ArrayList<>())));
+        HttpProxyServer proxy = start(transparent
+                ? TestBootstrap.bootstrap().withTransparent(true).withFiltersSource(adding(new ArrayList<>())) : TestBootstrap.bootstrap());
         String response = get(proxy, "/hint", "Connection: close");
         assertTrue(response.startsWith("HTTP/1.1 103 "), response);
         assertEquals(List.of(), values(response, "X-Own"), response);
-        assertEquals(transparent ? List.of("keep-alive") : List.of(), values(response, "Connection"), response);
-        assertEquals(transparent ? 1 : 0, values(response, "Keep-Alive").size());
+        // (The final response has a Connection of its own.)
+        String hint = response.substring(0, response.indexOf("\r\n\r\n") + 4);
+        assertEquals(List.of(), values(hint, "Connection"), response);
+        assertEquals(List.of(), values(hint, "Keep-Alive"), response);
         assertEquals(1, values(response, "Link").size());
     }
 

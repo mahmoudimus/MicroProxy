@@ -64,6 +64,15 @@ class ServerConnection {
     /** A filter chose the address it goes to: what comes from it answers no other request for the URL. */
     volatile boolean ownAddress;
 
+    /**
+     * Whether the proxy itself connected to an address that it resolved the server's name to. Not so for one that a
+     * filter chose, the address of a client's CONNECT-UDP flow, or what a chained proxy or a proxy of the client's
+     * reached. Only the name's own server may say anything about the name to all.
+     */
+    boolean toNamesAddress() {
+        return chainedProxy == null && through == null && chosenKey.isEmpty() && !toOwnAddress();
+    }
+
     /** Whether {@link #ownAddress} holds of the connection, or of the one it is a stream on. */
     boolean toOwnAddress() {
         return ownAddress;
