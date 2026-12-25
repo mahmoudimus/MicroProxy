@@ -40,6 +40,8 @@ $ curl http://127.0.0.1:8080/
 <!doctype html>...            # from example.com
 ```
 
+Only this machine can connect so far. `--server` lets others in: do [these steps](../security.md#a-reverse-proxy) first.
+
 `--mode reverse:https://example.com` does the same. The address is `[scheme://]host[:port]`:
 
 | Scheme | The proxy speaks to the server | Port if you give none |

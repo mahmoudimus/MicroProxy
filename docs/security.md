@@ -1,9 +1,71 @@
 # Security
 
-What to do before others use your proxy, what is safe by default, and how to change each default. Read the first section
-before you listen beyond your own machine.
+What to do before others use your proxy, what is safe by default, and how to change each default. Do the steps for your kind of
+proxy first. The rest of the page is for looking things up.
 
 ## Before you let others in
+
+| Your proxy | Steps |
+|---|---|
+| stands in front of your servers | [A reverse proxy](#a-reverse-proxy) |
+| takes your clients to other people's servers | [A forward proxy](#a-forward-proxy) |
+| takes users to services behind a firewall, over a tunnel | [A reverse proxy](#a-reverse-proxy), and say [who may open which backend](guides/reverse-tunnels.md#per-backend-user-access) |
+
+### A reverse proxy
+
+```bash
+java -jar microproxy.jar --port 443 --server --listener-cert fullchain.pem --listener-key privkey.pem \
+    --reverse http://127.0.0.1:9000 --modify-headers '|Remote-User|' \
+    --request-timeout 60000 --local-rate-limit 100/1s --admin-port 9901
+```
+
+1. **Let others connect, over TLS.** Without `--server` only this machine can. `--listener-cert` and `--listener-key` take the
+   files that your certificate tool writes.
+2. **Remove the headers your server takes for a login,** such as `Remote-User`. The proxy removes what a client claims in
+   `X-Forwarded-For` and its like, and says the client's address itself. It
+   [cannot know the others](#what-your-servers-are-told).
+3. **Say who is in front.** Behind a load balancer, name it with `--trusted-proxies` or `--proxy-protocol-trusted-sources`. Else
+   all clients have [its address](#who-the-client-is), and share one limit. Name a proxy in `--trusted-proxies` only if it writes or
+   removes every `X-Forwarded-*` header itself. [How to in nginx and HAProxy](#a-proxy-in-front).
+4. **Limit time and number of requests.** Neither has a default. `--request-timeout` ends a request that takes longer to arrive;
+   leave room for your largest uploads. `--local-rate-limit` counts [for each client](guides/rate-limiting.md).
+5. **Limit the size of uploads in your server.** The proxy has no limit for a body that only passes through it.
+6. **Keep the admin API private.** It can stop the proxy. Leave it on loopback, or give it a token with
+   `--admin-token-file`. The statistics (`--stats-port`) have no token at all.
+7. **Decide what you record.** Body logs, HAR and WARC files hold [everything, secrets included](#sensitive-data).
+8. **Look for warnings.** `curl -s localhost:9901/config_dump` lists each setting that
+   [weakens a protection](#settings-that-weaken-a-protection) under `security_warnings`. It should be empty.
+
+<a id="a-proxy-in-front"></a>
+
+What a proxy in front of this one must do, so that no client's `X-Forwarded-Host`, `X-Forwarded-Prefix` or `X-Forwarded-User`
+gets through:
+
+```nginx
+proxy_set_header X-Forwarded-For    $remote_addr;
+proxy_set_header X-Forwarded-Proto  $scheme;
+proxy_set_header X-Forwarded-Host   $host;
+proxy_set_header X-Forwarded-Prefix "";       # removes it; the same for each other one your server reads
+proxy_set_header X-Forwarded-User   "";
+```
+
+```haproxy
+http-request del-header x-forwarded- -m beg
+http-request set-header X-Forwarded-For %[src]
+http-request set-header X-Forwarded-Proto https if { ssl_fc }
+http-request set-header X-Forwarded-Proto http  if !{ ssl_fc }
+```
+
+You need not limit connections: [that has a default](#client-connection-limits). Nor clean up paths: `/a/../admin` is `/admin`
+[to your routes, your filters and your server](#paths-that-hide-from-your-rules).
+
+### A forward proxy
+
+```bash
+java -jar microproxy.jar --port 8443 --server --listener-cert fullchain.pem --listener-key privkey.pem \
+    --proxy-auth-file users.txt \
+    --deny-destination auth.example.com --deny-destination '*.api.example.com' --admin-port 9901
+```
 
 1. **Ask for a password.** Add `--proxy-auth-file` or [your own check](guides/authentication.md), a firewall, or both.
    Without a login the launcher [does not start](#exposure-who-can-use-the-proxy) a forward proxy for other machines.
@@ -13,27 +75,17 @@ before you listen beyond your own machine.
    [only layer](#deploying-a-proxy-others-can-use).
 4. **List your own hosts** with `--deny-destination`: your login server, your internal APIs, and
    [internal services on public addresses](#keep-clients-away-from-your-own-hosts).
-5. **Check the connection limits.** They [have defaults](#client-connection-limits), from the heap and the file
-   descriptors, and one client has a share. If many people come from one address, name it with `--shared-client-addresses`.
+5. **Say who shares an address.** If many people come from one, such as an office's, name it with
+   [`--shared-client-addresses`](#client-connection-limits). Else they share one client's connections.
 6. **Say who is in front.** Behind a load balancer, name it with `--trusted-proxies` or
    `--proxy-protocol-trusted-sources`, so that [the client's address](#who-the-client-is) is right.
-7. **Decide by the normalized path** if your filters or scripts allow or refuse by path. On the path as sent,
-   [a client can get around the rule](#paths-that-hide-from-your-rules).
+7. **Decide by the normalized path** if your filters or scripts allow or refuse by path. A forward proxy leaves paths as they
+   are sent, and on those [a client can get around the rule](#paths-that-hide-from-your-rules).
 8. **Guard the interception CA** if you use `--mitm`: set `--mitm-ca-password-file` and keep the key file private.
    [Every client that trusts it](#trust-settings) accepts what it signs.
-9. **Keep the admin API private.** It can stop the proxy. Leave it on loopback, or give it a token with
-   `--admin-token-file`.
-10. **Decide what you record.** Body logs, HAR and WARC files hold [everything, secrets included](#sensitive-data).
-
-```bash
-java -jar microproxy.jar --server --listener-keystore proxy.p12 \
-    --proxy-auth-file users.txt \
-    --global-downstream-max-connections 10000 --max-connections-per-client 200 \
-    --deny-destination auth.example.com --deny-destination '*.api.example.com'
-```
-
-The numbers are examples: choose yours by your file descriptor limit and your clients. If the key store has a password, put
-it in a file and add `--listener-keystore-password-file`.
+9. **Keep the admin API private,** as above.
+10. **Decide what you record,** as above. With `--mitm` that has the contents of HTTPS.
+11. **Look for warnings,** as above.
 
 ## What is safe by default
 
@@ -95,8 +147,11 @@ You have to turn these on:
 | Protection | Turn it on with | Without it |
 |---|---|---|
 | Authentication | `--proxy-auth-file` | anyone on this machine can use the proxy; from Java, anyone who can connect |
-| Connection limits | `--global-downstream-max-connections`, `--max-connections-per-client` | a flood can exhaust memory or file descriptors |
-| Limit of running requests | [`--max-concurrent-per-client`](guides/concurrency-limiting.md) | one client can run any number of requests |
+| Rate limit | [`--local-rate-limit`](guides/rate-limiting.md) | one client can send any number of requests |
+| Limit of running requests | [`--max-concurrent-per-client`](guides/concurrency-limiting.md) | one client can have any number of them in progress |
+| Time for a request to arrive | [`--request-timeout`](guides/protocol-policies.md#request-and-stream-timeouts) | a client that sends its body slowly, but steadily, holds a connection to your server |
+| Time for a whole exchange | [`--max-stream-duration`](guides/protocol-policies.md#max_stream_duration) | so does a client that reads the answer slowly |
+| Size of a body that passes through | your server, or a [filter](guides/rewriting-bodies.md) that reads it whole | a client can send any amount |
 | DNS validation | [`--dnssec`](guides/dnssec.md) | forged DNS answers are believed |
 
 ### Settings that weaken a protection
@@ -117,50 +172,58 @@ that others use.
 
 | Setting | Flag |
 |---|---|
-| `allow_all_destinations`, `allow_internal` with an address of instance metadata | `--allow-all-destinations`, `--allow-internal` |
+| **Who can use the proxy** | |
 | `allow_open_proxy`: a forward proxy beyond loopback without a login, from Java too | `--allow-open-proxy` |
+| a login or admin token on a listener without TLS that is not on loopback (`proxy_auth_file`, `tunnel_user_auth`, `admin_token`) | `--proxy-auth-file`, `--tunnel-user-auth`, `--admin-token-file` |
+| `listener_client_ca` with a public CA; `withAuthenticateSslClients` with an `SSLContext` that trusts every certificate | `--listener-client-ca` |
+| `tunnel_user_auth`: a relay with neither a user login nor access rules | `--tunnel-user-auth`, `--tunnel-backend-access` |
+| `ext_authz_failure_mode_allow` | `--ext-authz-failure-mode-allow` |
+| `hook_failure_mode_allow` | `--hook-failure-mode-allow` |
+| a [provider of tokens](guides/jwt.md) with `audiences:*`, `require_expiration:false`, `clock_skew_seconds` over 300, or keys that count for more than a week (`cache_duration_ms` and `max_stale_ms` together) | `--jwt-provider` |
+| `jwt_client_chooses:true` on a route where a client can choose | `--reverse-route` |
+| `jwt_bypass_cors_preflight` | `--jwt-bypass-cors-preflight` |
+| `tunnel_allow_plaintext` | `--tunnel-allow-plaintext` |
+| `tls_protocols` with a version below 1.2 | `--tls-protocols` |
+| **Where clients get to** | |
+| `allow_all_destinations`, `allow_internal` with an address of instance metadata | `--allow-all-destinations`, `--allow-internal` |
 | `connect_any_port`, `connect_udp_any_port`, also as a range of most ports; `connect_ip_literals` | the flags of those names, `--connect-port`, `--connect-udp-port` |
+| a rule or pattern for servers that also finds one that others can name, as `bank.test` is found in `bank.test.evil.example` | `--ignore-hosts`, `--tcp-hosts`, `--quic-hosts`, `--modify-headers`, `--modify-body`, `--map-remote`, `--stickycookie` |
+| `serve_plain_http_after_connect`, `filter_connect_answer` set to `false` | `--policy` |
+| `strip_alt_svc_h3` of `false`, with interception or a transparent proxy | `--keep-alt-svc-h3` |
+| **What requests say** | |
+| `forwarded_headers` of `keep`, in a reverse proxy or a relay | `--forwarded-headers` |
+| `headers_with_underscores_action` of `allow`, in a reverse proxy or a relay | `--headers-with-underscores` |
+| `normalize_path` or `merge_slashes` of `false`, `path_with_escaped_slashes_action` of `keep_unchanged`, in a reverse proxy or a relay | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` |
+| `allow_chunked_length`, `allow_trace` | the flags of those names |
+| **Who is in front** | |
 | `trusted_proxies` with half of the Internet or more | `--trusted-proxies` |
+| `proxy_protocol_trusted_sources` of `any`, or with half of the Internet or more | `--proxy-protocol-trusted-sources` |
+| `quic_without_proxy_protocol` | `--quic-without-proxy-protocol` |
+| **Limits** | |
 | `global_downstream_max_connections`, `max_connections_per_client` of 0 | the flags of those names |
 | `shared_client_addresses` with half of the Internet or more | `--shared-client-addresses` |
-| `max_held_body_bytes` of 0, or of the whole heap or more | `--max-held-body-bytes` |
-| `hook_failure_mode_allow` | `--hook-failure-mode-allow` |
-| `cache_single_user` | `--cache-single-user` |
-| `listener_client_ca` with a public CA; `withAuthenticateSslClients` with an `SSLContext` that trusts every certificate | `--listener-client-ca` |
-| a rule or pattern for servers that also finds one that others can name, as `bank.test` is found in `bank.test.evil.example` | `--ignore-hosts`, `--tcp-hosts`, `--quic-hosts`, `--modify-headers`, `--modify-body`, `--map-remote`, `--stickycookie` |
-| a login or admin token on a listener without TLS that is not on loopback (`proxy_auth_file`, `tunnel_user_auth`, `admin_token`) | `--proxy-auth-file`, `--tunnel-user-auth`, `--admin-token-file` |
-| `use_shared_server_connection_pool`: a client gets connections that others may have logged in on (NTLM, Negotiate) | `--shared-pool` |
-| `half_closed_clients` | `--half-closed-clients` |
-| `circuit_breakers` with a threshold said to be `unlimited`, not breakers left off | `--circuit-breakers`, `--circuit-breakers-for` |
-| `stream_idle_timeout` or `connect_timeout` of 0 | `--stream-idle-timeout`, `--connect-timeout` |
-| limits so high that they are none: `max_request_headers_kb` and the like over 1 MiB; `http2_max_concurrent_streams`, `http3_max_concurrent_streams`, `masque_max_udp_flows`, `decompress_requests_max_bytes`, the WebSocket sizes, and the limits in `Http2Options`, `Http3Options` and `RelayOptions`, from 64 times their default | the flags of those names |
-| in Java, `HttpLogger.redactNothing`, and an agent whose `trust` takes any certificate | none |
 | `local_rate_limit_shadow` | `--local-rate-limit-shadow` |
-| `decompress_requests_max_ratio` of 0 | `--decompress-requests-max-ratio` |
-| `strip_alt_svc_h3` of `false`, with interception or a transparent proxy | `--keep-alt-svc-h3` |
-| `mitm_trust_all` | `--mitm-trust-all` |
-| `allow_chunked_length`, `allow_trace` | the flags of those names |
-| `admin_insecure`, on an address that is not loopback | `--admin-insecure` |
-| `proxy_protocol_trusted_sources` of `any`, or with half of the Internet or more | `--proxy-protocol-trusted-sources` |
-| `stats_address`, if it is not loopback | `--stats-address` |
-| `http3_0rtt` | `--http3-0rtt` |
-| `quic_without_proxy_protocol` | `--quic-without-proxy-protocol` |
-| `tunnel_allow_plaintext` | `--tunnel-allow-plaintext` |
-| `ext_authz_failure_mode_allow` | `--ext-authz-failure-mode-allow` |
-| `stickycookie_shared` | `--stickycookie-shared` |
-| a [provider of tokens](guides/jwt.md) with `audiences:*`, `require_expiration:false`, `clock_skew_seconds` over 300, or keys that count for more than a week (`cache_duration_ms` and `max_stale_ms` together) | `--jwt-provider` |
-| `jwt_bypass_cors_preflight` | `--jwt-bypass-cors-preflight` |
-| `jwt_client_chooses:true` on a route where a client can choose | `--reverse-route` |
-| `tunnel_user_auth`: a relay with neither a user login nor access rules | `--tunnel-user-auth`, `--tunnel-backend-access` |
-| `fault_header_control` | `--fault-header-control` |
-| `tls_protocols` with a version below 1.2 | `--tls-protocols` |
-| `log_query_values` | `--log-query-values` |
 | `request_head_timeout`, `tls_handshake_timeout`, `idle_connection_timeout` of 0 | `--request-head-timeout`, `--tls-handshake-timeout`, `--idle-timeout` |
+| `stream_idle_timeout` or `connect_timeout` of 0 | `--stream-idle-timeout`, `--connect-timeout` |
 | `max_headers_count` of 0 | `--max-headers-count` |
-| `normalize_path` or `merge_slashes` of `false`, `path_with_escaped_slashes_action` of `keep_unchanged`, in a reverse proxy or a relay | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` |
-| `headers_with_underscores_action` of `allow`, in a reverse proxy or a relay | `--headers-with-underscores` |
-| `forwarded_headers` of `keep`, in a reverse proxy or a relay | `--forwarded-headers` |
-| `serve_plain_http_after_connect`, `filter_connect_answer` set to `false` | `--policy` |
+| limits so high that they are none: `max_request_headers_kb` and the like over 1 MiB; `http2_max_concurrent_streams`, `http3_max_concurrent_streams`, `masque_max_udp_flows`, `decompress_requests_max_bytes`, the WebSocket sizes, and the limits in `Http2Options`, `Http3Options` and `RelayOptions`, from 64 times their default | the flags of those names |
+| `max_held_body_bytes` of 0, or of the whole heap or more | `--max-held-body-bytes` |
+| `circuit_breakers` with a threshold said to be `unlimited`, not breakers left off | `--circuit-breakers`, `--circuit-breakers-for` |
+| `decompress_requests_max_ratio` of 0 | `--decompress-requests-max-ratio` |
+| `half_closed_clients` | `--half-closed-clients` |
+| `fault_header_control` | `--fault-header-control` |
+| **What one client gets of another** | |
+| `cache_single_user` | `--cache-single-user` |
+| `use_shared_server_connection_pool`: a client gets connections that others may have logged in on (NTLM, Negotiate) | `--shared-pool` |
+| `stickycookie_shared` | `--stickycookie-shared` |
+| `http3_0rtt` | `--http3-0rtt` |
+| **Admin API, statistics and records** | |
+| `admin_insecure`, on an address that is not loopback | `--admin-insecure` |
+| `stats_address`, if it is not loopback | `--stats-address` |
+| `log_query_values`; in Java, `HttpLogger.redactNothing` | `--log-query-values` |
+| **Servers that are trusted** | |
+| `mitm_trust_all` | `--mitm-trust-all` |
+| in Java, an agent whose `trust` takes any certificate | none |
 
 - Each is logged once at the start, at WARNING, by `org.microproxy.impl.SecurityWarnings`. A clone logs only what the first
   proxy did not. In a program that means it, turn that logger off.
@@ -171,15 +234,6 @@ that others use.
 - `--allow-hosts` is not warned of: it says which sites to open, and all others stay closed, as without `--mitm`.
 
 </details>
-
-## How far the assurance goes
-
-The custom TLS and QUIC code has regression tests and formal models of limited scope. These are not an end-to-end security
-proof, nor an independent audit by cryptography experts. AES, HMAC and other listed primitives come from trusted JDK
-providers. ML-KEM and SHAKE include handwritten code.
-
-[Security assurance](formal-security.md) has the exact claims, the trusted parts and the work that remains. That MicroProxy
-interoperates with others shows compatibility. It does not replace security analysis.
 
 ## Exposure: who can use the proxy
 
@@ -520,7 +574,7 @@ Logs, limits, filters, scripts, [external authorization](guides/external-authori
 3. **The TCP peer.**
 
 ```bash
-java -jar microproxy.jar --server --proxy-auth-file users.txt \
+java -jar microproxy.jar --server --listener-cert fullchain.pem --listener-key privkey.pem --proxy-auth-file users.txt \
     --trusted-proxies 10.0.0.0/8 --trusted-proxy-header x-forwarded-for
 ```
 
@@ -1238,3 +1292,12 @@ have them all. For what was let through, use the [access log](observability/acce
   `%DOWNSTREAM_REMOTE_ADDRESS%` and `%MP_USER%`.
 
 </details>
+
+## How far the assurance goes
+
+The custom TLS and QUIC code has regression tests and formal models of limited scope. These are not an end-to-end security
+proof, nor an independent audit by cryptography experts. AES, HMAC and other listed primitives come from trusted JDK
+providers. ML-KEM and SHAKE include handwritten code.
+
+[Security assurance](formal-security.md) has the exact claims, the trusted parts and the work that remains. That MicroProxy
+interoperates with others shows compatibility. It does not replace security analysis.

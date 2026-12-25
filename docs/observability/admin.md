@@ -73,15 +73,16 @@ Take the proxy out of service in two steps:
 | `DRAINING` | it is draining or stopping |
 | `HEALTH_CHECK_FAILED` | after `/healthcheck/fail` |
 | `NOT_ACCEPTING` | a port for clients or agents cannot accept connections, as when no file descriptor is left. It tries on, and the log says why. It is ready again 5 seconds after accepting works. |
-
-**Set a [limit on connections](../security.md#client-connection-limits) with this.** Without one, a client that holds many
-connections can make one proxy after another not ready, until a load balancer has none left.
 | `OVERLOADED` | the [overload manager](../guides/overload-manager.md#readiness) refuses requests, with `--overload-fail-readiness` |
+
+**Leave the [limit on connections](../security.md#client-connection-limits) on with this.** It has a default. With
+`--global-downstream-max-connections 0`, a client that holds many connections can make one proxy after another not ready, until a load
+balancer has none left.
 
 **When memory runs out**, a proxy started from the command line may lose a thread it cannot do without. It then ends with exit
 status 3 and a line that says so, for your supervisor to start it again. `/ready` may still say `LIVE` just before. Nothing is written at that end: a HAR file is lost
-unless you use `--save-har-stream`, and logs and WARC files may lack their last lines. A
-[limit on connections](../security.md#client-connection-limits) keeps it from getting there.
+unless you use `--save-har-stream`, and logs and WARC files may lack their last lines. The limit on
+connections keeps clients from bringing it there.
 
 **A health check on the proxy's own port:** `--health-check-path /healthz` answers `200` there, or `503` while it drains or
 the health check fails. It needs no login. With `--health-check-pass-through` a healthy check goes on to the server.
@@ -162,7 +163,9 @@ spec:
 This hook needs an image with a shell and curl. The [project's image](../getting-started/docker.md#kubernetes) has neither: its
 manifest waits a few seconds before the stop instead.
 
-The kubelet probes the pod's address, which is why the admin listener is on every interface here, with a token.
+The kubelet probes the pod's address, which is why the admin listener is on every interface here, with a token. It speaks plain
+HTTP, and the proxy logs [a warning](../security.md#settings-that-weaken-a-protection) for that. So it does for the passwords in this
+example, unless you add `--listener-cert` and `--listener-key`. Let nothing but the kubelet and your own tools reach port 9901.
 
 <details markdown>
 <summary>Keeping the admin listener on loopback, and images without curl</summary>

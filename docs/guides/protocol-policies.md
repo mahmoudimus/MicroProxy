@@ -67,8 +67,9 @@ Each limit is also a flag, a property and a bootstrap method for every protocol:
 | [`max_request_headers_kb`](#header-limits) | size of a request head, 1 to 8192 KiB | each protocol's own | `431` |
 | [`headers_with_underscores_action`](../security.md#header-names-with-underscores) | header names with `_`: `allow`, `drop_header`, `reject_request` | `drop_header` for a reverse proxy and a relay, else `allow` | `400` if refused |
 
-`0` means no limit, except that `drain_timeout=0` does not wait at all. **Most limits are off**, so a slow client can hold a connection
-for a long time. Set those that fit your clients before you [let others in](../security.md#before-you-let-others-in).
+`0` means no limit, except that `drain_timeout=0` does not wait at all. **Those without a default are
+off.** Without `request_timeout` and `max_stream_duration`, a slow client can hold a connection to your server for a long time. Set the
+ones that fit your clients before you [let others in](../security.md#before-you-let-others-in).
 
 Filters can choose two of them for one request, with `HttpFilters.maxStreamDuration()` and
 `HttpFilters.streamIdleTimeout()`. Scripts use [`upstream_policy`](scripting.md#per-request-retries-and-limits).
