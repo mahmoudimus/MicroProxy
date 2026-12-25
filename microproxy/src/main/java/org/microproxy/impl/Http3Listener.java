@@ -12,6 +12,7 @@ import io.github.mahmoudimus.quic.tls.TlsConfig;
 import java.io.IOException;
 import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
+import java.nio.channels.ClosedChannelException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.locks.ReentrantLock;
@@ -46,11 +47,15 @@ final class Http3Listener implements AutoCloseable {
     private final DefaultHttpProxyServer server;
     private final QuicServer quic;
     private final Thread acceptor;
+    private final AcceptLoop<QuicConnection> accepts;
+    /** {@link #close} was called. While a drain refuses connections the loop goes on, to refuse them. */
+    private volatile boolean closed;
 
     private Http3Listener(DefaultHttpProxyServer server, QuicServer quic) {
         this.server = server;
         this.quic = quic;
         // (Started once the proxy goes live, as its TCP listener's acceptor is: see startAccepting.)
+        this.accepts = new AcceptLoop<>(server.name + " HTTP/3 listener", () -> !closed, server::acceptFailed);
         this.acceptor = Thread.ofVirtual().name(server.name + "-h3-acceptor").unstarted(this::acceptLoop);
     }
 
@@ -68,6 +73,16 @@ final class Http3Listener implements AutoCloseable {
     /** {@return whether it takes connections: it has started to, and has not stopped} */
     boolean accepting() {
         return acceptor.isAlive();
+    }
+
+    /** {@return the loop that accepts (for tests)} */
+    AcceptLoop<QuicConnection> accepts() {
+        return accepts;
+    }
+
+    /** Whether the acceptor runs, if started, and accepts. */
+    boolean acceptWorks() {
+        return !accepts.failing() && (acceptor.isAlive() || acceptor.getState() == Thread.State.NEW);
     }
 
     /**
@@ -181,32 +196,46 @@ final class Http3Listener implements AutoCloseable {
     }
 
     private void acceptLoop() {
-        while (true) {
-            QuicConnection connection;
-            try {
-                connection = quic.accept();
-            } catch (IOException e) {
-                if (!server.isStopping()) LOG.log(Level.DEBUG, server.name + " HTTP/3 listener stopped: " + e);
-                return;
+        accepts.run(new AcceptLoop.Source<>() {
+            private boolean gone;
+
+            @Override
+            public QuicConnection accept(int millis) throws IOException {
+                try {
+                    return millis == 0 ? quic.accept() : quic.accept(Duration.ofMillis(millis));
+                } catch (ClosedChannelException e) {
+                    gone = true;
+                    throw e;
+                }
             }
-            try {
+
+            @Override
+            public void serve(QuicConnection connection) throws InterruptedException {
                 // stop_accepting_connections: this one waits here, the rest in the queue, until it clears.
                 server.overload.awaitAcceptingConnections(server::refusesNewConnections);
-            } catch (InterruptedException e) {
-                connection.close(0x0100, "the proxy is stopping");
-                return;
+                if (server.refusesNewConnections()) {
+                    connection.close(0x0100, "the proxy is stopping");
+                } else {
+                    server.acceptHttp3(connection);
+                }
             }
-            if (server.refusesNewConnections()) {
-                connection.close(0x0100, "the proxy is stopping");
-                continue;
+
+            @Override
+            public void drop(QuicConnection connection) {
+                connection.close();
             }
-            server.acceptHttp3(connection);
-        }
+
+            @Override
+            public boolean isClosed() {
+                return gone;
+            }
+        });
     }
 
     /** Closes every connection and the socket. */
     @Override
     public void close() {
+        closed = true;
         quic.close();
         try {
             acceptor.join(5000);

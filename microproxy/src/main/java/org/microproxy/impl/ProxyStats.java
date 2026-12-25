@@ -567,6 +567,8 @@ final class ProxyStats {
         final Counter cxOverflow;
         /** Connections closed as accepted, over {@code max_connections_per_client}. */
         final Counter cxOverflowPerClient;
+        /** Failures to accept a connection, as with no file descriptor left ({@link AcceptLoop}). */
+        final Counter acceptFailed;
         /** Connections closed as accepted by the overload manager's {@code reject_incoming_connections}. */
         final Counter cxOverloadReject;
 
@@ -583,6 +585,7 @@ final class ProxyStats {
                     "Connections closed as accepted: the proxy held global_downstream_max_connections already");
             cxOverflowPerClient = registry.counter(p + "downstream_cx_overflow_per_client",
                     "Connections closed as accepted: their client held max_connections_per_client already");
+            acceptFailed = registry.counter(p + "accept_failed", "Failures to accept a connection, on any port of the proxy");
             cxOverloadReject = registry.counter(p + "downstream_cx_overload_reject",
                     "Connections closed as accepted by the overload manager's reject_incoming_connections");
         }

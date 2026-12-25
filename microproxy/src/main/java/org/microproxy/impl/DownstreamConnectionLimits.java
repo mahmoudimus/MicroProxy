@@ -108,10 +108,15 @@ final class DownstreamConnectionLimits {
                 int[] n = perClient.get(client);
                 if (n != null && n[0] >= perClientLimit) return new Permit(this, null, Refusal.PER_CLIENT);
                 if (n == null) perClient.put(client, n = new int[1]);
+                // (Made before it is counted: were there no memory for it, nobody would give it back.)
+                Permit permit = new Permit(this, client, null);
                 n[0]++;
+                current.incrementAndGet();
+                return permit;
             }
+            Permit permit = new Permit(this, null, null);
             current.incrementAndGet();
-            return new Permit(this, perClientTracked ? client : null, null);
+            return permit;
         } finally {
             lock.unlock();
         }

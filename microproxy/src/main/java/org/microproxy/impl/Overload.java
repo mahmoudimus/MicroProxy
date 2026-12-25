@@ -554,16 +554,21 @@ final class Overload implements NotificationListener {
         long interval = config.refreshInterval().toNanos();
         // A platform thread: under overload, virtual threads may all be busy, and this must run.
         timer = Thread.ofPlatform().name(name + "-overload").daemon(true).start(() -> {
-            try {
-                while (!stopped.await(interval, TimeUnit.NANOSECONDS)) {
+            while (true) {
+                try {
+                    if (stopped.await(interval, TimeUnit.NANOSECONDS)) return;
+                    refresh();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Throwable e) {
+                    // (An Error too: without this thread the actions in force would stay so for good.)
                     try {
-                        refresh();
-                    } catch (RuntimeException e) {
-                        LOG.log(Level.WARNING, "the overload manager's refresh failed", e);
+                        LOG.log(Level.WARNING, "the overload manager's refresh failed: " + e);
+                    } catch (Throwable another) {
+                        // no memory for the line, say
                     }
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
             }
         });
     }
