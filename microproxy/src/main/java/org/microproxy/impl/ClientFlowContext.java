@@ -154,6 +154,8 @@ final class ClientFlowContext extends FlowContext {
     private volatile String principal;
     private volatile FlowTrace trace = FlowTrace.NONE;
     private volatile java.util.function.Function<HttpRequest, String> sharedCacheUrls;
+    /** Tells where the exchange's requests go; null before its filters are made. */
+    private volatile Reached reached;
     private volatile boolean otherUsers;
     private volatile boolean destinationDenied;
     private volatile boolean ownUpstream;
@@ -402,6 +404,7 @@ final class ClientFlowContext extends FlowContext {
         trace = FlowTrace.NONE;
         destinationAllowance = DestinationPolicy.Allowance.NONE;
         sharedCacheUrls = null;
+        reached = null;
         destinationDenied = false;
         ownUpstream = false;
         responseEndedByConnection = false;
@@ -452,14 +455,38 @@ final class ClientFlowContext extends FlowContext {
         destinationDenied = true;
     }
 
+    /** Where an exchange's requests go ({@link #getServerAuthority}, {@link #isServerVerified}). */
+    interface Reached {
+        String authority(HttpRequest request);
+
+        boolean verified(HttpRequest request);
+    }
+
+    void reached(Reached reached) {
+        this.reached = reached;
+    }
+
+    @Override
+    public java.util.Optional<String> getServerAuthority(HttpRequest request) {
+        Reached r = reached;
+        return r == null ? java.util.Optional.empty() : java.util.Optional.ofNullable(r.authority(request));
+    }
+
+    @Override
+    public boolean isServerVerified(HttpRequest request) {
+        Reached r = reached;
+        return r != null && r.verified(request);
+    }
+
     /** Says how the exchange's requests are kept for others ({@link #sharedCacheUrl}); null for not at all. */
     void sharedCacheUrls(java.util.function.Function<HttpRequest, String> urls) {
         sharedCacheUrls = urls;
     }
 
-    /** Forgets {@code urls}, if they are still the ones it asks. */
-    void forgetCacheUrls(java.util.function.Function<HttpRequest, String> urls) {
+    /** Forgets what an exchange that is over gave it to ask, unless the next one has given it other ones. */
+    void forget(java.util.function.Function<HttpRequest, String> urls, Reached server) {
         if (sharedCacheUrls == urls) sharedCacheUrls = null;
+        if (reached == server) reached = null;
     }
 
     /** (For this package.) */

@@ -102,6 +102,7 @@ public final class FlowFilter {
 
     private final String expression;
     private final Node root;
+    private volatile FlowFilter forServer;
 
     private FlowFilter(String expression, Node root) {
         this.expression = expression;
@@ -155,6 +156,30 @@ public final class FlowFilter {
     /** {@return whether the expression has a URL rule ({@code ~u} or a bare regex)} */
     public boolean usesUrl() {
         return root.usesUrl();
+    }
+
+    /**
+     * This filter for a rule that sends something to the servers it matches. The regular expression of a
+     * {@code ~d} is searched for, so {@code ~d bank.test} finds {@code bank.test.evil.example} as well, which anybody can
+     * register. That is right for a rule that blocks. Here a {@code ~d} with a plain name or address means that
+     * host and its subdomains. Behind a {@code !}, finding more sends less: that stays a search.
+     */
+    FlowFilter forServer() {
+        FlowFilter f = forServer;
+        if (f == null) forServer = f = new FlowFilter(expression, root.forServer(false));
+        return f;
+    }
+
+    /** The parts of {@link #forServer} that may match a server that somebody else chose the name of, as they are written. */
+    List<String> looseParts() {
+        List<String> parts = new ArrayList<>();
+        root.forServer(false).loose(false, parts);
+        return parts;
+    }
+
+    /** {@return whether what the request names as its server may decide the match} */
+    boolean usesServer() {
+        return root.usesServer();
     }
 
     /** {@return whether the expression looks at the response body ({@code ~b}, {@code ~bs})} */
@@ -459,6 +484,33 @@ public final class FlowFilter {
         default boolean usesUrl() {
             return false;
         }
+
+        default boolean usesServer() {
+            return usesUrl();
+        }
+
+        /** {@link FlowFilter#forServer}; {@code negated} behind an odd number of {@code !}. */
+        default Node forServer(boolean negated) {
+            return this;
+        }
+
+        /** Whether a match means that the server is one that the rule's author named. */
+        default boolean namesServer(boolean negated) {
+            return false;
+        }
+
+        /** Adds the parts that look for a server's name, and also find names around it. */
+        default void loose(boolean negated, List<String> parts) {}
+
+        private static void loose(List<Node> nodes, boolean all, boolean negated, List<String> parts) {
+            // (One part that names the server is enough where all of them must match.)
+            if (all && nodes.stream().anyMatch(n -> n.namesServer(negated))) return;
+            for (Node n : nodes) n.loose(negated, parts);
+        }
+
+        private static boolean namesServer(List<Node> nodes, boolean all, boolean negated) {
+            return all ? nodes.stream().anyMatch(n -> n.namesServer(negated)) : nodes.stream().allMatch(n -> n.namesServer(negated));
+        }
     }
 
     private record Not(Node node) implements Node {
@@ -475,6 +527,26 @@ public final class FlowFilter {
         @Override
         public boolean usesUrl() {
             return node.usesUrl();
+        }
+
+        @Override
+        public boolean usesServer() {
+            return node.usesServer();
+        }
+
+        @Override
+        public Node forServer(boolean negated) {
+            return new Not(node.forServer(!negated));
+        }
+
+        @Override
+        public boolean namesServer(boolean negated) {
+            return node.namesServer(!negated);
+        }
+
+        @Override
+        public void loose(boolean negated, List<String> parts) {
+            node.loose(!negated, parts);
         }
     }
 
@@ -499,6 +571,26 @@ public final class FlowFilter {
         public boolean usesUrl() {
             return nodes.stream().anyMatch(Node::usesUrl);
         }
+
+        @Override
+        public boolean usesServer() {
+            return nodes.stream().anyMatch(Node::usesServer);
+        }
+
+        @Override
+        public Node forServer(boolean negated) {
+            return new And(nodes.stream().map(n -> n.forServer(negated)).toList());
+        }
+
+        @Override
+        public boolean namesServer(boolean negated) {
+            return Node.namesServer(nodes, !negated, negated);
+        }
+
+        @Override
+        public void loose(boolean negated, List<String> parts) {
+            Node.loose(nodes, !negated, negated, parts);
+        }
     }
 
     private record Or(List<Node> nodes) implements Node {
@@ -521,6 +613,26 @@ public final class FlowFilter {
         @Override
         public boolean usesUrl() {
             return nodes.stream().anyMatch(Node::usesUrl);
+        }
+
+        @Override
+        public boolean usesServer() {
+            return nodes.stream().anyMatch(Node::usesServer);
+        }
+
+        @Override
+        public Node forServer(boolean negated) {
+            return new Or(nodes.stream().map(n -> n.forServer(negated)).toList());
+        }
+
+        @Override
+        public boolean namesServer(boolean negated) {
+            return Node.namesServer(nodes, negated, negated);
+        }
+
+        @Override
+        public void loose(boolean negated, List<String> parts) {
+            Node.loose(nodes, negated, negated, parts);
         }
     }
 
@@ -547,6 +659,16 @@ public final class FlowFilter {
      */
     private record Url(Pattern dotAll, Pattern lines) implements Node {
         @Override
+        public boolean namesServer(boolean negated) {
+            return !negated && ServerNames.wholeUrlHost(dotAll.pattern());
+        }
+
+        @Override
+        public void loose(boolean negated, List<String> parts) {
+            if (!negated && !namesServer(false)) parts.add("~u " + dotAll.pattern());
+        }
+
+        @Override
         public Tri eval(Flow f) {
             if (f instanceof QueryDecodedFlow q) return Tri.of((q.dotAll ? dotAll : lines).matcher(q.ruleUrl).find());
             for (String url : normalizedUrls(f.url())) {
@@ -561,7 +683,52 @@ public final class FlowFilter {
         }
     }
 
+    /** A {@code ~d} whose argument is a plain name or address, for a rule that sends something there: that host and its subdomains. */
+    private record Host(String host, boolean address) implements Node {
+        @Override
+        public boolean usesServer() {
+            return true;
+        }
+
+        @Override
+        public boolean namesServer(boolean negated) {
+            return !negated;
+        }
+
+        @Override
+        public Tri eval(Flow f) {
+            String hostHeader = f.request().headers().get(HttpHeaderNames.HOST);
+            return Tri.of(is(authority(f.url())) || hostHeader != null && is(hostHeader));
+        }
+
+        private boolean is(String authority) {
+            String other = stripPort(authority);
+            return other.equals(host) || !address && other.endsWith("." + host);
+        }
+    }
+
     private record Domain(Pattern pattern) implements Node {
+        @Override
+        public Node forServer(boolean negated) {
+            String plain = negated ? null : ServerNames.plain(pattern.pattern());
+            return plain == null ? this : new Host(plain, ServerNames.isAddress(plain));
+        }
+
+        @Override
+        public boolean namesServer(boolean negated) {
+            return !negated && ServerNames.wholeHost(pattern.pattern());
+        }
+
+        @Override
+        public void loose(boolean negated, List<String> parts) {
+            if (!negated && !namesServer(false)) parts.add("~d " + pattern.pattern());
+        }
+
+        @Override
+        public boolean usesServer() {
+            return true;
+        }
+
         @Override
         public Tri eval(Flow f) {
             String hostHeader = f.request().headers().get(HttpHeaderNames.HOST);
@@ -593,6 +760,25 @@ public final class FlowFilter {
     }
 
     private record Header(Pattern pattern, Scope scope) implements Node {
+        @Override
+        public boolean namesServer(boolean negated) {
+            return !negated && scope == Scope.REQUEST && ServerNames.wholeHostField(pattern.pattern());
+        }
+
+        @Override
+        public void loose(boolean negated, List<String> parts) {
+            if (!negated && scope.includes(Scope.REQUEST) && pattern.pattern().toLowerCase(Locale.ROOT).contains("host")
+                    && !namesServer(false)) {
+                parts.add((scope == Scope.REQUEST ? "~hq " : "~h ") + pattern.pattern());
+            }
+        }
+
+        /** (Its Host.) */
+        @Override
+        public boolean usesServer() {
+            return scope.includes(Scope.REQUEST);
+        }
+
         @Override
         public Tri eval(Flow f) {
             if (scope.includes(Scope.REQUEST) && pattern.matcher(headerBlock(f.request())).find()) return Tri.YES;

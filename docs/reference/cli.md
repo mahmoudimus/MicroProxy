@@ -212,7 +212,7 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--ext-authz-failure-mode-allow` | let requests through when the service times out or fails | `ext_authz_failure_mode_allow` |
 | `--ext-authz-allowed-headers <names>` | client request headers sent to the service, comma-separated (default none) | `ext_authz_allowed_headers` |
 | `--ext-authz-allowed-upstream-headers <names>` | headers of a 200 answer set on the request, comma-separated (default none) | `ext_authz_allowed_upstream_headers` |
-| `--ext-authz-cache-key-headers <names>` | cache answers keyed by these request headers alone (needs `--ext-authz-cache-ttl`) | `ext_authz_cache_key_headers` |
+| `--ext-authz-cache-key-headers <names>` | cache answers by server and these request headers, **not by method or path** (needs `--ext-authz-cache-ttl`) | `ext_authz_cache_key_headers` |
 | `--ext-authz-cache-ttl <millis>` | how long a cached answer is used (default 0 = no cache) | `ext_authz_cache_ttl` |
 | `--ext-authz-cache-max-entries <n>` | answers cached at most (default 10000) | `ext_authz_cache_max_entries` |
 | `--strip-tracing-headers` | remove traceparent, tracestate, baggage, B3 and other tracing headers from requests sent upstream | `strip_tracing_headers` |

@@ -525,8 +525,8 @@ public final class Launcher {
                                            (comma-separated; default none)
               --ext-authz-allowed-upstream-headers <names>  headers of a 200 answer set on the
                                            request (comma-separated; default none)
-              --ext-authz-cache-key-headers <names>  cache answers keyed by these headers
-                                           (needs --ext-authz-cache-ttl)
+              --ext-authz-cache-key-headers <names>  cache answers by server and these headers,
+                                           not by method or path (needs --ext-authz-cache-ttl)
               --ext-authz-cache-ttl <millis>  how long a cached answer is used (default 0 = no cache)
               --ext-authz-cache-max-entries <n>  answers cached at most (default 10000)
               --cache-dir <dir>            cache responses on disk (RFC 9111); survives restarts

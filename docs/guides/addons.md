@@ -97,6 +97,21 @@ These are flags and Java classes only; a properties file does not take them.
 
 Regexes match anywhere and in any case. Put one with spaces or `()~'"` in quotes.
 
+**`~d` is read more strictly in a rule that sends something to a server.** A search for `bank.test` also finds
+`bank.test.evil.example` and `evilbank.test`, names that anybody can register. That is the safe side for a rule that blocks. It is
+not for one that puts a token into a request:
+
+| In | `~d bank.test` means |
+|---|---|
+| `--block-list` and all other rules that block, limit, log or only match | any host with that text in it; `.` is any character |
+| `--modify-headers`, `--modify-body` with something to put in, for requests; `--map-remote`; `--stickycookie` | the host `bank.test` and its subdomains |
+
+- A plain name has only letters, digits, `.`, `-` and `_`. The dots may be escaped. An address is that address only.
+- Any other regex is searched for in both kinds of rules. Write the host whole: `~d ^(www|api)\.bank\.test$`, `~u ^https://bank\.test/`. If
+  others could name a server so that the rule finds it, the proxy says so at start.
+- Behind a `!`, a name is searched for: finding more sends less.
+- A rule by domain covers every port of the host. To name the port, use `~u ^https://bank\.test:8443/`.
+
 **Rules for URLs see one spelling of each URL**, so a block cannot be passed by writing the URL another way. Write rules in
 that spelling:
 
@@ -187,6 +202,34 @@ pooled under the new server. The session's [ALPN mirroring](mitm.md#alpn-mirrori
 session after `CONNECT` and on a [reverse proxy](reverse-proxy.md#reverse-proxy-mode).
 
 </details>
+
+### Rules for a server, and clients that connect to an address
+
+A client that opens a session with an IP address (`CONNECT 192.0.2.7:80`, `socks5://`, or a client that looks names up itself) can
+name any server in the requests inside it. Its requests go to that address all the same. So what you have for one server is
+sent only if the request also goes there:
+
+| Addon | In a session with an address, for a request that names a server |
+|---|---|
+| `--modify-headers`, `--modify-body` | Of a rule for that server (`~d`, `~u`, `~hq`), only the removal applies to requests. Nothing is put in. |
+| `--map-remote` | A rule for that server does not apply. |
+| `--stickycookie` | No cookie is added, and none is remembered. |
+| `--mirror` | The request is not copied. |
+| `--block-list` | A rule blocks if it matches either server. |
+| `--local-rate-limit` with `key=host`, `ConcurrencyLimiter.byTargetHost()` | The key is the address, whatever server is named. |
+| `--map-local`, `--server-replay` | They answer by the server that is named. The answer goes only to that client. |
+
+Rules that match the address too, or name no server (`~all`, `~m POST`), apply as ever. Rules for responses do, too. The log says at most
+every ten minutes that something was kept back.
+
+Rules by host go by the name that the session was opened with. Anybody can give a name of their own to an address that you block. To block an address, use
+[`--deny-destination`](../security.md), which judges what is connected to.
+
+A server name in the client's TLS (SNI) changes nothing: the client writes that as well. Let the proxy look the names up: use `socks5h://`, or
+`CONNECT` with the name. In such a session, a request that names another server gets `421`. Clients of `--transparent` are not affected.
+
+A filter of your own asks `FlowContext.isServerVerified(request)` before it sends something for a server, and
+`getServerAuthority(request)` for the server that the request goes to.
 
 ## HAR files
 

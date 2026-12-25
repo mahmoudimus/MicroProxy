@@ -34,7 +34,7 @@ class CheckMessagesTest {
     }
 
     private static CheckMessages.Request request(String path, Map<String, String> headers, long size) throws IOException {
-        return new CheckMessages.Request("id-1", "GET", path, "a.test", "https", "HTTP/2.0", size, headers,
+        return new CheckMessages.Request("id-1", "GET", path, "a.test", null, "https", "HTTP/2.0", size, headers,
                 Instant.ofEpochSecond(1_700_000_000L, 5), new InetSocketAddress(InetAddress.getByName("10.1.2.3"), 4000),
                 new InetSocketAddress(InetAddress.getByName("::1"), 443));
     }

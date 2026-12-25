@@ -97,10 +97,16 @@ import org.microproxy.stats.StatsSource;
  * {@code ;} parameters), so that {@code /../admin} is checked at {@code /check/admin}, never
  * outside the service path; {@code X-Forwarded-Uri} keeps the target as sent. It carries {@code
  * X-Forwarded-Method}, {@code X-Forwarded-Host} (the client's {@code Host}, which the JDK's client
- * cannot set), {@code X-Forwarded-Uri} (the client's request target) and {@code X-Forwarded-For}
+ * cannot set; see below), {@code X-Forwarded-Uri} (the client's request target) and {@code X-Forwarded-For}
  * (the client's address), as Traefik's {@code forwardAuth} and nginx's {@code auth_request} do,
  * then the allowed headers of the client's request. Envoy also sends {@code Authorization} by
  * default; here only the headers named are sent.
+ *
+ * <p><b>The server.</b> A client can open a session with one server and name another in the {@code Host} of
+ * the requests inside it. {@code X-Forwarded-Host} is then the server that the request reaches, as it was
+ * for the {@code CONNECT}, with its port, or {@code unknown.invalid} where the proxy cannot tell it. What the
+ * client named is in {@code MicroProxy-Requested-Host}, which is not sent otherwise. A gRPC service gets them
+ * as {@code host} and as {@code requested_host} in the {@code context_extensions}.
  *
  * <p><b>A gRPC service</b> is called by {@code envoy.service.auth.v3.Authorization/Check}, over HTTP/2 (with
  * prior knowledge for {@code grpc}, over TLS for {@code grpcs}), which needs the {@code http2-codec} module.
@@ -482,14 +488,27 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
     }
 
     /** The cache key: the values of the key headers, null for an absent one; null without a cache. */
-    private List<String> cacheKey(HttpRequest request) {
+    private List<String> cacheKey(HttpRequest request, FlowContext flow) {
         if (cache == null) return null;
-        String[] values = new String[cacheKeyHeaders.size()];
-        for (int i = 0; i < values.length; i++) {
+        String[] values = new String[cacheKeyHeaders.size() + 1];
+        // (What is added for one server is not for another.)
+        values[cacheKeyHeaders.size()] = server(request, flow);
+        for (int i = 0; i < cacheKeyHeaders.size(); i++) {
             List<String> all = request.headers().getAll(cacheKeyHeaders.get(i));
             values[i] = all.isEmpty() ? null : String.join("\n", all);
         }
         return Arrays.asList(values);
+    }
+
+    /** The scheme and the server that {@code request} goes to, for the cache's key. */
+    private static String server(HttpRequest request, FlowContext flow) {
+        boolean connect = HttpMethod.CONNECT.equals(request.method());
+        String server = ServerCheck.other(request, flow);
+        if (server == null && flow != null) server = flow.getServerAuthority(request).orElse(null);
+        // (A reverse proxy that picks its server later goes by the Host.)
+        if (server == null) server = connect ? request.uri() : authority(request.uri(), request);
+        return (connect ? "connect" : Specs.scheme(Specs.url(request, flow))) + "://"
+                + (server == null ? "" : org.microproxy.HostNames.ofAuthority(server.strip()));
     }
 
     private Answer cached(List<String> key) {
@@ -555,8 +574,10 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             if (!values.isEmpty()) headers.put(name, String.join(name.equals("cookie") ? "; " : ",", values));
         }
         String id = flow.trace().requestId();
+        String named = connect ? target : authority(target, request);
+        String other = ServerCheck.other(request, flow);
         return new CheckMessages.Request(id != null ? id : UUID.randomUUID().toString(), request.method().name(),
-                path != null ? path : target, connect ? target : authority(target, request),
+                path != null ? path : target, other != null ? other : named, other == null ? null : requestedHost(request),
                 connect ? "" : Specs.scheme(Specs.url(request, flow)), flow.getHttpVersion().text(), bodySize(request, flow),
                 headers, Instant.now(), flow.getClientAddress(), flow.getLocalAddress());
     }
@@ -656,14 +677,34 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         }
         b.setHeader("X-Forwarded-Method", method);
         String host = connect ? target : authority(target, request);
-        if (host != null && !host.isEmpty()) b.setHeader("X-Forwarded-Host", host);
-        b.setHeader("X-Forwarded-Uri", target);
+        String other = ServerCheck.other(request, flow);
+        if (other != null) {
+            b.setHeader("X-Forwarded-Host", other);
+            b.setHeader("MicroProxy-Requested-Host", requestedHost(request));
+        } else if (host != null && !host.isEmpty()) {
+            b.setHeader("X-Forwarded-Host", host);
+        }
+        // (A name in the target is what the client calls the server, as its Host is.)
+        b.setHeader("X-Forwarded-Uri", other == null ? target : connect ? other : pathAndQuery == null ? target : pathAndQuery(target));
         InetSocketAddress client = flow != null ? flow.getClientAddress() : null;
         if (client != null) {
             b.setHeader("X-Forwarded-For", client.getAddress() != null
                     ? client.getAddress().getHostAddress() : client.getHostString());
         }
         return b.build();
+    }
+
+    /**
+     * What the client calls the server that {@code request} goes to: its {@code Host} and, if that is another, the
+     * name in its target.
+     */
+    private static String requestedHost(HttpRequest request) {
+        String target = request.uri();
+        String inTarget = HttpMethod.CONNECT.equals(request.method()) ? target
+                : target.startsWith("/") ? null : authority(target, request);
+        List<String> names = new ArrayList<>(request.headers().getAll(HttpHeaderNames.HOST));
+        if (inTarget != null && !inTarget.isEmpty() && names.stream().noneMatch(inTarget::equalsIgnoreCase)) names.add(inTarget);
+        return String.join(", ", names);
     }
 
     /** The path and query of a request target, or null for one without a path ({@code *}). */
@@ -910,7 +951,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "ext_authz condition failed; checking the request", e);
             }
-            List<String> key = cacheKey(request);
+            List<String> key = cacheKey(request, flow);
             Answer answer = cached(key);
             if (answer != null) {
                 cacheHits.increment();
@@ -1123,9 +1164,10 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         }
 
         /**
-         * Caches the service's answers, keyed by the values of these request headers alone (an
-         * absent header is a value of its own): use it only when the answers depend on nothing
-         * else, such as a bearer token's. Needs {@link #cacheTtl}. Errors are never cached.
+         * Caches the service's answers, keyed by the server that the request goes to, with its scheme and
+         * port, and by the values of these request headers (an absent header is a value of its own).
+         * <b>Not by the method or the path</b>: use it only when the answers depend on nothing else, such as a
+         * bearer token's. Needs {@link #cacheTtl}. Errors are never cached.
          *
          * @param names header names
          * @return this builder
@@ -1252,7 +1294,8 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             for (String n : names) {
                 String name = Objects.requireNonNull(n).strip().toLowerCase(Locale.ROOT);
                 if (name.isEmpty()) throw new IllegalArgumentException("empty ext_authz " + kind + " header name");
-                if (NOT_SENT.contains(name)) {
+                // (That one is the proxy's own word. A service may read _ as -.)
+                if (NOT_SENT.contains(name) || name.replace('_', '-').equals("microproxy-requested-host")) {
                     throw new IllegalArgumentException("ext_authz cannot pass the " + kind + " header " + name);
                 }
                 try {

@@ -414,6 +414,11 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             if (!decided) {
                 if (!(httpObject instanceof HttpRequest request)) return null;
                 decided = true;
+                // (The copy names the server that the request names: a client would get another's copied under it.)
+                if (!ServerCheck.verified(request, flow)) {
+                    check.keptBack(request, flow);
+                    return null;
+                }
                 Choice choice = choice(flow);
                 // The exchange's per-route config, after a choice made for the request itself.
                 if (choice == null && flow != null) choice = flow.filterConfig(Choice.class).orElse(null);
@@ -440,6 +445,8 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
     }
 
     /** Starts copying {@code request} to {@code to}, or returns null when it cannot be copied. */
+    private final ServerCheck check = new ServerCheck("mirror");
+
     private Copy start(HttpRequest request, Endpoint to) {
         String head;
         try {

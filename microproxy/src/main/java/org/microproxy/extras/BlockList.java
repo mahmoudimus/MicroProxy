@@ -148,6 +148,16 @@ public final class BlockList implements HttpFiltersSource {
                 }
                 max = Math.max(max, n);
             }
+            FlowFilter.Flow other = max == 0 && unbufferedBody(head) ? ServerCheck.asOther(head, ctx) : null;
+            if (other != null) {
+                for (Rule rule : rules) {
+                    if (!rule.filter().usesRequestBody()) continue;
+                    if (rule.filter().mayMatch(other)) return maxBodySize;
+                    for (FlowFilter.Flow decoded : FlowFilter.queryDecoded(other)) {
+                        if (rule.filter().mayMatch(decoded)) return maxBodySize;
+                    }
+                }
+            }
             return max;
         }
 
@@ -157,10 +167,16 @@ public final class BlockList implements HttpFiltersSource {
             request = r;
             FlowFilter.Flow flow = flow(null);
             List<FlowFilter.Flow> decoded = usesUrl ? FlowFilter.queryDecoded(flow) : List.of();
+            // A client that names one server and reaches another gets by as neither.
+            FlowFilter.Flow other = ServerCheck.asOther(r, ctx);
+            List<FlowFilter.Flow> otherDecoded = other != null && usesUrl ? FlowFilter.queryDecoded(other) : List.of();
             for (Rule rule : rules) {
                 // Origins decode query values: a rule blocks on either form, so a deny is not passed
                 // by escaping the query and an allow (!~u) does not widen through decoding.
-                if (!matchesAnyForm(rule.filter(), flow, decoded)) continue;
+                if (!matchesAnyForm(rule.filter(), flow, decoded)
+                        && (other == null || !matchesAnyForm(rule.filter(), other, otherDecoded))) {
+                    continue;
+                }
                 HttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
                         HttpResponseStatus.valueOf(rule.status()));
                 if (rule.status() == NO_RESPONSE) kill = response;

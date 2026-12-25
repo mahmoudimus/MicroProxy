@@ -60,6 +60,7 @@ public final class ModifyBody implements HttpFiltersSource {
 
     private final List<Rule> rules;
     private final int maxBodySize;
+    private final ServerCheck check = new ServerCheck("modify_body");
 
     private ModifyBody(List<Rule> rules, int maxBodySize) {
         this.rules = List.copyOf(rules);
@@ -136,6 +137,11 @@ public final class ModifyBody implements HttpFiltersSource {
             }
         }
 
+        /** Whether it puts something in, and does not only remove. */
+        boolean inserts() {
+            return replacement.get().length > 0;
+        }
+
         /** {@return the messages this rule edits} */
         public FlowFilter filter() {
             return filter;
@@ -146,8 +152,9 @@ public final class ModifyBody implements HttpFiltersSource {
             return pattern;
         }
 
-        byte[] apply(byte[] body) {
-            String quoted = Matcher.quoteReplacement(new String(replacement.get(), ISO_8859_1));
+        /** {@code body} with what the rule selects replaced, or, if {@code insert} is false, removed. */
+        byte[] apply(byte[] body, boolean insert) {
+            String quoted = insert ? Matcher.quoteReplacement(new String(replacement.get(), ISO_8859_1)) : "";
             return pattern.matcher(new String(body, ISO_8859_1)).replaceAll(quoted).getBytes(ISO_8859_1);
         }
     }
@@ -201,12 +208,24 @@ public final class ModifyBody implements HttpFiltersSource {
 
         private void edit(FullHttpMessage message, FlowFilter.Flow flow) {
             if (!HttpBodies.canDecode(message)) return;
-            List<Rule> matching = rules.stream().filter(r -> r.filter.matches(flow)).toList();
+            List<Rule> matching = new ArrayList<>();
+            // What a rule for a server puts into a request is only for that server.
+            java.util.Set<Rule> kept = new java.util.HashSet<>();
+            for (Rule rule : rules) {
+                if (flow.response() == null && rule.inserts()) {
+                    ServerCheck.Effect effect = ServerCheck.effect(rule.filter, flow, ctx);
+                    if (effect != ServerCheck.Effect.NONE) matching.add(rule);
+                    if (effect == ServerCheck.Effect.REMOVE) kept.add(rule);
+                } else if (rule.filter.matches(flow)) {
+                    matching.add(rule);
+                }
+            }
             if (matching.isEmpty()) return;
+            if (!kept.isEmpty()) check.keptBack(flow.request(), ctx);
             try {
                 Bodies.edit(message, body -> {
                     byte[] b = body;
-                    for (Rule rule : matching) b = rule.apply(b);
+                    for (Rule rule : matching) b = rule.apply(b, !kept.contains(rule));
                     return b;
                 });
             } catch (IOException e) {

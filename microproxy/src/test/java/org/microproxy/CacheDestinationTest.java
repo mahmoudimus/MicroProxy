@@ -190,6 +190,30 @@ class CacheDestinationTest {
         assertEquals(0, cache.stats().stores());
     }
 
+    /** A scheme that a trusted hop tells is not in the URL: of two routes by it, neither gets the other's pages. */
+    @Test
+    void aWrappedCacheIsPassedByWithRoutesByScheme() throws Exception {
+        HttpServer other = TestSupport.origin(exchange -> {
+            exchange.getResponseHeaders().set("Cache-Control", "public, max-age=600");
+            TestSupport.fixed(200, "the other's page").handle(exchange);
+        });
+        closing.add(() -> other.stop(0));
+        HttpCache cache = HttpCache.builder().harmlessFields("X-Forwarded-Proto").build();
+        proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource((request, flow) -> cache.filterRequest(request, flow))
+                .withTrustedProxies("127.0.0.0/8", "::1/128").withReverseRoutes(ReverseRoutes.of(
+                        ReverseRoutes.route().scheme("https").to(UpstreamCluster.parse(
+                                "b=http://127.0.0.1:" + other.getAddress().getPort())),
+                        ReverseRoutes.route().to(UpstreamCluster.parse("a=http://127.0.0.1:" + port)))).start();
+        for (int i = 0; i < 2; i++) {
+            try (Socket s = RawProxyClient.open(proxy.getListenAddress())) {
+                String request = "GET /page HTTP/1.1\r\nHost: shop.test\r\nX-Forwarded-Proto: ";
+                assertEquals("the bank's page", RawProxyClient.exchange(s, request + "http\r\n\r\n").body());
+                assertEquals("the other's page", RawProxyClient.exchange(s, request + "https\r\n\r\n").body());
+            }
+        }
+        assertEquals(0, cache.stats().stores());
+    }
+
     /** By host, a filter may pick the cluster: it is the key's then. */
     @Test
     void aClusterThatAFilterPicksByHostHasItsOwnEntries() throws Exception {

@@ -40,7 +40,7 @@ Give `--local-rate-limit`, or the property `local_rate_limit`, a rate and then o
 | `burst=<n>` | allow a burst of `n`, at least the rate |
 | `key=client` | per client IP address, the default |
 | `key=user` | per authenticated user, or per IP address without one |
-| `key=host` | per target host |
+| `key=host` | per target host; in a session, the one it was opened to. Another name for the same address is another host |
 | `key=header:<name>` | per value of a request header. Requests without it are not limited |
 | `headers` | add the `x-ratelimit-*` headers to every counted response |
 
