@@ -418,12 +418,14 @@ class OutlierDetectionClientLeavesTest {
             default -> { }
         }
         start(client, 1, b -> {
-            if (fault == Fault.TIMES_OUT) b.withIdleConnectionTimeout(Duration.ofSeconds(1));
+            // (An HTTP/3 client agrees on this one for its connection, which is not to end first.)
+            if (fault == Fault.TIMES_OUT) b.withIdleConnectionTimeout(Duration.ofSeconds(3));
             if (fault == Fault.TIMES_OUT_PER_TRY) {
                 b.withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.RESET).numRetries(0)
                         .perTryTimeout(Duration.ofMillis(300)).build());
             }
         });
+        if (fault == Fault.TIMES_OUT) proxy.setIdleConnectionTimeout(Duration.ofSeconds(1)); // (the server's from now on)
         assertEquals(switch (fault) {
             case STATUS_503 -> 503;
             case TIMES_OUT, TIMES_OUT_PER_TRY -> 504;

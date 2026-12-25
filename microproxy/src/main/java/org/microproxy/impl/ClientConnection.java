@@ -11809,6 +11809,15 @@ final class ClientConnection implements Runnable {
         if (Tls.TEST_HOOKS && hook != null) hook.run();
     }
 
+    /** Run, with {@link Tls#TEST_HOOKS}, as a drain timeout has decided whether its HTTP/2 connection closes, before more. */
+    static volatile Runnable drainDecided;
+    /** Run, with {@link Tls#TEST_HOOKS}, as an HTTP/2 stream has been claimed for an agent's tunnel, or not. */
+    static volatile Runnable agentClaimed;
+
+    static void run(Runnable hook) {
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+    }
+
     /** Run, with {@link Tls#TEST_HOOKS}, as an HTTP/2 connection that closes has ended one of its streams. */
     static volatile Runnable streamEnded;
 

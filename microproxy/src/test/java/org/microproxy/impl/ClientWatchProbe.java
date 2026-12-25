@@ -142,6 +142,24 @@ public final class ClientWatchProbe {
         };
     }
 
+    /** Has the HTTP/2 connections of {@code proxy}'s clients closed soon if they answer no PING, as an agent's tunnel is. */
+    public static void keepalive(HttpProxyServer proxy) {
+        for (ClientConnection c : ((DefaultHttpProxyServer) proxy).connections) {
+            if (c.http2 != null) c.http2.keepalive(TimeUnit.MILLISECONDS.toNanos(100), TimeUnit.MILLISECONDS.toNanos(100));
+        }
+    }
+
+    /** As {@link #closesAfterItsClient}; {@code decided} runs as the proxy has decided to close. */
+    public static AutoCloseable closesAfterItsClient(Runnable decided) {
+        AutoCloseable hooks = closesAfterItsClient();
+        Runnable waits = ClientConnection.lastWordSaid;
+        ClientConnection.lastWordSaid = () -> {
+            decided.run();
+            waits.run();
+        };
+        return hooks;
+    }
+
     /** Has the proxy decide to close each HTTP/2 or HTTP/3 connection of its clients, and get no further. */
     public static void beginsToClose(HttpProxyServer proxy) {
         for (ClientConnection c : ((DefaultHttpProxyServer) proxy).connections) {

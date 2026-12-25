@@ -1275,6 +1275,16 @@ final class Http2Connection extends Http2Endpoint {
         }
     }
 
+    /** How many streams are open (for tests). */
+    int openStreams() {
+        stateLock.lock();
+        try {
+            return streams.size();
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
     /** Whether the connection has streams open, and all of them are accepted tunnels. */
     boolean onlyTunnels() {
         stateLock.lock();
@@ -1792,16 +1802,21 @@ final class Http2Connection extends Http2Endpoint {
 
     /** Resets stream {@code id} for a stream error (or refuses it), telling its exchange. */
     private void resetStream(int id, ErrorCode code, IOException cause) {
-        resetStream(id, code, cause, false);
+        resetStream(id, null, code, cause, false);
     }
 
-    /** @param leave whether the RST_STREAM is left to be written ({@link #leaveReset}) */
-    private void resetStream(int id, ErrorCode code, IOException cause, boolean leave) {
+    /**
+     * @param only the stream meant, if it is to be reset only while it is open: one that is over has been reset, or
+     *     needs none; null to reset {@code id} whether or not there is a stream
+     * @param leave whether the RST_STREAM is left to be written ({@link #leaveReset})
+     */
+    private void resetStream(int id, Http2StreamChannel only, ErrorCode code, IOException cause, boolean leave) {
         Http2StreamChannel s;
         ServerConnection serverConnection = null;
         stateLock.lock();
         try {
             s = streams.get(id);
+            if (only != null && s != only) return;
             recentlyClosed.putIfAbsent(id, CLOSED_HERE);
             if (s != null) {
                 // Already reset (by either side): no second RST_STREAM.
@@ -2039,22 +2054,35 @@ final class Http2Connection extends Http2Endpoint {
      * @return whether tunnels go on
      */
     boolean drainTimedOut(String details) {
-        if (!agentTunnels()) closingItself(); // (else each stream ends by itself)
-        leaveGoAway(ErrorCode.NO_ERROR, "drain_timeout");
-        long until = lastWritesFromNow();
-        List<Http2StreamChannel> open;
+        List<Http2StreamChannel> open = new ArrayList<>();
+        boolean tunnels = false;
         stateLock.lock();
         try {
-            open = new ArrayList<>(streams.values());
+            // (Decided together: a stream to be reset is no tunnel any more, see Http2StreamChannel.claimAgent.)
+            for (Http2StreamChannel s : streams.values()) {
+                if (s.agentTunnel) tunnels = true;
+                else drained(s, details, open);
+            }
+            if (!tunnels) closingItself(); // (else each stream ends by itself)
         } finally {
             stateLock.unlock();
         }
-        boolean tunnels = open.removeIf(s -> s.agentTunnel);
+        ClientConnection.run(ClientConnection.drainDecided);
+        leaveGoAway(ErrorCode.NO_ERROR, "drain_timeout");
+        long until = lastWritesFromNow();
+        stateLock.lock();
+        try {
+            // Those that came before the GOAWAY, which are the last.
+            for (Http2StreamChannel s : streams.values()) {
+                if (!s.agentTunnel && s.drained == null) drained(s, details, open);
+            }
+        } finally {
+            stateLock.unlock();
+        }
         for (Http2StreamChannel s : open) {
             s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DURATION_TIMEOUT);
             s.flowContext().defaultResponseCodeDetails(details);
-            s.drained = details;
-            resetStream(s.id, ErrorCode.CANCEL, new IOException("drain_timeout after " + details), true);
+            resetStream(s.id, s, ErrorCode.CANCEL, new IOException("drain_timeout after " + details), true);
         }
         // (One time for all of it, the close too: what holds the writer up may never end.)
         if (!tunnels) lastWriteDeadline = until;
@@ -2062,13 +2090,10 @@ final class Http2Connection extends Http2Endpoint {
         return tunnels;
     }
 
-    private boolean agentTunnels() {
-        stateLock.lock();
-        try {
-            return streams.values().stream().anyMatch(s -> s.agentTunnel);
-        } finally {
-            stateLock.unlock();
-        }
+    /** Stream {@code s} is to end for the drain timeout, one of {@code open}: an agent cannot have it now. Holds stateLock. */
+    private static void drained(Http2StreamChannel s, String details, List<Http2StreamChannel> open) {
+        s.drained = details;
+        open.add(s);
     }
 
     /**
@@ -2356,7 +2381,10 @@ final class Http2Connection extends Http2Endpoint {
     /** Closes the client connection on a thread of its own: closing runs trackers and pool code. */
     private void closeAsync() {
         closingItself();
-        Thread.ofVirtual().start(client::close);
+        Thread.ofVirtual().start(() -> {
+            ClientConnection.lastWordSaid();
+            client.close();
+        });
     }
 
 }
