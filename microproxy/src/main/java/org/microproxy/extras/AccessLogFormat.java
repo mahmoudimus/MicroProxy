@@ -596,6 +596,8 @@ public final class AccessLogFormat {
                 case "TLS_JA4_FINGERPRINT" -> text(r -> r.context().getClientHello() == null ? null
                         : TlsFingerprints.ja4(r.context().getClientHello(), r.context().isTransparentQuic()));
                 case "MP_RESPONSE_SOURCE" -> text(r -> r.source() == null ? null : r.source().name());
+                case "MP_SERVER_AUTHORITY" -> text(FlowRecord::serverAuthority);
+                case "MP_SERVER_VERIFIED" -> bool(FlowRecord::serverVerified);
                 case "MP_EARLY_DATA" -> bool(r -> r.context().isEarlyData());
                 case "MP_CHUNKED_LENGTH" -> bool(r -> r.context().isChunkedWithContentLength());
                 case "MP_TRANSPARENT_QUIC" -> bool(r -> r.context().isTransparentQuic());

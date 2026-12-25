@@ -271,6 +271,7 @@ Without `--save-har-stream`, everything stays in memory until the proxy stops. P
 - The request as the client sent it, and the response as the client got it. Answers from filters, the cache and replays are
   recorded too, tunnels are not.
 - Bodies are decoded: text as text, others as base64. Forms are in `params`.
+- `_server`, the `host:port` the request went to, and `_serverVerified`, whether that is the server it named: `url` has the client's `Host`.
 - `serverIPAddress`, the client's `connection`, and `_source`: `server`, `filter`, `cache`, `replay` or `proxy`.
 - An exchange without a response has status `0` and an `_error`.
 - A body over the limit is cut and marked `_truncated`. It is not replayed.

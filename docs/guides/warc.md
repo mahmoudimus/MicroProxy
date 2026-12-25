@@ -56,6 +56,8 @@ Files are named `microproxy-<timestamp>-<serial>.warc.gz`. A new one starts at 1
 - Chunked framing is removed and `Content-Length` is the recorded length. Compression stays as received.
 - The files are WARC 1.1 (ISO 28500). Each starts with a `warcinfo` record, and each record is a gzip member of its own, so readers
   can jump to one.
+- `MicroProxy-Server` is the `host:port` that the request went to, and `MicroProxy-Server-Verified` says whether that is the server it named:
+  `WARC-Target-URI` has the client's `Host`.
 - `WARC-Concurrent-To` links the two records. Digests are `sha1:` in base32. The tests check the files with `warcio check`.
 
 </details>

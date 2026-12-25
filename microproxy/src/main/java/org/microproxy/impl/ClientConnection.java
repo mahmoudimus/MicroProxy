@@ -675,6 +675,9 @@ final class ClientConnection implements Runnable {
         java.util.function.Function<HttpRequest, String> cacheUrls;
         /** The server the request was sent to ({@link #reachedAuthority}), once its filters have run. */
         volatile String goesTo;
+        /** Where it went, and whether its request named that server, for its record. */
+        String recordServer;
+        boolean recordVerified;
         /** What the flow asks where a request goes while the exchange lasts. */
         ClientFlowContext.Reached reached;
         /**
@@ -3645,10 +3648,18 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    private void whereItWent(Exchange ex) {
+        if (server.trackers.isEmpty() && server.tracer == FlowTracer.NOOP || ex.request == null) return;
+        ex.recordServer = reachedAuthority(ex, ex.request);
+        ex.recordVerified = namesItsServer(ex, ex.request);
+    }
+
     /** Tells the filters, once, that {@code ex} is over (see {@link HttpFilters#exchangeEnded}). */
     private void endExchange(Exchange ex) {
         if (ex.ended) return;
         ex.ended = true;
+        // (Now: a CONNECT's record may be written when the session it opened is over.)
+        whereItWent(ex);
         ex.disarmDuration();
         if (ex.decompressed != null) ex.decompressed.close();
         try {
@@ -3720,6 +3731,7 @@ final class ClientConnection implements Runnable {
     private void recordExchange(Exchange ex) {
         if (ex.recorded) return;
         ex.recorded = true;
+        if (!ex.ended) whereItWent(ex);
         // (A stream's bytes are all reported before its record: later ones are the connection's.)
         ex.flow.endBytes();
         if (ex.counted) server.overload.requestEnded();
@@ -3762,6 +3774,7 @@ final class ClientConnection implements Runnable {
                         flow.upstreamSslSession())
                 .upstreamProtocol(flow.upstreamProtocol())
                 .rewrittenPath(flow.rewrittenPath())
+                .server(ex.recordServer, ex.recordVerified)
                 .upstreamTransportFailureReason(flow.transportFailure())
                 .serverHandshake(serverHandshake(ex))
                 .downstreamLocalAddress(flow.localAddress())
@@ -7921,6 +7934,8 @@ final class ClientConnection implements Runnable {
         route = withoutExhausted(ex, route, hostAndPort);
         if (route == null) return exhaustedEverywhere(ex, hostAndPort);
         modifyRequestHeadersToReflectProxying(request, false, false);
+        // (Settled: the filters that see it now change its target for nobody but the record.)
+        ex.goesTo = hostAndPort;
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(request);
         applyConnectionTokens(request);
         if (shortCircuit != null) {

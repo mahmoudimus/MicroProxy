@@ -130,6 +130,7 @@ What happens to a larger one depends on how it was asked for:
 |---|---|
 | `url`, `scheme`, `host`, `port`, `path`, `query` | parts of the address, read-only. `host` is a [name to compare](#host-names) |
 | `normalized_path` | the path to decide by, read-only: `None` if servers may read it in different ways ([below](#paths-to-decide-by)) |
+| `server`, `server_verified` | the `host:port` that the request goes to, or `None` where it is not known, and whether that is the one it names. Read-only |
 | `method` | to read and assign |
 | `uri` | assign it to change the path, or to send the request to another server |
 | `headers` | [headers](#headers), to read and change |
@@ -147,6 +148,22 @@ What happens to a larger one depends on how it was asked for:
 - The version towards the server can differ: see `http2_upstream` and `http3_upstream`.
 
 </details>
+
+### Which server
+
+`req.host` is what the client calls the server. A client that opens a session with an address can write any name there, and its request goes
+to that address all the same. So decide by the server that is reached:
+
+| To | Ask |
+|---|---|
+| send something that is for one server only, such as a token | `req.server_verified and req.server == "api.example.com:443"` |
+| the same on every port of the host | `req.server_verified and req.host == "api.example.com"` |
+| block a server | `req.server == None or req.server in BLOCKED or req.host in BLOCKED_HOSTS` |
+
+**Where the proxy cannot tell the server, `req.server` is `None` and `server_verified` is `False`.** `None in BLOCKED` is `False`, so a rule that blocks has to
+refuse `None` by itself. That is so in a tunnel that a session's server opened, in QUIC inside a CONNECT-UDP flow, behind routes or a relay, and always in the
+hooks `authenticate` and `upstream`: do not block by `req.server` there. Its host is in the [spelling to compare](#host-names), as
+`req.host` is, and its port is always there.
 
 ### Host names
 

@@ -54,6 +54,7 @@ Nested objects, numbers and booleans in the dictionary are written as they are.
 | `%TLS_JA3_FINGERPRINT%`, `%TLS_JA4_FINGERPRINT%` | JA3 and JA4 of the client's ClientHello (JA4 starts with `q` for QUIC); `-` when the proxy read none |
 | `%MP_RESPONSE_SOURCE%` | `SERVER`, `PROXY`, `FILTER`, `CACHE` or `REPLAY` |
 | `%MP_FLOW%` | `h1`, `h2`, `h3`, `tunnel`, `socks`, `websocket`, `tcp`, `udp`, `quic` or `quic_relay` |
+| `%MP_SERVER_AUTHORITY%`, `%MP_SERVER_VERIFIED%` | the `host:port` the request went to, whatever its `Host` says; whether that is the server it named. `%REQ(:AUTHORITY)%` has what the client wrote |
 | `%MP_EARLY_DATA%`, `%MP_TRANSPARENT_QUIC%` | whether the request came as 0-RTT data; whether the client came to the transparent QUIC listener |
 | `%MP_CHUNKED_LENGTH%` | whether the request had both `Transfer-Encoding: chunked` and `Content-Length`, accepted with `--allow-chunked-length` (its `Content-Length` dropped) |
 | `%MP_SOCKS_VERSION%`, `%MP_FORWARDED_VIA%` | the SOCKS version; the client's own proxy the request went through |

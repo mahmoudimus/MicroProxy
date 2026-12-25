@@ -84,6 +84,8 @@ public final class FlowRecord {
     private final String upstreamCluster;
     private final String upstreamProtocol;
     private final String rewrittenPath;
+    private final String serverAuthority;
+    private final boolean serverVerified;
     private final SSLSession upstreamSslSession;
     private final String upstreamTransportFailureReason;
     private final MitmServerHandshake serverHandshake;
@@ -113,6 +115,8 @@ public final class FlowRecord {
         this.upstreamCluster = b.upstreamCluster;
         this.upstreamProtocol = b.upstreamProtocol;
         this.rewrittenPath = b.rewrittenPath;
+        this.serverAuthority = b.serverAuthority;
+        this.serverVerified = b.serverVerified;
         this.upstreamSslSession = b.upstreamSslSession;
         this.upstreamTransportFailureReason = b.upstreamTransportFailureReason;
         this.serverHandshake = b.serverHandshake;
@@ -280,6 +284,24 @@ public final class FlowRecord {
         return rewrittenPath;
     }
 
+    /**
+     * The server the request went to, or would have, as {@code host:port}, whatever its {@code Host} says ({@link
+     * FlowContext#getServerAuthority}).
+     *
+     * @return the server, or {@code null} where it is not known
+     */
+    public String serverAuthority() {
+        return serverAuthority;
+    }
+
+    /**
+     * {@return whether that is the server that the request, as the filters left it, names ({@link
+     * FlowContext#isServerVerified}): if not, a client gave its {@code Host} another server's name}
+     */
+    public boolean serverVerified() {
+        return serverVerified;
+    }
+
     /** {@return the TLS session with the server (or a TLS chained proxy), or {@code null}} */
     public SSLSession upstreamSslSession() {
         return upstreamSslSession;
@@ -384,6 +406,8 @@ public final class FlowRecord {
         private String upstreamCluster;
         private String upstreamProtocol;
         private String rewrittenPath;
+        private String serverAuthority;
+        private boolean serverVerified;
         private SSLSession upstreamSslSession;
         private String upstreamTransportFailureReason;
         private MitmServerHandshake serverHandshake;
@@ -521,6 +545,19 @@ public final class FlowRecord {
          */
         public Builder rewrittenPath(String path) {
             this.rewrittenPath = path;
+            return this;
+        }
+
+        /**
+         * Sets the server the request went to ({@link FlowRecord#serverAuthority()}).
+         *
+         * @param authority the server, or {@code null}
+         * @param verified whether the request named it ({@link FlowRecord#serverVerified()})
+         * @return this builder
+         */
+        public Builder server(String authority, boolean verified) {
+            this.serverAuthority = authority;
+            this.serverVerified = verified;
             return this;
         }
 

@@ -128,6 +128,7 @@ class AccessLogFormatTest {
                 .response(response, ResponseSource.SERVER)
                 .trailers(new HttpHeaders().set("grpc-status", "0"))
                 .time(START, 25_000_000)
+                .server("192.0.2.7:8080", false)
                 .timings(TIMINGS)
                 .bytes(11, 22)
                 .upstreamBytes(33, 44)
@@ -236,6 +237,8 @@ class AccessLogFormatTest {
                 // MicroProxy's own
                 Arguments.of("%MP_RESPONSE_SOURCE%", "SERVER"),
                 Arguments.of("%MP_EARLY_DATA%", "true"),
+                Arguments.of("%MP_SERVER_AUTHORITY%", "192.0.2.7:8080"),
+                Arguments.of("%MP_SERVER_VERIFIED%", "false"),
                 Arguments.of("%MP_TRANSPARENT_QUIC%", "false"),
                 Arguments.of("%MP_SOCKS_VERSION%", "5"),
                 Arguments.of("%MP_FORWARDED_VIA%", "corp.test:3128"),
