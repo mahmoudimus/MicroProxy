@@ -20,10 +20,9 @@ HKDF, SHAKE128/256 and ML-KEM-768 use Java generated from functionally verified 
 The packaged Java is checked against the generated artifacts. Compiler/runtime, reviewed
 Java facades and selected JDK primitives remain explicit trust boundaries.
 
-These claims apply to current `main` source and explicitly validated builds. The
-published [`v0.6.0` release](https://github.com/mahmoudimus/MicroProxy/releases/tag/v0.6.0)
-predates this integration; its download binaries are outside this proof scope.
-[Build current source](docs/getting-started/install.md#building-from-source) to use the verified backend.
+Every release since 0.7.0 has this code. The claims are about the source on `main` and the
+builds that were checked against the generated artifacts: the
+[security assurance status](docs/formal-security.md) says which release files were.
 
 MicroProxy includes custom TLS/QUIC code. Interoperability tests,
 adversarial regression tests, and scoped formal models provide different kinds of evidence;
@@ -51,7 +50,7 @@ before relying on the custom stack to protect sensitive traffic.
 | Modes | [transparent](docs/guides/transparent-mode.md), [reverse proxy](docs/guides/reverse-proxy.md), [SOCKS4/5 server](docs/guides/socks.md), [chained proxies](docs/guides/chained-proxies.md) with `NO_PROXY` and backoff |
 | Hooks | [WebSocket frames and messages](docs/guides/websockets.md), [HTTP/2 and HTTP/3 frames](docs/guides/frame-interception.md), [raw TCP and decrypted TLS](docs/guides/tcp-hooks.md), UDP datagrams, QUIC streams |
 | Tools | [mitmproxy-style addons, HAR and replay](docs/guides/addons.md), an [RFC 9111 cache](docs/guides/caching.md), [WARC recording](docs/guides/warc.md), [content views for protobuf and gRPC](docs/guides/content-views.md), [DNSSEC](docs/guides/dnssec.md) |
-| Access control | [proxy authentication](docs/guides/authentication.md) (Basic, Bearer, any scheme), [concurrency limiting](docs/guides/concurrency-limiting.md), [hardening](docs/security.md) |
+| Access control | [proxy authentication](docs/guides/authentication.md) (Basic, Bearer, any scheme), [JSON Web Tokens](docs/guides/jwt.md) by route, [concurrency limiting](docs/guides/concurrency-limiting.md), [hardening](docs/security.md) |
 | [Scripting](docs/guides/scripting.md) | sandboxed Starlark hooks for requests, responses, routing, interception, failures, authentication, frames, TCP, UDP and QUIC, with hot reload |
 | Observability | Envoy-compatible [access logs](docs/observability/access-logs.md), [stats for Prometheus and statsd](docs/observability/metrics.md), [admin API with draining](docs/observability/admin.md), [OpenTelemetry](docs/observability/opentelemetry.md), [request logging](docs/observability/request-logging.md), [qlog](docs/observability/qlog.md) |
 
@@ -81,6 +80,9 @@ curl -x http://127.0.0.1:8080 --cacert microproxy-ca.pem https://example.com/   
 `--mitm` creates (or reuses) a CA in `microproxy-ca.p12` and writes its certificate to
 `microproxy-ca.pem`; clients must trust it. `--help` lists every option, as does the
 [command-line reference](docs/reference/cli.md).
+
+Only your own machine can connect to these. `--server` lets others in: do [these steps](docs/security.md#before-you-let-others-in)
+first.
 
 Embedded, with a filter that answers some requests itself:
 
@@ -121,8 +123,9 @@ behaviour with `--allow-all-destinations` or `DestinationPolicy.permitAll()`. Se
 
 ## Install
 
-All modules are on Maven Central under `io.github.mahmoudimus`, at the same version. The core
-needs nothing else; the other modules are optional.
+Releases are on Maven Central under `io.github.mahmoudimus`, all modules at the same version; 0.12.0 is
+[on GitHub](https://github.com/mahmoudimus/MicroProxy/releases/tag/v0.12.0) only. The core needs nothing
+else; the other modules are optional.
 
 <!-- x-release-please-start-version -->
 ```xml

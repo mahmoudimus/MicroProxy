@@ -218,7 +218,8 @@ A load balancer hides who the client is. Two ways to learn it:
 **Command line**
 
 ```bash
-java -jar microproxy.jar --server --proxy-auth-file users.txt --accept-proxy-protocol \
+java -jar microproxy.jar --server --proxy-auth-file users.txt \
+    --listener-cert fullchain.pem --listener-key privkey.pem --accept-proxy-protocol \
     --proxy-protocol-trusted-sources 10.0.0.0/8,192.0.2.10
 ```
 
@@ -227,6 +228,8 @@ java -jar microproxy.jar --server --proxy-auth-file users.txt --accept-proxy-pro
 ```java
 MicroProxy.bootstrap()
         .withAllowLocalOnly(false)
+        .withProxyAuthenticator(authenticator)     // see Authentication
+        .withSslContextSource(certificates)        // see above
         .withAcceptProxyProtocol(true)
         .withProxyProtocolTrustedSources("10.0.0.0/8", "192.0.2.10")
         .start();
@@ -234,8 +237,8 @@ MicroProxy.bootstrap()
 
 </div>
 
-Passwords cross this plain listener in clear text, and the proxy logs [a warning](../security.md#settings-that-weaken-a-protection).
-Add `--listener-cert` and `--listener-key` if others are on the network between, and have the balancer pass TLS through.
+The balancer passes TLS through, and the PROXY header comes before it. Without `--listener-cert` and `--listener-key` passwords
+cross the network in clear text, and the proxy logs [a warning](../security.md#settings-that-weaken-a-protection).
 
 Every connection must then start with the header. The address in it is the client from then on, in filters, logs and
 limits.
