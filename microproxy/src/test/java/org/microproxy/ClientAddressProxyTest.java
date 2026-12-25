@@ -85,6 +85,15 @@ class ClientAddressProxyTest {
     }
 
     @Test
+    void aClientCannotHideWhatTheHopAppendsToItsLine() throws Exception {
+        proxy = recording("127.0.0.1").withTrustedProxyHeader("forwarded").start();
+        // The client's part ends in an open quote; the hop appended the rest.
+        assertEquals(200, get("Forwarded: for=198.51.100.66;proto=https;by=\"x, for=203.0.113.9;proto=http"));
+        assertEquals(200, get("Forwarded: for=198.51.100.66;by=\"x, for=\"[2001:db8::7]:4711\";proto=http"));
+        assertEquals(List.of("203.0.113.9 via 127.0.0.1:* conn 127.0.0.1:*", "2001:db8:0:0:0:0:0:7:* via 127.0.0.1:* conn 127.0.0.1:*"), seen);
+    }
+
+    @Test
     void theHeaderIsStillForwardedToTheServer() throws Exception {
         proxy = recording("127.0.0.1").start();
         assertEquals(200, get("X-Forwarded-For: 203.0.113.9"));

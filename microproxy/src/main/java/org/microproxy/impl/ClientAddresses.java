@@ -2,7 +2,6 @@ package org.microproxy.impl;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -18,6 +17,9 @@ import java.util.List;
  * An entry that cannot be read (malformed, {@code unknown}, an obfuscated identifier, empty) ends
  * the walk at the hop that vouched for it: that hop is the answer, as the nearest address that can
  * be vouched for.
+ *
+ * <p>A hop appends its entry to what the client sent, mostly unread and on the same line. So a line is
+ * read from its end, too, and nothing in the client's part changes how the hop's is read.
  *
  * <p>Values are parsed strictly and never looked up: dotted-decimal IPv4 without leading zeros, IPv6
  * in the standard text forms, an optional port; nothing else becomes an address.
@@ -89,18 +91,15 @@ final class ClientAddresses {
     static String scheme(Header header, List<String> forwardedProto, List<String> forwarded) {
         List<String> values = header == Header.FORWARDED ? forwarded : forwardedProto;
         if (values.isEmpty()) return null;
-        String last = splitOutsideQuotes(values.getLast(), ',').getLast().strip();
+        String line = values.getLast();
+        String last;
         if (header == Header.FORWARDED) {
-            String found = null;
-            for (String pair : splitOutsideQuotes(last, ';')) {
-                int eq = pair.indexOf('=');
-                if (!(eq < 0 ? pair : pair.substring(0, eq)).strip().equalsIgnoreCase("proto")) continue;
-                if (found != null) return "http";
-                String value = eq < 0 ? null : unquote(pair.substring(eq + 1).strip());
-                found = value == null ? "" : value;
-            }
-            if (found == null) return null;
-            last = found;
+            Element element = lastElement(line, line.length());
+            if (element == null) return "http";
+            if (element.proto() == null) return null;
+            last = element.proto();
+        } else {
+            last = line.substring(line.lastIndexOf(',') + 1).strip();
         }
         return last.equalsIgnoreCase("https") || last.equalsIgnoreCase("wss") ? "https" : "http";
     }
@@ -109,86 +108,148 @@ final class ClientAddresses {
     // X-Forwarded-For
     // ---------------------------------------------------------------------------------------
 
-    /** The entries of every value, in order; an unreadable entry is null. */
+    /**
+     * The entries of every value, in order, from the first that matters: an unreadable entry is null, and so
+     * is the one that {@link #MAX_HOPS} leaves out, and nothing is read left of either.
+     */
     static List<InetSocketAddress> chainOfForwardedFor(List<String> values) {
-        List<InetSocketAddress> chain = new ArrayList<>();
-        for (String value : values) {
-            int from = 0;
-            int n = value.length();
-            while (from <= n) {
-                int comma = value.indexOf(',', from);
-                int to = comma < 0 ? n : comma;
-                chain.add(node(value.substring(from, to).strip(), false));
-                if (comma < 0) break;
-                from = comma + 1;
+        java.util.LinkedList<InetSocketAddress> chain = new java.util.LinkedList<>();
+        for (String value : values.reversed()) {
+            int end = value.length();
+            while (end >= 0) {
+                int comma = value.lastIndexOf(',', end - 1);
+                InetSocketAddress node = chain.size() == MAX_HOPS ? null : node(value.substring(comma + 1, end).strip(), false);
+                chain.addFirst(node);
+                if (node == null) return chain;
+                end = comma;
             }
         }
-        return cut(chain);
+        return chain;
     }
 
     // ---------------------------------------------------------------------------------------
     // Forwarded (RFC 7239)
     // ---------------------------------------------------------------------------------------
 
-    /** The {@code for=} of every element of every value, in order; an element without a readable one is null. */
-    static List<InetSocketAddress> chainOfForwarded(List<String> values) {
-        List<InetSocketAddress> chain = new ArrayList<>();
-        for (String value : values) {
-            for (String element : splitOutsideQuotes(value, ',')) {
-                String found = null;
-                boolean twice = false;
-                for (String pair : splitOutsideQuotes(element, ';')) {
-                    int eq = pair.indexOf('=');
-                    if (eq <= 0 || !pair.substring(0, eq).strip().equalsIgnoreCase("for")) continue;
-                    if (found != null) twice = true;
-                    found = pair.substring(eq + 1).strip();
+    /**
+     * The {@code for=} of the elements of every value, in order, from the first that matters: an element that
+     * cannot be read, or without a readable {@code for=}, is null, and so is the one that {@link #MAX_HOPS}
+     * leaves out, and nothing is read left of either.
+     */
+    static List<InetSocketAddress> chainOfForwarded(List<? extends CharSequence> values) {
+        java.util.LinkedList<InetSocketAddress> chain = new java.util.LinkedList<>();
+        for (CharSequence value : values.reversed()) {
+            int end = value.length();
+            while (end >= 0) {
+                Element element = chain.size() == MAX_HOPS ? null : lastElement(value, end);
+                InetSocketAddress node = element == null ? null : node(element.node(), true);
+                chain.addFirst(node);
+                if (node == null) return chain;
+                end = element.start() - 1;
+            }
+        }
+        return chain;
+    }
+
+    /**
+     * An element of {@code Forwarded} that can be read.
+     *
+     * @param start where it begins in its value
+     * @param node its {@code for=}, without quotes; null for none
+     * @param proto its {@code proto=}, without quotes; null for none
+     */
+    private record Element(int start, String node, String proto) {}
+
+    /**
+     * The last element of {@code value} before {@code end}: the shortest text after a comma that is a whole
+     * element. A comma in a quoted string is none: what follows it there ends in the string's last quote,
+     * which then opens nothing that is closed. So a client that leaves a quote open, or writes a stray one,
+     * does not reach into the element a hop appended.
+     *
+     * <p>It looks at each character a few times at most, however many commas there are: one that is in a string
+     * when read from one comma is outside when read from the comma before it, and there the reading ends.
+     *
+     * @return null when there is none: what stands there cannot be read
+     */
+    private static Element lastElement(CharSequence value, int end) {
+        // (A comma with no quote behind it is in no string: what follows it is no part of a longer element.)
+        int quote = before(value, '"', end);
+        for (int comma = end; comma >= 0; ) {
+            comma = before(value, ',', comma);
+            Element element = element(value, comma + 1, end);
+            if (element != null) return element;
+            if (quote <= comma) return null;
+        }
+        return null;
+    }
+
+    /** Where {@code c} last stands in {@code value} before {@code end}, or -1. */
+    private static int before(CharSequence value, char c, int end) {
+        int i = end - 1;
+        while (i >= 0 && value.charAt(i) != c) i--;
+        return i;
+    }
+
+    /**
+     * Reads {@code value} from {@code start} to {@code end} as one element: {@code name=value} pairs with
+     * {@code ;} between them, each value a quoted string or without quotes, backslashes, commas and spaces (hops
+     * write {@code host=a.test:80} and {@code for=192.0.2.1:80} without the quotes RFC 7239 asks for). There may
+     * be nothing between two {@code ;}. A {@code for} or {@code proto} may not come twice; other names are not
+     * looked at, and may be repeated or without a value, as a hop writes {@code host=} for a request without one.
+     *
+     * @return null if it is not that
+     */
+    private static Element element(CharSequence value, int start, int end) {
+        String node = null;
+        String proto = null;
+        boolean any = false;
+        int i = start;
+        while (true) {
+            i = spaces(value, i, end);
+            if (i == end) return any ? new Element(start, node, proto) : null;
+            if (value.charAt(i) == ';') {
+                i++;
+                continue;
+            }
+            int nameStart = i;
+            while (i < end && isToken(value.charAt(i))) i++;
+            String name = value.subSequence(nameStart, i).toString();
+            i = spaces(value, i, end);
+            if (name.isEmpty() || i == end || value.charAt(i) != '=') return null;
+            i = spaces(value, i + 1, end);
+            StringBuilder text = new StringBuilder();
+            if (i < end && value.charAt(i) == '"') {
+                i++;
+                while (i < end && value.charAt(i) != '"') {
+                    if (value.charAt(i) == '\\') i++;
+                    if (i < end) text.append(value.charAt(i++));
                 }
-                chain.add(found == null || twice ? null : node(unquote(found), true));
+                if (i >= end) return null;
+                i++;
+            } else {
+                while (i < end && " \t;,\"\\".indexOf(value.charAt(i)) < 0) text.append(value.charAt(i++));
+            }
+            i = spaces(value, i, end);
+            if (i < end && value.charAt(i++) != ';') return null;
+            any = true;
+            if (name.equalsIgnoreCase("for")) {
+                if (node != null) return null;
+                node = text.toString();
+            } else if (name.equalsIgnoreCase("proto")) {
+                if (proto != null) return null;
+                proto = text.toString();
             }
         }
-        return cut(chain);
     }
 
-    private static List<InetSocketAddress> cut(List<InetSocketAddress> chain) {
-        if (chain.size() <= MAX_HOPS) return chain;
-        List<InetSocketAddress> kept = new ArrayList<>(MAX_HOPS + 1);
-        kept.add(null);
-        kept.addAll(chain.subList(chain.size() - MAX_HOPS, chain.size()));
-        return kept;
+    private static int spaces(CharSequence s, int from, int end) {
+        while (from < end && (s.charAt(from) == ' ' || s.charAt(from) == '\t')) from++;
+        return from;
     }
 
-    /** Splits at {@code sep} outside double quotes (a backslash escapes inside them). */
-    private static List<String> splitOutsideQuotes(String s, char sep) {
-        List<String> parts = new ArrayList<>(2);
-        int start = 0;
-        boolean quoted = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (quoted) {
-                if (c == '\\') i++;
-                else if (c == '"') quoted = false;
-            } else if (c == '"') {
-                quoted = true;
-            } else if (c == sep) {
-                parts.add(s.substring(start, i));
-                start = i + 1;
-            }
-        }
-        parts.add(s.substring(start));
-        return parts;
-    }
-
-    /** The content of a quoted string, or the token as it is; null when a quote is not closed. */
-    private static String unquote(String v) {
-        if (v.isEmpty() || v.charAt(0) != '"') return v;
-        if (v.length() < 2 || v.charAt(v.length() - 1) != '"') return null;
-        StringBuilder b = new StringBuilder(v.length());
-        for (int i = 1; i < v.length() - 1; i++) {
-            char c = v.charAt(i);
-            if (c == '\\' && i + 1 < v.length() - 1) c = v.charAt(++i);
-            b.append(c);
-        }
-        return b.toString();
+    /** Whether {@code c} may be in a token (RFC 9110 section 5.6.2). */
+    private static boolean isToken(char c) {
+        return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || "!#$%&'*+-.^_`|~".indexOf(c) >= 0;
     }
 
     // ---------------------------------------------------------------------------------------

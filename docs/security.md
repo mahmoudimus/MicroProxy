@@ -533,6 +533,10 @@ java -jar microproxy.jar --server --proxy-auth-file users.txt \
   `unknown`, `_hidden`, an empty one, a host name, a number, or a bad port (`0080`, `+80`, `0`, over 65535).
 - IPv4 is dotted decimal without leading zeros. IPv6 is standard text, in brackets in `Forwarded`. A port may follow:
   `203.0.113.9:4711`, `[2001:db8::1]:4711`. Nothing is looked up.
+- In `Forwarded`, an element that is no list of `name=value`, or that has two `for=` or two `proto=`, ends the walk too. Other
+  names are not looked at: `host=` may be empty, and `by=` may come twice.
+- Lines are read from their end as well. A hop may append to what the client sent without checking it: a quote the client
+  leaves open does not hide the hop's own part.
 - Only the last 64 entries are read.
 - `getDirectClientAddress()` (`%DOWNSTREAM_DIRECT_REMOTE_ADDRESS%`) is the TCP peer.
 - `ClientDetails.getClientAddress()` is the connection's: the PROXY header's source, else the peer.
