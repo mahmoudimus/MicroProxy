@@ -468,16 +468,13 @@ public final class CertificateFiles implements SslContextSource {
         String problem = problems.isEmpty() ? null : String.join("; ", problems);
         if (before == null && problem != null) throw new IOException(problem);
         String everybody = cas == null ? null : publicCa(cas);
-        if (everybody != null && (before == null || publicCa(before.clientCas) == null)) {
+        // (With one from the start the proxy says so itself, with what else weakens it.)
+        if (everybody != null && before != null && publicCa(before.clientCas) == null) {
             String said = "the clients' CA " + everybody + " in " + clientCa + " is a public one, or of one: anybody can get"
                     + " a certificate from it";
-            if (before == null) {
-                LOG.log(Level.WARNING, said);
-            } else {
-                // (Not while the proxy runs: it might not have started with it.)
-                problem = problem == null ? said : problem + "; " + said;
-                cas = null;
-            }
+            // (Not while the proxy runs: it might not have started with it.)
+            problem = problem == null ? said : problem + "; " + said;
+            cas = null;
         }
         if (certificates == null) certificates = before.certificates;
         if (cas == null) cas = before.clientCas;

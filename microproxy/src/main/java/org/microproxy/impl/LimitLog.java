@@ -36,17 +36,10 @@ final class LimitLog {
                     + " ones (max_header_size, max_initial_line_length, max_request_headers_kb, or the header list limits of"
                     + " HTTP/2 and HTTP/3): those are refused (raise -Xmx)", name, String.valueOf(room / HeadRoom.COPIES >> 10));
         }
-        if (limits.global() == 0) {
-            LOG.log(Level.WARNING, "{0} has no limit on client connections (global_downstream_max_connections is 0): clients"
-                    + " can use up its memory and file descriptors", name);
-        } else if (workedOut) {
+        if (limits.global() != 0 && workedOut) {
             LOG.log(Level.INFO, "{0} holds at most {1} client connections, {2} MB of memory for them (from the heap and file"
                     + " descriptors; --global-downstream-max-connections sets it)", name, String.valueOf(limits.global()),
                     String.valueOf(limits.bytes() >> 20));
-        }
-        if (limits.perClient() == 0 && limits.global() != 0) {
-            LOG.log(Level.WARNING, "{0} has no limit on the connections of one client (max_connections_per_client is 0): one"
-                    + " client can take all places", name);
         }
     }
 

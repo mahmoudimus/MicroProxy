@@ -137,10 +137,12 @@ public final class HttpLogger implements HttpFiltersSource {
     private final String view;
     private final AtomicBoolean sinkFailed = new AtomicBoolean();
     private final AtomicBoolean loggerFailed = new AtomicBoolean();
+    private final boolean redactsNothing;
     /** The number of requests seen on each client connection. */
     private final Map<FlowContext, AtomicLong> sequences = Collections.synchronizedMap(new WeakHashMap<>());
 
     private HttpLogger(Builder b) {
+        redactsNothing = b.redactedHeaders.stream().noneMatch("Authorization"::equalsIgnoreCase);
         level = b.level;
         format = b.format;
         redactedHeaders = lowerCase(b.redactedHeaders);
@@ -1080,6 +1082,11 @@ public final class HttpLogger implements HttpFiltersSource {
         List<String> pairs = new ArrayList<>(headers.size());
         for (Header h : headers) pairs.add("[" + Json.string(h.name) + "," + Json.string(h.value) + "]");
         return Json.array(pairs);
+    }
+
+    /** {@return whether logins show in what it logs, as after {@link Builder#redactNothing()}} */
+    public boolean redactsNothing() {
+        return redactsNothing;
     }
 
     /** Configures an {@link HttpLogger}. */

@@ -76,12 +76,4 @@ final class HookFailures {
         }
         return false;
     }
-
-    /** What an operator who chose {@code hook_failure_mode_allow} is told as the proxy starts, or null. */
-    String warning() {
-        return !allow ? null : "hook_failure_mode_allow is on: WebSocket frames and messages, HTTP/2 and HTTP/3 frames, and"
-                + " the bytes of TCP, UDP and QUIC flows pass unjudged when the hook that is to judge them fails, runs out"
-                + " of its time or cannot read them, and HTTPS is tunnelled unseen when the decision to intercept it"
-                + " fails. A client can make most hooks fail";
-    }
 }

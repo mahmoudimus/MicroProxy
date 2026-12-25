@@ -56,6 +56,13 @@ public record BootstrapView(
     }
 
 
+    /** The settings of a server of {@code bootstrap}'s that weaken a protection ({@link SecurityWarnings}), which is not started. */
+    public static List<String> securityWarnings(HttpProxyServerBootstrap bootstrap) {
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap;
+        return SecurityWarnings.of(b, SecurityWarnings.Seen.of(b)).stream()
+                .map(SecurityWarnings.Warning::setting).toList();
+    }
+
     public static BootstrapView of(HttpProxyServerBootstrap bootstrap) {
         DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap;
         return new BootstrapView(b.name, b.address(), b.allowLocalOnly, b.transparent, b.idleConnectionTimeout,

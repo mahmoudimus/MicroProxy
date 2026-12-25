@@ -116,8 +116,8 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `allow_requests_to_origin_server` | accept origin-form requests | `false` |
 | `originate_tls` | fetch `https://` URIs that clients ask a forward proxy for without `CONNECT` over TLS the proxy opens itself; `false` refuses them with `400` (see [TLS origination](../guides/forward-proxy.md#tls-origination-https-uris-without-connect)) | `true` |
 | `allow_proxy_protocol` / `send_proxy_protocol` | PROXY protocol in / out | `false` |
-| `allow_proxy_protocol` = `off` / `required` / `optional` | the incoming mode by name (`required` is `true`); `optional` reads a header only when a connection starts with one, and lets any client name any source address (see [PROXY protocol](../guides/forward-proxy.md#proxy-protocol)). Any value other than these and the booleans is an error | `off` |
-| `proxy_protocol_trusted_sources` | comma-separated IP addresses or CIDR ranges (the load balancers) whose PROXY headers count; a header from another peer closes its connection | any peer |
+| `allow_proxy_protocol` = `off` / `required` / `optional` | the incoming mode by name (`required` is `true`); `optional` reads a header only when a connection starts with one (see [PROXY protocol](../guides/forward-proxy.md#proxy-protocol)). Any value other than these and the booleans is an error | `off` |
+| `proxy_protocol_trusted_sources` | comma-separated IP addresses or CIDR ranges (the load balancers) whose PROXY headers count; a header from another peer closes its connection. Needed with `allow_proxy_protocol`. `any`, alone, is every peer: insecure, with a warning | none: the proxy does not start |
 | `trusted_proxies` | comma-separated IP addresses or CIDR ranges of the hops whose `X-Forwarded-For` or `Forwarded` name the client (the right-most untrusted address) | none |
 | `trusted_proxy_header` | the header the trusted hops write, `x-forwarded-for` or `forwarded`; the other is ignored | `x-forwarded-for` |
 | `proxy_auth_file` | a file of Basic proxy credentials, `user:password` lines with optional `source=`, `upstream=` and `ports=` bindings ([Credential binding](../security.md#credential-binding)) | none |
@@ -224,7 +224,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `admin_port` / `admin_address` | serve the [admin API](../observability/admin.md#admin-interface) on this port of `127.0.0.1` / on this `host:port` (implies `metrics`) | off |
 | `admin_token` | the token the admin API requires on every path but `/ready` | none |
 | `admin_insecure` | allow an `admin_address` that is not loopback without an `admin_token`; startup logs a warning (without it, the proxy refuses to start) | `false` |
-| `stats_port` / `stats_address` | serve the read-only [stats listener](admin-api.md#stats-listener) (`/stats`, `/stats/prometheus`, `/ready`, `/live`, no token) on this port of every address / on this `host:port` (implies `metrics`) | off |
+| `stats_port` / `stats_address` | serve the read-only [stats listener](admin-api.md#stats-listener) (`/stats`, `/stats/prometheus`, `/ready`, `/live`, no token) on this port of `127.0.0.1` / on this `host:port` (implies `metrics`) | off |
 | `stats_paths` | more paths for the stats listener: `/metrics=/stats/prometheus, /health/liveness=/live` | none |
 | `drain_time` | seconds a drain lasts, and stopping lets exchanges finish (see [Lifecycle, draining and shutdown](../observability/admin.md#lifecycle-draining-and-shutdown)) | `10` |
 | `drain_strategy` | `gradual` or `immediate` | `gradual` |

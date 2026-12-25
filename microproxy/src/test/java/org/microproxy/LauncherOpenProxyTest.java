@@ -202,10 +202,10 @@ class LauncherOpenProxyTest {
     void aRelaysBackendsWithoutAnAccessRuleAreNamed() throws IOException {
         String relay = "--port 0 --mode relay --tunnel-port 0 --tunnel-tokens TOKENS --listener-keystore SITE"
                 + " --listener-keystore-password secret";
-        String warning = "no access rule: ";
+        String warning = "setting=tunnel_user_auth";
         List<String> records = logged(relay + " --tunnel-backends wiki --tunnel-backend-access wiki=public", warning);
         assertEquals(1, records.size(), records.toString());
-        assertTrue(records.getFirst().contains(warning + "notebooks ("), records.toString());
+        assertTrue(records.getFirst().contains("the backends notebooks without"), records.toString());
         assertEquals(List.of(), logged(relay + " --tunnel-user-auth USERS", warning));
     }
 

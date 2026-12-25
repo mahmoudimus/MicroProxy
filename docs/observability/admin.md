@@ -26,13 +26,13 @@ The [admin reference](../reference/admin-api.md) lists every path and flag. The 
 The admin API can drain and stop the proxy, so it listens on `127.0.0.1` unless you say otherwise.
 
 - **Another address needs a token.** Without one the proxy refuses to start. `--admin-insecure` allows it all the same, and
-  logs a warning.
+  logs [a warning](../security.md#settings-that-weaken-a-protection).
 - **Give the token** with `--admin-token-file`, which keeps it out of the process list, or `--admin-token`. Every path but
   `/ready` then asks for `Authorization: Bearer <token>`.
 - **It speaks plain HTTP.** To reach it from elsewhere, bind it to a private address with a token. Or tunnel to it, with
   `kubectl port-forward` or SSH.
 - **For Prometheus and probes,** use the read-only [stats listener](../reference/admin-api.md#stats-listener)
-  (`--stats-port 9902`). It cannot change the proxy.
+  (`--stats-address 0.0.0.0:9902`). It cannot change the proxy.
 - **Secrets are redacted** in `/config_dump` and `/server_info`.
 
 <details markdown>
@@ -169,7 +169,7 @@ The kubelet probes the pod's address, which is why the admin listener is on ever
 
 To keep it on loopback, probe something else:
 
-- the stats listener (`--stats-port 9902`), with `/ready`, `/live` and `/stats/prometheus`;
+- the stats listener on the pod's address (`--stats-address 0.0.0.0:9902`), with `/ready`, `/live` and `/stats/prometheus`;
 - `exec` with `curl -sf localhost:9901/ready`;
 - `--health-check-path /healthz` and `httpGet: {path: /healthz, port: 8080}`, which also fails while draining.
 

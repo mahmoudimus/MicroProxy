@@ -160,12 +160,14 @@ final class ProxyProtocol {
 
     /**
      * The peers whose PROXY headers are honored ({@code withProxyProtocolTrustedSources}): IP
-     * addresses and CIDR ranges, parsed strictly (no host names, so no DNS lookups). Empty trusts
-     * every peer.
+     * addresses and CIDR ranges, parsed strictly (no host names, so no DNS lookups). {@link #NONE}
+     * trusts no peer, {@link #ANY} every one.
      */
     static final class TrustedSources {
 
-        static final TrustedSources ALL = new TrustedSources(List.of(), List.of());
+        static final TrustedSources NONE = new TrustedSources(List.of(), List.of());
+        /** The entry {@code any}, on its own. */
+        static final TrustedSources ANY = new TrustedSources(List.of(), List.of("any"));
 
         private static final Pattern IPV4 = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
         /** Hex digits and colons (dots for an embedded IPv4 address): parsed as a literal, never looked up. */
@@ -183,12 +185,16 @@ final class ProxyProtocol {
         }
 
         /**
-         * Parses {@code sources}: each an IP address or a CIDR range.
+         * Parses {@code sources}: each an IP address or a CIDR range, or {@code any} alone.
          *
          * @throws IllegalArgumentException for an entry that is neither
          */
         static TrustedSources parse(List<String> sources) {
-            return parse(sources, "PROXY protocol trusted source");
+            List<String> given = sources.stream().map(String::strip).filter(s -> !s.isEmpty()).toList();
+            if (given.stream().noneMatch(s -> s.equalsIgnoreCase("any"))) return parse(given, "PROXY protocol trusted source");
+            if (given.size() == 1) return ANY;
+            throw new IllegalArgumentException("a PROXY protocol trusted source of any is every peer: name it alone, or the"
+                    + " load balancers");
         }
 
         /** As {@link #parse(List)}, for a list that is called {@code label} in errors. */
@@ -257,9 +263,14 @@ final class ProxyProtocol {
             return bytes;
         }
 
-        /** Whether every peer is trusted (no sources were given). */
-        boolean all() {
-            return ranges.isEmpty();
+        /** Whether no source was given. */
+        boolean none() {
+            return entries.isEmpty();
+        }
+
+        /** Whether every peer is trusted. */
+        boolean any() {
+            return this == ANY;
         }
 
         /** The entries as given (stripped), for configuration dumps. */
@@ -269,7 +280,7 @@ final class ProxyProtocol {
 
         /** Whether headers from {@code peer} are honored. */
         boolean trusts(InetSocketAddress peer) {
-            if (ranges.isEmpty()) return true;
+            if (any()) return true;
             if (peer == null || peer.getAddress() == null) return false;
             byte[] address = normalize(peer.getAddress());
             for (Range range : ranges) {
@@ -278,6 +289,40 @@ final class ProxyProtocol {
                 }
             }
             return false;
+        }
+
+        /**
+         * Whether at least half of the IPv4 addresses, or of the IPv6 ones for the Internet ({@code
+         * 2000::/3}), are trusted: blocks count together, and those within others not twice.
+         */
+        boolean halfOfTheInternet() {
+            return any() || half(4, new byte[4], 0) || half(16, new byte[] {0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 3);
+        }
+
+        /** Whether the ranges with addresses of {@code length} bytes have half of the block {@code network/prefix}. */
+        private boolean half(int length, byte[] network, int prefix) {
+            int bits = length * 8;
+            java.math.BigInteger first = new java.math.BigInteger(1, network);
+            java.math.BigInteger end = first.add(java.math.BigInteger.ONE.shiftLeft(bits - prefix));
+            List<java.math.BigInteger[]> blocks = new ArrayList<>();
+            for (Range r : ranges) {
+                if (r.network().length != length) continue;
+                // (An address with bits beyond the prefix names its block all the same.)
+                java.math.BigInteger from = new java.math.BigInteger(1, r.network()).shiftRight(bits - r.prefixLength())
+                        .shiftLeft(bits - r.prefixLength());
+                java.math.BigInteger to = from.add(java.math.BigInteger.ONE.shiftLeft(bits - r.prefixLength()));
+                blocks.add(new java.math.BigInteger[] {from.max(first), to.min(end)});
+            }
+            blocks.sort(java.util.Comparator.comparing(b -> b[0]));
+            java.math.BigInteger covered = java.math.BigInteger.ZERO;
+            java.math.BigInteger at = first;
+            for (java.math.BigInteger[] b : blocks) {
+                java.math.BigInteger from = b[0].max(at);
+                if (b[1].compareTo(from) <= 0) continue;
+                covered = covered.add(b[1].subtract(from));
+                at = b[1];
+            }
+            return covered.shiftLeft(1).compareTo(end.subtract(first)) >= 0;
         }
 
         private static boolean samePrefix(byte[] a, byte[] b, int bits) {

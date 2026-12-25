@@ -695,7 +695,8 @@ class ClientMemoryLimitsTest {
     @Test
     void behindTheProxyProtocolTheSourceIsCounted() throws Exception {
         String target = origin();
-        proxy = bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED).withMaxConnectionsPerClient(1).start();
+        proxy = bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED).withProxyProtocolTrustedSources("127.0.0.1")
+                .withMaxConnectionsPerClient(1).start();
         String get = "GET http://" + target + "/ HTTP/1.1\r\nHost: " + target + "\r\n\r\n";
         Socket a = open();
         assertEquals(200, RawProxyClient.exchange(a, "PROXY TCP4 203.0.113.1 198.51.100.1 1000 80\r\n" + get).status());
@@ -845,7 +846,7 @@ class ClientMemoryLimitsTest {
     void aSilentConnectionMakesRoom() throws Exception {
         String target = origin();
         proxy = bootstrap().withGlobalDownstreamMaxConnections(4).withMaxConnectionsPerClient(4)
-                .withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED).start();
+                .withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED).withProxyProtocolTrustedSources("127.0.0.1").start();
         List<Socket> silent = new ArrayList<>();
         for (int i = 1; i <= 4; i++) {
             int n = i;
@@ -864,7 +865,8 @@ class ClientMemoryLimitsTest {
     /** A clone's own trusted proxies are left out of its limit per client, whoever began the counts. */
     @Test
     void aClonesNamedAddressesAreItsOwn() throws Exception {
-        proxy = bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED).withMaxConnectionsPerClient(1)
+        proxy = bootstrap().withAcceptProxyProtocol(ProxyProtocolMode.REQUIRED).withProxyProtocolTrustedSources("127.0.0.1")
+                .withMaxConnectionsPerClient(1)
                 .withSharedClientAddresses("203.0.113.0/24").start();
         HttpProxyServer clone = proxy.clone().withSharedClientAddresses("198.51.100.0/24").start();
         try {

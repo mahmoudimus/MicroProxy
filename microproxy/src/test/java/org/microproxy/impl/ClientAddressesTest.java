@@ -56,7 +56,7 @@ class ClientAddressesTest {
     @Test
     void noTrustedHopsMeansTheHeadersAreNeverRead() throws Exception {
         InetSocketAddress peer = at("10.0.0.1", 1);
-        assertSame(peer, ClientAddresses.derive(peer, ProxyProtocol.TrustedSources.ALL, ClientAddresses.Header.X_FORWARDED_FOR, List.of("203.0.113.9"), List.of()));
+        assertSame(peer, ClientAddresses.derive(peer, ProxyProtocol.TrustedSources.NONE, ClientAddresses.Header.X_FORWARDED_FOR, List.of("203.0.113.9"), List.of()));
         assertSame(peer, ClientAddresses.derive(peer, null, ClientAddresses.Header.X_FORWARDED_FOR, List.of("203.0.113.9"), List.of()));
         assertNull(ClientAddresses.derive(null, TRUSTED, ClientAddresses.Header.X_FORWARDED_FOR, List.of("203.0.113.9"), List.of()));
     }

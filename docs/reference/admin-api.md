@@ -17,7 +17,7 @@ model, server states and draining.
 | `/server_info` | GET | JSON: the version, state, uptime (`uptime_current_epoch`), listeners, the features in use (`h2`, `h2c`, `h3`, `quic`, `socks`, `masque`, `mitm`, `transparent`, `reverse_proxy`, `cache`, `replay`, `scripting`, `tracing`, ...), the drain settings, the JVM, and the command line, secrets redacted |
 | `/listeners` | GET | a line per listener, `name::address::transport::protocols` (`edge::127.0.0.1:8080::tcp::http/1.1,h2c`), and `::not_accepting` after one that has stopped, or whose last accept failed; a relay's tunnel port is `<name>_tunnel` (`edge_tunnel::0.0.0.0:8443::tcp::tls,http/1.1,microproxy-tunnel/1`); `?format=json` |
 | `/clusters` | GET | a line per cluster stat, `cluster::stat::value`, for `direct`, the chained proxies, `cache`, `replay` and, with `--stats-per-host`, each server; with the shared pool's state on `direct`; `?format=json` (histograms as count, p50 and p99) |
-| `/config_dump` | GET | JSON: the configuration in effect (listener, modes, timeouts, limits, pool, chained proxies, HTTP/2 and HTTP/3 options, TLS, interception, filters, `filter_configs` (for each script, `filter_config_hook`: whether it defines [`filter_config`](../guides/scripting.md#per-route-filter-config); for each local rate limiter, `per_route`: the per-route config last seen under each name, up to 1024 names, as `name` and `config` text), trackers, tracer, stats, drain, health check, a relay's or an agent's reverse tunnels, a reverse proxy's routes and clusters (`reverse_routes`), admin, command line), every secret `[redacted]`: tunnel tokens among them; `destination_policy` lists the allowances (`permit_all`, `allowed_cidrs`, `allowed_hosts`) |
+| `/config_dump` | GET | JSON: the configuration in effect (`security_warnings`: [what weakens a protection](../security.md#settings-that-weaken-a-protection); listener, modes, timeouts, limits, pool, chained proxies, HTTP/2 and HTTP/3 options, TLS, interception, filters, `filter_configs` (for each script, `filter_config_hook`: whether it defines [`filter_config`](../guides/scripting.md#per-route-filter-config); for each local rate limiter, `per_route`: the per-route config last seen under each name, up to 1024 names, as `name` and `config` text), trackers, tracer, stats, drain, health check, a relay's or an agent's reverse tunnels, a reverse proxy's routes and clusters (`reverse_routes`), admin, command line), every secret `[redacted]`: tunnel tokens among them; `destination_policy` lists the allowances (`permit_all`, `allowed_cidrs`, `allowed_hosts`) |
 | `/certs` | GET | JSON: the TLS listener's certificates in use (file, subject, serial number, names, days until expiry), the CAs of its clients, when the files were read (`last_loaded`), and why the last reload failed (`reload_failure`, else `null`); never a key |
 | `/reload_certs` | POST | reads the listener's [certificate files](../guides/forward-proxy.md#renewed-certificates) again now: `200`, or `500` and the reason when one cannot be used, and what it held stays in use; `400` when the listener has none |
 | `/tunnels` | GET | a relay's connected [reverse-tunnel](../guides/reverse-tunnels.md#observability) agents, a line per agent, `backend::agent_id::address::age_seconds=<s>::active_streams=<n>::requests=<n>`, then `::instance=<id>` for one that named its [instance](../guides/reverse-tunnels.md#affinity) and `::going_away` for one that takes no new streams; `::kind=inverting-proxy` marks an [agent of google/inverting-proxy](../guides/reverse-tunnels.md#agents-of-googleinverting-proxy); `?format=json` gives `{"backends": [{"name", "agents": [{"agent_id", "kind" (only for those), "instance" (only when named), "remote_address", "connected_at", "age_seconds", "active_streams", "requests", "going_away"}]}]}`. Empty on a proxy that is no relay |
@@ -78,6 +78,10 @@ kubelet's probes connect to the pod's address. The stats listener (`withStatsLis
 needs no token, and it never reads a request's body. Any other path gets `404`, any other method
 `405`. It can run alongside the admin listener or alone, and turns metrics on.
 
+`--stats-port` listens on `127.0.0.1`. For Prometheus or a kubelet that connects from elsewhere, use `--stats-address
+0.0.0.0:9902` or one address. Whoever can reach it can read the stats, so the proxy logs [a
+warning](../security.md#settings-that-weaken-a-protection).
+
 `withStatsListenerPaths` (`--stats-paths`, `stats_paths`) adds paths that answer as one of those
 four, so that the listener fits the layout the platform expects; for Spring Boot Actuator's:
 
@@ -129,8 +133,8 @@ health checks from an answer.
 | `--admin-token <token>` | `admin_token` | require the token on every path but `/ready`; needed when the address is not loopback |
 | `--admin-token-file <file>` | | the same, from the file's first line (kept out of the process list) |
 | `--admin-insecure` | `admin_insecure` | start with an admin address that is not loopback and no token, with a warning (`withAdminInsecure(true)`); `/config_dump` shows it as `admin.insecure` |
-| `--stats-port <port>` | `stats_port` | serve the read-only [stats listener](#stats-listener) on this port of every address (0 for any free port) |
-| `--stats-address <host:port>` | `stats_address` | on one address |
+| `--stats-port <port>` | `stats_port` | serve the read-only [stats listener](#stats-listener) on this port of `127.0.0.1` (0 for any free port) |
+| `--stats-address <host:port>` | `stats_address` | on this address, with a warning if it is not loopback |
 | `--stats-paths <paths>` | `stats_paths` | more paths for it, `<path>=<stats path>` pairs, comma-separated |
 | `--drain-time <seconds>` | `drain_time` | how long a drain lasts, and how long stopping lets exchanges finish (default 10) |
 | `--drain-strategy <strategy>` | `drain_strategy` | `gradual` (the default) or `immediate` |

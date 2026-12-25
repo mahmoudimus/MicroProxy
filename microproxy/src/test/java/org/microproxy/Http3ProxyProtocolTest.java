@@ -80,7 +80,7 @@ class Http3ProxyProtocolTest {
     @Test
     void aClientIsNotServedOverHttp3ThatIsRefusedOverTcp() throws Exception {
         try {
-            proxy = launch("--accept-proxy-protocol");
+            proxy = launch("--accept-proxy-protocol", "--proxy-protocol-trusted-sources", "127.0.0.1");
         } catch (IllegalStateException e) {
             assertTrue(e.getMessage().contains("--accept-proxy-protocol") && e.getMessage().contains("--" + DELIBERATE), e.getMessage());
             return; // refused at start: nobody is served
@@ -92,7 +92,8 @@ class Http3ProxyProtocolTest {
     @Test
     void theTransparentQuicPortIsNoWayRoundEither() {
         HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withTransparent(true).withTransparentQuicPort(0)
-                .withManInTheMiddle(new CertificateAuthorityMitmManager(CA)).withAcceptProxyProtocol(true);
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(CA)).withAcceptProxyProtocol(true)
+                .withProxyProtocolTrustedSources("127.0.0.1");
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> proxy = b.start());
         assertTrue(e.getMessage().startsWith("every TCP connection must start with a PROXY header")
                 && e.getMessage().contains("--transparent-quic-port") && e.getMessage().contains("--" + DELIBERATE), e.getMessage());
@@ -102,9 +103,9 @@ class Http3ProxyProtocolTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void theOptionMakesItDeliberateButInvitesNobody(boolean flag) throws Exception {
-        Path config = Files.writeString(dir.resolve("p.properties"), "allow_proxy_protocol=true\n"
+        Path config = Files.writeString(dir.resolve("p.properties"), "allow_proxy_protocol=true\nproxy_protocol_trusted_sources=127.0.0.1\n"
                 + DELIBERATE.replace('-', '_') + "=true\n");
-        proxy = flag ? launch("--accept-proxy-protocol", "--" + DELIBERATE) : launch("--config", config.toString());
+        proxy = flag ? launch("--accept-proxy-protocol", "--proxy-protocol-trusted-sources", "127.0.0.1", "--" + DELIBERATE) : launch("--config", config.toString());
         assertThrows(IOException.class, () -> overTcp(""));
         assertEquals(200, overHttp3());
         RawProxyClient.Response r = overTcp("PROXY TCP4 192.0.2.1 192.0.2.2 1 2\r\n");
@@ -115,7 +116,7 @@ class Http3ProxyProtocolTest {
     /** An optional header is none that a client must have: whoever sends none is served over TCP too. */
     @Test
     void anOptionalHeaderAndHttp3GoTogether() throws Exception {
-        proxy = launch("--proxy-protocol-mode", "optional");
+        proxy = launch("--proxy-protocol-mode", "optional", "--proxy-protocol-trusted-sources", "127.0.0.1");
         assertEquals(200, overHttp3());
         assertTrue(overTcp("").headers().get("alt-svc").startsWith("h3="), "advertised as without the header");
     }

@@ -1578,7 +1578,8 @@ public interface HttpProxyServerBootstrap {
     /**
      * Require a PROXY protocol (v1 or v2) header on every inbound connection: the same as {@link
      * #withAcceptProxyProtocol(ProxyProtocolMode)} with {@link ProxyProtocolMode#REQUIRED}, or
-     * {@link ProxyProtocolMode#OFF} for {@code false}.
+     * {@link ProxyProtocolMode#OFF} for {@code false}. It needs {@link
+     * #withProxyProtocolTrustedSources}.
      *
      * <p>QUIC connections have no such header: starting fails with HTTP/3 ({@link #withHttp3}) or
      * transparent QUIC ({@link #withTransparentQuicPort}) too, unless {@link
@@ -1598,9 +1599,8 @@ public interface HttpProxyServerBootstrap {
      * Once a connection's first byte has come, the rest of a header must arrive within 5 seconds
      * (or the idle timeout, if shorter), or the connection is closed.
      *
-     * <p>{@link ProxyProtocolMode#OPTIONAL} lets any client that can reach the listener claim any
-     * source address: use it only behind a load balancer on a trusted network, ideally with
-     * {@link #withProxyProtocolTrustedSources} naming the load balancers.
+     * <p>Limits, logs, bindings of credentials and rules believe that address, so the server starts
+     * only if {@link #withProxyProtocolTrustedSources} says from which peers a header counts.
      *
      * @param mode {@link ProxyProtocolMode#OFF} (the default), {@link ProxyProtocolMode#REQUIRED}
      *     or {@link ProxyProtocolMode#OPTIONAL}
@@ -1621,9 +1621,13 @@ public interface HttpProxyServerBootstrap {
      * proxy. A connection from another peer that starts with a PROXY header is closed, whichever
      * the mode; with {@link ProxyProtocolMode#REQUIRED} every connection from another peer is
      * closed, and with {@link ProxyProtocolMode#OPTIONAL} one without a header is served as it
-     * came. None (the default) honors headers from every peer.
+     * came. With none (the default) a server that accepts PROXY headers does not start.
      *
-     * @param sources IP addresses or CIDR ranges; none to trust every peer
+     * <p>{@code any}, alone, honors headers from every peer: whoever can reach the listener can then
+     * claim any address. Only for a listener that nothing but load balancers can reach. It logs a
+     * warning.
+     *
+     * @param sources IP addresses or CIDR ranges, or {@code any} alone
      * @return this bootstrap
      * @throws IllegalArgumentException if an entry is not an IP literal or a CIDR range
      */
@@ -2126,7 +2130,9 @@ public interface HttpProxyServerBootstrap {
      * {@code /live}, as the admin listener answers them ({@code GET} and {@code HEAD}); {@code /}
      * lists them. Nothing it answers changes the proxy, it needs no token and it never reads a
      * request's body, so it may listen on the pod's address for Prometheus and for probes while the
-     * {@linkplain #withAdmin admin listener}, which can stop the proxy, stays on loopback. It turns
+     * {@linkplain #withAdmin admin listener}, which can stop the proxy, stays on loopback. Whoever
+     * can reach the address can read the stats, though, with the names of servers, backends and
+     * users in them: an address that is not loopback logs a warning. It turns
      * {@linkplain #withMetrics metrics} on. Null (the default) means no stats listener.
      *
      * @param address the address to listen on (port 0 for any free port), or null for none

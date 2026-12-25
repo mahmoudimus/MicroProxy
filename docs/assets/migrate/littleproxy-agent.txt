@@ -13,7 +13,7 @@ Rules:
 - Never turn a protection off without asking: `DestinationPolicy.permitAll()`, `--allow-all-destinations`,
   `SslContexts.trustAll()`, `--mitm-trust-all`, `--admin-insecure`, `--server`, `withAllowLocalOnly(false)`,
   `--connect-any-port`, `--connect-ip-literals`, `--allow-chunked-length`, `--allow-trace`,
-  `--proxy-protocol-mode optional`, and a limit or timeout of 0, or their counterparts in Java and in properties files.
+  `--proxy-protocol-trusted-sources any`, and a limit or timeout of 0, or their counterparts in Java and in properties files.
 - Do not guess a method. Look it up in the version the recipe put into the build file, for example in its sources:
 
   ```bash
@@ -204,7 +204,7 @@ LittleProxy is started with `./run.bash` or the class `org.littleshoot.proxy.Lau
 | `--proxy_alias x` | `--proxy-alias x` |
 | `--dnssec true`, `--transparent true` | `--dnssec`, `--transparent` |
 | `--allow_requests_to_origin_server true` | `--allow-requests-to-origin-server` |
-| `--allow_proxy_protocol true` | `--accept-proxy-protocol` |
+| `--allow_proxy_protocol true` | `--accept-proxy-protocol --proxy-protocol-trusted-sources <the load balancers>`: ask for the addresses |
 | `--send_proxy_protocol true` | `--send-proxy-protocol` |
 | `--throttle_read_bytes_per_second r`, `--throttle_write_bytes_per_second w` | `--throttle r w` |
 | `--activity_log_format f` | `--activity-log-format f` |

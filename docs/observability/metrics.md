@@ -15,12 +15,13 @@ http.edge.downstream_rq_2xx: 1042
 http.edge.downstream_rq_5xx: 3
 ```
 
-`--stats-port` serves the stats, read-only and without a token, on every address. The [admin interface](admin.md) serves
-them too.
+`--stats-port` serves the stats, read-only and without a token, on this machine only. The [admin interface](admin.md)
+serves them too.
 
 ## Send them somewhere
 
-**Prometheus** scrapes `/stats/prometheus`:
+**Prometheus** scrapes `/stats/prometheus`. If it runs on another machine, open an address for it, such as
+`--stats-address 10.0.0.5:9902`. Whoever can reach that address can read the stats, so let in only Prometheus:
 
 ```yaml
 scrape_configs:

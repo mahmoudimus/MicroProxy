@@ -439,7 +439,7 @@ class HookFailureTest {
             @Override
             public void close() {}
         };
-        Logger logger = Logger.getLogger("org.microproxy.impl.DefaultHttpProxyServer");
+        Logger logger = Logger.getLogger("org.microproxy.impl.SecurityWarnings");
         logger.addHandler(handler);
         closeables.add(() -> logger.removeHandler(handler));
         start(TestBootstrap.bootstrap(), null);

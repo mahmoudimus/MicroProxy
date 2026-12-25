@@ -164,12 +164,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     boolean allowTrace;
     org.microproxy.RequestDecompression requestDecompression;
     ProxyProtocolMode proxyProtocolMode = ProxyProtocolMode.OFF;
-    /** The peers whose PROXY headers are honored; empty for every peer. */
-    ProxyProtocol.TrustedSources proxyProtocolTrustedSources = ProxyProtocol.TrustedSources.ALL;
-    /** The hops whose forwarding headers are believed; none by default ({@code ALL} here means: none given). */
-    ProxyProtocol.TrustedSources trustedProxies = ProxyProtocol.TrustedSources.ALL;
-    /** The addresses that many clients share; empty ({@code ALL}) for none. */
-    ProxyProtocol.TrustedSources sharedClientAddresses = ProxyProtocol.TrustedSources.ALL;
+    /** The peers whose PROXY headers are honored; the server does not start without any where it accepts them. */
+    ProxyProtocol.TrustedSources proxyProtocolTrustedSources = ProxyProtocol.TrustedSources.NONE;
+    /** The hops whose forwarding headers are believed; none by default. */
+    ProxyProtocol.TrustedSources trustedProxies = ProxyProtocol.TrustedSources.NONE;
+    /** The addresses that many clients share; none by default. */
+    ProxyProtocol.TrustedSources sharedClientAddresses = ProxyProtocol.TrustedSources.NONE;
     ClientAddresses.Header trustedProxyHeader = ClientAddresses.Header.X_FORWARDED_FOR;
     boolean sendProxyProtocol;
     /** Accept requests with both Transfer-Encoding and Content-Length (dropping the latter). */
@@ -197,6 +197,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     DownstreamConnectionLimits sharedAgentLimits;
     /** Envoy's circuit breakers per upstream ({@link #withCircuitBreakers}); off unless set. */
     CircuitBreakers circuitBreakers = CircuitBreakers.unlimited();
+    /** Whether somebody said so, rather than left them off. */
+    boolean circuitBreakersGiven;
     /** Envoy's retry policy for requests to servers ({@link #withRetryPolicy}); null for none. */
     RetryPolicy retryPolicy;
     /** Envoy's outlier detection ({@link #withOutlierDetection}); null for none. */
@@ -274,6 +276,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     org.microproxy.OverloadManager overloadManager;
     /** The command line, for the admin's {@code /server_info}. */
     List<String> commandLineOptions = List.of();
+    /** The {@link SecurityWarnings} the servers this one is a clone of have logged. */
+    final java.util.Set<String> securityWarningsTold = new java.util.HashSet<>();
 
     DefaultHttpProxyServerBootstrap() {}
 
@@ -365,6 +369,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.sharedDownstreamLimits = sharedDownstreamLimits;
         c.sharedAgentLimits = sharedAgentLimits;
         c.circuitBreakers = circuitBreakers;
+        c.circuitBreakersGiven = circuitBreakersGiven;
         c.retryPolicy = retryPolicy;
         c.outlierDetection = outlierDetection;
         c.poolIdleTimeout = poolIdleTimeout;
@@ -410,6 +415,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.readinessCheck = readinessCheck;
         c.overloadManager = overloadManager;
         c.commandLineOptions = commandLineOptions;
+        c.securityWarningsTold.addAll(securityWarningsTold);
         return c;
     }
 
@@ -948,7 +954,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("admin_token")) withAdminToken(p.getProperty("admin_token").strip());
         if (p.containsKey("admin_insecure")) withAdminInsecure(bool(p, "admin_insecure"));
         if (p.containsKey("stats_port")) {
-            withStatsListener(new InetSocketAddress(Integer.parseInt(p.getProperty("stats_port").strip())));
+            withStatsListener(statsPort(Integer.parseInt(p.getProperty("stats_port").strip())));
         }
         if (p.containsKey("stats_address")) withStatsListener(parseAddress(p.getProperty("stats_address")));
         if (p.containsKey("stats_paths")) {
@@ -1022,6 +1028,20 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         return v.equalsIgnoreCase("true") || v.equalsIgnoreCase("on") || v.equals("1");
     }
 
+    /**
+     * {@return where {@code --stats-port} listens: {@code port} of 127.0.0.1} It is that address even
+     * where Java prefers IPv6, whose loopback the documentation and scrapers do not name.
+     *
+     * @param port the port
+     */
+    public static InetSocketAddress statsPort(int port) {
+        try {
+            return new InetSocketAddress(java.net.InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), port);
+        } catch (java.net.UnknownHostException e) {
+            throw new AssertionError(e); // of an address of four bytes
+        }
+    }
+
     static InetSocketAddress parseAddress(String text) {
         String t = text.strip();
         if (t.endsWith(":0")) {
@@ -1046,25 +1066,32 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
      * Where anyone who can connect could use this proxy without a login: the listen address, which the UDP listeners
      * share, or null. A reverse proxy or a relay reaches the servers of its configuration only, so it is none. An
      * agent's requests come through its tunnels; a listener beyond loopback would be a way round the relay.
+     *
+     * @param publicClientCa whether anybody can get a certificate from the CA of the listener's clients
      */
-    private InetSocketAddress openAddress() {
+    InetSocketAddress openAddress(boolean publicClientCa) {
         if (relay != null || agent == null && (reverseProxy != null || reverseRoutes != null)) return null;
+        InetSocketAddress address = listenAddress();
+        boolean loopback = address.getAddress() != null && address.getAddress().isLoopbackAddress();
+        return loopback || clientsLogIn(publicClientCa) ? null : address;
+    }
+
+    /** The address a proxy with these settings is to listen on. */
+    InetSocketAddress listenAddress() {
         DefaultHttpProxyServerBootstrap started = this;
         if (agent != null) {
             started = copy();
             started.agentDefaults(); // as start() does: without a port an agent listens on loopback
         }
-        InetSocketAddress address = started.address();
-        boolean loopback = address.getAddress() != null && address.getAddress().isLoopbackAddress();
-        return loopback || clientsLogIn() ? null : address;
+        return started.address();
     }
 
     /** Whether every client has to show who it is, before anything is sent for it. The checks that count are here. */
-    private boolean clientsLogIn() {
+    private boolean clientsLogIn(boolean publicClientCa) {
         if (proxyAuthenticator != null) return true; // a script's too, which refuses once a reload takes the hook away
         // (A listener whose TLS needs a certificate serves nothing without: no SOCKS, no plain HTTP, no transparent QUIC.)
         if (sslContextSource instanceof org.microproxy.tls.CertificateFiles files && files.requiresClientCertificate()
-                && !files.clientCaIsPublic()) {
+                && !publicClientCa) {
             return true;
         }
         var authorization = org.microproxy.extras.ExternalAuthorization.find(filtersSource);
@@ -1077,34 +1104,24 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     }
 
     /**
-     * Refuses settings that make an open proxy, unless they say that it is meant. The launcher asks before it starts a
-     * proxy; code that embeds one decides by itself.
+     * Refuses settings that make an open proxy, unless they say that it is meant ({@link
+     * SecurityWarnings} tells of it then). The launcher asks before it starts a proxy; code that
+     * embeds one decides by itself.
      *
-     * @return what to warn about: who can use the proxy, or nothing
      * @throws IllegalStateException if anyone who can connect could use the proxy, naming the ways out
      */
-    public List<String> refuseOpenProxy() {
-        InetSocketAddress open = openAddress();
-        if (open != null) {
-            String who = "anyone who can reach " + AdminServer.hostPort(open);
-            if (allowOpenProxy) return List.of(who + " can use this proxy without a login (--allow-open-proxy)");
-            throw new IllegalStateException(agent != null
-                    ? who + " could use this agent's backend without the relay's login: leave out --port and --address,"
-                            + " or --server, or add --allow-open-proxy (allow_open_proxy=true) if that is meant"
-                    : who + " could use this proxy without a login" + (requiresClientCertificates()
-                            ? " (a certificate from the public CA of --listener-client-ca can be had by anybody)" : "")
-                            + ": add --proxy-auth-file <file>, or --allow-open-proxy"
-                            + " (allow_open_proxy=true) if that is meant");
-        }
-        List<String> warnings = new ArrayList<>();
-        if (relay != null && proxyAuthenticator == null && relay.userAuthenticator() == null) {
-            List<String> ruleless = relay.knownBackends().stream().filter(b -> !relay.backendAccess().containsKey(b)).sorted().toList();
-            if (!ruleless.isEmpty()) {
-                warnings.add("anyone can use these backends of the relay, which have no access rule: " + String.join(", ", ruleless)
-                        + " (--tunnel-user-auth, --tunnel-backend-access)");
-            }
-        }
-        return warnings;
+    public void refuseOpenProxy() {
+        InetSocketAddress open = openAddress(sslContextSource instanceof org.microproxy.tls.CertificateFiles files
+                && files.requiresClientCertificate() && files.clientCaIsPublic());
+        if (open == null || allowOpenProxy) return;
+        String who = "anyone who can reach " + AdminServer.hostPort(open);
+        throw new IllegalStateException(agent != null
+                ? who + " could use this agent's backend without the relay's login: leave out --port and --address,"
+                        + " or --server, or add --allow-open-proxy (allow_open_proxy=true) if that is meant"
+                : who + " could use this proxy without a login" + (requiresClientCertificates()
+                        ? " (a certificate from the public CA of --listener-client-ca can be had by anybody)" : "")
+                        + ": add --proxy-auth-file <file>, or --allow-open-proxy"
+                        + " (allow_open_proxy=true) if that is meant");
     }
 
     @Override
@@ -2044,6 +2061,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withCircuitBreakers(CircuitBreakers circuitBreakers) {
         this.circuitBreakers = Objects.requireNonNull(circuitBreakers, "circuitBreakers");
+        this.circuitBreakersGiven = true;
         return this;
     }
 

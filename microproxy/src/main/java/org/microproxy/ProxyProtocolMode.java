@@ -16,10 +16,8 @@ public enum ProxyProtocolMode {
     /**
      * A connection may start with a PROXY header: one that starts with a v1 ({@code "PROXY "}) or
      * v2 signature has it read, and any other is served as if PROXY protocol were off, its first
-     * bytes left as they came. Any client that can reach the listener can then claim any source
-     * address by sending a header, so use it only where the clients that can connect directly
-     * are trusted, or with {@link HttpProxyServerBootstrap#withProxyProtocolTrustedSources} naming
-     * the load balancers whose headers count.
+     * bytes left as they came. A connection with a header from a peer that {@link
+     * HttpProxyServerBootstrap#withProxyProtocolTrustedSources} does not name is closed.
      */
     OPTIONAL;
 
