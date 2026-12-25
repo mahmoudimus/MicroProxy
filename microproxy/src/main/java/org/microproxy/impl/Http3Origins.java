@@ -242,6 +242,7 @@ final class Http3Origins {
      * @param trust how the server's certificate is checked; null for the JDK's default trust store
      * @param replaySafe whether the request may go as 0-RTT data: safe to repeat, without a body
      * @param resolve the server's address (its port is replaced by the HTTP/3 one)
+     * @throws TimedLookups.TooManyLookups if the server's name was not looked up, as too many are
      * @throws IOException if the proxy is stopping
      */
     Http3UpstreamStream stream(String key, String hostAndPort, X509TrustManager trust, ClientFlowContext flow, String log,
@@ -397,7 +398,7 @@ final class Http3Origins {
      * the server's ticket allows that.
      */
     private Http3UpstreamConnection connect(String key, String hostAndPort, int port, X509TrustManager trust, Resolver resolve,
-            String log, boolean replaySafe, String routed, LongSupplier left) {
+            String log, boolean replaySafe, String routed, LongSupplier left) throws TimedLookups.TooManyLookups {
         Http3UpstreamConnection c = null;
         QuicClient own = null;
         boolean begun = false;
@@ -438,6 +439,8 @@ final class Http3Origins {
             if (Tls.TEST_HOOKS && hook != null) hook.accept(c);
             if (!publish(key, c)) throw new IOException("it takes no streams already");
             return c;
+        } catch (TimedLookups.TooManyLookups e) {
+            throw e; // (It says nothing of the server, and over TCP the name would be asked for again.)
         } catch (IOException | RuntimeException e) {
             // (Cut short by the exchange's own limit, it says nothing of the server.)
             boolean cut = left.getAsLong() <= 0;

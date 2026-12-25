@@ -507,6 +507,32 @@ class RequestMirrorTest {
         assertEquals(0, mirror.failed());
     }
 
+    /** A resolver that throws as it is asked for a request: the copy fails, its place is given back, the request goes on. */
+    @Test
+    void aResolverThatThrowsForARequestCostsNothingButTheCopy() {
+        RequestMirror mirror = RequestMirror.builder().target("http://127.0.0.1:9").maxInFlight(1).build()
+                .resolvingWith(new RequestMirror.TargetResolver() {
+                    @Override
+                    public InetSocketAddress resolve(String host, int port) {
+                        throw new AssertionError("not asked");
+                    }
+
+                    @Override
+                    public RequestMirror.TargetResolver forThisRequest() {
+                        throw new IllegalStateException("boom");
+                    }
+                });
+        for (int i = 1; i <= 3; i++) {
+            DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+            request.headers().set("Host", "api.example.com");
+            HttpFilters filters = mirror.filterRequest(request, null);
+            assertNull(filters.proxyToServerRequest(request));
+            filters.exchangeEnded(true);
+            assertEquals(0, mirror.active());
+            assertEquals(i, mirror.failed());
+        }
+    }
+
     /** As in Envoy, whose cache filter runs before the router: a cache hit is not copied, and opens no connection to the mirror. */
     @Test
     void aCacheHitIsNotCopied() throws Exception {
@@ -649,7 +675,10 @@ class RequestMirrorTest {
                 .withRequestMirror(mirror).plusFiltersSource(second).withHttpCache(cache)
                 .withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0)));
         HttpFiltersSource chain = BootstrapView.serverFilters(proxy);
-        assertEquals(List.of(first, second, mirror, cache), assertInstanceOf(HttpFiltersChain.class, chain).sources());
+        List<HttpFiltersSource> sources = assertInstanceOf(HttpFiltersChain.class, chain).sources();
+        // (The mirror is the proxy's own view of it, with its resolver.)
+        assertInstanceOf(RequestMirror.class, sources.get(2));
+        assertEquals(List.of(first, second, sources.get(2), cache), sources);
         assertNotNull(proxy.getStats().get("mirror.sent"), "its stats are registered");
 
         InetSocketAddress admin = proxy.getAdminAddress();

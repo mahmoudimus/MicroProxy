@@ -14,7 +14,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | cause | flag | details |
 |---|---|---|
 | connection refused, unreachable or timed out; a chained proxy refused the `CONNECT` (`ConnectFailed`, whose `reason()` and `chainedProxyStatus()` say how) | `UF` | `proxy_failure:connect_failed` |
-| the server's name did not resolve (`UnresolvedHost`) | `DF` | `proxy_failure:unresolved_host` |
+| the server's name did not resolve, or not in time (`UnresolvedHost`) | `DF` | `proxy_failure:unresolved_host` |
 | TLS with the server or a chained proxy failed (`TlsFailed`) | `UF`, and `%UPSTREAM_TRANSPORT_FAILURE_REASON%` (`TlsFailed.reason()`: `certificate_revoked: ...`) | `proxy_failure:tls_failed` |
 | the server did not answer in time (`ServerTimeout`) | `UT` | `proxy_failure:server_timeout` (`upstream_response_timeout` mid-response) |
 | a malformed response (`BadServerResponse`), one whose head has more fields than `max_headers_count` included | `UPE` | `proxy_failure:bad_server_response` |
@@ -22,7 +22,7 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the server closed before its response head was complete | `UC` | `proxy_failure:bad_server_response` |
 | the server reset or closed mid-response | `UR` | `upstream_reset_after_response_started` |
 | nowhere to send it (`NoRoute`) | `NR` | `proxy_failure:no_route` |
-| the shared pool was exhausted, an upstream's [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) was open, or a relay's agents stayed full (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
+| the shared pool was exhausted, an upstream's [circuit breaker](../guides/upstream-resilience.md#circuit-breakers) was open, a relay's agents stayed full, or too many [names were being looked up](../security.md#name-lookups) (`NoConnectionAvailable`) | `UO` | `proxy_failure:no_connection_available` |
 | the retry policy would have retried, but the upstream's `max_retries` circuit breaker or the [retry budget](../guides/upstream-resilience.md#retry-budget) had no room: the attempt's answer stands | `UO`, with that answer's flags | as that answer (`via_upstream` for a relayed response) |
 | a relay's backend had no tunnel agent connected (`NoTunnelAgent`, `503`) | `UH` | `proxy_failure:no_tunnel_agent` |
 | [outlier detection](../guides/upstream-resilience.md#outlier-detection) has ejected every route of the request, such as the server it goes straight to (`NoHealthyUpstream`) | `UH` | `proxy_failure:no_healthy_upstream` |

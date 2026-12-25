@@ -97,6 +97,8 @@ final class DestinationGuard {
     private final java.util.Set<Configured> warned = new java.util.HashSet<>();
     /** Set while the calling thread resolves the address of a chained proxy: the operator's route, which no client's binding is about. */
     private final ThreadLocal<Boolean> routeHop = new ThreadLocal<>();
+    /** The destination of an {@link #operator} scope, whatever the policy: whose name is the configuration's own. */
+    private final ThreadLocal<Configured> asWritten = new ThreadLocal<>();
     /** Extra CIDR blocks granted to the calling thread's exchange ({@link org.microproxy.HttpFilters#destinationAllowance()}). */
     private final ThreadLocal<DestinationPolicy.Allowance> exchangeAllowance = new ThreadLocal<>();
 
@@ -243,13 +245,21 @@ final class DestinationGuard {
     Scope operator(String host, int port) {
         Configured entry = entryFor(host, port);
         // (Only a destination the operator configured can be one: the health check or the mirror's copy of any other is judged.)
-        if (entry == null || !active || !configured.contains(entry)) return Scope.NONE;
+        if (entry == null || !configured.contains(entry)) return Scope.NONE;
+        Configured before = asWritten.get();
+        asWritten.set(entry);
+        Scope written = () -> {
+            if (before == null) asWritten.remove();
+            else asWritten.set(before);
+        };
+        if (!active) return written;
         warnIfListed(entry, host);
         Configured previous = operatorScope.get();
         operatorScope.set(entry);
         return () -> {
             if (previous == null) operatorScope.remove();
             else operatorScope.set(previous);
+            written.close();
         };
     }
 
@@ -276,6 +286,17 @@ final class DestinationGuard {
     }
 
     /** The configured destination the calling thread is connecting to for the operator, if it is {@code name} or {@code address} on {@code port}. */
+    /**
+     * Whether {@code name}, which the calling thread is about to look up for {@code port}, is one of the
+     * configuration as it is written there (a reverse proxy's server, a mirror's, an upstream proxy's),
+     * and looked up as such: not because a client, a filter or a {@link
+     * org.microproxy.ChainedProxyManager} of the user's own named it.
+     */
+    boolean ofConfiguration(String name, int port) {
+        Configured c = asWritten.get();
+        return c != null && c.port() == port && c.name() != null && c.name().equalsIgnoreCase(name);
+    }
+
     private Configured configuredFor(String name, InetAddress address, int port) {
         Configured c = operatorScope.get();
         if (c == null || c.port() != port) return null;

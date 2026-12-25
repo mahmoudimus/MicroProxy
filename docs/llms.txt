@@ -14,6 +14,7 @@ Markdown file, and the Java API (Javadoc) is at https://mahmoudimus.github.io/Mi
 
 - [Install](https://mahmoudimus.github.io/MicroProxy/getting-started/install/): Get MicroProxy as one jar to run, or as a Maven or Gradle dependency.
 - [Quick start](https://mahmoudimus.github.io/MicroProxy/getting-started/quick-start/): Run a proxy, send a request through it, open HTTPS and start one from Java.
+- [Run it in a container](https://mahmoudimus.github.io/MicroProxy/getting-started/docker/): Run MicroProxy as a service with Docker, Compose or Kubernetes. Status: the image is not published yet.
 - [Your first filter](https://mahmoudimus.github.io/MicroProxy/getting-started/first-filter/): Write a Java filter that answers some requests itself and lets the rest through.
 - [Your first script](https://mahmoudimus.github.io/MicroProxy/getting-started/first-script/): Change traffic with a script instead of Java: answer a request, add headers, and edit the script while the proxy runs.
 - [Move from LittleProxy](https://mahmoudimus.github.io/MicroProxy/migrating-from-littleproxy/): MicroProxy keeps LittleProxy's API under a new package name, and replaces Netty with virtual threads.

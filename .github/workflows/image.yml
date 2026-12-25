@@ -1,0 +1,72 @@
+name: Container image
+
+# Builds the container image (docker/Dockerfile) on both platforms and runs its smoke test. It publishes nothing and
+# has no permission to: image-publish.yml does that, for a release.
+
+on:
+  push:
+    branches: [main]
+    paths: ['docker/**', 'scripts/ci/docker_*.py', '.github/workflows/image*.yml', 'pom.xml', 'microproxy-starlark/pom.xml']
+  pull_request:
+    paths: ['docker/**', 'scripts/ci/docker_*.py', '.github/workflows/image*.yml', 'pom.xml', 'microproxy-starlark/pom.xml']
+  schedule:
+    # Twice a week: the caches outlive a week without pushes (see ci.yml)
+    - cron: '17 6 * * 1,4'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  jar:
+    # Built once, so that both platforms try the same jar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/maven-cache
+      - uses: actions/setup-java@v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build the -all jar
+        run: mvn --batch-mode -DskipTests package
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: all-jar
+          path: microproxy-starlark/target/microproxy-starlark-*-all.jar
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    needs: jar
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: all-jar
+          path: ${{ runner.temp }}/jar
+      - name: Restore the image's base layers and build steps, and save them at the end of the job when there were none
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/microproxy-image
+          key: image-${{ runner.arch }}-${{ hashFiles('docker/**') }}
+      - name: Build the image
+        run: >-
+          python3 -I -B scripts/ci/docker_image.py build --jar "$RUNNER_TEMP/jar"
+          --tag microproxy:ci --cache "$HOME/.cache/microproxy-image"
+      - name: Try it
+        run: python3 -I -B scripts/ci/docker_smoke.py microproxy:ci

@@ -759,6 +759,7 @@ client connections has no limit** until you [set one](#client-connection-limits)
 | HTTP/2 | streams, headers, flow control, and floods such as Rapid Reset and PING | [HTTP/2 limits](guides/http2.md#limits) |
 | HTTP/3 | streams, headers, flow control, and floods of unknown frames and streams | [HTTP/3 limits](guides/http3.md#limits) |
 | SOCKS handshake | the TLS handshake timeout for all of it | [SOCKS hardening](guides/socks.md#hardening) |
+| Names to look up | 10 seconds each. 256 at once, and 32 for one client. Then they wait, or get `503`. | [Name lookups](#name-lookups) |
 | WebSocket messages | 16 MiB, joined or decompressed. Then the connection closes with 1009. | [WebSockets](guides/websockets.md) |
 | Bodies that filters read | 64 MiB decoded. A buffered request over the filter's limit gets `413`; a response passes unread, or gets `502` if a filter or script [insists](reference/starlark-api.md#large-bodies). | [Bodies](guides/rewriting-bodies.md) |
 | QUIC and CONNECT-UDP flows | clients, flows per address and queues. Datagrams over it are dropped. | [QUIC](guides/transparent-mode.md#transparent-quic), [CONNECT-UDP](guides/masque.md) |
@@ -804,6 +805,33 @@ A connection over a limit is closed at once, before anything is read. Filters an
   bootstraps count separately.
 
 </details>
+
+### Name lookups
+
+A DNS server that does not answer must not stop the proxy, whatever names clients ask for.
+
+- A request waits for a name for 10 seconds at most, or until its `max_stream_duration` if that is sooner. Then it is
+  answered `502` (`DF`).
+- The system's lookup cannot be stopped, so it goes on. For 5 seconds more, requests for that name fail at once.
+- Requests for one name share one lookup. 256 lookups run at once, and 4096 run or wait.
+- 64 of the 256 are for names in the configuration: `--upstream-proxy`, a reverse proxy's servers, a mirror. No client can
+  take them. Clients share the other 192. A name that a filter, a script or a chained proxy manager of your own returns counts
+  for the client.
+- One client runs 32 lookups at most, and fewer when few are free. Up to 512 run or wait. A request beyond that is answered
+  `503` (`UO`) at once. One that waits longer than its 10 seconds is answered `502`.
+- A client is the user that logged in, or else the address. An IPv6 client is a /64. One /56 runs 48 at most, and one /48
+  runs 64: a home or a customer may have many /64s.
+- Behind a load balancer, name it with [`--trusted-proxies`](#who-the-client-is). Its clients are one client otherwise.
+
+Some eleven clients that work together can use up the clients' lookups with names that do not answer. For that long, other
+clients' requests for names not looked up yet fail. Requests to addresses go on, and those on open connections and for names
+in the configuration. If your clients are not all known, ask for a [login](guides/authentication.md) and limit
+[connections](#client-connection-limits).
+
+The [`dns.*` stats](reference/stats.md) count all this. A `HostResolver` of your own is under the same limits, and is asked for
+addresses too. Lookups for
+[health checks](guides/reverse-proxy.md) and [`strict_dns` clusters](guides/reverse-proxy.md#find-servers-by-dns) have
+their own.
 
 ## Trust settings
 
