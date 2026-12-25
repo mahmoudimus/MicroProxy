@@ -89,7 +89,9 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 512m
+    mem_limit: 512m                            # these belong together: see How much memory
+    ulimits: {nofile: 260}
+    sysctls: {net.ipv4.tcp_rmem: 4096 131072 262144, net.ipv4.tcp_wmem: 4096 16384 262144}
     restart: unless-stopped
 
 secrets:
@@ -198,6 +200,53 @@ With `--mitm`, all replicas need the same CA. Make one with the image, put `micr
 the secret, and add `--mitm-ca /run/secrets/microproxy/microproxy-ca.p12`. Without that, each pod makes a CA of its own in
 `/data`, which is gone when the pod is. It also warns that every user can write there, as Kubernetes makes an `emptyDir` so.
 
+## How much memory
+
+**Give a proxy that strangers can reach 512 MB at least, with these settings:**
+
+```bash
+docker run --memory 512m --ulimit nofile=260 --restart unless-stopped \
+    --sysctl net.ipv4.tcp_rmem="4096 131072 262144" --sysctl net.ipv4.tcp_wmem="4096 16384 262144" \
+    ... ghcr.io/mahmoudimus/microproxy ...
+```
+
+| `--memory` | `--ulimit nofile` | Client connections at once, each with one to a server |
+|---|---|---|
+| `512m` | `260` | 97 |
+| `1g` | `900` | 337 |
+| `2g` | `2000` | 750 |
+
+**Without them clients that read or send slowly can get the proxy killed.** The memory limit of a container also counts the
+buffers of its sockets, which the kernel sizes: up to 6 MB to receive and 4 MB to send, for each socket. The proxy's
+[limits](../security.md#client-connection-limits) hold for its own memory and do not count those. When the two together pass
+the limit, the kernel ends the proxy, and all its connections with it. The proxy warns at its start when a setting is
+missing, and says which.
+
+- **The sysctls** bound each socket's buffers. That costs speed where clients are far away. With 100 ms there and back, one
+  connection gets 18 Mbit/s down and 15 up, instead of some 200. With 20 ms it is 82 and 74. HTTP/3 is not affected.
+- **For faster connections** double the last number of both sysctls: that doubles the speed, and halves how many connections
+  there is room for. Or give the container more memory. The proxy then says at its start how many open files fit.
+- **The limit on open files** bounds how many sockets there are. The proxy works out from it how many connections it takes.
+- **The restart policy** brings the proxy back if it is killed all the same.
+
+The sysctls are the container's own, so they do not go with `--network host`. There, use the proxy's
+[own options for buffers](../project/performance.md#bounding-the-kernels-share-of-a-slow-readers-memory).
+
+**On Kubernetes** the sysctls go into the pod's `securityContext.sysctls`. Both are among the
+[safe ones](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/), which need no permission, since version 1.32.
+A pod cannot limit its open files. Limit the connections to clients and to the server instead, for 512 MB with one server:
+
+```yaml
+args: [--global-downstream-max-connections, "95", --circuit-breakers, "max_connections=95,max_requests=1000", ...]
+```
+
+The limit to servers counts for each of them, so with several give each a part of it. The proxy cannot add them up then, and
+goes on to warn.
+
+**A jar in a container of your own,** and a service with a memory limit (`MemoryMax=` of systemd), need the same. Leave the
+heap no more than half of the memory there: `-XX:MaxRAMPercentage=50`. In the image it is so. For a service the limit on open
+files is `LimitNOFILE=`, and the sysctls hold for the whole machine, so the options for buffers may suit it better.
+
 ## HTTPS and HTTP/3
 
 A reverse proxy in front of a container named `web`. HTTP/3 runs over UDP, so publish the port for both. Use the same number
@@ -224,13 +273,14 @@ Give passwords as files, never as flags or environment variables: those show in 
 - **Health:** `docker ps` shows `healthy` once `/ready` answers. The check is in the image and needs no shell or curl.
 - **Stop:** `docker stop` lets requests in progress finish, for 8 of the 10 seconds Docker waits. For more time give both:
   `--drain-time 60`, and `--stop-timeout 70` before the image's name.
-- **Exit codes:** 143 after a stop, 2 when the settings are refused, 3 when the memory ran out.
-- **Memory:** the heap may take 60% of the container's limit, so set one (`--memory 512m`).
+- **Exit codes:** 143 after a stop, 2 when the settings are refused, 3 when the heap ran out, 137 when the kernel killed it,
+  mostly for [memory](#how-much-memory).
+- **Memory:** the heap may take half of the container's limit, so [set one](#how-much-memory).
 
 <details markdown>
 <summary>Java options, IPv6, and what to do when it does not work</summary>
 
-- `--env JDK_JAVA_OPTIONS='-XX:MaxRAMPercentage=50'` changes Java's options. The health check gets them too. With some, such
+- `--env JDK_JAVA_OPTIONS='-XX:MaxRAMPercentage=40'` changes Java's options. The health check gets them too. With some, such
   as `-XX:+UseZGC` or `--add-modules jdk.incubator.vector` ([SIMD](../guides/performance.md#simd-optional)), the JVM logs that
   it cannot use the image's class cache. It then starts without it, a little later.
 - The listener takes IPv4 and IPv6. Clients that come in over a port Docker publishes may all seem to have the address of

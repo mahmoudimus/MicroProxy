@@ -11,10 +11,12 @@ FROM eclipse-temurin:25-jdk@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9d
 
 # What jdeps finds in the jar, and what it cannot see: jdk.charsets (the charsets of bodies), jdk.crypto.ec (empty since
 # JDK 22, for tools that look for it) and jdk.incubator.vector (optional: --add-modules turns SIMD on). Options given
-# here come before JDK_JAVA_OPTIONS, so that a user's win.
+# here come before JDK_JAVA_OPTIONS, so that a user's win. Half the memory for the heap: the JVM takes some 100 MB
+# besides, and the rest is for the buffers of sockets (SocketMemory). HTTP/3 calls native code, which the jar's manifest
+# allows with `java -jar` only, not with the class path that the class cache needs.
 RUN --network=none jlink --add-modules java.base,java.logging,java.management,java.naming,java.net.http,java.xml,jdk.charsets,jdk.crypto.ec,jdk.httpserver,jdk.incubator.vector,jdk.management,jdk.net,jdk.unsupported \
         --strip-debug --no-header-files --no-man-pages --compress zip-6 \
-        --add-options="-XX:MaxRAMPercentage=60 -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData -Djava.io.tmpdir=/data" \
+        --add-options="-XX:MaxRAMPercentage=50 -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData -Djava.io.tmpdir=/data --enable-native-access=ALL-UNNAMED" \
         --output /opt/jre
 
 WORKDIR /build
