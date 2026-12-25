@@ -426,6 +426,26 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
 
     private record Cached(Answer answer, long expiresAt) {}
 
+    /** Counts the reloads that ended what was cached. Guarded by {@link #cache}. */
+    private long reloads;
+
+    /** What the service answered goes, with what it is answering now: it is asked anew under the settings there are. */
+    @Override
+    public void reloaded(java.util.function.Predicate<String> sameLogin) {
+        if (cache == null) return;
+        synchronized (cache) {
+            reloads++;
+            cache.clear();
+        }
+    }
+
+    private long reloads() {
+        if (cache == null) return 0;
+        synchronized (cache) {
+            return reloads;
+        }
+    }
+
     /**
      * Refuses to call a service at an address of an instance metadata service (link-local, {@code
      * fd00:ec2::/32, 168.63.129.16} and the others {@link DestinationPolicy} lists), as a name or as an IP literal, unless the {@linkplain Builder#destinationPolicy destination policy} allows that
@@ -604,11 +624,12 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         }
     }
 
-    private void remember(List<String> key, Answer answer) {
+    /** @param asked the {@link #reloads} as the service was asked */
+    private void remember(List<String> key, Answer answer, long asked) {
         if (key == null) return;
         long expiresAt = clock.getAsLong() + cacheTtl.toNanos();
         synchronized (cache) {
-            cache.put(key, new Cached(answer, expiresAt));
+            if (asked == reloads) cache.put(key, new Cached(answer, expiresAt));
         }
     }
 
@@ -1038,6 +1059,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "ext_authz condition failed; checking the request", e);
             }
+            long asked = reloads();
             List<String> key = cacheKey(request, flow);
             Answer answer = cached(key);
             if (answer != null) {
@@ -1060,7 +1082,7 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             } catch (IOException | TimeoutException | RuntimeException e) {
                 return failed(request, e);
             }
-            remember(key, answer);
+            remember(key, answer, asked);
             return apply(answer, request, flow);
         }
 

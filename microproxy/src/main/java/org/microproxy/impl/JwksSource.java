@@ -59,6 +59,9 @@ final class JwksSource implements AutoCloseable {
     private long onDemandAt;
     private boolean onDemandYet;
     private boolean closed;
+    /** Whether its provider is not in use yet: the next fetch is not planned before it is. */
+    private boolean held;
+    private Duration heldBack;
 
     /** Keys that stay as they are. */
     JwksSource(String provider, JwtKeys keys) {
@@ -87,6 +90,22 @@ final class JwksSource implements AutoCloseable {
         this.createdAt = clock.getAsLong();
         this.succeeded = succeeded;
         this.failed = failed;
+    }
+
+    private void next(Duration wait) {
+        next = timer.schedule((java.util.concurrent.Callable<CompletableFuture<Void>>) this::refresh, wait.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    /** Plans no fetch by itself until {@link #go}: whoever is not in use yet fetches only what it is told to, and as it is told. */
+    synchronized void hold() {
+        held = true;
+    }
+
+    /** Its provider is in use: fetches go on by themselves. */
+    synchronized void go() {
+        held = false;
+        if (heldBack != null && !closed) next(heldBack);
+        heldBack = null;
     }
 
     /** The keys; null while there are none, or only ones too old. */
@@ -133,6 +152,11 @@ final class JwksSource implements AutoCloseable {
 
     /** Fetches the keys, unless that is in progress; done when it is, however it went. */
     synchronized CompletableFuture<Void> refresh() {
+        return refresh(() -> () -> { });
+    }
+
+    /** @param by the scope that this fetch is made in, on its thread */
+    synchronized CompletableFuture<Void> refresh(java.util.function.Supplier<DecisionLog.Scope> by) {
         if (fetch == null || closed) return CompletableFuture.completedFuture(null);
         if (inProgress != null) return inProgress;
         if (next != null) next.cancel(false);
@@ -141,7 +165,7 @@ final class JwksSource implements AutoCloseable {
         fetching = Thread.ofVirtual().name("microproxy-jwks-" + provider).unstarted(() -> {
             JwtKeys fetched = null;
             String problem = null;
-            try {
+            try (DecisionLog.Scope scope = by.get()) {
                 fetched = JwtKeys.parse(fetch.get());
             } catch (IOException | RuntimeException e) {
                 problem = String.valueOf(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
@@ -176,7 +200,8 @@ final class JwksSource implements AutoCloseable {
                     }
                     saidNone = none;
                 }
-                next = timer.schedule(this::refresh, wait.toMillis(), TimeUnit.MILLISECONDS);
+                if (held) heldBack = wait;
+                else next(wait);
                 (fetched != null ? succeeded : failed).run();
             }
         }

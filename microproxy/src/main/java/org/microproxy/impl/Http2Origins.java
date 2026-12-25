@@ -608,7 +608,8 @@ final class Http2Origins {
         // it were retired: retired too, taking no stream but the one it was made for. Kept first, so
         // that a member leaving after this look finds it among those it retires.)
         java.util.function.Predicate<String> member = carrier.stillMember;
-        if (!late && member != null && !member.test(carrier.hostAndPort)) {
+        java.util.function.Predicate<ServerConnection> allowed = carrier.stillAllowed; // (by a reload meanwhile)
+        if (!late && (member != null && !member.test(carrier.hostAndPort) || allowed != null && !allowed.test(carrier))) {
             c.retire(UpstreamConnectionLimits.Reason.REMOVED);
         }
         if (tooLate) throw new TooLate();
@@ -919,13 +920,20 @@ final class Http2Origins {
     Runnable retiring(ClusterDns.Gone hostsAndPorts) {
         // (By authority, as the keys have it.)
         ClusterDns.Gone authorities = hostsAndPorts.mapAddresses(h -> new Key("", h).authority());
+        return retiringOf(c -> authorities.of(c.key.authority(), c.key.isolation()));
+    }
+
+    /** As {@link #retiring(ClusterDns.Gone)}, of those whose connection is to {@code leave}. */
+    Runnable retiring(java.util.function.Predicate<ServerConnection> leave) {
+        return retiringOf(c -> leave.test(c.carrier));
+    }
+
+    private Runnable retiringOf(java.util.function.Predicate<Http2UpstreamConnection> leave) {
         List<Http2UpstreamConnection> gone = new ArrayList<>();
         lock.lock();
         try {
             for (Http2UpstreamConnection c : all()) {
-                if (!TUNNEL_ISOLATION.equals(c.key.isolation()) && authorities.of(c.key.authority(), c.key.isolation())) {
-                    gone.add(c);
-                }
+                if (!TUNNEL_ISOLATION.equals(c.key.isolation()) && leave.test(c)) gone.add(c);
             }
         } finally {
             lock.unlock();

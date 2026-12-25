@@ -160,11 +160,11 @@ final class ClusterBalancer {
     }
 
     /** Picks made while too few members were healthy for health to count. */
-    private final LongAdder panics = new LongAdder();
+    private final LongAdder panics;
     /** Picks by hash for requests with no hash: drawn at random. */
-    private final LongAdder hashRandom = new LongAdder();
+    private final LongAdder hashRandom;
     /** Picks by hash whose member could not be had, made among those that could ({@link HashTable#fallback}). */
-    private final LongAdder hashWalked = new LongAdder();
+    private final LongAdder hashWalked;
 
     /** A request's hold on its member, counted there until it is closed (once; closing again does nothing). */
     final class Lease implements AutoCloseable {
@@ -210,16 +210,54 @@ final class ClusterBalancer {
     private final ReentrantLock changing = new ReentrantLock();
 
     ClusterBalancer(UpstreamCluster cluster, Random random) {
+        this(cluster, random, null);
+    }
+
+    /**
+     * @param before the cluster of that name as it was, or null: a member that stays keeps its count of requests in
+     *     progress, and its health if it is checked as before
+     */
+    ClusterBalancer(UpstreamCluster cluster, Random random, ClusterBalancer before) {
         this.cluster = cluster;
         this.random = random;
+        this.panics = before != null ? before.panics : new LongAdder();
+        this.hashRandom = before != null ? before.hashRandom : new LongAdder();
+        this.hashWalked = before != null ? before.hashWalked : new LongAdder();
+        this.before = before;
         List<Member> list = new ArrayList<>();
         if (cluster.discovery() == UpstreamCluster.Discovery.STATIC) {
             for (UpstreamCluster.Endpoint e : cluster.endpoints()) {
                 list.add(new Member(new ReverseProxyMode(cluster.scheme(), e.host(), e.port()), null, e.weight(),
-                        new AtomicInteger(), newHealth()));
+                        new AtomicInteger()));
             }
         }
-        this.members = new Members(list, cluster);
+        this.members = new Members(keeping(list, List.of()), cluster);
+    }
+
+    /** The cluster of that name before a reload, until this one has members; null for none. */
+    private ClusterBalancer before;
+
+    /** {@code next}, with what is known of those that are among {@code now}, or were in {@link #before}. */
+    private List<Member> keeping(List<Member> next, List<Member> now) {
+        Map<String, Member> was = new HashMap<>();
+        ClusterBalancer from = before;
+        if (from != null) {
+            boolean checkedAlike = from.cluster.scheme().equals(cluster.scheme())
+                    && Objects.equals(from.cluster.healthCheck(), cluster.healthCheck());
+            for (Member m : from.members.list) {
+                was.put(m.key(), checkedAlike ? m : new Member(m.mode(), m.name(), m.weight(), m.active(), newHealth()));
+            }
+        }
+        for (Member m : now) was.put(m.key(), m);
+        List<Member> list = new ArrayList<>(next.size());
+        for (Member m : next) {
+            Member stays = was.get(m.key());
+            list.add(stays != null ? new Member(m.mode(), m.name(), m.weight(), stays.active(), stays.health())
+                    : new Member(m.mode(), m.name(), m.weight(), m.active(), newHealth()));
+        }
+        // (Not kept longer: a chain of reloads would keep them all.)
+        if (!list.isEmpty()) before = null;
+        return list;
     }
 
     String name() {
@@ -319,15 +357,7 @@ final class ClusterBalancer {
                 for (int i = 0; i < next.size() && same; i++) same = now.list.get(i).same(next.get(i));
                 if (same) return false;
             }
-            Map<String, Member> was = new HashMap<>();
-            for (Member m : now.list) was.put(m.key(), m);
-            List<Member> list = new ArrayList<>(next.size());
-            for (Member m : next) {
-                Member before = was.get(m.key());
-                list.add(before != null ? new Member(m.mode(), m.name(), m.weight(), before.active(), before.health())
-                        : new Member(m.mode(), m.name(), m.weight(), m.active(), newHealth()));
-            }
-            members = new Members(list, cluster);
+            members = new Members(keeping(next, now.list), cluster);
             return true;
         } finally {
             changing.unlock();

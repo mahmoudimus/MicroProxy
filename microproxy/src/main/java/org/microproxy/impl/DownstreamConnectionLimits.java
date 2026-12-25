@@ -17,6 +17,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * The limits on what clients hold open at once: Envoy's {@code global_downstream_max_connections}, a
@@ -103,9 +104,15 @@ final class DownstreamConnectionLimits {
      *
      * @param crowd the addresses that stand for many clients, whose connections count against the
      *     global limits alone
+     * @param settings what {@code crowd} goes by at the moment: another object once that has changed
      */
-    record Listener(Predicate<InetAddress> crowd) {
+    record Listener(Predicate<InetAddress> crowd, Supplier<?> settings) {
         static final Listener PLAIN = new Listener(a -> false);
+
+        /** One whose {@code crowd} never changes. */
+        Listener(Predicate<InetAddress> crowd) {
+            this(crowd, () -> null);
+        }
     }
 
     /**
@@ -376,12 +383,12 @@ final class DownstreamConnectionLimits {
      * @param client the connection's peer address; null counts against the global limits only
      */
     Permit admit(InetAddress client, Listener listener) {
-        return admit(client(client, listener), listener, true);
+        return admit(client(client, listener), listener, true).of(client);
     }
 
     /** {@link #admit}, but nobody makes room: {@code client} may be an address that somebody else made up. */
     Permit admitUnproven(InetAddress client, Listener listener) {
-        return admit(client(client, listener), listener, false);
+        return admit(client(client, listener), listener, false).of(client);
     }
 
     private Client[] client(InetAddress client, Listener listener) {
@@ -479,6 +486,76 @@ final class DownstreamConnectionLimits {
         }
     }
 
+    /** {@return what is wrong with the sums: those of the users and of the servers' clients are those of their parts; null for nothing} For tests. */
+    String wrong() {
+        lock.lock();
+        try {
+            Map<Object, long[]> sums = new HashMap<>();
+            int held = 0;
+            int toServers = 0;
+            for (Map.Entry<Client, Held> e : clients.entrySet()) {
+                Held h = e.getValue();
+                if (h.connections < 0 || h.bytes < 0 || h.connections == 0 && h.servers.isEmpty()) return e + " holds " + h.connections + ", " + h.bytes;
+                // (Networks hold what the clients in them do.)
+                if (e.getKey().prefix() == 64) {
+                    held += h.connections;
+                    toServers += h.servers.size();
+                }
+                for (Object user : h.users) {
+                    long[] sum = sums.computeIfAbsent(user, u -> new long[4]);
+                    sum[0]++;
+                    sum[1] += h.connections;
+                    sum[2] += h.servers.size();
+                    sum[3] += h.bytes;
+                }
+            }
+            for (Server s : servers.all) {
+                Permit p = s.place;
+                if (p != null && (p.released || !p.servers.contains(s) || !Objects.equals(Server.first(p.client), Server.first(s.client)))) {
+                    return "a connection to a server is not where its place is";
+                }
+            }
+            if (held > current || toServers > servers.size()) return "clients hold " + held + " of " + current + ", " + toServers + " of " + servers.size();
+            if (!sums.keySet().equals(users.keySet())) return "users " + users.keySet() + " are not " + sums.keySet();
+            for (Map.Entry<Object, User> e : users.entrySet()) {
+                User u = e.getValue();
+                long[] sum = sums.get(e.getKey());
+                if (!java.util.Arrays.equals(sum, new long[] {u.addresses, u.connections, u.servers, u.bytes})) {
+                    return "a user has " + u.addresses + ", " + u.connections + ", " + u.servers + ", " + u.bytes + " and not " + java.util.Arrays.toString(sum);
+                }
+            }
+            return null;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * {@return a connection to a server that clients share and that counts for one that has no request on it, while others do;
+     * null for none} For tests.
+     */
+    String wrongShared() {
+        List<Server> all;
+        lock.lock();
+        try {
+            all = List.copyOf(servers.all);
+        } finally {
+            lock.unlock();
+        }
+        for (Server s : all) {
+            s.usingLock.lock();
+            try {
+                Client counted = Server.first(s.client);
+                if (counted != null && !s.released && !s.using.isEmpty() && !s.using.containsKey(counted)) {
+                    return "one that " + s.using.keySet() + " use counts for " + counted;
+                }
+            } finally {
+                s.usingLock.unlock();
+            }
+        }
+        return null;
+    }
+
     /** {@return whether nothing is held, and nobody remembered to hold anything} */
     boolean holdNothing() {
         lock.lock();
@@ -509,14 +586,21 @@ final class DownstreamConnectionLimits {
         long inUse = files(used, toServers);
         long then = files(used + n, toServers + s);
         if (then > inUse && then > limits.files() + (must ? Math.min(limits.files() / 16, 256) : 0)) return Refusal.FILES;
-        if (!limits.shared()) return null;
+        return filesShare(client, n, s, inUse, must);
+    }
+
+    /** {@link #filesRefusal}, of the client's own share alone, with {@code inUse} files in use. Holds lock. */
+    private Refusal filesShare(Client[] client, int n, int s, long inUse, boolean must) {
+        if (limits.files() == 0 || !limits.shared()) return null;
         boolean stranger = client.length > 0 && stranger(client[0]);
         for (Client c : client) {
             Held held = clients.get(c);
-            // (Whoever holds nothing gets one, with a server.)
-            if (c.awaitsHeader() || held == null || n > 0 && held.connections == 0) continue;
-            long mine = files(held.connections, held.servers.size());
-            long more = files(held.connections + n, held.servers.size() + s);
+            int connections = held == null ? 0 : held.connections;
+            int toServers = held == null ? 0 : held.servers.size();
+            // (Whoever has no connection gets one, with one to a server; a place that moves may bring more than that.)
+            if (c.awaitsHeader() || n > 0 && connections == 0 && s <= 1) continue;
+            long mine = files(connections, toServers);
+            long more = files(connections + n, toServers + s);
             long most = most(c, limits.files(), inUse, 0, stranger);
             if (more > mine && more > most + (must ? Math.max(1, most / 8) : 0)) {
                 refused = c;
@@ -557,14 +641,20 @@ final class DownstreamConnectionLimits {
         private final java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
         /** Guarded by the limits' lock. */
         private boolean released;
+        /**
+         * The place whose alone it is, from before it is connected, and which takes it along where it goes ({@link Permit#move}).
+         * Null once clients share it, or when that place is given back. Written under the limits' lock.
+         */
+        private volatile Permit place;
         private static final LongPredicate CLOSED = nanos -> false;
         /** Who has requests on it, and how many. Guarded by {@link #usingLock}. */
         private final Map<Client, Using> using = new HashMap<>(4);
         /** Taken before the limits' lock. (No monitor: a virtual thread that waits for that lock would keep its carrier.) */
         private final ReentrantLock usingLock = new ReentrantLock();
 
-        private static final class Using {
-            final Client[] client;
+        /** The requests of one client on it. */
+        static final class Using {
+            private final Client[] client;
             int requests;
 
             Using(Client[] client) {
@@ -604,44 +694,92 @@ final class DownstreamConnectionLimits {
 
         /** The connection is {@code place}'s alone from now on, until it is another's. */
         void usedBy(Permit place) {
-            if (place != null) countFor(place.client);
+            if (place == null || place == this.place) return;
+            limits.lock.lock();
+            try {
+                countFor(place.client);
+                belongTo(place);
+            } finally {
+                limits.lock.unlock();
+            }
         }
 
-        /** A request of {@code place}'s (null for nobody's) has a stream on it, until {@link #end}. */
-        void begin(Permit place) {
-            if (place == null) return;
-            Client[] of = place.client;
+        /** It is {@code place}'s alone from now on; nobody's with null. Holds the limits' lock. */
+        private void belongTo(Permit place) {
+            if (this.place != null) this.place.servers.remove(this);
+            // (One of other limits, an agent's, has none along.)
+            this.place = place == null || released || place.released || place.limits != limits ? null : place;
+            if (this.place == null) return;
+            if (place.servers.isEmpty()) place.servers = new java.util.HashSet<>(4);
+            place.servers.add(this);
+        }
+
+        /**
+         * A request of {@code place}'s (null for nobody's) has a stream on it, until {@link #end}.
+         *
+         * @return whom it counts for, also if the place is another client's by then ({@link Permit#judgeAgain})
+         */
+        Using begin(Permit place) {
+            if (place == null) return null;
             usingLock.lock();
             try {
-                using.computeIfAbsent(first(of), c -> new Using(of)).requests++;
-                if (!using.containsKey(first(client))) countFor(of);
+                if (this.place != null) shared();
+                Client[] of = place.client;
+                Using u = using.computeIfAbsent(first(of), c -> new Using(of));
+                u.requests++;
+                countForOneUsing();
+                return u;
             } finally {
                 usingLock.unlock();
             }
         }
 
-        void end(Permit place) {
-            if (place == null) return;
+        void end(Using u) {
+            if (u == null) return;
             usingLock.lock();
             try {
-                Client of = first(place.client);
-                Using u = using.get(of);
-                if (u == null || --u.requests > 0) return;
-                using.remove(of);
-                if (!using.isEmpty() && !using.containsKey(first(client))) countFor(using.values().iterator().next().client);
+                if (--u.requests > 0) return;
+                using.remove(first(u.client));
+                countForOneUsing();
             } finally {
                 usingLock.unlock();
             }
         }
 
+        /** It counts for one who has requests on it, or for nobody if all of those have left. Holds {@link #usingLock}. */
+        private void countForOneUsing() {
+            if (using.isEmpty() || using.containsKey(first(client))) return;
+            limits.lock.lock();
+            try {
+                Client[] of = NOBODY;
+                for (Using u : using.values()) {
+                    of = u.client;
+                    if (limits.holds(of)) break;
+                }
+                countFor(of);
+            } finally {
+                limits.lock.unlock();
+            }
+        }
+
+        /** It is for whoever has requests on it, from the first one on. */
+        private void shared() {
+            limits.lock.lock();
+            try {
+                belongTo(null);
+            } finally {
+                limits.lock.unlock();
+            }
+        }
+
+        /** It counts for {@code of}, or for nobody if that has left meanwhile: it has nothing counted any more. */
         private void countFor(Client[] of) {
             if (Objects.equals(first(of), first(client))) return;
             limits.lock.lock();
             try {
-                // (Whoever has left meanwhile has nothing counted any more.)
-                if (released || of.length > 0 && !limits.clients.containsKey(of[0])) return;
+                if (released) return;
                 uncount();
-                count(of);
+                count(limits.holds(of) ? of : NOBODY);
             } finally {
                 limits.lock.unlock();
             }
@@ -672,6 +810,7 @@ final class DownstreamConnectionLimits {
             try {
                 if (released) return;
                 released = true;
+                belongTo(null);
                 closeIfIdle = CLOSED; // (Whoever has the closed socket keeps nothing of its connection, nor of a client.)
                 limits.servers.remove(this);
                 uncount();
@@ -739,20 +878,28 @@ final class DownstreamConnectionLimits {
         }
     }
 
-    /** {@link Permit#server}, for {@code client}. */
-    private Server server(Client[] client, long more, boolean must, Refusal[] why) {
+    /** Whether {@code client} has an account, as nobody always has. Holds lock. */
+    private boolean holds(Client[] client) {
+        return client.length == 0 || clients.containsKey(client[0]);
+    }
+
+    /** {@link Permit#server}, for {@code place}. */
+    private Server server(Permit place, long more, boolean must, Refusal[] why) {
         long by = System.nanoTime() + CLOSING_NANOS;
         for (int closed = 0; ; closed++) {
             Servers full;
             lock.lock();
             try {
-                Client[] counted = client.length > 0 && clients.containsKey(client[0]) ? client : NOBODY;
+                // (As it is now: the place may count for another than before the wait.)
+                Client[] client = place.client;
+                Client[] counted = holds(client) ? client : NOBODY;
                 Refusal refusal = filesRefusal(counted, 0, 1, current, servers.size(), must);
                 if (refusal == null && more > 0) refusal = refusal(counted, 0, more, current, bytes, must);
                 if (refusal == null) {
                     Server server = new Server(this, counted, more);
                     servers.add(server);
                     server.count(counted);
+                    server.belongTo(place);
                     return server;
                 }
                 why[0] = refusal;
@@ -838,6 +985,11 @@ final class DownstreamConnectionLimits {
         long places = limits.global() + (unnamed ? (limits.global() + 15L) / 16 : 0);
         if (n > 0 && limits.global() > 0 && used >= places) return Refusal.GLOBAL;
         if (more > 0 && limits.bytes() > 0 && taken + more > limits.bytes() + (unnamed || must ? limits.bytes() / 16 : 0)) return Refusal.MEMORY;
+        return share(client, n, more, used, taken, must);
+    }
+
+    /** {@link #refusal}, of the client's own share of connections and memory alone. Holds lock. */
+    private Refusal share(Client[] client, int n, long more, int used, long taken, boolean must) {
         boolean stranger = client.length > 0 && stranger(client[0]);
         for (Client c : client) {
             Held held = clients.get(c);
@@ -1046,6 +1198,8 @@ final class DownstreamConnectionLimits {
         private Runnable closer;
         /** Among {@link #idle}: only then is it told what it does. */
         private volatile boolean queued;
+        /** It has a use that no request shows ({@link #keep}): never among {@link #idle} again. */
+        private boolean kept;
         private volatile boolean loggedIn;
         /** The place was taken: no request is let in any more. */
         private static final long EVICTED = -1;
@@ -1060,6 +1214,15 @@ final class DownstreamConnectionLimits {
         private volatile long lastActive;
         /** Tells apart those that did something at the same time. Guarded by the limits' lock. */
         private long number;
+        /** What {@link #client} was judged by, and whether a PROXY header said it; null for what is not judged so. */
+        private InetAddress address;
+        private boolean header;
+        /** The places of the tunnels in the connection's streams ({@link #tunnel}). */
+        private java.util.Set<Permit> tunnels = java.util.Set.of();
+        /** The connections to servers that are its alone ({@link Server#place}). */
+        private java.util.Set<Server> servers = java.util.Set.of();
+        /** The place of the connection whose stream it is a tunnel in; null for one of a connection. */
+        private Permit in;
 
         private Permit(DownstreamConnectionLimits limits, Listener listener, Client[] client, Refusal refusal, long held) {
             this.limits = limits;
@@ -1069,6 +1232,21 @@ final class DownstreamConnectionLimits {
             this.held = held;
             // A refused permit holds no slot: it is released already.
             this.released = refusal != null;
+        }
+
+        private Permit of(InetAddress address) {
+            limits.lock.lock();
+            try {
+                this.address = address;
+            } finally {
+                limits.lock.unlock();
+            }
+            return this;
+        }
+
+        /** Whether it is one of {@code of}'s. */
+        boolean isOf(DownstreamConnectionLimits of) {
+            return limits == of;
         }
 
         /** {@return whether the connection was admitted} */
@@ -1136,6 +1314,7 @@ final class DownstreamConnectionLimits {
             limits.lock.lock();
             try {
                 if (released) return false;
+                kept = true;
                 unqueue();
                 return true;
             } finally {
@@ -1200,25 +1379,109 @@ final class DownstreamConnectionLimits {
          * @return whether the client may have it; if not, the connection is to be closed
          */
         boolean client(InetAddress address, boolean header) {
-            boolean several = address == null || listener.crowd().test(address) && !(header && address.isLoopbackAddress());
-            Client[] named = several || limits.limits.perClient() == 0 ? NOBODY : Client.at(address, limits.limits.shared());
-            Evicted evicted = new Evicted();
-            limits.lock.lock();
-            try {
-                if (released) return true;
-                unqueue();
-                limits.charge(client, -1, -held);
-                limits.current--;
-                refusal = limits.admissible(named, 1, held, evicted);
-                limits.current++;
-                limits.charge(refusal == null ? named : client, 1, held);
-                if (refusal == null) client = named;
-                queue();
-                return refusal == null;
-            } finally {
-                limits.lock.unlock();
-                evicted.close();
+            while (true) {
+                Object settings = listener.settings().get();
+                Client[] named = judged(address, header);
+                Evicted evicted = new Evicted();
+                limits.lock.lock();
+                try {
+                    if (released) return true;
+                    if (listener.settings().get() != settings) continue;
+                    this.address = address;
+                    this.header = header;
+                    unqueue();
+                    limits.charge(client, -1, -held);
+                    limits.current--;
+                    refusal = limits.admissible(named, 1, held, evicted);
+                    limits.current++;
+                    limits.charge(refusal == null ? named : client, 1, held);
+                    if (refusal == null) client = named;
+                    for (Server s : servers) s.countFor(client);
+                    queue();
+                    return refusal == null;
+                } finally {
+                    limits.lock.unlock();
+                    evicted.close();
+                }
             }
+        }
+
+        /** Run, with {@link Tls#TEST_HOOKS}, as an address was judged, before the place counts for whom it stands for. */
+        static volatile Runnable placeJudged;
+
+        /** Not to be called under the lock: it goes through all the networks that the settings in use name. */
+        private Client[] judged(InetAddress address, boolean header) {
+            boolean several = address == null || listener.crowd().test(address) && !(header && address.isLoopbackAddress());
+            Client[] client = several || limits.limits.perClient() == 0 ? NOBODY : Client.at(address, limits.limits.shared());
+            Runnable hook = placeJudged;
+            if (Tls.TEST_HOOKS && hook != null) hook.run();
+            return client;
+        }
+
+        /** What came of {@link #judgeAgain}. */
+        enum Again { SAME, MOVED, BEYOND_ITS_SHARE }
+
+        /**
+         * Whom the connection's address stands for may be another than when it was judged, as a reload trusts other proxies:
+         * then all that the connection and the tunnels in its streams hold counts for that one from now on. It does so even
+         * where that is more than the client's share: the connection is there. Then it is to take no new requests.
+         */
+        Again judgeAgain() {
+            while (true) {
+                InetAddress by;
+                boolean said;
+                limits.lock.lock();
+                try {
+                    by = address;
+                    said = header;
+                } finally {
+                    limits.lock.unlock();
+                }
+                if (by == null) return Again.SAME;
+                Object settings = listener.settings().get();
+                Client[] now = judged(by, said);
+                limits.lock.lock();
+                try {
+                    if (released) return Again.SAME;
+                    // (A reload's judgment may have come between, and its settings: an older one is not put over it.)
+                    if (address != by || listener.settings().get() != settings) continue;
+                    if (Objects.equals(Server.first(now), Server.first(client))) return Again.SAME;
+                    return moveWithTunnels(now) ? Again.MOVED : Again.BEYOND_ITS_SHARE;
+                } finally {
+                    limits.lock.unlock();
+                }
+            }
+        }
+
+        /** {@link #move}, with the tunnels in its streams, and those in the streams of sessions in them. Holds lock. */
+        private boolean moveWithTunnels(Client[] now) {
+            boolean room = move(now);
+            for (Permit tunnel : tunnels) room &= tunnel.moveWithTunnels(now);
+            return room;
+        }
+
+        /** Has what the place holds count for {@code now}. Returns whether that has room for it. Holds lock. */
+        private boolean move(Client[] now) {
+            boolean waits = queued;
+            unqueue();
+            int others = limits.servers.size() - servers.size();
+            long theirs = 0;
+            for (Server s : servers) theirs += s.bytes;
+            limits.charge(client, -1, -held);
+            limits.current--;
+            // (All together hold what they held before, so only the client's own share is asked for: whether there is room for
+            // anybody does not matter to a place that is there.)
+            Refusal own = limits.filesShare(now, 1, servers.size(), files(limits.current, others), false);
+            if (own == null) own = limits.share(now, 1, held + theirs, limits.current, limits.bytes - theirs, false);
+            limits.current++;
+            limits.charge(now, 1, held);
+            client = now;
+            for (Server s : servers) s.countFor(now);
+            // (Who logged in on it is said again with the next request: the client is no stranger then.)
+            loggedIn = false;
+            // (One of nobody's was not told what it does; a tunnel's place makes room for nobody.)
+            if (waits || in == null && !kept) queue();
+            return own == null;
         }
 
         /** Charges {@code n} bytes more, if there is room; a permit released already is charged nothing. */
@@ -1365,15 +1628,8 @@ final class DownstreamConnectionLimits {
          * @return null without room, which {@link #refusal} says more of
          */
         Server server(boolean tls, boolean must) {
-            Client[] of;
-            limits.lock.lock();
-            try {
-                of = client;
-            } finally {
-                limits.lock.unlock();
-            }
             Refusal[] why = new Refusal[1];
-            Server server = limits.server(of, tls && limits.limits.bytes() > 0 ? TLS_SERVER_BYTES : 0, must, why);
+            Server server = limits.server(this, tls && limits.limits.bytes() > 0 ? TLS_SERVER_BYTES : 0, must, why);
             if (server == null) {
                 limits.lock.lock();
                 try {
@@ -1383,6 +1639,16 @@ final class DownstreamConnectionLimits {
                 }
             }
             return server;
+        }
+
+        /** Run, with {@link Tls#TEST_HOOKS}, as a tunnel has its place and does not go along with its connection's yet. */
+        static volatile Runnable tunnelAdmitted;
+
+        /** Whether a tunnel's place came to a client that has no room for it: its connection moved just as it was admitted. */
+        private boolean beyond;
+
+        boolean beyondItsShare() {
+            return beyond;
         }
 
         /** Admits a tunnel in a stream of the connection, as a connection of the same client. */
@@ -1396,6 +1662,19 @@ final class DownstreamConnectionLimits {
             }
             Permit tunnel = limits.admit(of, listener, true);
             tunnel.keep();
+            Runnable hook = tunnelAdmitted;
+            if (Tls.TEST_HOOKS && hook != null) hook.run();
+            limits.lock.lock();
+            try {
+                if (tunnel.released) return tunnel;
+                // (It goes where the connection's own place goes, also if that has moved meanwhile.)
+                tunnel.in = this;
+                if (tunnels.isEmpty()) tunnels = new java.util.HashSet<>();
+                tunnels.add(tunnel);
+                if (!Objects.equals(Server.first(tunnel.client), Server.first(client))) tunnel.beyond = !tunnel.move(client);
+            } finally {
+                limits.lock.unlock();
+            }
             return tunnel;
         }
 
@@ -1415,6 +1694,10 @@ final class DownstreamConnectionLimits {
             unqueue();
             released = true;
             closer = null;
+            if (in != null) in.tunnels.remove(this);
+            // (One that is open still counts on for the client, until another's has it.)
+            for (Server s : servers) s.place = null;
+            servers = java.util.Set.of();
             limits.current--;
             limits.charge(client, -1, -held);
             held = 0;

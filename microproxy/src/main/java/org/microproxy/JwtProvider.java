@@ -310,12 +310,18 @@ public final class JwtProvider {
     /** Whether {@code o} is a provider with the same settings. */
     @Override
     public boolean equals(Object o) {
-        return o instanceof JwtProvider other && toString().equals(other.toString());
+        return o instanceof JwtProvider other && parts().equals(other.parts());
     }
 
     @Override
     public int hashCode() {
-        return toString().hashCode();
+        return parts().hashCode();
+    }
+
+    /** All there is to it. (Its text has lists that an entry with a comma reads the same in.) */
+    private List<Object> parts() {
+        return java.util.Arrays.asList(name, issuer, audiences, algorithms, localJwks, remoteJwks, remoteJwksCaFile, cacheDuration,
+                maxStale, locations, forward, forwardPayloadHeader, claimToHeaders, clockSkew, requireExpiration);
     }
 
     /** {@return the provider's text, which {@link #parse} reads back} */

@@ -73,21 +73,34 @@ final class ClusterHealth implements AutoCloseable {
     static final class Target {
         final ClusterBalancer balancer;
         final UpstreamCluster.HealthCheck check;
-        final AtomicLong attempts = new AtomicLong();
-        final AtomicLong successes = new AtomicLong();
-        final AtomicLong failures = new AtomicLong();
-        final AtomicLong networkFailures = new AtomicLong();
-        final AtomicLong skipped = new AtomicLong();
+        final AtomicLong attempts;
+        final AtomicLong successes;
+        final AtomicLong failures;
+        final AtomicLong networkFailures;
+        final AtomicLong skipped;
+        /** Its cluster is gone, or another by now: nothing more is checked for this. */
+        volatile boolean over;
         /** The healths whose checks were started, until their member leaves ({@link #joined}). */
         final Set<ClusterBalancer.Health> known = ConcurrentHashMap.newKeySet();
 
         Target(ClusterBalancer balancer) {
+            this(balancer, null);
+        }
+
+        /** @param before the checks of the cluster of that name as it was, or null: their counts go on */
+        Target(ClusterBalancer balancer, Target before) {
             this.balancer = balancer;
             this.check = balancer.cluster().healthCheck();
+            this.attempts = before != null ? before.attempts : new AtomicLong();
+            this.successes = before != null ? before.successes : new AtomicLong();
+            this.failures = before != null ? before.failures : new AtomicLong();
+            this.networkFailures = before != null ? before.networkFailures : new AtomicLong();
+            this.skipped = before != null ? before.skipped : new AtomicLong();
         }
     }
 
-    private final List<Target> targets;
+    /** Changes with the routes ({@link #use}). */
+    private volatile List<Target> targets;
     private final Probe probe;
     private final Uneject uneject;
     private final ScheduledThreadPoolExecutor timer;
@@ -123,11 +136,96 @@ final class ClusterHealth implements AutoCloseable {
      * thread is made.
      */
     static ClusterHealth of(Collection<ClusterBalancer> all, Probe probe, Uneject uneject) {
+        ClusterHealth health = ofAny(all, probe, uneject);
+        return health.targets.isEmpty() ? null : health;
+    }
+
+    /** As {@link #of}, also if there are no such clusters: a reload may bring some ({@link #prepare}). */
+    static ClusterHealth ofAny(Collection<ClusterBalancer> all, Probe probe, Uneject uneject) {
         List<Target> targets = new ArrayList<>();
         for (ClusterBalancer b : all) {
             if (b.cluster().healthCheck() != null) targets.add(new Target(b));
         }
-        return targets.isEmpty() ? null : new ClusterHealth(List.copyOf(targets), probe, uneject);
+        return new ClusterHealth(List.copyOf(targets), probe, uneject);
+    }
+
+    /** The checks of the next routes' clusters, of which {@code made} are new. */
+    record Prepared(List<Target> targets, List<Target> made) {
+
+        /** Says of each new cluster of whose members none is healthy so, with why the first is not. */
+        List<String> unhealthy() {
+            List<String> all = new ArrayList<>();
+            for (Target t : made) {
+                List<ClusterBalancer.Member> members = t.balancer.members();
+                if (members.isEmpty() || t.balancer.healthy() > 0) continue;
+                ClusterBalancer.Member first = members.getFirst();
+                String why = first.health().lastFailure;
+                all.add("the cluster " + t.balancer.name() + ": none of its " + members.size()
+                        + " members passed the first check (" + first.key() + ": "
+                        + (why != null ? why : "no verdict yet") + ")");
+            }
+            return all;
+        }
+    }
+
+    /**
+     * Checks the members of the clusters among {@code next}, which are not in use yet, that are not known from before,
+     * waiting for the verdicts as {@link #start} does. Changes nothing that is in use. Followed by {@link #use} or
+     * {@link #abandon}.
+     */
+    Prepared prepare(Collection<ClusterBalancer> next) {
+        List<Target> then = new ArrayList<>();
+        List<Target> made = new ArrayList<>();
+        for (ClusterBalancer b : next) {
+            if (b.cluster().healthCheck() == null) continue;
+            Target t = target(b.name());
+            if (t == null || t.balancer != b) made.add(t = new Target(b, t));
+            then.add(t);
+        }
+        Prepared prepared = new Prepared(List.copyOf(then), List.copyOf(made));
+        for (Target t : made) {
+            for (ClusterBalancer.Member m : t.balancer.members()) firstCheck(t, m);
+        }
+        try {
+            awaitFirstRound(made, "the reload goes on");
+        } catch (RuntimeException | Error e) {
+            abandon(prepared);
+            throw e;
+        }
+        return prepared;
+    }
+
+    /** Those routes are not taken into use: the checks made for them end. */
+    void abandon(Prepared prepared) {
+        for (Target t : prepared.made()) end(t);
+    }
+
+    /** Those routes are in use: their clusters are checked from now on, and those that are gone no more. */
+    void use(Prepared next) {
+        List<Target> gone = new ArrayList<>(targets);
+        gone.removeAll(next.targets());
+        targets = next.targets();
+        for (Target t : next.made()) {
+            // Members that stay, with the health they had: this one's to check now.
+            for (ClusterBalancer.Member m : t.balancer.members()) {
+                ClusterBalancer.Health h = m.health();
+                for (Target before : gone) {
+                    if (!before.known.remove(h)) continue;
+                    ScheduledFuture<?> due = h.next;
+                    t.known.add(h);
+                    before.over = true;
+                    if (due != null) due.cancel(false);
+                    schedule(t, m, ThreadLocalRandom.current().nextLong(t.check.interval().toNanos()));
+                }
+            }
+        }
+        for (Target t : gone) end(t);
+        for (Target t : next.made()) joined(t.balancer); // (what a late lookup brought meanwhile)
+    }
+
+    private static void end(Target t) {
+        t.over = true;
+        for (ClusterBalancer.Health h : t.known) retire(t, h);
     }
 
     List<Target> targets() {
@@ -149,6 +247,15 @@ final class ClusterHealth implements AutoCloseable {
      * cluster's lookups register theirs).
      */
     void register(StatsRegistry registry) {
+        register(registry, targets);
+    }
+
+    /** What {@link #register} registers for a cluster, after its {@code cluster.<name>.}. */
+    static final List<String> METRICS = List.of("health_check.attempt", "health_check.success", "health_check.failure",
+            "health_check.network_failure", "health_check.skipped", "health_check.healthy", "membership_healthy",
+            "lb_healthy_panic", "membership_total");
+
+    static void register(StatsRegistry registry, List<Target> targets) {
         for (Target t : targets) {
             String p = "cluster." + TagExtractor.sanitize(t.balancer.name()) + ".";
             registry.counter(p + "health_check.attempt", "Active health checks made of the cluster's members",
@@ -185,16 +292,21 @@ final class ClusterHealth implements AutoCloseable {
         for (Target t : targets) {
             for (ClusterBalancer.Member m : t.balancer.members()) firstCheck(t, m);
         }
+        awaitFirstRound(targets, "starting");
+    }
+
+    /** Waits, up to {@link #FIRST_ROUND_WAIT}, for the first checks of {@code targets}' members; {@code then} goes on. */
+    private void awaitFirstRound(List<Target> targets, String then) {
         Duration wait = firstRoundWait;
         long until = System.nanoTime() + wait.toNanos();
         try {
             // (The members as they are now, each time: one a lookup adds meanwhile is waited for too, and
             // one that left is not.)
-            FirstRound round = new FirstRound();
+            FirstRound round = new FirstRound(targets);
             for (CountDownLatch done; (done = round.pending(until)) != null; ) {
                 if (!done.await(Math.max(0, until - System.nanoTime()), TimeUnit.NANOSECONDS)) {
                     LOG.log(Level.WARNING, "the first health checks of the clusters' members did not all end in "
-                            + wait.toSeconds() + " seconds: starting, and the members not yet checked"
+                            + wait.toSeconds() + " seconds: " + then + ", and the members not yet checked"
                             + " take requests once a check passes");
                     break;
                 }
@@ -222,9 +334,12 @@ final class ClusterHealth implements AutoCloseable {
 
     private final class FirstRound {
         private final List<List<ClusterBalancer.Member>> seen = new ArrayList<>();
-        private final int[] next = new int[targets.size()];
+        private final List<Target> targets;
+        private final int[] next;
 
-        FirstRound() {
+        FirstRound(List<Target> targets) {
+            this.targets = targets;
+            this.next = new int[targets.size()];
             for (int i = 0; i < targets.size(); i++) seen.add(null);
         }
 
@@ -351,12 +466,12 @@ final class ClusterHealth implements AutoCloseable {
 
     private void schedule(Target t, ClusterBalancer.Member m, long delayNanos) {
         ClusterBalancer.Health h = m.health();
-        if (closed || h.retired) return;
+        if (closed || h.retired || t.over) return;
         try {
             ScheduledFuture<?> next = timer.schedule(() -> fire(t, m), delayNanos, TimeUnit.NANOSECONDS);
             h.next = next;
             // (Retired meanwhile: retire() may have cancelled the one before.)
-            if (h.retired) next.cancel(false);
+            if (h.retired || t.over) next.cancel(false);
         } catch (RejectedExecutionException e) {
             // stopping
         }
@@ -364,7 +479,7 @@ final class ClusterHealth implements AutoCloseable {
 
     /** {@return the checks scheduled and not yet due} Package-private for tests. */
     int scheduled() {
-        return timer.getQueue().size();
+        return (int) timer.getQueue().stream().filter(f -> !((ScheduledFuture<?>) f).isCancelled()).count();
     }
 
     /** The interval, up to a tenth longer at random. */
@@ -381,7 +496,7 @@ final class ClusterHealth implements AutoCloseable {
         ClusterBalancer.Health h = m.health();
         // (The member as it is now: another name may answer its address.)
         ClusterBalancer.Member current = t.balancer.member(h);
-        if (closed || h.retired || current == null) return;
+        if (closed || h.retired || t.over || current == null) return;
         schedule(t, m, nextDelay(t.check.interval()));
         if (!h.checking.compareAndSet(false, true)) {
             t.skipped.incrementAndGet();

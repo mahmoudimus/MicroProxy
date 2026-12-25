@@ -7,7 +7,8 @@ import java.util.List;
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.Function;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.microproxy.CredentialBinding;
@@ -112,9 +113,9 @@ final class DecisionLog {
     private final int linesPerSecond;
     private final Timer timer;
     private final Map<Kind, Window> windows = new EnumMap<>(Kind.class);
-    private volatile Function<String, CredentialBinding> bindings = name -> null;
+    private volatile BiFunction<LiveSettings, String, CredentialBinding> bindings = (by, name) -> null;
     /** Told, with the credential's name, of each request its binding refused. */
-    private volatile java.util.function.Consumer<String> credentialRefused = name -> {};
+    private volatile BiConsumer<LiveSettings, String> credentialRefused = (by, name) -> {};
     private volatile boolean closed;
 
     DecisionLog() {
@@ -132,13 +133,13 @@ final class DecisionLog {
         for (Kind k : Kind.values()) windows.put(k, new Window());
     }
 
-    /** Says how a credential's binding is found by its name (the authenticator's), or null for none. */
-    void bindings(Function<String, CredentialBinding> lookup) {
+    /** Says how a credential's binding is found by its name (that of the authenticator in the settings the request goes by), or null for none. */
+    void bindings(BiFunction<LiveSettings, String, CredentialBinding> lookup) {
         this.bindings = lookup;
     }
 
     /** Says whom to tell when a credential's binding refuses a request. */
-    void credentialRefused(java.util.function.Consumer<String> listener) {
+    void credentialRefused(BiConsumer<LiveSettings, String> listener) {
         this.credentialRefused = listener;
     }
 
@@ -154,8 +155,8 @@ final class DecisionLog {
     // The request being served
     // ---------------------------------------------------------------------------------------
 
-    /** The request a thread is serving: its flow, and so the client and the credential. */
-    private record Current(DecisionLog log, ClientFlowContext flow) {}
+    /** The request a thread is serving: its flow, and so the client and the credential, and the settings it goes by. */
+    private record Current(DecisionLog log, ClientFlowContext flow, LiveSettings live) {}
 
     private static final ThreadLocal<Current> CURRENT = new ThreadLocal<>();
 
@@ -165,19 +166,36 @@ final class DecisionLog {
         void close();
     }
 
-    /** Makes {@code flow} the request the calling thread is serving, until the scope is closed. */
-    Scope enter(ClientFlowContext flow) {
+    /** Makes {@code flow} the request the calling thread is serving, by the settings {@code live}, until the scope is closed. */
+    Scope enter(ClientFlowContext flow, LiveSettings live) {
         Current previous = CURRENT.get();
-        CURRENT.set(new Current(this, flow));
+        CURRENT.set(new Current(this, flow, live));
         return () -> {
             if (previous == null) CURRENT.remove();
             else CURRENT.set(previous);
         };
     }
 
+    /** A scope in which the calling thread goes by the settings {@code live}, which may not be in use yet, for no request. */
+    Scope by(LiveSettings live) {
+        return enter(null, live);
+    }
+
+    /** What the calling thread serves; null for no request. */
+    private static Current serving() {
+        Current c = CURRENT.get();
+        return c == null || c.flow() == null ? null : c;
+    }
+
+    /** The settings the calling thread goes by; null for those in use. */
+    LiveSettings live() {
+        Current c = CURRENT.get();
+        return c == null || c.log() != this ? null : c.live();
+    }
+
     /** The request this thread serves was refused a destination. */
     void destinationDenied() {
-        Current c = CURRENT.get();
+        Current c = serving();
         if (c != null && c.log() == this) c.flow().destinationDenied();
     }
 
@@ -192,11 +210,11 @@ final class DecisionLog {
 
     /** {@return the binding of the credential the request this thread serves authenticated with, or null for none} */
     CredentialBinding binding() {
-        Current c = CURRENT.get();
+        Current c = serving();
         if (c == null || c.log() != this) return null;
         String principal = c.flow().principal();
         if (principal == null) return null;
-        CredentialBinding b = bindings.apply(principal);
+        CredentialBinding b = bindings.apply(c.live(), principal);
         return b == null || b.isUnrestricted() ? null : b;
     }
 
@@ -205,7 +223,7 @@ final class DecisionLog {
      * (an IPv6 one's /64, in its /56 and /48), else, for what the proxy does of itself, one value for all}
      */
     TimedLookups.Asker client() {
-        Current c = CURRENT.get();
+        Current c = serving();
         if (c == null || c.log() != this) return new TimedLookups.Asker(this, List.of());
         String principal = c.flow().principal();
         if (principal != null) return new TimedLookups.Asker(principal, List.of());
@@ -245,8 +263,8 @@ final class DecisionLog {
     /** As {@link #denied(Kind, String, String, String)}, with more {@code key, value} pairs ({@code extra}, in pairs). */
     void denied(Kind kind, String reason, String host, String upstream, String... extra) {
         if (kind == Kind.CREDENTIAL) {
-            Current c = CURRENT.get();
-            if (c != null && c.log() == this && c.flow().principal() != null) credentialRefused.accept(c.flow().principal());
+            Current c = serving();
+            if (c != null && c.log() == this && c.flow().principal() != null) credentialRefused.accept(c.live(), c.flow().principal());
         }
         Window w = windows.get(kind);
         long now = clock.getAsLong();
@@ -355,7 +373,7 @@ final class DecisionLog {
     private String line(String decision, Kind kind, String reason, String host, String upstream, String[] extra) {
         StringBuilder b = new StringBuilder(160).append("policy decision=").append(decision).append(" kind=")
                 .append(kind.code()).append(" reason=").append(reason);
-        Current c = CURRENT.get();
+        Current c = serving();
         if (c != null && c.log() == this) {
             ClientFlowContext flow = c.flow();
             InetSocketAddress client = flow.getClientAddress();

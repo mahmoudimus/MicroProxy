@@ -48,6 +48,7 @@ import org.microproxy.extras.RequestMirror;
 import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
+import org.microproxy.impl.ConfigReloader;
 import org.microproxy.impl.KeyFiles;
 import org.microproxy.impl.ListenerCertificates;
 import org.microproxy.impl.NativeImage;
@@ -66,10 +67,15 @@ import org.microproxy.warc.WarcRecorder;
 /** Command-line entry point. Run with {@code --help} for options. */
 public final class Launcher {
 
+    private static final System.Logger LOG = System.getLogger(Launcher.class.getName());
+
     private static final String USAGE = """
             Usage: java -jar microproxy.jar [options]
 
-              --config <file>              one properties file (docs/reference/properties.md); flags override it
+              --config <file>              one properties file (docs/reference/properties.md); flags override it;
+                                           SIGHUP, or POST /reload_config on the admin listener, reads it
+                                           again
+              --config-watch               read it again whenever it changes, or its proxy_auth_file does
               --port <port>                listen port (default 8080)
               --address <host:port>        listen address
               --server                     listen on all interfaces, not just loopback; needs a login
@@ -379,6 +385,10 @@ public final class Launcher {
                                            is (X-Forwarded-Host); one a route is for is always sent
               --proxy-auth-file <file>     Basic proxy credentials, one user:password a line, each
                                            optionally bound with source=, upstream= and ports=
+              --reload-max-login-checks <n>  how many logins a reload with another authenticator
+                                           checks at a time (default 64)
+              --reload-login-timeout <millis>  how long it waits for them in all; what is open of
+                                           a login not confirmed by then ends (default 10000)
               --upstream-proxy <url>       chain to http(s)://[user:pw@]host:port or socks5://...;
                                            h2://... (TLS, ALPN h2) or h2c://... (prior knowledge)
                                            speaks HTTP/2 to it, tunnels and requests as streams
@@ -777,6 +787,19 @@ public final class Launcher {
         }
         if (server != null) {
             Runtime.getRuntime().addShutdownHook(shutdownHook(server, System.out));
+            if (server instanceof org.microproxy.impl.DefaultHttpProxyServer s && s.configReloader() != null) {
+                reloadOnHangup(s.configReloader());
+            }
+        }
+    }
+
+    /** Has a SIGHUP read the file of {@code --config} again. Without a file it ends the process, as it does by default. */
+    static void reloadOnHangup(ConfigReloader reloader) {
+        if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("windows")) return;
+        try {
+            sun.misc.Signal.handle(new sun.misc.Signal("HUP"), signal -> reloader.request());
+        } catch (IllegalArgumentException e) {
+            LOG.log(System.Logger.Level.WARNING, "SIGHUP does not reload the configuration file here: " + e.getMessage());
         }
     }
 
@@ -924,6 +947,10 @@ public final class Launcher {
         for (AutoCloseable resource : parsed.resources()) {
             if (resource instanceof StatsdSink sink) sink.start();
         }
+        if (parsed.reloader() != null) {
+            parsed.reloader().serve(server);
+            if (parsed.configWatch()) parsed.reloader().watch();
+        }
         console.println("MicroProxy listening on " + server.getListenAddress());
         if (server.getAdminAddress() != null) {
             console.println("Admin listening on " + server.getAdminAddress());
@@ -975,9 +1002,10 @@ public final class Launcher {
      * A parsed command line: the configured bootstrap, and resources (such as a WARC recorder) to
      * close when the server stops.
      */
-    record Parsed(HttpProxyServerBootstrap bootstrap, List<AutoCloseable> resources, ClientReplayPlan clientReplay) {
+    record Parsed(HttpProxyServerBootstrap bootstrap, List<AutoCloseable> resources, ClientReplayPlan clientReplay,
+            ConfigReloader reloader, boolean configWatch) {
         Parsed(HttpProxyServerBootstrap bootstrap, List<AutoCloseable> resources) {
-            this(bootstrap, resources, null);
+            this(bootstrap, resources, null, null, false);
         }
     }
 
@@ -986,6 +1014,15 @@ public final class Launcher {
 
     /** Parses {@code args} into a bootstrap without starting it; returns null if only help was printed. */
     static Parsed parse(String[] args, PrintStream console) throws IOException {
+        return parse(args, console, null);
+    }
+
+    /**
+     * @param again null for a start; else the settings of the {@code --config} file that can change while the proxy
+     *     runs, for a reload: parsed with the flags as for a start, but nothing is made or opened, and the bootstrap is
+     *     good for those settings only
+     */
+    private static Parsed parse(String[] args, PrintStream console, java.util.Properties again) throws IOException {
         Deque<String> queue = new ArrayDeque<>(List.of(args));
         List<LauncherExtension> extensions = ServiceLoader.load(LauncherExtension.class).stream()
                 .map(ServiceLoader.Provider::get)
@@ -1093,15 +1130,31 @@ public final class Launcher {
         // So are a reverse proxy's clusters and routes.
         RouteSettings routes = new RouteSettings();
         String configFile = null;
+        java.util.Properties atStart = null;
+        boolean configWatch = false;
+        List<Path> loginFiles = new ArrayList<>();
+        // (Looked at before they are read, so that a change meanwhile is one that --config-watch sees.)
+        java.util.Map<Path, Object> looks = new java.util.HashMap<>();
         if (queue.contains("--config")) {
             List<String> all = List.copyOf(queue);
             int i = all.indexOf("--config");
             if (i + 1 >= all.size()) throw new IllegalArgumentException("--config needs a value");
             Path config = Path.of(all.get(i + 1));
-            if (!java.nio.file.Files.isRegularFile(config)) {
+            if (again == null && !java.nio.file.Files.isRegularFile(config)) {
                 throw new IllegalArgumentException("--config file not found: " + config.toAbsolutePath());
             }
-            bootstrap = tunnel.load(config, routes, queue.contains("--log-query-values"));
+            if (again == null) {
+                looks.put(config.toAbsolutePath(), ConfigReloader.look(config));
+                atStart = new RouteSettings.FileProperties();
+                try (var reader = java.nio.file.Files.newBufferedReader(config)) {
+                    atStart.load(reader);
+                }
+            }
+            if (again == null && atStart.getProperty("proxy_auth_file") != null) {
+                Path logins = Path.of(atStart.getProperty("proxy_auth_file").strip());
+                looks.put(logins.toAbsolutePath(), ConfigReloader.look(logins));
+            }
+            bootstrap = tunnel.load(again != null ? again : atStart, routes, queue.contains("--log-query-values"));
         }
         boolean logQueryValues = queue.contains("--log-query-values")
                 || bootstrap instanceof org.microproxy.impl.DefaultHttpProxyServerBootstrap d && d.logsQueryValues();
@@ -1123,6 +1176,7 @@ public final class Launcher {
                     configFile = file;
                 }
                 case "--check-ready" -> throw new IllegalArgumentException("--check-ready goes with no other flag");
+                case "--config-watch" -> configWatch = true;
                 case "--port" -> bootstrap.withPort(intValue(queue, arg));
                 case "--address" -> {
                     String[] parts = value(queue, arg).split(":(?=[0-9]+$)");
@@ -1163,7 +1217,7 @@ public final class Launcher {
                         "--tunnel-no-proxy", "--tunnel-health-check", "--tunnel-tcp-ports" ->
                         tunnel.set(arg.substring(2).replace('-', '_'), value(queue, arg));
                 case "--tunnel-client-key-password-file" ->
-                        tunnel.set("tunnel_client_key_password", password(Path.of(value(queue, arg)), arg));
+                        tunnel.set("tunnel_client_key_password", password(Path.of(value(queue, arg)), arg, again));
                 case "--tunnel-routes", "--tunnel-backends" ->
                         tunnel.add(arg.substring(2).replace('-', '_'), value(queue, arg), ",");
                 case "--tunnel-backend-access" ->
@@ -1264,8 +1318,14 @@ public final class Launcher {
                 case "--trusted-proxy-header" -> bootstrap.withTrustedProxyHeader(value(queue, arg));
                 case "--shared-client-addresses" -> bootstrap.withSharedClientAddresses(value(queue, arg).split(","));
                 case "--trusted-proxies" -> bootstrap.withTrustedProxies(value(queue, arg).split(","));
-                case "--proxy-auth-file" -> bootstrap.withProxyAuthenticator(
-                        org.microproxy.extras.BasicCredentials.load(java.nio.file.Path.of(value(queue, arg))));
+                case "--proxy-auth-file" -> {
+                    Path logins = Path.of(value(queue, arg));
+                    loginFiles.add(logins);
+                    looks.put(logins.toAbsolutePath(), ConfigReloader.look(logins));
+                    bootstrap.withProxyAuthenticator(org.microproxy.extras.BasicCredentials.load(logins));
+                }
+                case "--reload-max-login-checks" -> bootstrap.withReloadMaxLoginChecks(intValue(queue, arg));
+                case "--reload-login-timeout" -> bootstrap.withReloadLoginTimeout(millis(queue, arg));
                 case "--upstream-proxy" -> upstream = value(queue, arg);
                 case "--upstream-https-proxy" -> upstreamHttps = value(queue, arg);
                 case "--no-proxy" -> noProxy = value(queue, arg);
@@ -1308,7 +1368,11 @@ public final class Launcher {
                 case "--admin-address" -> bootstrap.withAdmin(address(value(queue, arg), arg));
                 case "--admin-insecure" -> bootstrap.withAdminInsecure(true);
                 case "--admin-token" -> bootstrap.withAdminToken(value(queue, arg));
-                case "--admin-token-file" -> bootstrap.withAdminToken(firstLine(Path.of(value(queue, arg)), arg));
+                case "--admin-token-file" -> {
+                    Path token = Path.of(value(queue, arg));
+                    // (A reload has no use for it: it may be gone since the start.)
+                    if (again == null) bootstrap.withAdminToken(firstLine(token, arg));
+                }
                 case "--stats-port" -> bootstrap.withStatsListener(
                         org.microproxy.impl.DefaultHttpProxyServerBootstrap.statsPort(intValue(queue, arg)));
                 case "--stats-address" -> bootstrap.withStatsListener(address(value(queue, arg), arg));
@@ -1457,7 +1521,7 @@ public final class Launcher {
                 case "--mitm" -> mitm = true;
                 case "--mitm-ca" -> caPath = Path.of(value(queue, arg));
                 case "--mitm-ca-password" -> caPassword = value(queue, arg);
-                case "--mitm-ca-password-file" -> caPassword = password(Path.of(value(queue, arg)), arg);
+                case "--mitm-ca-password-file" -> caPassword = password(Path.of(value(queue, arg)), arg, again);
                 case "--mitm-trust-all" -> mitmTrustAll = true;
                 case "--ignore-hosts" -> ignoreHosts.add(value(queue, arg));
                 case "--allow-hosts" -> allowHosts.add(value(queue, arg));
@@ -1503,7 +1567,7 @@ public final class Launcher {
                 case "--listener-keystore" -> listener.keyStore = Path.of(value(queue, arg));
                 case "--listener-keystore-password" -> listener.keyStorePassword = value(queue, arg);
                 case "--listener-keystore-password-file" ->
-                        listener.keyStorePassword = password(Path.of(value(queue, arg)), arg);
+                        listener.keyStorePassword = password(Path.of(value(queue, arg)), arg, again);
                 default -> {
                     if (extensions.stream().noneMatch(e -> e.parseOption(arg, queue))) {
                         // (Not a value, which may be a secret: what follows a "=", or an argument that is no option.)
@@ -1530,8 +1594,8 @@ public final class Launcher {
             bootstrap.withOverloadManager(OverloadManager.builder().connectionsMonitor()
                     .action(OverloadAction.REDUCE_TIMEOUTS, OverloadManager.Trigger.scaled(0.8, 0.95)).build());
         }
-        tunnel.apply(bootstrap, console::println);
-        routes.apply(bootstrap, console::println);
+        if (again == null) tunnel.apply(bootstrap, console::println);
+        routes.apply(bootstrap, again == null ? console::println : warning -> LOG.log(System.Logger.Level.WARNING, warning));
         if (healthCheckPath != null) {
             bootstrap.withHealthCheckPath(healthCheckPath, healthCheckPassThrough);
         } else if (healthCheckPassThrough) {
@@ -1574,6 +1638,10 @@ public final class Launcher {
             destinationPolicy = policy.build();
             bootstrap.withDestinationPolicy(destinationPolicy);
         }
+        // Here end the settings that a reload can change (ConfigReloader); what follows makes files, objects and threads.
+        if (again != null) return new Parsed(bootstrap, List.of());
+        HttpProxyServerBootstrap parsed = configFile == null ? null : judged(bootstrap).snapshot();
+        if (configWatch && configFile == null) throw new IllegalArgumentException("--config-watch needs --config");
         if (dnssec) {
             bootstrap.withServerResolver(dnssecResolver == null ? new DnssecHostResolver()
                     : DnssecHostResolver.builder().resolver(dnssecResolver).build());
@@ -1825,7 +1893,9 @@ public final class Launcher {
         bootstrap.withFiltersSource(withCompressorLast(bootstrap.getFiltersSource(), compressor));
         // For the admin's /server_info, which redacts the secrets among them.
         bootstrap.withCommandLineOptions(List.of(args));
-        return new Parsed(bootstrap, List.copyOf(resources), plan);
+        ConfigReloader reloader = configFile == null ? null : new ConfigReloader(Path.of(configFile), atStart, parsed, bootstrap,
+                file -> parse(args, console, file).bootstrap(), loginFiles, looks);
+        return new Parsed(bootstrap, List.copyOf(resources), plan, reloader, configWatch);
     }
 
     /** {@code host:port} as a socket address ({@code [::1]:9901} for IPv6). */
@@ -1868,8 +1938,13 @@ public final class Launcher {
         }
     }
 
-    /** The first line of {@code file} as it is, with the spaces a password may have, but for a byte order mark. */
-    private static String password(Path file, String option) throws IOException {
+    /**
+     * The first line of {@code file} as it is, with the spaces a password may have, but for a byte order mark.
+     *
+     * @param again not null for a reload, which has no use for it: the file may be gone since the start
+     */
+    private static String password(Path file, String option, java.util.Properties again) throws IOException {
+        if (again != null) return "-";
         try (var lines = java.nio.file.Files.newBufferedReader(file)) {
             String line = lines.readLine();
             if (line != null && line.startsWith("\uFEFF")) line = line.substring(1);

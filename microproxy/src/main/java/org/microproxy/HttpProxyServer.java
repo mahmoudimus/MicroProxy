@@ -71,6 +71,62 @@ public interface HttpProxyServer extends AutoCloseable {
      */
     void abort();
 
+    /**
+     * Changes settings of the running proxy: all of them, or if one cannot change or is not valid, none.
+     *
+     * <p>These settings can change: the login ({@link HttpProxyServerBootstrap#withProxyAuthenticator}), the
+     * destination policy, the chained proxies, reverse routes and their clusters, JWT providers, circuit breakers, the retry policy,
+     * the protocol policies and the limits on request heads, the idle and connect timeouts, throttling, the path rules,
+     * protected and stripped headers, what servers are told of the client, {@code TRACE}, the trusted proxies and their header, and how a reload asks about
+     * logins. Any other needs a restart: a reload that changes one is refused, naming it. So are the first routes of a
+     * proxy that has none, or taking away all of them, and another login for a cache that keeps one user's pages.
+     *
+     * <p>A request goes by the settings there were when it began, and none is lost. A server that is new in a cluster is
+     * looked up and checked before it is used, for up to ten seconds; one that left serves the requests it has. A cluster
+     * by DNS that would have no members is refused.
+     *
+     * <p>What is open and not allowed any more ends. A {@link ProxyAuthenticator} that replaces another is asked
+     * about the clients that one let in, with the {@code Proxy-Authorization} they presented: once for each
+     * credential and client address, {@linkplain HttpProxyServerBootstrap#withReloadMaxLoginChecks so many} at a time,
+     * and for {@linkplain HttpProxyServerBootstrap#withReloadLoginTimeout so long} in all; what belongs to a login it
+     * has not confirmed by then ends too. A reload that begins during another waits for it. Its request is a {@code CONNECT} for {@code 0.0.0.0:0} with that header and
+     * no other, so an authenticator that looks at anything else, or accepts a credential only once, refuses
+     * it, and what that client has open ends. One that is {@linkplain Object#equals equal} to the authenticator in
+     * use is not another: nobody is asked.
+     *
+     * @param change makes the change on a bootstrap with this server's settings; it may be called while requests are
+     *     served
+     * @return what the reload did
+     * @throws IllegalArgumentException or IllegalStateException if the proxy would not start with these settings, or
+     *     one of them changes only with a restart: nothing has changed then
+     */
+    default Reloaded reload(java.util.function.Consumer<HttpProxyServerBootstrap> change) {
+        throw new UnsupportedOperationException(getClass().getName() + " cannot change its settings while it runs");
+    }
+
+    /**
+     * What a {@link #reload} did.
+     *
+     * @param version the number of the settings in use: 1 for those the proxy started with
+     * @param weaker each protection that the new settings take away and the ones before did not, or not in the same way,
+     *     in a sentence that begins with the setting's name; also logged, as at the start
+     * @param ended how many requests, tunnels and flows were ended, as the new settings do not allow them
+     * @param unjudged how many of those were ended since the new {@link ProxyAuthenticator} did not confirm their
+     *     login in time
+     * @param notEnded what should have ended and could not be closed
+     * @param unhealthy the new or changed clusters that are in use though none of their members passed the first health
+     *     check, each in a sentence, with why: a port may be mistyped, or the check be wrong
+     */
+    record Reloaded(long version, java.util.List<String> weaker, int ended, int unjudged, java.util.List<String> notEnded,
+            java.util.List<String> unhealthy) {
+        /** Copies the lists. */
+        public Reloaded {
+            weaker = java.util.List.copyOf(weaker);
+            notEnded = java.util.List.copyOf(notEnded);
+            unhealthy = java.util.List.copyOf(unhealthy);
+        }
+    }
+
     /** {@return where the proxy is in its life: {@link ServerState#LIVE} once started, until it drains or stops} */
     default ServerState state() {
         return ServerState.LIVE;

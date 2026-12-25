@@ -54,7 +54,7 @@ final class Http3UpstreamStream extends ServerConnection {
     private final Http3UpstreamConnection connection;
     final long id;
     /** Whose request it is ({@link DownstreamConnectionLimits.Server#begin}); null for nobody's. */
-    DownstreamConnectionLimits.Permit user;
+    DownstreamConnectionLimits.Server.Using user;
     private final QuicStream stream;
     private final Http3StreamReader reader;
     private final Http3MessageWriter writer;

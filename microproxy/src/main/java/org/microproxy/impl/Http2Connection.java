@@ -1683,7 +1683,7 @@ final class Http2Connection extends Http2Endpoint {
         Throwable failure = null;
         try {
             if (misdirected) {
-                try (DecisionLog.Scope serving = server.decisions.enter(s.flowContext())) {
+                try (DecisionLog.Scope serving = server.decisions.enter(s.flowContext(), server.live())) {
                     server.hosts.mismatch(client.hostMismatchWhere(), s.request.headers().get(HttpHeaderNames.HOST), String.valueOf(target), "421");
                 }
                 LOG.log(Level.DEBUG, s.logPrefix() + "421 for " + org.microproxy.extras.HttpLogger.loggedUrl(s.request.headers().get(HttpHeaderNames.HOST))

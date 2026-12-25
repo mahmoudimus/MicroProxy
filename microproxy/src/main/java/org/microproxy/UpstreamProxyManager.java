@@ -58,6 +58,22 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
     }
 
     /**
+     * Whether {@code o} sends the same requests to the same proxies, with the same credentials. A {@linkplain
+     * HttpProxyServer#reload reload} with an equal one keeps the connections through them.
+     */
+    @Override
+    public boolean equals(Object o) {
+        return o instanceof UpstreamProxyManager m && java.util.Objects.equals(httpProxy, m.httpProxy)
+                && java.util.Objects.equals(httpsProxy, m.httpsProxy) && noProxy.equals(m.noProxy)
+                && fallbackToDirect == m.fallbackToDirect;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(httpProxy, httpsProxy, noProxy);
+    }
+
+    /**
      * Reads {@code http_proxy}, {@code https_proxy}/{@code HTTPS_PROXY}, {@code all_proxy}/{@code
      * ALL_PROXY} and {@code no_proxy}/{@code NO_PROXY}, like curl. Upper-case {@code HTTP_PROXY} is
      * ignored, as curl does, because CGI servers set it from the request's {@code Proxy} header.

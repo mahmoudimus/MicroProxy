@@ -63,6 +63,8 @@ final class Http3Connection extends Http3Endpoint {
     private static final long END_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(20);
     /** How long a connection that sent GOAWAY and has no streams waits for the client to close. */
     private static final long CLOSE_GRACE_NANOS = TimeUnit.SECONDS.toNanos(2);
+    /** How long the GOAWAY before that may take to be written. */
+    private static final long GOAWAY_WAIT_NANOS = TimeUnit.SECONDS.toNanos(10);
 
     /** Who the client takes the proxy for. */
     enum Role {
@@ -101,6 +103,8 @@ final class Http3Connection extends Http3Endpoint {
     private final java.util.concurrent.locks.ReentrantLock goAwayWrite = new java.util.concurrent.locks.ReentrantLock();
     /** GOAWAY was written (or failed to be); guarded by goAwayWrite. */
     private boolean goAwayWritten;
+    /** Open until the GOAWAY is written, or cannot be. */
+    private final java.util.concurrent.CountDownLatch goAwayOut = new java.util.concurrent.CountDownLatch(1);
 
     /** What the open streams are charged; guarded by stateLock. */
     private final StreamCharge charge;
@@ -337,12 +341,20 @@ final class Http3Connection extends Http3Endpoint {
         }
     }
 
+    /** Run, with {@link Tls#TEST_HOOKS}, as a connection is about to open its control stream. */
+    static volatile Runnable starts;
+
     /** Serves the connection on the calling thread until it ends. */
     void serve() {
         LOG.log(Level.DEBUG, logPrefix + "serving HTTP/3 to " + quic.remoteAddress());
         limitIdleTimeout();
+        Runnable hook = starts;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
         try {
             start();
+            // (Told to go away before it could say so: before it was there, or had a stream to say it on.)
+            if (client.goingAway()) stopGracefully();
+            if (goAwayDecided()) writeGoAway();
             acceptStreams();
         } catch (IOException e) {
             if (!closed) LOG.log(Level.DEBUG, logPrefix + "HTTP/3 connection failed: " + e);
@@ -594,7 +606,7 @@ final class Http3Connection extends Http3Endpoint {
             s.requestRead(http1);
         }
         if (!proxyRequest && misdirected(request.authority())) {
-            try (DecisionLog.Scope serving = server.decisions.enter(s.flowContext())) {
+            try (DecisionLog.Scope serving = server.decisions.enter(s.flowContext(), server.live())) {
                 server.hosts.mismatch(client.hostMismatchWhere(), request.authority(), String.valueOf(target), "421");
             }
             LOG.log(Level.DEBUG, s.logPrefix() + "421 for " + org.microproxy.extras.HttpLogger.loggedUrl(request.authority())
@@ -802,8 +814,8 @@ final class Http3Connection extends Http3Endpoint {
             stateLock.unlock();
         }
         Thread.ofVirtual().name(server.name + "-h3-stop-" + connectionFlow.getConnectionId()).start(() -> {
-            writeGoAway();
             if (idle) closeWhenClientDone();
+            writeGoAway();
         });
     }
 
@@ -820,7 +832,19 @@ final class Http3Connection extends Http3Endpoint {
         return true;
     }
 
-    /** Writes the GOAWAY decided on, once; returns when it was written, by this call or another. */
+    private boolean goAwayDecided() {
+        stateLock.lock();
+        try {
+            return goAwaySent;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /**
+     * Writes the GOAWAY decided on, once there is a control stream for it, and once; returns when it was written, by this call
+     * or another.
+     */
     private void writeGoAway() {
         long id;
         stateLock.lock();
@@ -832,24 +856,27 @@ final class Http3Connection extends Http3Endpoint {
         goAwayWrite.lock();
         try {
             if (goAwayWritten) return;
-            goAwayWritten = true;
-            sendGoAway(id);
+            goAwayWritten = sendGoAway(id);
         } catch (IOException e) {
+            goAwayWritten = true;
             // the connection is failing
         } finally {
+            if (goAwayWritten) goAwayOut.countDown();
             goAwayWrite.unlock();
         }
     }
 
     /**
-     * The connection has sent GOAWAY and has no streams left: waits briefly for the client to close
+     * The connection is to send GOAWAY and has no streams left: once that is written, waits briefly for the client to close
      * it (so the last responses are delivered), then closes it with H3_NO_ERROR.
      */
     private void closeWhenClientDone() {
         Thread.ofVirtual().name(server.name + "-h3-close-" + connectionFlow.getConnectionId()).start(() -> {
             try {
+                // (A client that takes nothing is not waited for without end.)
+                goAwayOut.await(GOAWAY_WAIT_NANOS, TimeUnit.NANOSECONDS);
                 quic.awaitClosed(java.time.Duration.ofNanos(CLOSE_GRACE_NANOS));
-            } catch (IOException e) {
+            } catch (IOException | InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
             quic.close(Http3ErrorCode.H3_NO_ERROR.code(), "");

@@ -156,6 +156,16 @@ final class SharedConnectionPool {
         }
     }
 
+    /** How many threads wait for a place (for tests). */
+    int waiting() {
+        lock.lock();
+        try {
+            return lock.getWaitQueueLength(changed);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** Binds a newly created connection to the reservation made by {@link #acquire}. */
     void register(ServerConnection connection, String poolKey, String hostKey) {
         connection.poolKey = poolKey;
@@ -249,11 +259,16 @@ final class SharedConnectionPool {
      */
     Runnable retiring(ClusterDns.Gone hostsAndPorts) {
         if (hostsAndPorts.isEmpty()) return () -> {};
+        return retiring(c -> hostsAndPorts.of(c.hostAndPort, c.poolKey, c.key));
+    }
+
+    /** As {@link #retiring(ClusterDns.Gone)}, of those that {@code leave}. */
+    Runnable retiring(java.util.function.Predicate<ServerConnection> leave) {
         List<ServerConnection> toClose = new ArrayList<>();
         lock.lock();
         try {
             for (ServerConnection c : List.copyOf(idleSince.keySet())) {
-                if (hostsAndPorts.of(c.hostAndPort, c.poolKey, c.key)) {
+                if (leave.test(c)) {
                     removeIdle(c);
                     forget(c);
                     toClose.add(c);

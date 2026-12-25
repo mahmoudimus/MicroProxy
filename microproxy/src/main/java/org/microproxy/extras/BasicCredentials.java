@@ -198,6 +198,36 @@ public final class BasicCredentials implements ProxyAuthenticator {
         return bindings;
     }
 
+    /**
+     * {@return whether {@code user} is who it was: one that logs in with the same password here and in {@code other}, or one
+     * that neither knows, whose name something else gave it; false for one that only one of them knows}
+     *
+     * @param other the other credentials
+     * @param user the user's name
+     */
+    public boolean sameLogin(BasicCredentials other, String user) {
+        byte[] mine = digests.get(user);
+        byte[] others = other.digests.get(user);
+        return mine == null || others == null ? mine == others : MessageDigest.isEqual(mine, others);
+    }
+
+    /** Whether {@code o} has the same realm, users, passwords and bindings: a file read again is the same if its content is. */
+    @Override
+    public boolean equals(Object o) {
+        if (!(o instanceof BasicCredentials c) || !realm.equals(c.realm) || !bindings.equals(c.bindings)
+                || !digests.keySet().equals(c.digests.keySet())) {
+            return false;
+        }
+        boolean same = true;
+        for (Map.Entry<String, byte[]> e : digests.entrySet()) same &= MessageDigest.isEqual(e.getValue(), c.digests.get(e.getKey()));
+        return same;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(realm, bindings);
+    }
+
     @Override
     public String toString() {
         return "BasicCredentials[realm=" + realm + ", credentials=" + bindings.keySet() + "]";

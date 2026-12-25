@@ -147,6 +147,7 @@ class LauncherTest {
         assertNull(Launcher.start(new String[] {"--help"}, out()));
         String usage = console.toString(StandardCharsets.UTF_8);
         for (String flag : List.of("--config", "--port", "--address", "--server", "--name", "--transparent",
+                "--reload-max-login-checks", "--reload-login-timeout",
                 "--idle-timeout", "--connect-timeout", "--no-happy-eyeballs", "--happy-eyeballs-delay",
                 "--request-head-timeout", "--max-requests-per-connection",
                 "--max-connection-duration", "--drain-timeout", "--request-timeout", "--stream-idle-timeout",
@@ -749,6 +750,23 @@ class LauncherTest {
         List<Object> picked = new ArrayList<>();
         for (int i : indexes) picked.add(values.get(i));
         return picked;
+    }
+
+    @Test
+    void reloadLoginFlagsAndPropertiesReachTheBootstrap() throws IOException {
+        assertEquals(List.of(64, Duration.ofSeconds(10)), BootstrapView.reloadLogins(parse().bootstrap()));
+        assertEquals(List.of(200, Duration.ofSeconds(30)), BootstrapView.reloadLogins(
+                parse("--reload-max-login-checks", "200", "--reload-login-timeout", "30000").bootstrap()));
+        java.util.Properties p = new java.util.Properties();
+        p.setProperty("reload_max_login_checks", "7");
+        p.setProperty("reload_login_timeout", "1500");
+        assertEquals(List.of(7, Duration.ofMillis(1500)), BootstrapView.reloadLogins(BootstrapView.fromProperties(p)));
+        for (String bad : List.of("0", "-1", "1001", "many")) {
+            assertThrows(IllegalArgumentException.class, () -> parse("--reload-max-login-checks", bad), bad);
+        }
+        for (String bad : List.of("0", "-1", "3600001", "soon")) {
+            assertThrows(IllegalArgumentException.class, () -> parse("--reload-login-timeout", bad), bad);
+        }
     }
 
     @Test

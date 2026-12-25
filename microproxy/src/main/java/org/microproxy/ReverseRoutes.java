@@ -529,6 +529,24 @@ public final class ReverseRoutes {
         private final List<String> responseHeadersToRemove;
         private final List<HeaderValue> responseHeadersToAdd;
 
+        /** All there is to the route, equal for equal routes: an expression counts by its text. */
+        private List<Object> parts() {
+            return java.util.Arrays.asList(scheme, host, path, pathPrefix, text(pathRegex), headers, clusters, retryPolicy,
+                    maxStreamDuration, hashPolicies, jwt, jwtClientChooses, parts(pathRewrite), hostRewriteLiteral,
+                    autoHostRewrite, redirect == null ? null : java.util.Arrays.asList(redirect.scheme(), redirect.host(),
+                            redirect.port(), redirect.path(), parts(redirect.pathRewrite()), redirect.responseCode(), redirect.stripQuery()),
+                    directResponse, requestHeadersToRemove, requestHeadersToAdd, responseHeadersToRemove, responseHeadersToAdd);
+        }
+
+        private static List<Object> parts(PathRewrite rewrite) {
+            return rewrite == null ? null
+                    : java.util.Arrays.asList(rewrite.prefix(), text(rewrite.regex()), rewrite.substitution());
+        }
+
+        private static String text(Pattern regex) {
+            return regex == null ? null : regex.flags() + " " + regex.pattern();
+        }
+
         private Route(RouteBuilder b) {
             this.scheme = b.scheme;
             this.host = b.host;
@@ -1690,5 +1708,20 @@ public final class ReverseRoutes {
     @Override
     public String toString() {
         return "ReverseRoutes" + routes;
+    }
+
+    /**
+     * Whether {@code o} has the same routes to the same clusters, in the same order. A {@linkplain HttpProxyServer#reload reload}
+     * with equal ones changes nothing about them.
+     */
+    @Override
+    public boolean equals(Object o) {
+        return o instanceof ReverseRoutes r && clusters().equals(r.clusters()) && routes().stream().map(Route::parts).toList()
+                .equals(r.routes().stream().map(Route::parts).toList());
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(routes().size(), clusters());
     }
 }

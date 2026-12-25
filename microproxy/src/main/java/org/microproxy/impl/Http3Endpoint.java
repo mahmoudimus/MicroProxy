@@ -150,7 +150,7 @@ abstract class Http3Endpoint {
         this.maxFieldSectionSize = profile != null && profile.maxFieldSectionSize() > 0 ? profile.maxFieldSectionSize()
                 : options.maxFieldSectionSize() > 0 ? options.maxFieldSectionSize()
                 : role == Http3StreamValidator.Role.SERVER ? server.requestFieldSectionSize(3)
-                : server.limits.maxHeadSize();
+                : server.live().limits.maxHeadSize();
         this.maxFramePayload = (int) Math.min(Integer.MAX_VALUE - 8, Math.max(64 * 1024, maxFieldSectionSize + 4096));
         this.limits = new int[] {options.maxUnknownFrames(), options.maxUnknownStreams(), options.maxRapidResets()};
         this.rateWindowNanos = options.rateWindow().toNanos();
@@ -282,11 +282,11 @@ abstract class Http3Endpoint {
         }
     }
 
-    /** Sends GOAWAY with {@code id} on the control stream. */
-    void sendGoAway(long id) throws IOException {
+    /** Sends GOAWAY with {@code id} on the control stream; false if that is not open yet. */
+    boolean sendGoAway(long id) throws IOException {
         controlLock.lock();
         try {
-            if (control == null) return;
+            if (control == null) return false;
             stats.goawaySent.inc();
             Http3Frame.GoAway goAway = new Http3Frame.GoAway(id);
             for (Http3Frame f : frames == null ? List.<Http3Frame>of(goAway)
@@ -294,6 +294,7 @@ abstract class Http3Endpoint {
                 writeControlFrame(f);
             }
             control.flush();
+            return true;
         } finally {
             controlLock.unlock();
         }

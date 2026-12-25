@@ -228,15 +228,14 @@ public final class TunnelSettings {
         private final Map<String, String> flags = new LinkedHashMap<>();
 
         /**
-         * Reads a {@code --config} file, keeping its tunnel mode and settings for {@link #apply}.
+         * Reads the settings of a {@code --config} file, keeping its tunnel mode and settings for {@link #apply}.
          *
-         * @param config the properties file
+         * @param config the file's settings
          * @param routes takes the file's clusters and routes, to apply with those of the flags
          * @param logQueryValues whether the file's loggers show the values in URLs' queries, whatever it says
          * @return a bootstrap with the file's other settings
-         * @throws IOException if the file cannot be read
          */
-        public HttpProxyServerBootstrap load(Path config, RouteSettings routes, boolean logQueryValues) throws IOException {
+        public HttpProxyServerBootstrap load(java.util.Properties config, RouteSettings routes, boolean logQueryValues) {
             return DefaultHttpProxyServerBootstrap.fromProperties(config, (m, s) -> {
                 fileMode = m;
                 file.putAll(s);

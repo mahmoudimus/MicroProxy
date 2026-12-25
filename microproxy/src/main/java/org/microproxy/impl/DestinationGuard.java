@@ -36,9 +36,11 @@ final class DestinationGuard {
 
     private static final System.Logger LOG = System.getLogger(DestinationGuard.class.getName());
 
-    private final DestinationPolicy policy;
+    /** The policy where there are no settings that may change (in tests). */
+    private final DestinationPolicy fixed;
+    /** The settings in use; null for {@link #fixed}. */
+    private volatile java.util.function.Supplier<LiveSettings> inUse;
     private final ProtocolStats.DestinationStats stats;
-    private final boolean active;
     /** The TCP and UDP addresses the proxy itself listens on, asked when judging a connection (they are bound after the guard is made). */
     private volatile java.util.function.Supplier<java.util.List<InetSocketAddress>> ownTcp = java.util.List::of;
     private volatile java.util.function.Supplier<java.util.List<InetSocketAddress>> ownUdp = java.util.List::of;
@@ -61,7 +63,7 @@ final class DestinationGuard {
      * address a strict DNS cluster's name was looked up to ({@link #member}): judged as configured,
      * but the denylist applies to it.
      */
-    private record Configured(String name, InetAddress literal, int port, boolean looked) {}
+    record Configured(String name, InetAddress literal, int port, boolean looked) {}
 
     /** How many denials are logged in one second; the rest are counted, and said to be suppressed. */
     static final int DENIAL_LINES_PER_SECOND = DecisionLog.LINES_PER_SECOND;
@@ -76,10 +78,8 @@ final class DestinationGuard {
     }
 
     DestinationGuard(DestinationPolicy policy, ProtocolStats.DestinationStats stats, DecisionLog log) {
-        this.policy = policy;
+        this.fixed = policy;
         this.stats = stats;
-        // (A denylist is judged even when everything else is permitted.)
-        this.active = !policy.permitsAll() || policy.hasDenylist();
         this.log = log;
     }
 
@@ -122,6 +122,21 @@ final class DestinationGuard {
         };
     }
 
+    /** Until it is closed the calling thread connects for nobody in particular: with no allowance, and to nothing of the operator's. */
+    Scope nobodys() {
+        DestinationPolicy.Allowance allowance = exchangeAllowance.get();
+        Configured operator = operatorScope.get();
+        Boolean hop = routeHop.get();
+        exchangeAllowance.remove();
+        operatorScope.remove();
+        routeHop.remove();
+        return () -> {
+            if (allowance != null) exchangeAllowance.set(allowance);
+            if (operator != null) operatorScope.set(operator);
+            if (hop != null) routeHop.set(hop);
+        };
+    }
+
     private DestinationPolicy.Allowance currentAllowance() {
         return exchangeAllowance.get();
     }
@@ -140,7 +155,7 @@ final class DestinationGuard {
         };
     }
 
-    private Configured entryFor(String host, int port) {
+    static Configured entryFor(String host, int port) {
         InetAddress literal = DestinationPolicy.parseLiteral(host);
         String name = null;
         if (literal == null) {
@@ -175,10 +190,47 @@ final class DestinationGuard {
         }
     }
 
+    /** Whether the operator configured {@code entry}: for good, or in the routes the calling thread goes by. */
+    private boolean isConfigured(Configured entry) {
+        if (configured.contains(entry)) return true;
+        LiveSettings by = settings();
+        return by != null && by.servers.contains(entry);
+    }
+
+    /** The servers of {@code routes}' clusters, and those of the keys of {@code providers}, as the operator's own destinations; none for null. */
+    static java.util.Set<Configured> servers(org.microproxy.ReverseRoutes routes, java.util.List<org.microproxy.JwtProvider> providers) {
+        if (routes == null) return java.util.Set.of();
+        java.util.Set<Configured> servers = new java.util.LinkedHashSet<>();
+        // (Exempt for the fetch alone, not for a request that some filter sends there.)
+        for (org.microproxy.JwtProvider p : providers) {
+            p.remoteJwks().ifPresent(u -> {
+                Configured entry = entryFor(u.getHost(), u.getPort() < 0 ? 443 : u.getPort());
+                if (entry != null) servers.add(entry);
+            });
+        }
+        for (org.microproxy.UpstreamCluster cluster : routes.clusters()) {
+            for (org.microproxy.UpstreamCluster.Endpoint e : cluster.endpoints()) {
+                Configured entry = entryFor(e.host(), e.port());
+                if (entry != null) servers.add(entry);
+            }
+        }
+        return servers;
+    }
+
+    /** Warns of those of {@code routes}' servers that are on the denylist, as {@link #operatorConfigured} does. */
+    void warnOfServers(org.microproxy.ReverseRoutes routes) {
+        for (org.microproxy.UpstreamCluster cluster : routes.clusters()) {
+            for (org.microproxy.UpstreamCluster.Endpoint e : cluster.endpoints()) {
+                Configured entry = entryFor(e.host(), e.port());
+                if (entry != null) warnIfListed(entry, e.host());
+            }
+        }
+    }
+
     private void warnIfListed(Configured entry, String host) {
-        if (!policy.hasDenylist()) return;
-        if (!(entry.name() != null ? policy.checkName(entry.name()).reason() == Reason.OWN_PLATFORM
-                : policy.check(null, entry.literal()).reason() == Reason.OWN_PLATFORM)) {
+        if (!policy().hasDenylist()) return;
+        if (!(entry.name() != null ? policy().checkName(entry.name()).reason() == Reason.OWN_PLATFORM
+                : policy().check(null, entry.literal()).reason() == Reason.OWN_PLATFORM)) {
             return;
         }
         synchronized (warned) {
@@ -202,7 +254,7 @@ final class DestinationGuard {
     Scope member(String name, String address, int port) {
         Configured entry = entryFor(name, port);
         InetAddress literal = DestinationPolicy.parseLiteral(address);
-        if (entry == null || literal == null || !active || !configured.contains(entry)) return Scope.NONE;
+        if (entry == null || literal == null || !active() || !isConfigured(entry)) return Scope.NONE;
         Configured previous = operatorScope.get();
         operatorScope.set(new Configured(null, literal, port, true));
         return () -> {
@@ -227,9 +279,9 @@ final class DestinationGuard {
 
     /** The verdict on {@code address} of the configured destination {@code c}. */
     private Verdict configuredVerdict(Configured c, InetAddress address) {
-        Verdict v = policy.checkConfigured(address);
-        if (c.looked() && v.allowed() && policy.hasDenylist()) {
-            Verdict listed = policy.check(null, address);
+        Verdict v = policy().checkConfigured(address);
+        if (c.looked() && v.allowed() && policy().hasDenylist()) {
+            Verdict listed = policy().check(null, address);
             if (listed.reason() == Reason.OWN_PLATFORM) return listed;
         }
         return v;
@@ -247,14 +299,14 @@ final class DestinationGuard {
     Scope operator(String host, int port) {
         Configured entry = entryFor(host, port);
         // (Only a destination the operator configured can be one: the health check or the mirror's copy of any other is judged.)
-        if (entry == null || !configured.contains(entry)) return Scope.NONE;
+        if (entry == null || !isConfigured(entry)) return Scope.NONE;
         Configured before = asWritten.get();
         asWritten.set(entry);
         Scope written = () -> {
             if (before == null) asWritten.remove();
             else asWritten.set(before);
         };
-        if (!active) return written;
+        if (!active()) return written;
         warnIfListed(entry, host);
         Configured previous = operatorScope.get();
         operatorScope.set(entry);
@@ -272,7 +324,10 @@ final class DestinationGuard {
      * @throws IllegalStateException naming the destination
      */
     void refuseConfiguredSelf(java.util.List<InetSocketAddress> requested) {
-        for (Configured c : configured) {
+        java.util.List<Configured> all = new java.util.ArrayList<>(configured);
+        LiveSettings by = settings();
+        if (by != null) all.addAll(by.servers);
+        for (Configured c : all) {
             for (InetSocketAddress mine : requested) {
                 if (mine == null || mine.getPort() == 0 || mine.getPort() != c.port()) continue;
                 InetAddress bound = mine.getAddress();
@@ -326,14 +381,30 @@ final class DestinationGuard {
         this.ownUdp = udp;
     }
 
-    /** {@return the policy enforced} */
+    /** Has the policy be that of the settings the calling thread's request goes by, or else of those in use. */
+    void follow(java.util.function.Supplier<LiveSettings> inUse) {
+        this.inUse = inUse;
+    }
+
+    /** {@return the policy enforced: that of the calling thread's request, if it serves one} */
     DestinationPolicy policy() {
-        return policy;
+        LiveSettings by = settings();
+        return by == null ? fixed : by.destinations;
+    }
+
+    /** The settings the calling thread goes by; null before the proxy has any. */
+    private LiveSettings settings() {
+        java.util.function.Supplier<LiveSettings> now = inUse;
+        if (now == null) return null;
+        LiveSettings by = log.live();
+        return by != null ? by : now.get();
     }
 
     /** {@return whether anything is judged: false for a policy that permits all} */
     boolean active() {
-        return active;
+        DestinationPolicy policy = policy();
+        // (A denylist is judged even when everything else is permitted.)
+        return !policy.permitsAll() || policy.hasDenylist();
     }
 
     /** {@return {@code delegate}, with its host canonicalized and judged before, and its answers after} */
@@ -359,7 +430,7 @@ final class DestinationGuard {
      */
     private java.util.List<InetSocketAddress> resolveAll(HostResolver delegate, String host, int port)
             throws UnknownHostException {
-        String name = active ? admit(host, port).host() : host;
+        String name = active() ? admit(host, port).host() : host;
         bindingAdmit(host, port);
         java.util.List<InetSocketAddress> all = delegate.resolveAll(name, port);
         if (all == null || all.isEmpty()) throw new UnknownHostException(name);
@@ -391,7 +462,7 @@ final class DestinationGuard {
     }
 
     private InetSocketAddress resolve(HostResolver delegate, String host, int port) throws UnknownHostException {
-        if (!active) {
+        if (!active()) {
             bindingAdmit(host, port);
             return checkConnect(delegate.resolve(host, port), host);
         }
@@ -418,7 +489,7 @@ final class DestinationGuard {
             DestinationPolicy.Allowance allowance = currentAllowance();
             for (InetAddress address : target.addresses()) {
                 Configured match = target.ambiguous() ? null : configuredFor(null, address, port);
-                Verdict verdict = match != null ? configuredVerdict(match, address) : policy.check(null, address, allowance);
+                Verdict verdict = match != null ? configuredVerdict(match, address) : policy().check(null, address, allowance);
                 if (verdict.denied()) throw denied(verdict, target.host(), address, port);
             }
             if (target.ambiguous()) {
@@ -427,7 +498,7 @@ final class DestinationGuard {
                 throw denied(verdict, host, target.addresses().getFirst(), port);
             }
         } else if (configuredFor(target.host(), null, port) == null) {
-            Verdict verdict = policy.checkName(target.host());
+            Verdict verdict = policy().checkName(target.host());
             if (verdict.denied()) throw denied(verdict, target.host(), null, port);
         }
         return target;
@@ -474,18 +545,18 @@ final class DestinationGuard {
         }
         // (A configured literal is that address on that port; a configured name, any address it resolves to; both by
         // the TCP port or, for datagrams, the port of the same number.)
-        Configured match = active ? configuredFor(name, address, remote.getPort()) : null;
+        Configured match = active() ? configuredFor(name, address, remote.getPort()) : null;
         Verdict verdict;
-        if (!active) {
+        if (!active()) {
             verdict = new Verdict(true, Reason.PERMIT_ALL, address, address);
         } else if (match != null) {
             verdict = configuredVerdict(match, address);
         } else {
-            verdict = policy.check(name, address, currentAllowance());
+            verdict = policy().check(name, address, currentAllowance());
         }
         if (verdict.denied()) {
             // (A name the denylist lists is answered as a listed name is, whichever way the lookup got here.)
-            boolean listedName = verdict.reason() == Reason.OWN_PLATFORM && name != null && policy.checkName(name).denied();
+            boolean listedName = verdict.reason() == Reason.OWN_PLATFORM && name != null && policy().checkName(name).denied();
             throw denied(verdict, host, address, remote.getPort(), name != null && !listedName);
         }
         if (transport != Transport.NONE && listensOn(verdict, remote.getPort(), transport == Transport.UDP)) {
@@ -661,6 +732,28 @@ final class DestinationGuard {
     }
 
     /**
+     * Whether what is open to {@code hostAndPort} at {@code remote} (null through a chained proxy, which resolves
+     * it) might be opened now, by the settings of the calling thread's scope. Neither counted nor logged.
+     *
+     * @param connect whether it is a {@code CONNECT}'s, whose ports and IP literals have rules of their own
+     */
+    boolean admits(String hostAndPort, InetSocketAddress remote, boolean connect, boolean udp) {
+        asked.set(Boolean.TRUE);
+        try {
+            if (connect) checkConnectTarget(hostAndPort, udp);
+            checkDestination(hostAndPort, remote == null, udp);
+            String host = HostAndPort.parse(hostAndPort, 443).host();
+            if (remote != null && udp) verifyDatagrams(remote, host);
+            else if (remote != null) verifyConnect(remote, host);
+            return true;
+        } catch (DestinationDeniedException | IllegalArgumentException e) {
+            return false;
+        } finally {
+            asked.remove();
+        }
+    }
+
+    /**
      * Judges the destination {@code hostAndPort} of a connection that may be handed to a chained
      * proxy, which resolves it itself: its name and, for an IP literal, its address.
      *
@@ -679,11 +772,11 @@ final class DestinationGuard {
         try {
             target = HostAndPort.parse(hostAndPort, 80);
         } catch (IllegalArgumentException e) {
-            if (!active) return;
+            if (!active()) return;
             throw denied(new DestinationDeniedException(Verdict.denied(Reason.MALFORMED_HOST), "malformed destination"),
                     hostAndPort);
         }
-        if (!active) {
+        if (!active()) {
             // Nothing is judged but the proxy itself, by an address literal; then the credential's binding.
             InetAddress literal = DestinationPolicy.parseLiteral(target.host());
             if (literal != null) {
@@ -709,8 +802,8 @@ final class DestinationGuard {
             return;
         }
         Verdict verdict = admitted.literal()
-                ? policy.check(null, admitted.addresses().getFirst(), currentAllowance())
-                : policy.checkName(admitted.host());
+                ? policy().check(null, admitted.addresses().getFirst(), currentAllowance())
+                : policy().checkName(admitted.host());
         if (verdict.byAllowance()) allowedByAllowance(verdict, target.host(), target.port());
     }
 
@@ -741,7 +834,7 @@ final class DestinationGuard {
         } catch (IllegalArgumentException e) {
             return; // not a target: the destination check refuses it
         }
-        if (checkPort && !policy.allowsConnectPort(target.port(), udp)) {
+        if (checkPort && !policy().allowsConnectPort(target.port(), udp)) {
             throw denied(Verdict.denied(Reason.CONNECT_PORT), target.host(), null, target.port());
         }
         DestinationHost.Target canonical;
@@ -753,7 +846,7 @@ final class DestinationGuard {
         if (!canonical.literal()) return;
         DestinationPolicy.Allowance allowance = currentAllowance();
         for (InetAddress address : canonical.addresses()) {
-            if (!policy.allowsConnectLiteral(address, allowance)) {
+            if (!policy().allowsConnectLiteral(address, allowance)) {
                 throw denied(Verdict.denied(Reason.CONNECT_IP_LITERAL), target.host(), null, target.port());
             }
         }

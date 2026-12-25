@@ -93,6 +93,11 @@ To accept Basic as well as tokens, end with `ProxyAuthenticator.super.authentica
 > `userMatches && passwordMatches`. A constant-time comparison hides neither lengths nor the time an account lookup takes.
 > The [timing review](../security-timing-audit.md) has the scope of our own checks.
 
+## Changing the check while the proxy runs
+
+A new `proxy_auth_file`, or in Java another authenticator, can be [taken without a restart](reloading.md). What is open of a
+login that is gone ends at once: requests, downloads and tunnels.
+
 ## When a request is checked
 
 **On HTTP/1, the first accepted request speaks for its connection.** Later requests without credentials are served as the

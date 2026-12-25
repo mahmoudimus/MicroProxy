@@ -539,13 +539,16 @@ final class HealthProbes {
     /** The routes the chained proxy manager gives a {@code method path} with {@code Host: hostHeader}; direct without one. */
     private static List<ChainedProxy> route(DefaultHttpProxyServer server, HttpMethod method, String hostHeader,
             String path) {
-        if (server.chainProxyManager == null) return List.of(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+        // (Those of a reload, for what is checked before they are in use.)
+        LiveSettings by = server.decisions.live();
+        org.microproxy.ChainedProxyManager manager = (by != null ? by : server.live()).chainProxyManager;
+        if (manager == null) return List.of(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
         HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, method, path);
         request.headers().set(HttpHeaderNames.HOST, hostHeader);
         request.headers().set(HttpHeaderNames.USER_AGENT, USER_AGENT);
         Queue<ChainedProxy> queue = new ArrayDeque<>();
         // (No client's details: a check is the proxy's own.)
-        server.chainProxyManager.lookupChainedProxies(request, queue, new ClientDetails());
+        manager.lookupChainedProxies(request, queue, new ClientDetails());
         return new ArrayList<>(queue);
     }
 
@@ -669,8 +672,11 @@ final class HealthProbes {
         // (The operator's scope is the server's, by its port and by its name or address: a chained proxy on
         // another port is judged alike for every server, and looked up once.)
         String judgedFor = chainedProxy && port == dial.connect().port() ? dial.connect().host() : null;
-        return server.healthLookups.resolve(new HealthLookups.Name(chainedProxy, host, port, judgedFor), () -> {
-            try (DestinationGuard.Scope own = dial.scope().get()) {
+        // (On another thread, which has to go by this one's settings: those of a reload are not in use yet.)
+        LiveSettings by = server.decisions.live();
+        return server.healthLookups.resolve(new HealthLookups.Name(chainedProxy, host, port, judgedFor, by), () -> {
+            try (DecisionLog.Scope settings = by == null ? () -> { } : server.decisions.by(by);
+                    DestinationGuard.Scope own = dial.scope().get()) {
                 return lookup.run();
             }
         }, deadline);

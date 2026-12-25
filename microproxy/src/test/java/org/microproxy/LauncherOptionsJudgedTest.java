@@ -88,6 +88,7 @@ class LauncherOptionsJudgedTest {
         m.put("--tls-protocols TLSv1.2,TLSv1", List.of("tls_protocols"));
         m.put("--tls-handshake-timeout 0 --mitm --mitm-ca " + store, List.of("tls_handshake_timeout"));
         m.put("--idle-timeout 0", List.of("idle_connection_timeout"));
+        m.put("--reload-login-timeout 60001 --proxy-auth-file " + users, List.of("reload_login_timeout"));
         m.put("--request-head-timeout 0", List.of("request_head_timeout"));
         m.put("--max-headers-count 0", List.of("max_headers_count"));
         m.put("--policy max_headers_count=0", List.of("max_headers_count"));
@@ -130,7 +131,11 @@ class LauncherOptionsJudgedTest {
             "--tunnel-forward-user", "--statsd", "--dogstatsd", "--upstream-proxy", "--upstream-https-proxy", "--tunnel-via");
 
     /** Options that take no protection away: they add one, or change what no attacker gains by. */
-    private static final Set<String> HARMLESS = Set.of("--check-ready", "--happy-eyeballs-delay", "--no-happy-eyeballs", 
+    private static final Set<String> HARMLESS = Set.of("--check-ready", "--happy-eyeballs-delay", "--no-happy-eyeballs",
+            // (Who can write the file decides at the next start anyway; one that others can write is not read again.)
+            "--config-watch",
+            // (With fewer at once, more logins are not confirmed in time, and what they have open ends.)
+            "--reload-max-login-checks",
             "--accept-proxy-protocol", "--access-log", "--access-log-filter", "--access-log-format",
             "--access-log-json", "--activity-log-format", "--admin-port", "--anticache",
             "--block-list", "--cache-dir", "--cache-memory", "--cache-size", "--chained-proxy-backoff",

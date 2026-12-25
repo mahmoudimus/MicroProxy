@@ -162,4 +162,24 @@ public final class NoProxyRules {
             return null;
         }
     }
+
+    /** All there is to the rules, equal for equal ones. */
+    private List<Object> parts() {
+        return rules.stream().<Object>map(r -> java.util.Arrays.asList(r.domain(), r.network() == null ? null
+                : java.nio.ByteBuffer.wrap(r.network()), r.prefixLength(), r.port(), r.all())).toList();
+    }
+
+    /**
+     * Whether {@code o} has the same rules, in the same order. A {@linkplain HttpProxyServer#reload reload}
+     * with equal ones changes nothing about them.
+     */
+    @Override
+    public boolean equals(Object o) {
+        return o instanceof NoProxyRules other && parts().equals(other.parts());
+    }
+
+    @Override
+    public int hashCode() {
+        return parts().hashCode();
+    }
 }

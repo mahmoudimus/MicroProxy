@@ -113,16 +113,17 @@ final class UpstreamCircuitBreakers {
     /** A slot that releases nothing: the breakers are off. */
     static final Slot NONE = new Slot(null, null, null);
 
-    private final CircuitBreakers config;
+    /** Changes with a reload ({@link #change}), as the two after it. */
+    private volatile CircuitBreakers config;
     /** No upstream has a limit: nothing is counted, unless {@link #counting}. */
-    private final boolean off;
+    private volatile boolean off;
     /** What is in use is counted even with no limits, for retry budgets ({@link #countRequests()}). */
     private volatile boolean counting;
     private final OpenCounts open;
     /** The cluster stats name of an upstream, for {@link #open}. */
     private final BiFunction<ChainedProxy, String, String> clusterName;
     /** The thresholds of the clusters as a whole ({@link CircuitBreakers#clusters()}), by their names in lower case. */
-    private final Map<String, CircuitBreakers.Thresholds> clusterThresholds;
+    private volatile Map<String, CircuitBreakers.Thresholds> clusterThresholds;
     private final Map<String, Upstream> upstreams = new ConcurrentHashMap<>();
 
     /**
@@ -136,10 +137,52 @@ final class UpstreamCircuitBreakers {
         this.off = config.isUnlimited();
         this.open = open;
         this.clusterName = clusterName;
-        // (A cluster's name is one whatever its case, as the routes name it.)
+        this.clusterThresholds = byName(config);
+    }
+
+    /** The thresholds of whole clusters: a cluster's name is one whatever its case, as the routes name it. */
+    private static Map<String, CircuitBreakers.Thresholds> byName(CircuitBreakers config) {
         Map<String, CircuitBreakers.Thresholds> byCluster = new java.util.HashMap<>();
         config.clusters().forEach((name, t) -> byCluster.put(name.toLowerCase(Locale.ROOT), t));
-        this.clusterThresholds = byCluster;
+        return byCluster;
+    }
+
+    /**
+     * Limits by {@code next} from now on. What is in use stays counted, and in use: under a lower limit nothing more is
+     * admitted until there is room. What was not counted, as nothing limited it, is not until it ends.
+     */
+    void change(CircuitBreakers next) {
+        config = next;
+        clusterThresholds = byName(next);
+        off = next.isUnlimited();
+        for (String key : upstreams.keySet()) {
+            upstreams.computeIfPresent(key, (k, u) -> {
+                CircuitBreakers.Thresholds then = thresholds(k);
+                for (Resource r : Resource.values()) {
+                    int n = u.inUse[r.ordinal()];
+                    boolean was = isOpen(n, r.max(u.thresholds));
+                    boolean is = isOpen(n, r.max(then));
+                    if (was != is) open.add(u.cluster, r, is ? 1 : -1);
+                }
+                u.thresholds = then;
+                return u;
+            });
+        }
+    }
+
+    /** The thresholds of the entry {@code key}, by the {@link #config} there is now. */
+    private CircuitBreakers.Thresholds thresholds(String key) {
+        CircuitBreakers by = config;
+        String of = key.substring(key.indexOf('|') + 1);
+        if (key.startsWith("host|")) return by.thresholdsForHost(of);
+        if (key.startsWith("proxy|")) return of.equals("?") ? by.thresholds() : by.thresholdsForChainedProxy(of);
+        CircuitBreakers.Thresholds t = clusterThresholds.get(of);
+        return t != null ? t : CircuitBreakers.unlimited().thresholds();
+    }
+
+    /** Whether a gauge says that {@code n} in use have reached {@code max}: never for a limit of none, which none reach. */
+    private static boolean isOpen(int n, int max) {
+        return max > 0 && n >= max;
     }
 
     CircuitBreakers config() {
@@ -433,7 +476,8 @@ final class UpstreamCircuitBreakers {
 
     /** What one upstream uses now; guarded by its map entry ({@link ConcurrentHashMap#compute}). */
     private static final class Upstream {
-        final CircuitBreakers.Thresholds thresholds;
+        /** Set anew by {@link UpstreamCircuitBreakers#change}. */
+        CircuitBreakers.Thresholds thresholds;
         final String cluster;
         final int[] inUse = new int[Resource.values().length];
 

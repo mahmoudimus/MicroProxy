@@ -173,4 +173,25 @@ class StickyCookieTest {
         assertNull(Cookies.parseDate("not a date"));
         assertNull(Cookies.parseDate("Sun, 32 Nov 1994 08:49:37 GMT"));
     }
+
+    /** A response to a request from before its user was another one brings no cookie into the next one's jar. */
+    @org.junit.jupiter.api.Test
+    void aLateResponseIsNotRememberedForTheNextUserOfTheName() {
+        StickyCookie sticky = StickyCookie.of("~all");
+        Object before = sticky.begin();
+        org.microproxy.http.HttpResponse response = new org.microproxy.http.DefaultHttpResponse(
+                org.microproxy.http.HttpVersion.HTTP_1_1, org.microproxy.http.HttpResponseStatus.OK);
+        response.headers().set("Set-Cookie", "session=late");
+        sticky.reloaded(user -> user.equals("bob"));
+        sticky.reloaded(user -> true);
+        sticky.remember(before, "alice", "http://a.test/", response);
+        sticky.remember(before, "bob", "http://a.test/", response);
+        org.junit.jupiter.api.Assertions.assertEquals(0, sticky.bytes("alice")[0]);
+        org.junit.jupiter.api.Assertions.assertTrue(sticky.bytes("bob")[0] > 0);
+        sticky.remember(sticky.begin(), "alice", "http://a.test/", response);
+        org.junit.jupiter.api.Assertions.assertTrue(sticky.bytes("alice")[0] > 0);
+        long all = sticky.bytes("bob")[1];
+        sticky.reloaded(user -> false);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new long[] {0, 0, 0}, sticky.bytes("bob"), "of " + all);
+    }
 }

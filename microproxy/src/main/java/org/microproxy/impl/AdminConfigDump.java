@@ -172,10 +172,17 @@ final class AdminConfigDump {
 
     /** {@return {@code server}'s configuration, as Envoy's {@code /config_dump} gives its own: a list of typed parts} */
     static Map<String, Object> dump(DefaultHttpProxyServer server, InetSocketAddress adminAddress) {
-        DefaultHttpProxyServerBootstrap b = server.config;
+        LiveSettings live = server.live();
+        DefaultHttpProxyServerBootstrap b = live.config;
         Map<String, Object> boot = new LinkedHashMap<>();
         boot.put("name", b.name);
         boot.put("security_warnings", SecurityWarnings.list(server).stream().map(SecurityWarnings.Warning::dump).toList());
+        boot.put("version", server.version());
+        ConfigReloader.Result last = server.configReloader == null ? null : server.configReloader.last();
+        if (last != null) boot.put("last_reload", ConfigReloader.described(last));
+        // (True: the files say something else than what runs, for the reason the last reload has.)
+        if (server.configReloader != null) boot.put("reload_pending", server.configReloader.pending());
+        if (!server.notDone().isEmpty()) boot.put("reload_incomplete", server.notDone());
         boot.put("address", AdminServer.hostPort(server.getListenAddress()));
         boot.put("mode", b.relay != null ? "relay" : b.agent != null ? "agent"
                 : b.reverseProxy != null || b.reverseRoutes != null ? "reverse" : b.socksServer ? "socks5" : b.transparent ? "transparent" : "regular");
@@ -207,12 +214,12 @@ final class AdminConfigDump {
         Map<String, Object> timeouts = new LinkedHashMap<>();
         timeouts.put("idle_connection", duration(server.getIdleConnectionTimeout()));
         timeouts.put("connect", duration(Duration.ofMillis(server.getConnectTimeout())));
-        timeouts.put("request_head", duration(server.policy(1).requestHeadTimeout()));
+        timeouts.put("request_head", duration(live.policy(1).requestHeadTimeout()));
         // Epic #93's, as HTTP/1 clients have them (protocol_policies has each protocol's), but for
         // stream_idle, which HTTP/1 ignores: HTTP/2's (null: the idle connection timeout applies).
-        EffectivePolicy http1 = server.policy(1);
+        EffectivePolicy http1 = live.policy(1);
         timeouts.put("request", duration(http1.requestTimeout()));
-        timeouts.put("stream_idle", duration(server.policy(2).streamIdleTimeout()));
+        timeouts.put("stream_idle", duration(live.policy(2).streamIdleTimeout()));
         timeouts.put("max_stream_duration", duration(http1.maxStreamDuration()));
         timeouts.put("max_connection_duration", duration(http1.maxConnectionDuration()));
         timeouts.put("drain", duration(http1.drainTimeout()));
@@ -273,8 +280,8 @@ final class AdminConfigDump {
         boot.put("limits", limits);
         boot.put("network_interface", AdminServer.hostPort(b.localAddress));
         boot.put("proxy_alias", server.proxyAlias);
-        boot.put("protected_headers", server.protectedHeaders.names());
-        boot.put("allow_trace", server.allowTrace);
+        boot.put("protected_headers", live.protectedHeaders.names());
+        boot.put("allow_trace", live.allowTrace);
         org.microproxy.RequestDecompression decompression = server.requestDecompression;
         boot.put("decompress_requests", decompression != null);
         if (decompression != null) {
@@ -314,6 +321,7 @@ final class AdminConfigDump {
         upstreamLimits.put("max_connection_duration", duration(b.upstreamMaxConnectionDuration));
         upstreamLimits.put("drain_timeout", duration(b.upstreamDrainTimeout));
         boot.put("upstream_connection_limits", upstreamLimits);
+        boot.put("reload", Map.of("max_login_checks", b.reloadMaxLoginChecks, "login_timeout", duration(b.reloadLoginTimeout)));
         Map<String, Object> breakers = new LinkedHashMap<>();
         breakers.put("default", thresholds(b.circuitBreakers.thresholds()));
         Map<String, Object> hostBreakers = new LinkedHashMap<>();
@@ -405,8 +413,8 @@ final class AdminConfigDump {
             }
         }
         boot.put("mitm", mitm);
-        boot.put("filters", filters(server.filtersSource));
-        boot.put("filter_configs", filterConfigs(server.filtersSource));
+        boot.put("filters", filters(live.filtersSource));
+        boot.put("filter_configs", filterConfigs(live.filtersSource));
         List<String> trackers = new ArrayList<>();
         for (ActivityTracker t : b.activityTrackers) trackers.add(t.getClass().getName());
         boot.put("activity_trackers", trackers);

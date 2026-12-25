@@ -77,12 +77,14 @@ final class JwtAuthentication implements AutoCloseable {
     private static final Outcome ANYONE = new Outcome(Status.OK, null);
 
     private final Map<String, JwtVerifier> verifiers = new LinkedHashMap<>();
+    /** A digest of what each file had that a provider's keys are from, or are fetched by: of what was read, not of what is there. */
+    private final Map<java.nio.file.Path, String> files = new LinkedHashMap<>();
     private final ScheduledThreadPoolExecutor timer;
     private final ProxyStats.JwtStats stats;
     private final LongSupplier clock;
     private final boolean bypassPreflight;
     /** The signatures that may be checked at once. */
-    final Semaphore checks = new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
+    final Semaphore checks;
     /** The fields providers write, in lower case with {@code -} for {@code _}. */
     private final Set<String> written = new TreeSet<>();
     private final Set<Location> locations = new java.util.LinkedHashSet<>();
@@ -95,14 +97,18 @@ final class JwtAuthentication implements AutoCloseable {
     }
 
     /** The addresses that have used some of their allowance. Guarded by itself. */
-    private final Map<String, Forger> forgers = new LinkedHashMap<>(16, 0.75f, true) {
-        private static final long serialVersionUID = 1L;
+    private final Map<String, Forger> forgers;
 
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Forger> eldest) {
-            return size() > MAX_ADDRESSES;
-        }
-    };
+    private static Map<String, Forger> forgers() {
+        return new LinkedHashMap<>(16, 0.75f, true) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Forger> eldest) {
+                return size() > MAX_ADDRESSES;
+            }
+        };
+    }
 
     /**
      * @param providers the providers, each with a name of its own
@@ -113,20 +119,56 @@ final class JwtAuthentication implements AutoCloseable {
      */
     JwtAuthentication(List<JwtProvider> providers, boolean bypassPreflight, Fetches fetches, ProxyStats.JwtStats stats,
             LongSupplier clock, LongSupplier millis) {
+        this(providers, bypassPreflight, fetches, stats, clock, millis, null);
+    }
+
+    /**
+     * @param before the one that this is to replace, or null: a provider that is as it was there keeps its keys and the
+     *     tokens known, and clients the allowance they have used. Followed by {@link #replace} or {@link #abandon}
+     */
+    JwtAuthentication(List<JwtProvider> providers, boolean bypassPreflight, Fetches fetches, ProxyStats.JwtStats stats,
+            LongSupplier clock, LongSupplier millis, JwtAuthentication before) {
+        this.checks = before != null ? before.checks : new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
+        this.forgers = before != null ? before.forgers : forgers();
         this.bypassPreflight = bypassPreflight;
         this.stats = stats;
         this.clock = clock;
-        this.timer = new ScheduledThreadPoolExecutor(1, r -> {
-            Thread t = new Thread(r, "microproxy-jwks");
-            t.setDaemon(true);
-            return t;
-        });
-        timer.setRemoveOnCancelPolicy(true);
+        if (before != null) {
+            this.timer = before.timer;
+        } else {
+            this.timer = new ScheduledThreadPoolExecutor(1, r -> {
+                Thread t = new Thread(r, "microproxy-jwks");
+                t.setDaemon(true);
+                return t;
+            });
+            timer.setRemoveOnCancelPolicy(true);
+        }
+        // (Each file once, whoever names it: they have the keys of one reading, and its digest.)
+        Map<java.nio.file.Path, JwtKeys> read = new LinkedHashMap<>();
         for (JwtProvider p : providers) {
-            JwksSource keys = p.localJwks().isPresent() ? new JwksSource(p.name(), read(p))
-                    : new JwksSource(p.name(), fetches.of(p), p.cacheDuration(), p.maxStale(), timer, clock,
-                            stats.jwksFetchSuccess::inc, stats.jwksFetchFailed::inc);
-            verifiers.put(p.name(), new JwtVerifier(p, keys, millis, stats.cacheHit::inc, stats.cacheMiss::inc));
+            java.nio.file.Path jwks = p.localJwks().orElse(null);
+            if (jwks != null && !read.containsKey(jwks)) {
+                byte[] file = bytes(p);
+                read.put(jwks, read(p, file));
+                files.put(jwks, digest(file));
+            }
+            JwtKeys local = jwks == null ? null : read.get(jwks);
+            JwtVerifier was = before == null ? null : before.verifiers.get(p.name());
+            java.nio.file.Path ca = p.remoteJwksCaFile().orElse(null);
+            String trust = ca == null ? null : files.computeIfAbsent(ca, JwtAuthentication::digest);
+            if (was != null && was.provider.equals(p) && (ca == null || trust.equals(before.files.get(ca)))
+                    && (local == null || local.equals(was.keys.keys()))) {
+                verifiers.put(p.name(), was);
+            } else {
+                JwksSource keys = local != null ? new JwksSource(p.name(), local)
+                        : new JwksSource(p.name(), fetches.of(p), p.cacheDuration(), p.maxStale(), timer, clock,
+                                stats.jwksFetchSuccess::inc, stats.jwksFetchFailed::inc);
+                // (Its certificates were read by themselves: the same before and after.)
+                if (ca != null && !trust.equals(digest(ca))) {
+                    throw new IllegalStateException("the remote_jwks_ca_file of the JWT provider " + p.name() + " changes as it is read");
+                }
+                verifiers.put(p.name(), new JwtVerifier(p, keys, millis, stats.cacheHit::inc, stats.cacheMiss::inc));
+            }
             for (String h : p.claimToHeaders().keySet()) written.add(plain(h));
             p.forwardPayloadHeader().ifPresent(h -> written.add(plain(h)));
             locations.addAll(p.locations());
@@ -134,19 +176,118 @@ final class JwtAuthentication implements AutoCloseable {
                 if (l.kind() == Location.Kind.PARAMETER) parameters.add(l.name());
             }
         }
-        if (providers.stream().anyMatch(p -> p.remoteJwks().isPresent())) {
-            stats.jwksAge(() -> verifiers.values().stream().mapToLong(v -> v.keys.ageNanos()).max().orElse(0) / 1_000_000_000);
+    }
+
+    /** The keys of {@code provider} (for tests). */
+    JwtKeys keys(String provider) {
+        return verifiers.get(provider).keys.keys();
+    }
+
+    /** How many fetches are planned (for tests). */
+    int planned() {
+        return timer.getQueue().size();
+    }
+
+    /** Fetches the keys of {@code provider} now (for tests). */
+    CompletableFuture<Void> fetch(String provider) {
+        return verifiers.get(provider).keys.refresh();
+    }
+
+    /** Whether some keys are fetched. */
+    boolean fetches() {
+        return verifiers.values().stream().anyMatch(v -> v.provider.remoteJwks().isPresent());
+    }
+
+    /** How long ago keys were fetched, those of longest ago. */
+    long ageSeconds() {
+        return verifiers.values().stream().mapToLong(v -> v.keys.ageNanos()).max().orElse(0) / 1_000_000_000;
+    }
+
+    /** Whether {@code rule}'s providers are the same here as in {@code other}: what one let in, the other does. */
+    boolean same(JwtRule rule, JwtAuthentication other) {
+        return other != null && bypassPreflight == other.bypassPreflight
+                && rule.providers().stream().allMatch(p -> verifiers.get(p) != null && verifiers.get(p) == other.verifiers.get(p));
+    }
+
+    /** Whether this is the same as {@code other} in all. */
+    boolean same(JwtAuthentication other) {
+        return bypassPreflight == other.bypassPreflight && files.equals(other.files) && List.copyOf(verifiers.values()).equals(List.copyOf(other.verifiers.values()));
+    }
+
+    /**
+     * Fetches the keys of the providers that {@code before} does not have so, and waits for them, but not for long.
+     *
+     * @param by the scope that each of these fetches is made in, and no later one
+     * @return the names of those that have none after that
+     */
+    List<String> startBeside(JwtAuthentication before, java.util.function.Supplier<DecisionLog.Scope> by) {
+        List<JwtVerifier> made = notIn(before);
+        made.forEach(v -> v.keys.hold());
+        JwksSource.await(CompletableFuture.allOf(made.stream().map(v -> v.keys.refresh(by)).toArray(CompletableFuture[]::new)));
+        return made.stream().filter(v -> v.keys.keys() == null).map(v -> v.provider.name()).toList();
+    }
+
+    private List<JwtVerifier> notIn(JwtAuthentication other) {
+        return verifiers.values().stream().filter(v -> other == null || other.verifiers.get(v.provider.name()) != v).toList();
+    }
+
+    /** Takes the place of {@code before}, or of none: its own new providers go on fetching by themselves, and those it does not have end. */
+    void replace(JwtAuthentication before) {
+        notIn(before).forEach(v -> v.keys.go());
+        if (before != null) before.notIn(this).forEach(JwtVerifier::end);
+    }
+
+    /** As {@link #close}, but waits for no fetch: each is interrupted, and what it brings is used by nobody. */
+    void end() {
+        verifiers.values().forEach(JwtVerifier::end);
+        timer.shutdownNow();
+    }
+
+    /** Never takes the place of {@code before}, which goes on. */
+    void abandon(JwtAuthentication before) {
+        notIn(before).forEach(JwtVerifier::end);
+        if (before == null) timer.shutdownNow();
+    }
+
+    /** A digest of what {@code file} has now; "none" for one that cannot be read. */
+    static String digest(java.nio.file.Path file) {
+        try {
+            return digest(Files.readAllBytes(file));
+        } catch (IOException e) {
+            return "none";
         }
     }
 
-    private static JwtKeys read(JwtProvider p) {
-        String what = "the keys of the JWT provider " + p.name() + " (local_jwks " + p.localJwks().get() + ")";
+    private static String digest(byte[] content) {
         try {
-            return JwtKeys.parse(Files.readAllBytes(p.localJwks().get()));
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("every Java platform has SHA-256", e);
+        }
+    }
+
+    /** The files that its providers' keys are from, or are fetched by, each with a digest of what it had as it was read. */
+    Map<java.nio.file.Path, String> files() {
+        return files;
+    }
+
+    private static String what(JwtProvider p) {
+        return "the keys of the JWT provider " + p.name() + " (local_jwks " + p.localJwks().get() + ")";
+    }
+
+    private static byte[] bytes(JwtProvider p) {
+        try {
+            return Files.readAllBytes(p.localJwks().get());
         } catch (IOException e) {
-            throw new IllegalStateException(what + " cannot be read: " + e.getClass().getSimpleName(), e);
+            throw new IllegalStateException(what(p) + " cannot be read: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    private static JwtKeys read(JwtProvider p, byte[] file) {
+        try {
+            return JwtKeys.parse(file);
         } catch (IllegalArgumentException e) {
-            throw new IllegalStateException(what + ": " + e.getMessage(), e);
+            throw new IllegalStateException(what(p) + ": " + e.getMessage(), e);
         }
     }
 

@@ -2142,6 +2142,33 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withUseDnsSec(boolean useDnsSec);
 
     /**
+     * How many questions a {@linkplain HttpProxyServer#reload reload} asks a new {@link ProxyAuthenticator} at a
+     * time about the logins that the one before let in (default 64). What the login service can take decides: one
+     * that answers in 100 ms confirms 64 / 0.1 s * 10 s = 6,400 logins within the default {@link
+     * #withReloadLoginTimeout}. {@link org.microproxy.extras.BasicCredentials} are asked directly, without this limit.
+     *
+     * @param max the most at a time, 1 to 1000
+     * @return this bootstrap
+     * @throws IllegalArgumentException if it is out of that range
+     */
+    default HttpProxyServerBootstrap withReloadMaxLoginChecks(int max) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support reload settings");
+    }
+
+    /**
+     * How long a {@linkplain HttpProxyServer#reload reload} waits for a new {@link ProxyAuthenticator} to confirm
+     * the logins that the one before let in (default 10 seconds). What belongs to a login not confirmed by then
+     * is ended; until then a user who was removed keeps what is open.
+     *
+     * @param timeout the longest wait in all, 1 millisecond to 1 hour
+     * @return this bootstrap
+     * @throws IllegalArgumentException if it is out of that range
+     */
+    default HttpProxyServerBootstrap withReloadLoginTimeout(Duration timeout) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support reload settings");
+    }
+
+    /**
      * How long exchanges in progress may take to finish when the proxy {@linkplain
      * HttpProxyServer#stop() stops}, and how long a drain lasts when the admin's {@code
      * /drain_listeners?graceful} starts one (default 10 seconds, Envoy's {@code --drain-time-s}).

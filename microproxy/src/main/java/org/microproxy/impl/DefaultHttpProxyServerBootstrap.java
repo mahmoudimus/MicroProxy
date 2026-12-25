@@ -117,9 +117,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
      * Path normalization: Envoy's normalize_path, merge_slashes and path_with_escaped_slashes_action;
      * null for the default, which depends on {@link #servesOwnOrigins()}.
      */
-    private Boolean normalizePath;
-    private Boolean mergeSlashes;
-    private PathWithEscapedSlashesAction pathWithEscapedSlashesAction;
+    Boolean normalizePath;
+    Boolean mergeSlashes;
+    PathWithEscapedSlashesAction pathWithEscapedSlashesAction;
     /** The listener serves SOCKS clients only ({@code socks5} mode) / besides HTTP ones. */
     boolean socksServer;
     boolean socksDetection;
@@ -267,6 +267,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     QuicFraming quicFraming = QuicFraming.defaults();
     /** How long stopping lets exchanges finish, and how long a drain lasts. */
     Duration drainTime = Duration.ofSeconds(10);
+    int reloadMaxLoginChecks = 64;
+    Duration reloadLoginTimeout = Duration.ofSeconds(10);
     DrainStrategy drainStrategy = DrainStrategy.GRADUAL;
     /** The path the proxy answers health checks on; null for none. */
     String healthCheckPath;
@@ -288,7 +290,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** The command line, for the admin's {@code /server_info}. */
     List<String> commandLineOptions = List.of();
     /** Whether the loggers the command line and the properties file ask for show the values in URLs' queries. */
-    private boolean logQueryValues;
+    boolean logQueryValues;
     /** The {@link SecurityWarnings} the servers this one is a clone of have logged. */
     final java.util.Set<String> securityWarningsTold = new java.util.HashSet<>();
 
@@ -424,6 +426,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.quicInterceptor = quicInterceptor;
         c.quicFraming = quicFraming;
         c.drainTime = drainTime;
+        c.reloadMaxLoginChecks = reloadMaxLoginChecks;
+        c.reloadLoginTimeout = reloadLoginTimeout;
         c.drainStrategy = drainStrategy;
         c.healthCheckPath = healthCheckPath;
         c.healthCheckPassThrough = healthCheckPassThrough;
@@ -458,11 +462,21 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         try (Reader r = Files.newBufferedReader(path)) {
             props.load(r);
         }
+        return fromProperties(props, tunnel, routes, logQueryValues);
+    }
+
+    static DefaultHttpProxyServerBootstrap fromProperties(Properties props, BiConsumer<String, Map<String, String>> tunnel,
+            RouteSettings routes, boolean logQueryValues) {
         DefaultHttpProxyServerBootstrap b = new DefaultHttpProxyServerBootstrap();
         // (Before the file's loggers are made: the flag holds for them too.)
         b.logQueryValues = logQueryValues;
         b.applyProperties(props, tunnel, routes);
         return b;
+    }
+
+    /** The settings as they are now, which later changes of this bootstrap do not reach. */
+    public DefaultHttpProxyServerBootstrap snapshot() {
+        return copy();
     }
 
     static DefaultHttpProxyServerBootstrap fromProperties(Properties props) {
@@ -657,6 +671,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("trusted_proxy_header")) withTrustedProxyHeader(p.getProperty("trusted_proxy_header"));
         if (p.containsKey("proxy_auth_file")) {
             withProxyAuthenticator(org.microproxy.extras.BasicCredentials.load(java.nio.file.Path.of(p.getProperty("proxy_auth_file").strip())));
+        }
+        if (p.containsKey("reload_max_login_checks")) {
+            withReloadMaxLoginChecks(Integer.parseInt(p.getProperty("reload_max_login_checks").strip()));
+        }
+        if (p.containsKey("reload_login_timeout")) {
+            withReloadLoginTimeout(Duration.ofMillis(Long.parseLong(p.getProperty("reload_login_timeout").strip())));
         }
         if (p.containsKey("allow_chunked_length")) withAllowChunkedLength(bool(p, "allow_chunked_length"));
         if (p.containsKey("half_closed_clients")) withHalfClosedClients(bool(p, "half_closed_clients"));
@@ -2387,6 +2407,25 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withUseDnsSec(boolean useDnsSec) {
         this.serverResolver = useDnsSec ? new DnssecHostResolver() : new DefaultHostResolver();
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withReloadMaxLoginChecks(int max) {
+        if (max < 1 || max > 1000) {
+            throw new IllegalArgumentException("the most login checks at a time of a reload must be 1 to 1000: " + max);
+        }
+        this.reloadMaxLoginChecks = max;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withReloadLoginTimeout(Duration timeout) {
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.compareTo(Duration.ofMillis(1)) < 0 || timeout.compareTo(Duration.ofHours(1)) > 0) {
+            throw new IllegalArgumentException("the login timeout of a reload must be 1 millisecond to 1 hour: " + timeout);
+        }
+        this.reloadLoginTimeout = timeout;
         return this;
     }
 
