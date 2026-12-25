@@ -1421,6 +1421,42 @@ class ReverseTunnelHttp2Test {
         assertNothingLeft(relay);
     }
 
+    /**
+     * A stream that asks to be a tunnel just as the drain timeout has decided to end it is none, with or without
+     * another tunnel on the connection, which goes on for that one only.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void aStreamThatADrainEndsBecomesNoTunnel(boolean another) throws Exception {
+        HttpProxyServer relay = relay(options());
+        H2TestClient c = h2(userPort(relay));
+        if (another) {
+            c.headers(1, connect(c, TOKEN), false);
+            assertEquals(200, status(c, 1));
+            c.data(1, settings(), false);
+            TestSupport.eventually("listed", () -> TunnelProbe.agents(relay, "nb") == 1);
+        }
+        CountDownLatch until = authenticating = new CountDownLatch(1);
+        closing.add(until::countDown);
+        c.headers(3, connect(c, TOKEN), false);
+        TestSupport.eventually("being authenticated", () -> waiting.get() == 1);
+        try (AutoCloseable hook = TunnelProbe.claimsAmidADrain(until::countDown,
+                () -> TestSupport.eventually("refused, and gone", () -> TunnelProbe.openStreams(relay) == (another ? 1 : 0)))) {
+            TunnelProbe.endDrainTimeouts(relay);
+        }
+        Frame answer = c.awaitFrame(f -> f instanceof Frame.RstStream r && r.streamId() == 3
+                || f instanceof Frame.Headers h && h.streamId() == 3);
+        assertTrue(answer instanceof Frame.RstStream r && r.error() == ErrorCode.CANCEL, answer.toString());
+        if (another) {
+            assertEquals(1, TunnelProbe.agents(relay, "nb"));
+            c.rst(1, ErrorCode.CANCEL);
+        }
+        // Until the connection ends: the stream is reset once.
+        assertThrows(IOException.class, () -> c.awaitFrame(f -> f instanceof Frame.RstStream r && r.streamId() == 3), "reset twice");
+        assertTrue(c.closedByServer(), "goes on");
+        assertNothingLeft(relay);
+    }
+
     @Test
     void aStopSendsEachTunnelItsGoAwayBeforeTheConnectionCloses() throws Exception {
         for (boolean graceful : new boolean[] {false, true}) {

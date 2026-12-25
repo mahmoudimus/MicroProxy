@@ -157,6 +157,11 @@ public final class TunnelProbe {
         return http2(relay).mapToInt(Http2Connection::agentStreams).sum();
     }
 
+    /** {@return the streams open on {@code relay}'s HTTP/2 connections} */
+    public static int openStreams(HttpProxyServer relay) {
+        return http2(relay).mapToInt(Http2Connection::openStreams).sum();
+    }
+
     /** {@return the tunnels open on streams of {@code relay} whose window was seen to, raised or not} */
     public static int widened(HttpProxyServer relay) {
         return http2(relay).mapToInt(Http2Connection::widened).sum();
@@ -196,6 +201,29 @@ public final class TunnelProbe {
     public static void endDrainTimeouts(HttpProxyServer relay) {
         ((DefaultHttpProxyServer) relay).connections.forEach(
                 c -> c.drainTimedOut(ClientConnection.Retirement.MAX_DURATION));
+    }
+
+    /**
+     * Has {@code claim} run as a drain timeout has decided what ends, which goes on once a stream has asked to be a
+     * tunnel, and {@code goneBy} is through.
+     */
+    public static AutoCloseable claimsAmidADrain(Runnable claim, Runnable goneBy) {
+        java.util.concurrent.CountDownLatch claimed = new java.util.concurrent.CountDownLatch(1);
+        ClientConnection.agentClaimed = claimed::countDown;
+        ClientConnection.drainDecided = () -> {
+            claim.run();
+            try {
+                if (!claimed.await(20, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("no claim");
+                // (Refused, the stream is closed by who asked, before the drain comes to it.)
+                goneBy.run();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        return () -> {
+            ClientConnection.agentClaimed = null;
+            ClientConnection.drainDecided = null;
+        };
     }
 
     /** Closes the tunnels on streams, as a stop of {@code relay} does first. */

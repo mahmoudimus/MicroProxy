@@ -878,6 +878,46 @@ class ExchangeEndsTest {
         nothingStays();
     }
 
+    /** A client that answers no PING is cut off, though it closes just then. */
+    @org.junit.jupiter.api.Test
+    void aClientThatIsSilentTooLongHasNotLeft() throws Exception {
+        origin(false, "\r\n\r\n", s -> { });
+        start(false, true);
+        request(Speaks.HTTP2);
+        assertTrue(arrived.await(20, TimeUnit.SECONDS), "no request at the server");
+        AutoCloseable leaving = leave;
+        try (AutoCloseable hooks = ClientWatchProbe.closesAfterItsClient(() -> {
+            try {
+                leaving.close();
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        })) {
+            // (Ticks are further apart than both times together: mostly it is cut off before any PING.)
+            ClientWatchProbe.keepalive(proxy);
+            wasGone(Gone.CLOSED_BY_PROXY);
+        }
+        nothingStays();
+    }
+
+    /** A client that is told 408, and closes for it at once, had not left: the timeout ended its request. */
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void aClientThatClosesForA408HasNotLeft(boolean inTheHead) throws Exception {
+        spoken = Speaks.HTTP1;
+        origin(false, "\r\n\r\n", s -> { });
+        HttpProxyServerBootstrap b = bootstrap().withReverseProxy("http://127.0.0.1:" + originPort);
+        proxy = (inTheHead ? b.withRequestHeadTimeout(Duration.ofSeconds(1)) : b.withRequestTimeout(Duration.ofSeconds(1))).start();
+        closing.add(proxy::abort);
+        Socket s = http1();
+        write(s.getOutputStream(), "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n" + (inTheHead ? "" : "\r\nhalf"));
+        assertTrue(readUntil(s.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 408"));
+        leave.close();
+        FlowRecord r = flows.await("a record", x -> true);
+        assertEquals(inTheHead ? "downstream_rq_head_timeout" : "request_overall_timeout", r.responseCodeDetails());
+        assertFalse(r.responseFlags().contains(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION), r.responseFlags().toString());
+    }
+
     /** A reset that comes as the proxy has begun to close is counted, but the record says who was first. */
     @ParameterizedTest
     @CsvSource({"HTTP2, false", "HTTP2, true", "HTTP3, false", "HTTP3, true"})

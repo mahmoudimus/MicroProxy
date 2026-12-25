@@ -522,17 +522,18 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
      *
      * @return 0 if the stream is the tunnel's from now on, what comes on it included; {@code 400} if
      *     DATA or its end came already, which an agent sends only after the {@code 200}; -1 if it
-     *     was reset, or lost with its connection
+     *     was reset, or is about to be for the drain timeout, or lost with its connection
      */
     int claimAgent() {
         connection.stateLock.lock();
         try {
-            if (reset) return -1;
+            if (reset || drained != null) return -1;
             if (inputStarted()) return 400;
             agentTunnel = true;
             return 0;
         } finally {
             connection.stateLock.unlock();
+            ClientConnection.run(ClientConnection.agentClaimed);
         }
     }
 

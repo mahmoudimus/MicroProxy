@@ -795,6 +795,9 @@ class ChainedProxyPerRequestTest {
         }
         MetricsAssertions.awaitValue(stats, cluster(atA).replace("upstream_cx_active", "outlier_detection.ejections_detected_consecutive_5xx"), 1);
         String overflow = cluster(atA).replace("upstream_cx_active", "outlier_detection.ejections_overflow");
+        // (What the detection leads to is decided after it is counted.)
+        if (twice) MetricsAssertions.awaitValue(stats, overflow, 1);
+        else TestSupport.eventually("ejected", () -> org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, authority));
         // Both through A's one connection; the second one's failure is detected.
         assertEquals(1, MetricsAssertions.value(stats, cluster(atA).replace("upstream_cx_active", "upstream_cx_total")));
         assertEquals(0, MetricsAssertions.value(stats, cluster(atB).replace("upstream_cx_active", "upstream_cx_total")));
