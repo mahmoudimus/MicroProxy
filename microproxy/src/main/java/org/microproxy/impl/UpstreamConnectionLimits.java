@@ -45,7 +45,9 @@ record UpstreamConnectionLimits(int maxRequests, long maxDurationNanos, long dra
         /** Requests waited in vain for a stream on it, and another has taken its place ({@link Http3Origins}): not counted. */
         FULL("its server's streams are all in use"),
         /** Its trust manager is not remembered any more ({@link Http3Origins}): not counted. */
-        FORGOTTEN("its trust manager made room for others");
+        FORGOTTEN("its trust manager made room for others"),
+        /** Another was made for all while filters decided about it ({@link Http3Origins}): not counted. */
+        ALONE("another was made before its filters agreed to it");
 
         private final String description;
 
@@ -58,7 +60,7 @@ record UpstreamConnectionLimits(int maxRequests, long maxDurationNanos, long dra
             switch (this) {
                 case MAX_REQUESTS -> cluster.cxMaxRequests.inc();
                 case MAX_DURATION -> cluster.cxMaxDurationReached.inc();
-                case REMOVED, CANCELS, FULL, FORGOTTEN -> {}
+                case REMOVED, CANCELS, FULL, FORGOTTEN, ALONE -> {}
             }
         }
 

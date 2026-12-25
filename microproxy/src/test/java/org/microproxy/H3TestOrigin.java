@@ -74,6 +74,8 @@ final class H3TestOrigin implements AutoCloseable {
     private final long qpackMaxTableCapacity;
     private final int qpackBlockedStreams;
     final AtomicInteger connections = new AtomicInteger();
+    /** Each connection accepted, ended or not. */
+    final List<QuicConnection> accepted = new java.util.concurrent.CopyOnWriteArrayList<>();
     final AtomicInteger requests = new AtomicInteger();
     /** WebSockets opened with extended CONNECT. */
     final AtomicInteger webSockets = new AtomicInteger();
@@ -241,6 +243,7 @@ final class H3TestOrigin implements AutoCloseable {
             }
             // (Counted before the connection shows, so that it is waited for whenever it does.)
             count(1);
+            accepted.add(c);
             connections.incrementAndGet();
             if (c.isResumed()) resumed.incrementAndGet();
             start(() -> new Connection(c).serve());

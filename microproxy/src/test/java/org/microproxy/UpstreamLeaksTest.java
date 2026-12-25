@@ -386,11 +386,11 @@ class UpstreamLeaksTest {
                 MetricsAssertions.awaitValue(stats, "http3.upstream.streams_active", 0);
                 on.set(false);
                 assertTrue(getOverHttp3(proxy, http3).startsWith("HTTP/1.1 200 "), "the request after it");
-                // (An exception of that hook takes the request off the stream, and it goes again on another.)
-                int again = how.equals("CONNECTION_SUCCEEDED") ? 1 : 0;
-                assertEquals(round + 1 + again, http3.requests.get(), "only that one went to the server");
+                assertEquals(round + 1, http3.requests.get(), "only that one went to the server");
             }
-            assertEquals(1, http3.connections.get());
+            // (A connection that the hook refused is nobody's: the request after it has one of its own.)
+            assertEquals(how.equals("CONNECTION_SUCCEEDED") || how.equals("error") ? 2 : 1,
+                    MetricsAssertions.value(stats, "cluster.direct.upstream_cx_http3_total"));
         }
     }
 

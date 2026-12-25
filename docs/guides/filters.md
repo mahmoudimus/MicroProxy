@@ -112,6 +112,7 @@ Hooks that are only told of something do not disturb the traffic.
 | Hook that throws | What happens |
 |---|---|
 | `clientToProxyRequest`, `proxyToServerRequest`, `serverToProxyResponse`, `proxyToClientResponse` | the client's connection is closed, or its HTTP/2 or HTTP/3 stream reset. Nothing more is sent |
+| `proxyToServerResolutionStarted`, `...ResolutionSucceeded`, `...ConnectionStarted`, `...ConnectionSSLHandshakeStarted`, `...ConnectionSucceeded`, `ChainedProxy.connectionSucceeded` | the request goes nowhere: no other address, chained proxy or protocol is tried, and the new connection is closed before anybody uses it. The client's connection is closed, or its stream reset |
 | `proxyToServerAllowMitm()`, for a `CONNECT` | the client gets a `500` |
 | `proxyToServerAllowMitm(hello)`, `MitmManager.shouldIntercept` | the connection is closed; a QUIC flow is dropped |
 | `filterWebSocketFrame`, `filterWebSocketMessage(s)` | both sides get a close with code 1011 |
@@ -124,12 +125,24 @@ Hooks that are only told of something do not disturb the traffic.
 | timeouts, `retryPolicy`, `retryBackoff`, `proxyToServerTlsIdentity`, `proxyToServerMitmHandshake` | the proxy's own setting applies |
 | `webSocketFrameReceived`, activity trackers, `exchangeEnded`, the `End`, `Error` and `HalfClose` hooks | a line in the log |
 
+**Do not refuse a server in the hooks of its connection.** They are called when a new connection is made, and other requests, of other
+clients too, then use that connection without being asked. They wait up to 250 ms for a hook that decides on an HTTP/3 connection, then
+one of them makes another. A request waits for two such decisions at most, half a second, and then goes over TCP. Refuse in `proxyToServerRequest`, which sees every request, or by address
+with the [destination rules](../security.md#which-servers-clients-can-reach-ssrf).
+
+- To refuse with a status, return a response from `proxyToServerRequest`. A client may repeat a request whose connection was closed, and
+  the repeat may go over a connection made before, for which no hook is asked.
+- **A connection hook that only watches must not throw.** Its `NullPointerException` ends the request; the next address or chained proxy
+  is not tried.
+
 Failures of a hook are logged at most once in ten seconds, with the number left out. `hooks.<family>.errors`
 [counts them all](../reference/stats.md).
 
 > **`withHookFailureModeAllow(true)` (`--hook-failure-mode-allow`) passes the traffic on instead.** Use it only for hooks that
 > log or improve traffic, as a client can make most hooks fail. The rows for `clientToProxyRequest` and
-> `destinationAllowance` do not change. The proxy logs a warning when it starts.
+> `destinationAllowance` do not change, nor does the one for the connection hooks: `proxyToServerResolutionStarted`,
+> `proxyToServerResolutionSucceeded`, `proxyToServerConnectionStarted`, `proxyToServerConnectionSSLHandshakeStarted`,
+> `proxyToServerConnectionSucceeded` and a chained proxy's `connectionSucceeded` always end the request when they throw. The proxy logs a warning when it starts.
 
 <details markdown>
 <summary>Messages that are too large or cannot be read</summary>

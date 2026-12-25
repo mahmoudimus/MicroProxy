@@ -80,7 +80,8 @@ public interface ChainedProxy extends SslContextSource {
     default void filterRequest(HttpObject httpObject) {}
 
     /**
-     * Called when the upstream proxy connection succeeds.
+     * Called when the upstream proxy connection succeeds. If this throws, the connection is closed, and the request goes
+     * nowhere, not through the next chained proxy either.
      */
     default void connectionSucceeded() {}
 
