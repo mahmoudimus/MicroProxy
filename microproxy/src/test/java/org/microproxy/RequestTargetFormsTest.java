@@ -180,7 +180,7 @@ class RequestTargetFormsTest {
     void anAuthorizationServiceIsNotAskedAboutAnotherPath(Way way) throws Exception {
         List<String> asked = new CopyOnWriteArrayList<>();
         TestSupport.RawServer service = server(asked, 200);
-        HttpProxyServer proxy = proxies.start(proxy(way).withFiltersSource(ExternalAuthorization.builder()
+        HttpProxyServer proxy = proxies.start(proxy(way).withFiltersSource(ExternalAuthorization.builder().timeout(java.time.Duration.ofSeconds(20))
                 .service(URI.create("http://127.0.0.1:" + service.port())).destinationPolicy(DestinationPolicy.permitAll())
                 .when((request, flow) -> !request.method().name().equals("CONNECT")).build()));
         for (String target : PAST_THE_RULES) assertEquals(400, status(proxy, way, target), target);

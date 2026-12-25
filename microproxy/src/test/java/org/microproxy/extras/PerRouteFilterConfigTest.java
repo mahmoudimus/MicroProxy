@@ -376,7 +376,7 @@ class PerRouteFilterConfigTest {
             exchange.close();
         });
         cleanups.add(() -> service.stop(0));
-        ExternalAuthorization authz = ExternalAuthorization.builder()
+        ExternalAuthorization authz = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20))
                 .destinationPolicy(org.microproxy.DestinationPolicy.permitAll())
                 .service(java.net.URI.create(org.microproxy.TestSupport.url(service, "")))
                 .allowedUpstreamHeaders("x-user").build();

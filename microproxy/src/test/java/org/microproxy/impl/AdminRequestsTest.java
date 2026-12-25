@@ -60,10 +60,12 @@ class AdminRequestsTest {
     void theFirstThatWaitsIsCutOffForAnother() throws Exception {
         requests = new AdminRequests("test-", 1, Duration.ofMinutes(1));
         List<CompletableFuture<Boolean>> cutOff = new ArrayList<>();
+        CountDownLatch began = new CountDownLatch(500);
         for (int i = 0; i < 500; i++) {
             CompletableFuture<Boolean> c = new CompletableFuture<>();
             cutOff.add(c);
             requests.execute(() -> {
+                began.countDown();
                 try {
                     Thread.sleep(40_000);
                     c.complete(false);
@@ -75,7 +77,8 @@ class AdminRequestsTest {
         CompletableFuture<Boolean> last = cutOff.removeLast();
         for (CompletableFuture<Boolean> c : cutOff) assertTrue(c.get(20, TimeUnit.SECONDS));
         assertEquals(null, last.getNow(null), "nothing came after it");
-        // The stop interrupts it as well, which is no cut-off.
+        // The stop interrupts it as well, which is no cut-off. (One that has yet to begin it drops.)
+        began.await();
         requests.stop();
         assertFalse(last.get(20, TimeUnit.SECONDS));
     }

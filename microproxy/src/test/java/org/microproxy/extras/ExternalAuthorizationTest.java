@@ -227,7 +227,7 @@ class ExternalAuthorizationTest {
         HttpServer origin = origin();
         HttpServer service = service();
         answer = exchange -> respond(exchange, 200, Map.of("X-User", "alice", "X-Secret", "s3cret"), "ignored");
-        ExternalAuthorization authz = ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
+        ExternalAuthorization authz = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
                 .allowedUpstreamHeaders("x-user").build();
         HttpProxyServer proxy = start(authz);
 
@@ -296,7 +296,7 @@ class ExternalAuthorizationTest {
     void theServiceGetsTheMethodPathAndOnlyTheAllowedHeaders() {
         HttpServer origin = origin();
         HttpServer service = service();
-        ExternalAuthorization without = ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "/check/")).build();
+        ExternalAuthorization without = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "/check/")).build();
         HttpProxyServer proxy = start(without);
         String target = TestSupport.url(origin, "/orders/7?id=1&x=%2F");
         assertEquals(200, get(client(proxy), target, "Authorization", "Bearer t0k", "Cookie", "c=1")
@@ -313,7 +313,7 @@ class ExternalAuthorizationTest {
         assertEquals("127.0.0.1", check.header("x-forwarded-for"));
         assertNull(check.header("content-type"));
 
-        ExternalAuthorization with = ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
+        ExternalAuthorization with = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
                 .allowedRequestHeaders("Authorization").build();
         HttpProxyServer second = start(with);
         java.net.http.HttpRequest delete = java.net.http.HttpRequest.newBuilder(URI.create(target))
@@ -334,7 +334,7 @@ class ExternalAuthorizationTest {
     void aConnectIsCheckedAsAGetWithItsMethodAndHostForwarded() throws Exception {
         HttpServer service = service();
         answer = exchange -> respond(exchange, 403, Map.of(), "no tunnels");
-        HttpProxyServer proxy = start(ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "/authz")).build());
+        HttpProxyServer proxy = start(ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "/authz")).build());
         String reply = TestSupport.rawExchange(proxy.getListenAddress(),
                 "CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\nConnection: close\r\n\r\n");
         assertTrue(reply.startsWith("HTTP/1.1 403"), reply);
@@ -351,7 +351,7 @@ class ExternalAuthorizationTest {
         HttpServer origin = origin();
         HttpServer service = service();
         answer = exchange -> respond(exchange, 403, Map.of(), "");
-        HttpProxyServer proxy = start(ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
+        HttpProxyServer proxy = start(ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
                 .when((request, flow) -> !request.uri().contains("/public/")).build());
         assertEquals(200, get(client(proxy), TestSupport.url(origin, "/public/a")).statusCode());
         assertEquals(0, checks.size());
@@ -363,7 +363,7 @@ class ExternalAuthorizationTest {
     void clientCopiesOfTheUpstreamHeadersNeverPassWhateverTheOutcome() {
         HttpServer origin = origin();
         HttpServer service = service();
-        ExternalAuthorization authz = ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
+        ExternalAuthorization authz = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
                 .allowedUpstreamHeaders("x-user").failureModeAllow(true)
                 .when((request, flow) -> !request.uri().contains("/public/")).build();
         HttpClient client = client(start(authz));
@@ -465,7 +465,7 @@ class ExternalAuthorizationTest {
     void dotSegmentsCannotLeaveTheServicePath() throws Exception {
         HttpServer service = service();
         answer = exchange -> respond(exchange, 403, Map.of(), "");
-        HttpProxyServer proxy = start(ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "/check")).build());
+        HttpProxyServer proxy = start(ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "/check")).build());
         String reply = TestSupport.rawExchange(proxy.getListenAddress(),
                 "GET http://origin.test/../admin/reset HTTP/1.1\r\nHost: origin.test\r\nConnection: close\r\n\r\n");
         assertTrue(reply.startsWith("HTTP/1.1 403"), reply);
@@ -508,7 +508,7 @@ class ExternalAuthorizationTest {
         answer = exchange -> respond(exchange, 401,
                 Map.of("WWW-Authenticate", "Bearer realm=\"api\"", "Content-Type", "application/json"),
                 "{\"error\":\"invalid_token\"}");
-        ExternalAuthorization authz = ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "")).build();
+        ExternalAuthorization authz = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "")).build();
         HttpProxyServer proxy = start(authz);
 
         HttpResponse<String> response = get(client(proxy), TestSupport.url(origin, "/x"));
@@ -530,7 +530,7 @@ class ExternalAuthorizationTest {
         HttpServer origin = origin();
         HttpServer service = service();
         answer = exchange -> respond(exchange, 302, Map.of("Location", "https://login.test/"), "");
-        HttpProxyServer proxy = start(ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "")).build());
+        HttpProxyServer proxy = start(ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "")).build());
         HttpResponse<String> response = get(client(proxy), TestSupport.url(origin, "/x"));
         assertEquals(302, response.statusCode());
         assertEquals("https://login.test/", response.headers().firstValue("Location").orElse(null));
@@ -628,14 +628,14 @@ class ExternalAuthorizationTest {
         HttpServer origin = origin();
         HttpServer service = service();
         answer = exchange -> respond(exchange, 503, Map.of(), "authz is down: stack trace...");
-        ExternalAuthorization closed = ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "")).build();
+        ExternalAuthorization closed = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "")).build();
         HttpProxyServer proxy = start(closed);
         HttpResponse<String> response = get(client(proxy), TestSupport.url(origin, "/x"));
         assertEquals(403, response.statusCode(), "Envoy's status_on_error, not the service's 503");
         assertEquals("Forbidden\n", response.body());
         assertEquals(new ExternalAuthorization.Stats(0, 0, 1, 0, 0), closed.stats());
 
-        ExternalAuthorization open = ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "")).failureModeAllow(true)
+        ExternalAuthorization open = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, "")).failureModeAllow(true)
                 .build();
         assertEquals(200, get(client(start(open)), TestSupport.url(origin, "/x")).statusCode());
         assertEquals(new ExternalAuthorization.Stats(0, 0, 1, 1, 0), open.stats());
@@ -686,7 +686,7 @@ class ExternalAuthorizationTest {
             }
         };
         AtomicLong now = new AtomicLong();
-        ExternalAuthorization authz = ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
+        ExternalAuthorization authz = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
                 .allowedRequestHeaders("authorization").allowedUpstreamHeaders("x-user")
                 .cacheKeyHeaders("authorization").cacheTtl(Duration.ofSeconds(30)).clock(now::get).build();
         HttpProxyServer proxy = start(authz);
@@ -727,7 +727,7 @@ class ExternalAuthorizationTest {
         HttpServer service = service();
         AtomicInteger calls = new AtomicInteger();
         answer = exchange -> respond(exchange, calls.incrementAndGet() == 1 ? 500 : 200, Map.of(), "");
-        ExternalAuthorization authz = ExternalAuthorization.builder().destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
+        ExternalAuthorization authz = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(org.microproxy.DestinationPolicy.permitAll()).service(uri(service, ""))
                 .cacheKeyHeaders("x-key").cacheTtl(Duration.ofMinutes(5)).cacheMaxEntries(1).build();
         HttpProxyServer proxy = start(authz);
         HttpClient client = client(proxy);

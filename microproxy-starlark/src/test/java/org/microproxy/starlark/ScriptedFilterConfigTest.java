@@ -335,7 +335,7 @@ class ScriptedFilterConfigTest {
             exchange.close();
         });
         closeables.add(() -> service.stop(0));
-        ExternalAuthorization authz = ExternalAuthorization.builder().destinationPolicy(DestinationPolicy.permitAll())
+        ExternalAuthorization authz = ExternalAuthorization.builder().timeout(Duration.ofSeconds(20)).destinationPolicy(DestinationPolicy.permitAll())
                 .service(URI.create(url(service, ""))).build();
         closeables.add(authz);
         return authz;
