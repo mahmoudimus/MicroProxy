@@ -98,10 +98,24 @@ public final class UnseenAssertions
         }
     }
 
+    /**
+     * Fails the test for what a test server's or client's own thread threw, whatever it is: nobody would hear of it, and
+     * the test would see a connection that closed, as if the proxy had done that.
+     *
+     * @param helper names it: {@code "raw server"}
+     */
+    static void helperFailed(String helper, Throwable e) {
+        keep(Thread.currentThread(), helper + ": " + e, e);
+    }
+
     private static void keep(Thread thread, Throwable e) {
+        keep(thread, e.getMessage(), e);
+    }
+
+    private static void keep(Thread thread, String what, Throwable e) {
         synchronized (FAILED) {
             AssertionError unseen = new AssertionError("on the thread \"" + thread.getName() + "\", thrown "
-                    + (test == null ? "before any test" : (running ? "during " : "after ") + test) + ": " + e.getMessage(), e);
+                    + (test == null ? "before any test" : (running ? "during " : "after ") + test) + ": " + what, e);
             unseen.setStackTrace(e.getStackTrace());
             FAILED.add(unseen);
         }

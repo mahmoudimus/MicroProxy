@@ -202,7 +202,7 @@ class UdpFlowToTargetDropsTest {
 
     private static void await(CountDownLatch latch) {
         try {
-            latch.await(60, TimeUnit.SECONDS);
+            TestSupport.await(latch, 60, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

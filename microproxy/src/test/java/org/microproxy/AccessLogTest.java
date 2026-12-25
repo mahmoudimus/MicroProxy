@@ -215,7 +215,7 @@ class AccessLogTest {
         HttpServer slow = TestSupport.origin(exchange -> {
             started.countDown();
             try {
-                release.await(10, TimeUnit.SECONDS);
+                TestSupport.await(release, 10, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

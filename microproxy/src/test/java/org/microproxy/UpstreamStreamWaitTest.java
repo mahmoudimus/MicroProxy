@@ -139,7 +139,7 @@ class UpstreamStreamWaitTest {
         H2TestOrigin busy = new H2TestOrigin(originCa.serverContext("localhost"), one, s -> {
             if ("/hold".equals(s.header(":path"))) {
                 held.countDown();
-                release.await(20, TimeUnit.SECONDS);
+                TestSupport.await(release, 20, TimeUnit.SECONDS);
             }
             s.respond(200, true);
         });
@@ -268,7 +268,7 @@ class UpstreamStreamWaitTest {
         org.microproxy.impl.Http3Probe.onStreamAllowed(() -> {
             allowed.countDown();
             try {
-                go.await(20, TimeUnit.SECONDS);
+                TestSupport.await(go, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

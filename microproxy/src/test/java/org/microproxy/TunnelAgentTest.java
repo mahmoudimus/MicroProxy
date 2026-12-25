@@ -564,7 +564,7 @@ class TunnelAgentTest {
         HttpServer origin = origin(exchange -> {
             entered.countDown();
             try {
-                release.await(10, TimeUnit.SECONDS);
+                TestSupport.await(release, 10, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -761,7 +761,7 @@ class TunnelAgentTest {
         HttpServer origin = origin(exchange -> {
             entered.countDown();
             try {
-                release.await(30, TimeUnit.SECONDS);
+                TestSupport.await(release, 30, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

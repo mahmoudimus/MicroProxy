@@ -70,7 +70,7 @@ public final class TunnelTestAgent implements AutoCloseable {
             stream.respond(200, false);
             held.incrementAndGet();
             try {
-                release.await(20, TimeUnit.SECONDS);
+                TestSupport.await(release, 20, TimeUnit.SECONDS);
             } finally {
                 held.decrementAndGet();
             }
@@ -89,7 +89,7 @@ public final class TunnelTestAgent implements AutoCloseable {
         if (path != null && path.startsWith("/hold")) {
             held.incrementAndGet();
             try {
-                release.await(20, TimeUnit.SECONDS);
+                TestSupport.await(release, 20, TimeUnit.SECONDS);
             } finally {
                 held.decrementAndGet();
             }

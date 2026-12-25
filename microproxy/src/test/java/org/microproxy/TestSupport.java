@@ -208,6 +208,19 @@ public final class TestSupport {
         }
     }
 
+    /**
+     * Waits for {@code latch}. If it is not there in time the test fails, on whatever thread this is and whoever catches what
+     * this throws: a test that goes on then tests something else than it says.
+     */
+    public static void await(java.util.concurrent.CountDownLatch latch, long time, java.util.concurrent.TimeUnit unit)
+            throws InterruptedException {
+        if (latch.await(time, unit)) return;
+        AssertionError e = new org.opentest4j.AssertionFailedError("not there after " + time + " "
+                + unit.name().toLowerCase(java.util.Locale.ROOT));
+        UnseenAssertions.helperFailed("a wait", e);
+        throw e;
+    }
+
     /** Reads from {@code in} until {@code marker} has been seen (inclusive). */
     public static String readUntil(InputStream in, String marker) throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -234,6 +247,8 @@ public final class TestSupport {
     public static final class RawServer implements AutoCloseable {
         private final ServerSocket serverSocket;
         private final Thread acceptor;
+        private volatile boolean closed;
+        private volatile boolean mayFail;
 
         RawServer(RawHandler handler) {
             try {
@@ -248,9 +263,13 @@ public final class TestSupport {
                         Socket s = serverSocket.accept();
                         Thread.ofVirtual().start(() -> {
                             try (s) {
-                                handler.handle(s);
-                            } catch (Exception ignored) {
-                                // test origin
+                                try {
+                                    handler.handle(s);
+                                } catch (Exception e) {
+                                    if (!closed && !mayFail && !peersDoing(s, e)) UnseenAssertions.helperFailed("raw server", e);
+                                }
+                            } catch (IOException e) {
+                                // it did not close cleanly
                             }
                         });
                     } catch (IOException e) {
@@ -258,6 +277,12 @@ public final class TestSupport {
                     }
                 }
             });
+        }
+
+        /** Has this server's handler fail as it may: a test says so whose handler does, for what the test is about. */
+        public RawServer mayFail() {
+            mayFail = true;
+            return this;
         }
 
         public int port() {
@@ -274,12 +299,38 @@ public final class TestSupport {
          */
         @Override
         public void close() throws IOException {
+            closed = true;
             serverSocket.close();
             try {
                 if (!acceptor.join(java.time.Duration.ofSeconds(20))) throw new IOException("the server still accepts");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    /**
+     * Whether {@code e}, thrown by a test server's handler, is only what comes of a connection that is over: reading or
+     * writing {@code s} failed (nothing else: no timeout, and none of the handler's own exceptions), and the peer's end of it
+     * is there to be read, or the test closed it.
+     */
+    static boolean peersDoing(Socket s, Throwable e) {
+        if (e instanceof UncheckedIOException unchecked) e = unchecked.getCause();
+        if (!(e instanceof IOException) || e instanceof java.net.SocketTimeoutException) return false;
+        if (s.isClosed()) return true;
+        try {
+            // (What it sent before its end comes first.)
+            s.setSoTimeout(1000);
+            byte[] rest = new byte[8192];
+            long until = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (System.nanoTime() - until < 0) {
+                if (s.getInputStream().read(rest) < 0) return true;
+            }
+            return false;
+        } catch (java.net.SocketTimeoutException open) {
+            return false;
+        } catch (IOException reset) {
+            return true;
         }
     }
 

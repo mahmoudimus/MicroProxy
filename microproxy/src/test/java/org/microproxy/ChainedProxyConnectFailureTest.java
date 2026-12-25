@@ -219,7 +219,7 @@ class ChainedProxyConnectFailureTest {
             }
             TestSupport.readUntil(peer.getInputStream(), "\r\n\r\n");
             asked.countDown();
-            done.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            TestSupport.await(done, 30, TimeUnit.SECONDS);
         });
         closeables.add(done::countDown);
         ChainedProxy proxy = new ChainedProxyAdapter() {

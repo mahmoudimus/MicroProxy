@@ -691,7 +691,7 @@ class GrpcExternalAuthorizationTest {
         CountDownLatch firstReturned = new CountDownLatch(1);
         service.answer = (call, peer) -> {
             if (service.calls.size() == 1) {
-                stopping.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                TestSupport.await(stopping, 10, java.util.concurrent.TimeUnit.SECONDS);
                 peer.message(call, GrpcAuthzPeer.allow(Map.of()));
                 return;
             }
@@ -704,7 +704,7 @@ class GrpcExternalAuthorizationTest {
                 if (f == null) return;
             }
             secondRead.countDown();
-            firstReturned.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            TestSupport.await(firstReturned, 10, java.util.concurrent.TimeUnit.SECONDS);
             peer.data(call, GrpcAuthzPeer.framed(GrpcAuthzPeer.allow(Map.of())), false);
             peer.headers(call, true, "grpc-status", "0");
         };
@@ -713,7 +713,7 @@ class GrpcExternalAuthorizationTest {
             client.stopping = () -> {
                 stopping.countDown();
                 try {
-                    secondRead.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    TestSupport.await(secondRead, 10, java.util.concurrent.TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     throw new AssertionError(e);
                 }
@@ -749,7 +749,7 @@ class GrpcExternalAuthorizationTest {
                 () -> List.of(java.net.InetAddress.getLoopbackAddress()), null, null, System::nanoTime)) {
             client.answered = () -> {
                 try {
-                    stopped.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    TestSupport.await(stopped, 10, java.util.concurrent.TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     // the call's time is up
                 }

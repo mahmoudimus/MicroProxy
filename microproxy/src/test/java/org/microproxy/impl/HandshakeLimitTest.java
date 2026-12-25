@@ -60,7 +60,7 @@ class HandshakeLimitTest {
             Tls.TimeLimit.timeUp = over::countDown;
             decide.countDown();
             try (Tls.TimeLimit next = new Tls.TimeLimit(new Socket(), 1)) {
-                over.await(30, TimeUnit.SECONDS);
+                TestSupport.await(over, 30, TimeUnit.SECONDS);
             }
             assertEquals(200, status(proxy));
             assertEquals(1, connections.get(), "the pooled connection was cut");

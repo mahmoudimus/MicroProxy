@@ -98,7 +98,7 @@ class ReverseTunnelHttp2Test {
             if (until != null) {
                 waiting.incrementAndGet();
                 try {
-                    until.await(60, TimeUnit.SECONDS);
+                    TestSupport.await(until, 60, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -1657,7 +1657,7 @@ class ReverseTunnelHttp2Test {
                 if (!new SimpleFormatter().formatMessage(record).contains(" tunnel for backend nb from ")) return;
                 listed.countDown();
                 try {
-                    until.await(60, TimeUnit.SECONDS);
+                    TestSupport.await(until, 60, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -1701,7 +1701,7 @@ class ReverseTunnelHttp2Test {
         HttpServer slow = TestSupport.origin(exchange -> {
             asked.countDown();
             try {
-                until.await(60, TimeUnit.SECONDS);
+                TestSupport.await(until, 60, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

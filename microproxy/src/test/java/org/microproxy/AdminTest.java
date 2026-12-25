@@ -62,7 +62,7 @@ class AdminTest {
             if (exchange.getRequestURI().getPath().equals("/slow")) {
                 slowArrived.countDown();
                 try {
-                    release.await(20, TimeUnit.SECONDS);
+                    TestSupport.await(release, 20, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

@@ -795,7 +795,7 @@ class RequestMirrorTest {
         ServerSocket mirrorServer = mirror(4096, s -> {
             stalled.countDown();
             // Reads nothing for up to 30 seconds (until the test ends).
-            release.await(30, TimeUnit.SECONDS);
+            TestSupport.await(release, 30, TimeUnit.SECONDS);
         });
         HttpServer origin = origin();
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).bufferBytes(64 * 1024).build();
@@ -856,7 +856,7 @@ class RequestMirrorTest {
         BlockingQueue<Received> received = new LinkedBlockingQueue<>();
         ServerSocket mirrorServer = mirror(0, s -> {
             received.add(readRequest(s.getInputStream()));
-            release.await(30, TimeUnit.SECONDS);
+            TestSupport.await(release, 30, TimeUnit.SECONDS);
         });
         HttpServer origin = origin();
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer))
@@ -898,7 +898,7 @@ class RequestMirrorTest {
         BlockingQueue<Received> received = new LinkedBlockingQueue<>();
         ServerSocket mirrorServer = mirror(0, s -> {
             received.add(readRequest(s.getInputStream()));
-            release.await(30, TimeUnit.SECONDS);
+            TestSupport.await(release, 30, TimeUnit.SECONDS);
         });
         HttpServer origin = origin();
         RequestMirror mirror = RequestMirror.builder().target(target(mirrorServer)).maxInFlight(1).build();

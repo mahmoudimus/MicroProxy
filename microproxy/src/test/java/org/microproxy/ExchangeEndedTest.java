@@ -122,7 +122,7 @@ class ExchangeEndedTest {
             TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
             OutputStream out = s.getOutputStream();
             TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 10000000\r\n\r\nfirst");
-            clientGone.await(10, TimeUnit.SECONDS);
+            TestSupport.await(clientGone, 10, TimeUnit.SECONDS);
             byte[] chunk = new byte[16384];
             for (int i = 0; i < 600; i++) out.write(chunk);
         })) {

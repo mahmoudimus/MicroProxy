@@ -178,7 +178,7 @@ class TunnelListenerTest {
     /** Waits up to 20 seconds for {@code latch}, as an authenticator that holds an upgrade does. */
     private static void awaitQuietly(CountDownLatch latch) {
         try {
-            latch.await(20, TimeUnit.SECONDS);
+            TestSupport.await(latch, 20, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

@@ -374,7 +374,7 @@ class Http2ChainedProxyConnectFailureTest {
         CountDownLatch done = new CountDownLatch(1);
         Fake fake = new Fake((n, id, s, out) -> {
             asked.countDown();
-            done.await(30, TimeUnit.SECONDS);
+            TestSupport.await(done, 30, TimeUnit.SECONDS);
         });
         closeables.add(done::countDown);
         HttpProxyServer server = proxyTo(fake.address());

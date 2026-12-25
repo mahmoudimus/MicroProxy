@@ -374,7 +374,7 @@ class ReverseRoutesHealthTest {
                         if (!held || sending.getCount() == 0) return;
                         sending.countDown();
                         try {
-                            release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                            TestSupport.await(release, 30, java.util.concurrent.TimeUnit.SECONDS);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         }
@@ -432,7 +432,7 @@ class ReverseRoutesHealthTest {
             if (exchange.getRequestURI().getPath().equals("/healthz")) {
                 checking.countDown();
                 try {
-                    answer.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                    TestSupport.await(answer, 30, java.util.concurrent.TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -479,7 +479,7 @@ class ReverseRoutesHealthTest {
             if (exchange.getRequestURI().getPath().equals("/healthz")) {
                 checking.countDown();
                 try {
-                    answer.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                    TestSupport.await(answer, 30, java.util.concurrent.TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

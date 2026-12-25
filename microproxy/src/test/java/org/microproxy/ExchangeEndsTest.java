@@ -356,7 +356,7 @@ class ExchangeEndsTest {
         origin(inStream(speaks), "\r\n\r\n", s -> {
             write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nhalf");
             try {
-                rest.await(20, TimeUnit.SECONDS);
+                TestSupport.await(rest, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -537,7 +537,7 @@ class ExchangeEndsTest {
         origin(false, "\r\n\r\n", s -> {
             Thread.ofVirtual().start(() -> {
                 try {
-                    answering.await(20, TimeUnit.SECONDS);
+                    TestSupport.await(answering, 20, TimeUnit.SECONDS);
                     answer(At.RETRY, s);
                 } catch (IOException | InterruptedException e) {
                     // ended

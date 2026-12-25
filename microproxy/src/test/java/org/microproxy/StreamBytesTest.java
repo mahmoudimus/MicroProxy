@@ -320,7 +320,7 @@ class StreamBytesTest {
             TrackedBytesProbe.onWrote(upstream, stream -> {
                 if (stream != id || left.getAndDecrement() > 0) return;
                 try {
-                    answered.await(20, TimeUnit.SECONDS);
+                    TestSupport.await(answered, 20, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

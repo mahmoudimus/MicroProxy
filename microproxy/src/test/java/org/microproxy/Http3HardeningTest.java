@@ -65,7 +65,7 @@ class Http3HardeningTest {
             if (exchange.getRequestURI().getPath().equals("/slow")) {
                 slowArrived.incrementAndGet();
                 try {
-                    release.await(30, TimeUnit.SECONDS);
+                    TestSupport.await(release, 30, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

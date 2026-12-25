@@ -76,7 +76,7 @@ class ConcurrencyLimiterTest {
             if (exchange.getRequestURI().getPath().startsWith("/slow")) {
                 held.incrementAndGet();
                 try {
-                    release.await(20, TimeUnit.SECONDS);
+                    TestSupport.await(release, 20, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -261,7 +261,7 @@ class ConcurrencyLimiterTest {
         CountDownLatch again = new CountDownLatch(1);
         HttpServer second = origin(exchange -> {
             try {
-                again.await(20, TimeUnit.SECONDS);
+                TestSupport.await(again, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

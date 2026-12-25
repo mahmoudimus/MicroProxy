@@ -71,7 +71,7 @@ class CircuitBreakerTest {
             if (exchange.getRequestURI().getPath().startsWith("/slow")) {
                 arrived.incrementAndGet();
                 try {
-                    gate.await(30, TimeUnit.SECONDS);
+                    TestSupport.await(gate, 30, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

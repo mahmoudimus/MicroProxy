@@ -75,7 +75,7 @@ class Http2ProtocolTest {
         if (exchange.getRequestURI().getPath().equals("/slow")) {
             slowArrived.countDown();
             try {
-                release.await(20, TimeUnit.SECONDS);
+                TestSupport.await(release, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -303,7 +303,7 @@ class Http2ProtocolTest {
                                 // Hold the stream, so none of its body is read and credited back.
                                 if (o instanceof org.microproxy.http.HttpRequest r && !r.method().name().equals("CONNECT")) {
                                     try {
-                                        hold.await(10, TimeUnit.SECONDS);
+                                        TestSupport.await(hold, 10, TimeUnit.SECONDS);
                                     } catch (InterruptedException e) {
                                         Thread.currentThread().interrupt();
                                     }
