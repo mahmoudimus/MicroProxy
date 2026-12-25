@@ -209,7 +209,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         if (closed) return false;
         stateLock.lock();
         try {
-            return peerGoAway < 0 && retired == null && !none;
+            return peerGoAway < 0 && retired == null && !none && !givenUp;
         } finally {
             stateLock.unlock();
         }
@@ -438,7 +438,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
                     throw new Unprocessed("GOAWAY from " + hostAndPort);
                 }
                 streams.put(s.id(), stream);
-                if (flow instanceof ClientFlowContext client) uploads.begin(s.id(), client.uploader());
+                if (file != null) file.begin(stream.user = flow.place());
+                if (flow instanceof ClientFlowContext client) uploads.begin(s.id(), client.place());
                 served = true;
                 vainAt = null;
                 earnFrames();
@@ -489,7 +490,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         boolean refused = false;
         stateLock.lock();
         try {
-            if (retired != null || none) {
+            if (retired != null || none || givenUp) {
                 refused = true;
             } else if (agedFrom != null && limits.expired(agedFrom, System.nanoTime())) {
                 retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
@@ -516,7 +517,13 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         uploads.end(stream.id);
         stateLock.lock();
         try {
-            if (streams.remove(stream.id, stream)) stats.streamsActive.dec();
+            if (streams.remove(stream.id, stream)) {
+                stats.streamsActive.dec();
+                if (file != null) {
+                    file.end(stream.user);
+                    if (streams.isEmpty()) file.idle();
+                }
+            }
         } finally {
             stateLock.unlock();
         }
@@ -546,6 +553,33 @@ final class Http3UpstreamConnection extends Http3Endpoint {
 
     /** The QUIC client (a UDP socket) made for this connection alone, closed with it; or null. */
     io.github.mahmoudimus.quic.QuicClient ownedClient;
+    /** What that socket counts as among the file descriptors for clients; null for none. */
+    private volatile DownstreamConnectionLimits.Server file;
+    /** The connection takes no stream any more: its file descriptor goes to another. */
+    private boolean givenUp;
+
+    void file(DownstreamConnectionLimits.Server file) {
+        if (file == null) return;
+        this.file = file;
+        file.closeable(this::closeIfIdle);
+    }
+
+    /** Has the connection closed if it has no stream: another needs its file descriptor. */
+    private boolean closeIfIdle(long nanos) {
+        if (!ServerConnection.lock(stateLock, nanos)) return false;
+        try {
+            if (!served || opening != 0 || !streams.isEmpty() || closed || givenUp) return false;
+            givenUp = true;
+        } finally {
+            stateLock.unlock();
+        }
+        Thread.ofVirtual().start(() -> {
+            origins.remove(this);
+            shutdown("idle");
+        });
+        return true;
+    }
+
     /** The trust its server was checked by; null in tests. */
     volatile Http3Origins.Trust trust;
 
@@ -574,7 +608,11 @@ final class Http3UpstreamConnection extends Http3Endpoint {
             cluster.closed(ClientFlowContext.now() - counted, !closedLocally);
         }
         origins.remove(this);
-        if (ownedClient != null) ownedClient.close();
+        try {
+            if (ownedClient != null) ownedClient.close();
+        } finally {
+            if (file != null) file.release();
+        }
         List<Http3UpstreamStream> open;
         stateLock.lock();
         try {

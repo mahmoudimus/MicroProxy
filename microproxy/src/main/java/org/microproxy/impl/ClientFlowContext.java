@@ -42,15 +42,18 @@ final class ClientFlowContext extends FlowContext {
         letInBy = permit;
     }
 
-    /** Whose memory uploads to HTTP/3 servers take: the place of the client's connection; null for one without. */
-    private DownstreamConnectionLimits.Permit uploader;
+    /** The exchange got no connection to a server as its client has as many as it may ({@link NoServerFiles}). */
+    boolean noServerFiles;
 
-    DownstreamConnectionLimits.Permit uploader() {
-        return uploader;
+    /** The place of the client's connection, which its uploads and its connections to servers count for; null for one without. */
+    private DownstreamConnectionLimits.Permit place;
+
+    DownstreamConnectionLimits.Permit place() {
+        return place;
     }
 
-    void uploader(DownstreamConnectionLimits.Permit place) {
-        uploader = place;
+    void place(DownstreamConnectionLimits.Permit place) {
+        this.place = place;
     }
 
     DownstreamConnectionLimits.Permit tunnelPlace() {
@@ -407,6 +410,7 @@ final class ClientFlowContext extends FlowContext {
         for (int i = 0; i < EXCHANGE_MARKS; i++) marks.set(i, 0L);
         upstreamStatus = 0;
         chunkedWithContentLength = false;
+        noServerFiles = false;
         tunnelBackend = null;
         requestedBackend = null;
         tunnelAgent = null;
@@ -787,6 +791,7 @@ final class ClientFlowContext extends FlowContext {
         details = "proxy_failure:" + failureKind(failure);
         String refused = InvertingProxyExchange.RefusedAnswer.detailsOf(failure);
         if (refused != null) details = refused;
+        else if (noServerFiles && failure instanceof ProxyFailure.NoConnectionAvailable) details = NoServerFiles.DETAILS;
         switch (failure) {
             case ProxyFailure.UnresolvedHost f -> addResponseFlag(ResponseFlag.DNS_RESOLUTION_FAILED);
             case ProxyFailure.ConnectFailed f -> addResponseFlag(ResponseFlag.UPSTREAM_CONNECTION_FAILURE);

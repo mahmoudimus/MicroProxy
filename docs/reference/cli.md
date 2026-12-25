@@ -17,7 +17,7 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--server` | listen on all interfaces, not just loopback; a forward proxy then needs a login ([Who can use the proxy](../security.md#exposure-who-can-use-the-proxy)) | `allow_local_only=false` |
 | `--allow-open-proxy` | start without that login: anyone who can connect may use the proxy (logs a warning) | `allow_open_proxy` |
 | `--name <name>` | server name for logs and threads | `name` |
-| `--idle-timeout <seconds>` | idle connection timeout (default 70, 0 = none) | `idle_connection_timeout` |
+| `--idle-timeout <seconds>` | idle connection timeout (default 70, 0 = none). With 0, an HTTP/1 client that sent more than 64 KB ahead and left keeps its server's connection until the server answers | `idle_connection_timeout` |
 | `--connect-timeout <millis>` | outbound connect timeout, for all addresses of a name together (default 40000). A request [waits for an HTTP/2 or HTTP/3 stream](../guides/upstream-resilience.md#a-server-that-gives-no-stream) as long, at most | `connect_timeout` |
 | `--no-happy-eyeballs` | connect only to the first address of a name, not to the [others](../guides/upstream-resilience.md#names-with-several-addresses) when it fails | `happy_eyeballs=false` |
 | `--happy-eyeballs-delay <millis>` | how long an address has to connect before the name's next one is tried beside it (default 250, at least 10) | `happy_eyeballs_delay` |

@@ -468,6 +468,7 @@ final class ProxyStats {
         final Counter rqOverloadClose;
         /** Requests refused because the memory of the clients' connections was used up. */
         final Counter rqMemoryOverflow;
+        final Counter rqServerFilesOverflow;
         /** Bodies not held whole because the budget for all of them, or their client's or server's share, was used up. */
         final Counter heldBodyOverflow;
         /** Client connections the overload manager's {@code disable_http_keepalive} closed after a request. */
@@ -545,6 +546,8 @@ final class ProxyStats {
                     "Bodies there was no room to hold whole: max_held_body_bytes, or a client's or server's share of it, was used up");
             rqMemoryOverflow = registry.counter(prefix + "downstream_rq_memory_overflow",
                     "HTTP/2 and HTTP/3 requests refused unprocessed: the clients' connections, or this client's, held their share of memory");
+            rqServerFilesOverflow = registry.counter(prefix + "downstream_rq_server_connection_overflow",
+                    "Requests answered 503 as their client, or all clients, had as many connections to servers as there is room for");
             rqOverloadClose = registry.counter(prefix + "downstream_rq_overload_close",
                     "Requests answered 503 (OM) by the overload manager's stop_accepting_requests");
             cxOverloadDisableKeepalive = registry.counter(prefix + "downstream_cx_overload_disable_keepalive",

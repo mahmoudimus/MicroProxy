@@ -40,6 +40,12 @@ final class LimitLog {
             LOG.log(Level.INFO, "{0} holds at most {1} client connections, {2} MB of memory for them (from the heap and file"
                     + " descriptors; --global-downstream-max-connections sets it)", name, String.valueOf(limits.global()),
                     String.valueOf(limits.bytes() >> 20));
+            if (limits.shared()) {
+                LOG.log(Level.INFO, "{0} lets one client address have a quarter of that at most: {1} connections, {2} MB{3}. Behind a"
+                        + " load balancer all clients have one address: name it in --trusted-proxies or --shared-client-addresses", name,
+                        String.valueOf(limits.perClient()), String.valueOf(limits.clientBytes() >> 20), limits.files() == 0 ? ""
+                                : ", and " + limits.files() / 4 + " file descriptors with the connections to servers for it");
+            }
         }
     }
 
@@ -63,6 +69,12 @@ final class LimitLog {
                     + " --max-connections-per-client; name an address that many clients share in --shared-client-addresses)";
             case MEMORY -> "the " + (limits.bytes() >> 20) + " MB for clients' connections are in use (raise -Xmx, or"
                     + " --global-downstream-max-connections)";
+            case FILES -> "all " + limits.files() + " file descriptors for clients are in use, by their connections and those to"
+                    + " servers for them: new clients are closed, and requests that need another connection to a server get 503 (raise"
+                    + " the limit on open files, ulimit -n)";
+            case PER_CLIENT_FILES -> "one client's connections and those to servers for it hold its share of the " + limits.files()
+                    + " file descriptors, " + limits.files() / 4 + " at most: its requests that need another connection to a server get 503 (raise the limit on open files, ulimit -n; name an address that many clients share, a load"
+                    + " balancer's say, in --shared-client-addresses)";
             case PER_CLIENT_MEMORY -> "one client's connections hold " + (limits.shared() ? "their share of the "
                     + (limits.bytes() >> 20) : String.valueOf(limits.clientBytes() >> 20)) + " MB for connections (raise -Xmx, or --max-connections-per-client)";
         };

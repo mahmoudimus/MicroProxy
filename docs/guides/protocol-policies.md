@@ -135,7 +135,8 @@ java -jar microproxy.jar --http2-cleartext \
 ```
 
 These run only while the proxy waits for the client. A request that has arrived never times out, however long the server
-takes, and `request_timeout` ends once the response starts. Tunnels and WebSockets are not under them. Nor is the time a
+takes, and `request_timeout` ends once the response starts. A body that comes slowly but steadily is not limited by default: set
+`request_timeout` if you have no long uploads. Tunnels and WebSockets are not under them. Nor is the time a
 `CONNECT` takes to connect: that is under [`max_stream_duration`](#max_stream_duration).
 
 | Past | Before the response | After it began |

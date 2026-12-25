@@ -1581,6 +1581,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         limitLog.refused(permit.refusal(), permit.limits());
     }
 
+    /** Counts a request that got no connection to a server, as its client's or all clients' room for them is used up. */
+    void serverFilesOverflowed(DownstreamConnectionLimits.Permit permit) {
+        stats.http.rqServerFilesOverflow.inc();
+        DownstreamConnectionLimits.Refusal refusal = permit.refusal();
+        if (refusal != null) limitLog.refused(refusal, permit.limits());
+    }
+
     /** Gives an agent's connection to one of a relay's ports a place, or closes it: false then. */
     boolean admitAgent(Socket socket) {
         DownstreamConnectionLimits.Permit permit = agentLimits.admit(socket.getInetAddress(), agentAddresses);

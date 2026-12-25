@@ -11,10 +11,12 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -90,6 +92,14 @@ final class HappyEyeballs {
          */
         default boolean oneAtATime() {
             return false;
+        }
+
+        /**
+         * Whether there is a socket to be had for one more address, beside those that are being tried. Without, each
+         * has its part of the time that is left, as {@link #oneAtATime}. Must not wait.
+         */
+        default boolean roomBeside() {
+            return true;
         }
 
         /** {@return whose the attempts beside others are, asked on the thread that makes the race; null for nobody's} */
@@ -276,6 +286,10 @@ final class HappyEyeballs {
         /** The threads that try addresses, the caller's among them. */
         private int running;
         private final List<Socket> open = new ArrayList<>();
+        /** Those of {@link #open} that have had their part of the time, at which their place is another address's; by when. */
+        private final Map<Socket, Long> parts = new HashMap<>();
+        /** Those that were closed for that. */
+        private final Set<Socket> cut = new HashSet<>();
         private ScheduledFuture<?> timer;
         /** No address is tried any more: one won, or the attempt was ended. */
         private boolean over;
@@ -435,7 +449,7 @@ final class HappyEyeballs {
                 socket.connect(at, timeout);
                 won = won(socket, at);
             } catch (IOException e) {
-                failed(at, e);
+                failed(at, wasCut(socket) ? new SocketTimeoutException("Connect timed out") : e);
             } catch (Throwable t) {
                 broke(t);
             } finally {
@@ -446,7 +460,10 @@ final class HappyEyeballs {
         private boolean opened(Socket socket) {
             lock.lock();
             try {
-                if (!over) open.add(socket);
+                if (!over) {
+                    open.add(socket);
+                    if (limited) parts.put(socket, clock.getAsLong() + left() / (order.size() - next + 1));
+                }
                 return !over;
             } finally {
                 lock.unlock();
@@ -516,16 +533,39 @@ final class HappyEyeballs {
             timer = Tls.afterDelay(() -> delayOver(turn), delayNanos);
         }
 
+        /** Those that have had their part of the time while another address waits for the place. Holds lock. */
+        private List<Socket> late() {
+            long now = clock.getAsLong();
+            List<Socket> late = new ArrayList<>();
+            for (Socket s : open) {
+                Long by = parts.get(s);
+                if (by != null && by - now <= 0 && cut.add(s)) late.add(s);
+            }
+            return late;
+        }
+
+        private boolean wasCut(Socket socket) {
+            lock.lock();
+            try {
+                return cut.contains(socket);
+            } finally {
+                lock.unlock();
+            }
+        }
+
         /** The attempts so far have taken their time: the next address is tried beside them. */
         private void delayOver(int turn) {
             if (gone.getAsBoolean()) cancel();
+            boolean room = true;
+            List<Socket> late = List.of();
             lock.lock();
             try {
                 // (An attempt failed as the delay ended: the next address is being tried already.)
                 if (over || turn != next) return;
                 // (No address left, or no place for an attempt: asked again after another delay, and
                 // whether anybody still waits. An attempt that fails goes on to the next without a place.)
-                if (next == order.size() || !beside.take(client)) {
+                if (next == order.size() || !(room = dial.roomBeside()) || !beside.take(client)) {
+                    if (!room) late = late();
                     delay();
                     return;
                 }
@@ -549,6 +589,8 @@ final class HappyEyeballs {
                 }
             } finally {
                 lock.unlock();
+                // (Its thread goes on to the next address.)
+                late.forEach(Tls::closeQuietly);
             }
         }
 
@@ -559,7 +601,7 @@ final class HappyEyeballs {
             if (broken instanceof Error e) throw e;
             if (Thread.currentThread().isInterrupted()) return new InterruptedIOException("interrupted while connecting");
             if (last == null) return new SocketTimeoutException("Connect timed out");
-            if (tried.size() == 1) return last;
+            if (tried.size() == 1 || last instanceof NoServerFiles) return last;
             String message = "none of " + tried.size() + " addresses"
                     + (addresses.name() == null ? "" : " of " + addresses.name()) + " answered: " + String.join(", ", tried);
             IOException failure = switch (last) {

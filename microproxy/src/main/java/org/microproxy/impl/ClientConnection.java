@@ -853,6 +853,8 @@ final class ClientConnection implements Runnable {
         ClientHello mirrorHello;
         /** The ALPN protocols the exchange's latest TLS handshake with a server offered; null for none. */
         List<String> offeredAlpn;
+        /** The exchange has had a connection to a server, or began to make one: another is for the same request. */
+        boolean hadServer;
         /** How many attempts failed before the connect loop's last connection was made. */
         int failedAttempts;
         /**
@@ -1688,6 +1690,7 @@ final class ClientConnection implements Runnable {
      */
     private boolean letIn(Exchange ex, boolean login, Object user) {
         DownstreamConnectionLimits.Permit permit = permit();
+        ex.flow.place(permit);
         if (permit != null) {
             if (login) permit.login(user);
             if (ex.flow.letInBy() == null) {
@@ -4063,6 +4066,7 @@ final class ClientConnection implements Runnable {
      * chained proxy (or server) it goes to, the protocol spoken to that one, and its TLS session.
      */
     private static void recordUpstream(Exchange ex, ServerConnection conn) {
+        ex.hadServer = true;
         if (conn.toOwnAddress()) ex.flow.ownUpstream();
         Socket socket = conn.socket;
         InetSocketAddress local = null;
@@ -6116,7 +6120,6 @@ final class ClientConnection implements Runnable {
             }
             boolean noBody = !(ex.request instanceof FullHttpRequest full && full.content().length > 0)
                     && (ex.body == null || !ex.body.hasBody());
-            ex.flow.uploader(permit());
             stream = server.http3Origins.stream(
                     hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey + chosenKey(ex, hostAndPort),
                     hostAndPort, trust,
@@ -10926,6 +10929,7 @@ final class ClientConnection implements Runnable {
                 LOG.log(Level.DEBUG, ex.log + "reusing a pooled connection to " + hostAndPort + " (" + routeKey + ")");
             }
             ServerConnection leased = conn;
+            if (conn.file() != null) conn.file().usedBy(permit());
             if (via == null) {
                 conn.chainedProxy = chosen;
                 conn.routeIdentity = chosenIdentity;
@@ -11797,6 +11801,15 @@ final class ClientConnection implements Runnable {
                 traceAttemptEnded(ex, "downstream_disconnect");
                 if (!ex.redialing) connectionFailed(ex);
                 throw e;
+            } catch (NoServerFiles e) {
+                // (Nothing was tried, and by the other routes there is no more room.)
+                traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
+                ServerConnection stream = stream(existing, ex, hostAndPort, candidate);
+                if (stream != null) return stream;
+                server.serverFilesOverflowed(permit());
+                ex.flow.noServerFiles = true;
+                last = e;
+                break;
             } catch (IOException e) {
                 IOException cause = unwrap(e);
                 serverFailing(ex);
@@ -12741,11 +12754,11 @@ final class ClientConnection implements Runnable {
      *
      * @param lookedUp the name whose addresses they are: another than {@code host} where a filter chose it
      */
-    private HappyEyeballs.Dial dial(String host, String lookedUp, InetSocketAddress given, InetSocketAddress local) {
+    private HappyEyeballs.Dial dial(String host, String lookedUp, InetSocketAddress given, InetSocketAddress local, ServerSockets sockets) {
         return new HappyEyeballs.Dial() {
             @Override
             public Socket open() throws IOException {
-                Socket socket = new Socket(Proxy.NO_PROXY);
+                Socket socket = sockets.next();
                 try {
                     server.socketBuffers.upstream(socket);
                     if (local != null) socket.bind(local);
@@ -12759,6 +12772,11 @@ final class ClientConnection implements Runnable {
             @Override
             public boolean oneAtATime() {
                 return local != null && local.getPort() != 0;
+            }
+
+            @Override
+            public boolean roomBeside() {
+                return sockets.room();
             }
 
             @Override
@@ -12812,6 +12830,44 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * A socket for a connection to a server, which counts for the client until it is closed. An exchange that has had one may
+     * have another at the client's limit too, as for a retry.
+     */
+    private Socket serverSocket(Exchange ex, boolean tls) throws NoServerFiles {
+        DownstreamConnectionLimits.Permit place = permit();
+        if (place == null) return new Socket(Proxy.NO_PROXY);
+        DownstreamConnectionLimits.Server file = place.server(tls, ex.hadServer);
+        if (file == null) throw new NoServerFiles();
+        ex.hadServer = true;
+        return new CountedSocket(file);
+    }
+
+    /** The sockets of one attempt at a server: each counts for the client, until it is closed. */
+    private final class ServerSockets {
+        private final Exchange ex;
+        private final boolean tls;
+        /** The first, made before the attempt began. */
+        private final java.util.concurrent.atomic.AtomicReference<Socket> first;
+
+        ServerSockets(Exchange ex, boolean tls, Socket first) {
+            this.ex = ex;
+            this.tls = tls;
+            this.first = new java.util.concurrent.atomic.AtomicReference<>(first);
+        }
+
+        /** Another address may take the same time as those that are being tried, or come after them. */
+        Socket next() throws NoServerFiles {
+            Socket made = first.getAndSet(null);
+            return made != null ? made : serverSocket(ex, tls);
+        }
+
+        boolean room() {
+            DownstreamConnectionLimits.Permit place = permit();
+            return place == null || place.roomForServer(tls);
+        }
+    }
+
+    /**
      * Connects to {@code hostAndPort} directly, or through {@code proxy} (null for direct): over
      * HTTP/1.1, SOCKS or a plain TCP connection. With {@code proxyKey}, {@code proxy} is offered
      * HTTP/2 ({@link ChainedProxy#http2()}): a connection that speaks it is returned as soon as it is
@@ -12853,17 +12909,32 @@ final class ClientConnection implements Runnable {
         ex.attempt = new FullFlowContext(ex.flow, hostAndPort, proxy, addresses.first(), serverSession(holder));
         ProxyStats.ClusterStats cluster = clusterStats(ex, proxy, hostAndPort);
 
+        // (What the chained proxy is, taken before the first socket is made: none of its code runs after that. Its
+        // getters' failures fail this attempt, as any other below, and the next route is tried.)
+        // What the proxy says it is (its type, TLS, credentials, local address) is read once too:
+        // the connection is made, and authenticated, as it is said to go through.
+        ChainedProxy read = null;
+        RuntimeException unread = null;
+        try {
+            if (proxy != null) read = new ProxySeen(proxy, given);
+        } catch (RuntimeException e) {
+            unread = e;
+        }
+        ChainedProxy seen = read;
+        boolean overTls = mode == Mode.TLS || seen != null && seen.requiresEncryption();
+        // (Before anybody is told of an attempt: without room there is none.)
+        Socket first = serverSocket(ex, overTls);
         // A real attempt starts: its failure is told to filters as its own.
         ex.connectionFailedTold = false;
-        connectHook(ex, "proxyToServerConnectionStarted", filters::proxyToServerConnectionStarted);
+        try {
+            connectHook(ex, "proxyToServerConnectionStarted", filters::proxyToServerConnectionStarted);
+        } catch (RuntimeException | Error e) {
+            Tls.closeQuietly(first);
+            throw e;
+        }
         Socket plain = null;
         try {
-            // (What the chained proxy is, taken before the socket connects: none of its code runs
-            // between connecting and the connection being made. Its getters' failures fail this
-            // attempt, as any other here, and the next route is tried.)
-            // What the proxy says it is (its type, TLS, credentials, local address) is read once too:
-            // the connection is made, and authenticated, as it is said to go through.
-            ChainedProxy seen = proxy == null ? null : new ProxySeen(proxy, given);
+            if (unread != null) throw unread;
             String identity = seen == null ? "direct" : routeKey(seen, given);
             InetSocketAddress local = seen != null && seen.getLocalAddress() != null
                     ? seen.getLocalAddress() : server.localAddress;
@@ -12873,7 +12944,8 @@ final class ClientConnection implements Runnable {
             if (proxy == null) server.destinations.verifyConnect(addresses.first(), target.host());
             ex.attemptBegun = ex.limitLeft() > 0;
             HappyEyeballs.Race race = server.happyEyeballs.race(addresses,
-                    dial(target.host(), addresses.host() == null ? target.host() : addresses.host(), given, local),
+                    dial(target.host(), addresses.host() == null ? target.host() : addresses.host(), given, local,
+                            new ServerSockets(ex, overTls, first)),
                     () -> clientGone(ex));
             try {
                 plain = connect(race, ex);
@@ -12938,6 +13010,7 @@ final class ClientConnection implements Runnable {
                         false,
                         active, null, null, remote, serverContext, server.trackers);
                 holder[0] = carrier;
+                carrier.over(plain);
                 carrier.http2 = true;
                 carrier.connectedAs = seen;
                 carrier.outlierKey = OutlierDetector.key(seen, hostAndPort);
@@ -13045,6 +13118,7 @@ final class ClientConnection implements Runnable {
             holder[0] = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, identity, mode != Mode.PLAIN,
                     active, reader, output, remote, serverContext, server.trackers);
             ServerConnection created = holder[0];
+            created.over(plain);
             member(ex, created);
             created.ownAddress = proxy == null && ex.ownAddress;
             created.outlierKey = OutlierDetector.key(seen, hostAndPort);
@@ -13064,6 +13138,7 @@ final class ClientConnection implements Runnable {
             return created;
         } catch (IOException e) {
             Tls.closeQuietly(plain);
+            Tls.closeQuietly(first);
             // (A server that does not speak TLS was reached: it is tunnelled to instead.)
             // (A server that does not speak TLS was reached: it is tunnelled to instead. A
             // rejected name is the same attempt again, without SNI: counted if that fails.)
@@ -13071,13 +13146,16 @@ final class ClientConnection implements Runnable {
             throw e;
         } catch (RefusedByHook e) {
             Tls.closeQuietly(plain);
+            Tls.closeQuietly(first);
             throw e;
         } catch (RuntimeException e) {
             Tls.closeQuietly(plain);
+            Tls.closeQuietly(first);
             cluster.connectFailed(e);
             throw new IOException("connecting to " + hostAndPort + " failed", e);
         } catch (Error e) {
             Tls.closeQuietly(plain);
+            Tls.closeQuietly(first);
             throw e;
         }
     }
@@ -14330,7 +14408,8 @@ final class ClientConnection implements Runnable {
 
     /** Classifies a failed connection attempt, as thrown by {@link #connect} or {@link #lease}. */
     private static ProxyFailure connectFailure(String hostAndPort, IOException e) {
-        if (e instanceof UpstreamCircuitBreakers.Overflow
+        if (e instanceof NoServerFiles
+                || e instanceof UpstreamCircuitBreakers.Overflow
                 || e instanceof UnresolvedChainedProxy && e.getCause() instanceof TimedLookups.TooManyLookups) {
             return new ProxyFailure.NoConnectionAvailable(hostAndPort);
         }

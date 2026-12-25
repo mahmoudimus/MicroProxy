@@ -348,7 +348,7 @@ final class Http3Origins {
                 LongSupplier limit = left.getAsLong() < Long.MAX_VALUE && toTheEnd(connectionKey) ? () -> Long.MAX_VALUE : left;
                 try (TimedLookups.Scope lookups = server.lookups.within(limit)) {
                     c = connect(serverKey, connectionKey, hostAndPort, port, trust, resolve, log,
-                            replaySafe && usable(connectionKey) == null, routed, limit, approve);
+                            replaySafe && usable(connectionKey) == null, routed, limit, approve, flow.place());
                 }
                 made = c != null;
                 // (Too late for this exchange: a stream would count against the connection's limits.)
@@ -615,9 +615,11 @@ final class Http3Origins {
      */
     private Http3UpstreamConnection connect(String serverKey, String key, String hostAndPort, int port,
             X509TrustManager trust, Resolver resolve, String log, boolean replaySafe, String routed, LongSupplier left,
-            java.util.function.Consumer<Http3UpstreamConnection> approve) throws TimedLookups.TooManyLookups {
+            java.util.function.Consumer<Http3UpstreamConnection> approve,
+            DownstreamConnectionLimits.Permit place) throws TimedLookups.TooManyLookups {
         Http3UpstreamConnection c = null;
         QuicClient own = null;
+        DownstreamConnectionLimits.Server file = null;
         boolean begun = false;
         Trust trusted = null;
         try {
@@ -630,6 +632,11 @@ final class Http3Origins {
             org.microproxy.tls.BrowserProfile browser = options.upstreamProfile();
             // a browser's empty source connection IDs need a UDP socket per connection
             trusted = trust(trust, true);
+            if (browser != null && place != null) {
+                file = place.server(true, false);
+                // (Over TCP the request may find a connection that is there; or it is refused then.)
+                if (file == null) return null;
+            }
             if (browser != null) own = ownClient(trusted, remote.getAddress() instanceof Inet6Address, browser);
             QuicClient client = own != null ? own : client(trusted, remote.getAddress() instanceof Inet6Address);
             long started = ClientFlowContext.now();
@@ -640,6 +647,7 @@ final class Http3Origins {
                     : client.connect(remote, host, timeout, trusted.sessions);
             c = new Http3UpstreamConnection(server, this, quic, key, hostAndPort, routed);
             c.ownedClient = own;
+            c.file(file);
             c.trust = trusted;
             lock.lock();
             try {
@@ -709,6 +717,8 @@ final class Http3Origins {
             }
             return null;
         } finally {
+            // (No connection has it, which would give it back.)
+            if (c == null && file != null) file.release();
             lock.lock();
             try {
                 if (connecting.get(key) == Thread.currentThread()) connecting.remove(key);
