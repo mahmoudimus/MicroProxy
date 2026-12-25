@@ -394,7 +394,7 @@ class ConnectionLifetimeTest {
             eventually("retired", () -> value(REACHED) == 1);
             // The drain finds the connection retired already: it does not count it again. (Long
             // enough not to cut the exchange off; stop() ends it.)
-            CompletableFuture<Void> drain = CompletableFuture.runAsync(() -> proxy.drain(Duration.ofMinutes(1)));
+            CompletableFuture<Void> drain = TestSupport.runAsync(() -> proxy.drain(Duration.ofMinutes(1)));
             eventually("draining", () -> proxy.state() == ServerState.DRAINING);
             release.countDown();
             Response r = c.read();

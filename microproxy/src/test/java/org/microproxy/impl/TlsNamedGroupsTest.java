@@ -61,7 +61,7 @@ class TlsNamedGroupsTest {
     void upstreamClientHelloListsP256LastOverTheGroupsTheJdkOffers() throws Exception {
         CertificateAuthority ca = CertificateAuthority.generate("CA");
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            CompletableFuture<byte[]> hello = CompletableFuture.supplyAsync(() -> {
+            CompletableFuture<byte[]> hello = org.microproxy.TestSupport.supplyAsync(() -> {
                 try (Socket s = listener.accept()) {
                     return firstRecord(s.getInputStream());
                 } catch (IOException e) {
@@ -89,7 +89,7 @@ class TlsNamedGroupsTest {
         CertificateAuthority ca = CertificateAuthority.generate("CA");
         SSLContext serverContext = TestPki.server(ca, "localhost").context();
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            CompletableFuture<Void> server = CompletableFuture.runAsync(() -> {
+            CompletableFuture<Void> server = org.microproxy.TestSupport.runAsync(() -> {
                 try (Socket s = listener.accept();
                         SSLSocket tls = (SSLSocket) serverContext.getSocketFactory().createSocket(s, null, true)) {
                     tls.setUseClientMode(false);
@@ -118,7 +118,7 @@ class TlsNamedGroupsTest {
         SSLContext serverContext = TestPki.server(ca, "localhost").context();
         SSLContext clientContext = ca.clientContext();
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            CompletableFuture<String[]> server = CompletableFuture.supplyAsync(() -> {
+            CompletableFuture<String[]> server = org.microproxy.TestSupport.supplyAsync(() -> {
                 try (Socket s = listener.accept();
                         SSLSocket tls = Tls.serverHandshake(serverContext, s, new byte[0], false, null, null, DEADLINE, PEER)) {
                     tls.getOutputStream().write(1);

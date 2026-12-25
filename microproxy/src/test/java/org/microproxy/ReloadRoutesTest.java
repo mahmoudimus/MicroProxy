@@ -77,7 +77,7 @@ class ReloadRoutesTest {
                 if (head.startsWith("GET /slow ")) {
                     slow.countDown();
                     try {
-                        answer.await(30, TimeUnit.SECONDS);
+                        TestSupport.await(answer, 30, TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
                         return;
                     }
@@ -402,7 +402,7 @@ class ReloadRoutesTest {
         Origin b = new Origin("b");
         start(x -> { }, "/ web=" + a.at());
         assertEquals("200 a", get("/"));
-        CompletableFuture<String> slow = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<String> slow = TestSupport.supplyAsync(() -> {
             try {
                 return get("/slow");
             } catch (IOException e) {
@@ -445,7 +445,7 @@ class ReloadRoutesTest {
         Origin a = new Origin("a");
         Origin b = new Origin("b");
         start(x -> { }, "/ web=" + a.at() + " balance:least_request");
-        CompletableFuture<String> slow = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<String> slow = TestSupport.supplyAsync(() -> {
             try {
                 return get("/slow");
             } catch (IOException e) {

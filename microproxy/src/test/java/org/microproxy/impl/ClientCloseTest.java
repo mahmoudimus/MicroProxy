@@ -103,7 +103,7 @@ class ClientCloseTest {
             javax.net.ssl.SSLSocket tls = pair.tls();
             ServerConnection conn = pair.connection(tls);
             CompletableFuture<Throwable> writer = pair.fill(tls);
-            CompletableFuture.runAsync(conn::close).get(30, TimeUnit.SECONDS);
+            org.microproxy.TestSupport.runAsync(conn::close).get(30, TimeUnit.SECONDS);
             assertInstanceOf(java.io.IOException.class, writer.get(30, TimeUnit.SECONDS));
             assertTrue(pair.near.isClosed(), "the transport cut");
         }
@@ -117,7 +117,7 @@ class ClientCloseTest {
             ClientConnection client = new ClientConnection(server, pair.near);
             client.http1.attach(tls);
             CompletableFuture<Throwable> writer = pair.fill(tls);
-            CompletableFuture.runAsync(client::close).get(30, TimeUnit.SECONDS);
+            org.microproxy.TestSupport.runAsync(client::close).get(30, TimeUnit.SECONDS);
             assertInstanceOf(java.io.IOException.class, writer.get(30, TimeUnit.SECONDS));
         }
     }
@@ -199,7 +199,7 @@ class ClientCloseTest {
                 }
                 return connection.beginClosed();
             };
-            CompletableFuture<Boolean> other = CompletableFuture.supplyAsync(close);
+            CompletableFuture<Boolean> other = org.microproxy.TestSupport.supplyAsync(close);
             assertTrue(close.get() ^ other.get(30, TimeUnit.SECONDS), "one of them");
         }
     }
@@ -238,7 +238,7 @@ class ClientCloseTest {
             HandedFrames.await(cut, 60_000);
             closed.countDown();
         }, cut::countDown), InputStream.nullInputStream(), OutputStream.nullOutputStream(), null, null);
-        CompletableFuture.runAsync(() -> Tls.closeSoon(waits)).get(30, TimeUnit.SECONDS);
+        org.microproxy.TestSupport.runAsync(() -> Tls.closeSoon(waits)).get(30, TimeUnit.SECONDS);
         assertTrue(closed.await(30, TimeUnit.SECONDS), "cut");
 
         java.util.concurrent.atomic.AtomicInteger cuts = new java.util.concurrent.atomic.AtomicInteger();
@@ -341,7 +341,7 @@ class ClientCloseTest {
         last.idle = true;
         server.connections.add(failing);
         server.connections.add(last);
-        CompletableFuture.runAsync(server::stop).get(60, TimeUnit.SECONDS);
+        org.microproxy.TestSupport.runAsync(server::stop).get(60, TimeUnit.SECONDS);
         assertTrue(other.isClosed());
     }
 
@@ -360,7 +360,7 @@ class ClientCloseTest {
             farTls = (javax.net.ssl.SSLSocket) CA.serverContext("localhost").getSocketFactory()
                     .createSocket(far, null, far.getPort(), true);
             farTls.setUseClientMode(false);
-            CompletableFuture<Void> accepted = CompletableFuture.runAsync(() -> {
+            CompletableFuture<Void> accepted = org.microproxy.TestSupport.runAsync(() -> {
                 try {
                     farTls.startHandshake();
                 } catch (java.io.IOException e) {

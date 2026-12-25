@@ -845,7 +845,7 @@ class InvertingProxyTest {
                 HttpRequest.BodyPublishers.fromPublisher(body));
         send(body, OK);
         assertTrue(got(user).startsWith("HTTP/1.1 200"));
-        CompletableFuture<Void> stopped = CompletableFuture.runAsync(relay::stop);
+        CompletableFuture<Void> stopped = TestSupport.runAsync(relay::stop);
         TestSupport.eventually("the port closes", () -> stopped.isDone() || RelayProbe.invertingProxyClosing(relay));
         body.close();
         assertEquals(200, answering.get(30, TimeUnit.SECONDS).statusCode());
@@ -862,7 +862,7 @@ class InvertingProxyTest {
             agent.headers(5, agent.request("POST", "/agent/response", agentFields(id)), false);
             agent.data(5, OK.getBytes(ISO_8859_1), false);
             assertTrue(got(user).startsWith("HTTP/1.1 200"));
-            CompletableFuture<Void> stopped = CompletableFuture.runAsync(relay::stop);
+            CompletableFuture<Void> stopped = TestSupport.runAsync(relay::stop);
             TestSupport.eventually("the port closes", () -> stopped.isDone() || RelayProbe.invertingProxyClosing(relay));
             agent.data(5, new byte[0], true);
             answeredAndClosed(agent);
@@ -933,7 +933,7 @@ class InvertingProxyTest {
         CompletableFuture<HttpResponse<String>> poll = connected(new Agent(H1, "t0ken"));
         CompletableFuture<String> user = user(get("/"));
         assertTrue(arrived.await(30, TimeUnit.SECONDS));
-        CompletableFuture<Void> stopped = CompletableFuture.runAsync(relay::stop);
+        CompletableFuture<Void> stopped = TestSupport.runAsync(relay::stop);
         TestSupport.eventually("the relay stops", () -> RelayProbe.stopping(relay));
         goOn.countDown();
         String id = ids(poll.get(30, TimeUnit.SECONDS)).getFirst();
@@ -1040,7 +1040,7 @@ class InvertingProxyTest {
             }
         });
         assertTrue(closing.await(20, TimeUnit.SECONDS));
-        CompletableFuture<Void> stop = CompletableFuture.runAsync(() -> RelayProbe.stopTunnels(relay));
+        CompletableFuture<Void> stop = TestSupport.runAsync(() -> RelayProbe.stopTunnels(relay));
         try {
             TestSupport.eventually("the stop", () -> stop.isDone() || RelayProbe.awaitsClose(relay));
             assertFalse(stop.isDone(), "returned before the port had closed");
@@ -1058,7 +1058,7 @@ class InvertingProxyTest {
         CompletableFuture<HttpResponse<String>> poll = connected(agent);
         CompletableFuture<String> user = user(get("/"));
         String id = ids(poll.get(30, TimeUnit.SECONDS)).getFirst();
-        CompletableFuture<Void> stopped = CompletableFuture.runAsync(relay::stop);
+        CompletableFuture<Void> stopped = TestSupport.runAsync(relay::stop);
         TestSupport.eventually("the relay stops", () -> RelayProbe.stopping(relay));
         agent.fetch(id).body().readAllBytes();
         assertEquals(200, agent.answer(id, OK));

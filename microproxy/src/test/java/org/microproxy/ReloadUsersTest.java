@@ -150,7 +150,7 @@ class ReloadUsersTest {
             if (until != null) {
                 holding.countDown();
                 try {
-                    until.await(20, TimeUnit.SECONDS);
+                    TestSupport.await(until, 20, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -171,7 +171,7 @@ class ReloadUsersTest {
         proxy.reload(b -> b.withDestinationPolicy(DestinationPolicy.builder().permitAll(true).deny("10.0.0.0/8").build()));
         CountDownLatch until = new CountDownLatch(1);
         hold.set(until);
-        CompletableFuture<Integer> waiting = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<Integer> waiting = TestSupport.supplyAsync(() -> {
             try {
                 return get("alice:one", "/");
             } catch (IOException e) {

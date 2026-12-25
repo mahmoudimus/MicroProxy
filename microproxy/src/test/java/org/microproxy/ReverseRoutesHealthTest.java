@@ -393,7 +393,7 @@ class ReverseRoutesHealthTest {
         closeables.add(keeping);
         assertEquals("a", get(keeping, proxy, "/"));
         java.util.concurrent.CompletableFuture<String> stale =
-                java.util.concurrent.CompletableFuture.supplyAsync(() -> get(keeping, proxy, "/stale"));
+                TestSupport.supplyAsync(() -> get(keeping, proxy, "/stale"));
         assertTrue(sending.await(30, java.util.concurrent.TimeUnit.SECONDS), "the request about to go on the kept connection");
         // (a fails its checks, and b passes: one of two healthy, no panic.)
         a.health.set(503);
@@ -448,7 +448,7 @@ class ReverseRoutesHealthTest {
                         + " health_check:type=http,path=/healthz,interval_ms=3600000,timeout_ms=60000")))));
         ClusterHealthProbe.waitForTheFirstChecks(proxy);
         java.util.concurrent.CompletableFuture<Void> starting =
-                java.util.concurrent.CompletableFuture.runAsync(() -> ClusterHealthProbe.start(proxy));
+                TestSupport.runAsync(() -> ClusterHealthProbe.start(proxy));
         closeables.add(() -> {
             answer.countDown();
             starting.get(30, java.util.concurrent.TimeUnit.SECONDS);

@@ -434,7 +434,7 @@ class Http2HandedFramesTest {
         HandedFramesProbe.lastWritesTakeTheirTime(proxy);
         java.util.concurrent.CompletableFuture<Void> drained;
         try (HandedFramesProbe.Writer writer = HandedFramesProbe.holdClients(proxy)) {
-            drained = java.util.concurrent.CompletableFuture.runAsync(() -> HandedFramesProbe.drainTimedOut(proxy));
+            drained = TestSupport.runAsync(() -> HandedFramesProbe.drainTimedOut(proxy));
             TestSupport.eventually("GOAWAY, two resets and the end of them", () -> writer.handed() == 4);
         }
         assertEquals(3, c.awaitGoAway().lastStreamId());
@@ -452,7 +452,7 @@ class Http2HandedFramesTest {
         c.get(1, "/held");
         TestSupport.eventually("asked", () -> asked.get() == 1);
         try (HandedFramesProbe.Writer writer = HandedFramesProbe.holdClients(proxy)) {
-            java.util.concurrent.CompletableFuture.runAsync(() -> HandedFramesProbe.drainTimedOut(proxy))
+            TestSupport.runAsync(() -> HandedFramesProbe.drainTimedOut(proxy))
                     .get(30, TimeUnit.SECONDS);
             assertTrue(writer.closed());
         }

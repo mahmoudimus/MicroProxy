@@ -290,7 +290,7 @@ class ReverseRoutesDnsTest {
             answer("web.test", V4);
             HttpProxyServer proxy = start(bootstrap().withSharedServerConnectionPool(shared), cluster("http", port));
             java.net.http.HttpClient keeping = shared ? null : keepingClient();
-            CompletableFuture<String> slow = CompletableFuture.supplyAsync(() -> send(keeping, proxy, "/slow"));
+            CompletableFuture<String> slow = TestSupport.supplyAsync(() -> send(keeping, proxy, "/slow"));
             assertTrue(entered.await(30, TimeUnit.SECONDS));
             answer("web.test", V6);
             ClusterDnsProbe.refresh(proxy, "web");
@@ -372,7 +372,7 @@ class ReverseRoutesDnsTest {
         java.net.http.HttpClient keeping = keepingClient();
         assertEquals("v4", send(keeping, proxy, "/"));
         TestSupport.eventually("the connection kept", () -> upstreamConnections() == 1);
-        CompletableFuture<String> stale = CompletableFuture.supplyAsync(() -> send(keeping, proxy, "/stale"));
+        CompletableFuture<String> stale = TestSupport.supplyAsync(() -> send(keeping, proxy, "/stale"));
         assertTrue(sending.await(30, TimeUnit.SECONDS), "the request about to go on the kept connection");
         answer("web.test", V6);
         ClusterDnsProbe.refresh(proxy, "web");
@@ -428,7 +428,7 @@ class ReverseRoutesDnsTest {
         java.net.http.HttpClient keeping = keepingClient();
         assertEquals("v4", send(keeping, proxy, "/"));
         TestSupport.eventually("the connection kept", () -> upstreamConnections() == 1);
-        CompletableFuture<String> stale = CompletableFuture.supplyAsync(() -> send(keeping, proxy, "/stale"));
+        CompletableFuture<String> stale = TestSupport.supplyAsync(() -> send(keeping, proxy, "/stale"));
         assertTrue(sending.await(30, TimeUnit.SECONDS), "the request about to go on the kept connection");
         // (The server closes the kept connection; the member leaves as the proxy closes it too.)
         origins[0].server.stop(0);
@@ -502,7 +502,7 @@ class ReverseRoutesDnsTest {
         answer("web.test", V4);
         HttpProxyServer proxy = start(bootstrap().withSharedServerConnectionPool(true).withFiltersSource(late),
                 cluster("http", port));
-        CompletableFuture<String> slow = CompletableFuture.supplyAsync(() -> send(null, proxy, "/late"));
+        CompletableFuture<String> slow = TestSupport.supplyAsync(() -> send(null, proxy, "/late"));
         assertTrue(resolving.await(30, TimeUnit.SECONDS));
         answer("web.test", V6);
         ClusterDnsProbe.refresh(proxy, "web");
@@ -881,7 +881,7 @@ class ReverseRoutesDnsTest {
         int port = origins[0].server.getAddress().getPort();
         answer("web.test", V4);
         Tls tls = http2Clients(bootstrap().withFiltersSource(holdingLate(resolving, release)), cluster("http", port));
-        CompletableFuture<String> late = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<String> late = TestSupport.supplyAsync(() -> {
             try {
                 return tls.get("/late");
             } catch (Exception e) {
@@ -913,7 +913,7 @@ class ReverseRoutesDnsTest {
         answer("web.test", V4);
         HttpProxyServer proxy = start(bootstrap().withSharedServerConnectionPool(true)
                 .withFiltersSource(holdingLate(resolving, release)), cluster("h2c", origin.port()));
-        CompletableFuture<String> late = CompletableFuture.supplyAsync(() -> send(null, proxy, "/late"));
+        CompletableFuture<String> late = TestSupport.supplyAsync(() -> send(null, proxy, "/late"));
         assertTrue(resolving.await(30, TimeUnit.SECONDS));
         // (A documentation address: nothing is sent to it, no request being made.)
         answer("web.test", InetAddress.getByName("192.0.2.1"));

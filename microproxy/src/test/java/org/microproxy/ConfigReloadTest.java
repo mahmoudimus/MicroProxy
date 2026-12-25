@@ -414,7 +414,7 @@ class ConfigReloadTest {
             reads.incrementAndGet();
             reading.countDown();
             try {
-                goOn.await(20, TimeUnit.SECONDS);
+                TestSupport.await(goOn, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -448,7 +448,7 @@ class ConfigReloadTest {
             reads.incrementAndGet();
             reading.countDown();
             try {
-                goOn.await(20, TimeUnit.SECONDS);
+                TestSupport.await(goOn, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

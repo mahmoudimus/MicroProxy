@@ -139,7 +139,7 @@ class Http2CloseTest {
         c.writer.flush();
         TestSupport.eventually("the proxy's write waiting for the client", () -> CloseProbe.writeStalled(proxy));
         CloseProbe.lastWriteWithin(proxy, Duration.ofMinutes(10));
-        CompletableFuture<Void> stopped = CompletableFuture.runAsync(proxy::abort);
+        CompletableFuture<Void> stopped = TestSupport.runAsync(proxy::abort);
         TestSupport.eventually("the close waiting for the write", () -> CloseProbe.closeWaits(proxy));
         readToItsEnd(c, raw);
         stopped.get(30, TimeUnit.SECONDS);
@@ -155,7 +155,7 @@ class Http2CloseTest {
         Runnable written = CloseProbe.holdWrites(proxy);
         CompletableFuture<Void> stopped;
         try {
-            stopped = CompletableFuture.runAsync(proxy::abort);
+            stopped = TestSupport.runAsync(proxy::abort);
             TestSupport.eventually("the close waiting for the writer", () -> CloseProbe.closeWaits(proxy));
             CloseProbe.ping(proxy, 42);
         } finally {
@@ -197,7 +197,7 @@ class Http2CloseTest {
             CloseProbe.lastWriteWithin(proxy, Duration.ofSeconds(3));
             Runnable release = CloseProbe.holdWrites(proxy);
             try {
-                CompletableFuture.runAsync(graceful ? proxy::stop : proxy::abort).get(45, TimeUnit.SECONDS);
+                TestSupport.runAsync(graceful ? proxy::stop : proxy::abort).get(45, TimeUnit.SECONDS);
                 for (H2TestClient c : clients) assertTrue(c.closedByServer());
             } finally {
                 release.run();

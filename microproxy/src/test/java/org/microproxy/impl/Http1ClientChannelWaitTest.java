@@ -397,7 +397,7 @@ class Http1ClientChannelWaitTest {
             accepted.setSoTimeout(30_000);
             Http1ClientChannel channel = new Http1ClientChannel(proxy, accepted, null, "", () -> { });
             channel.attach(accepted);
-            CompletableFuture<Void> handshake = CompletableFuture.runAsync(() -> {
+            CompletableFuture<Void> handshake = TestSupport.runAsync(() -> {
                 try {
                     client.startHandshake();
                 } catch (IOException e) {

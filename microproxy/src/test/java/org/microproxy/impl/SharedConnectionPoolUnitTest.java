@@ -240,7 +240,7 @@ class SharedConnectionPoolUnitTest {
     void aRequestWaitingAtThePerHostLimitTakesTheRoomOfAReturnedConnectionItCannotUse() throws Exception {
         pool = new SharedConnectionPool(1, 200, null);
         ServerConnection inUse = leaseNew(DIRECT_A + "|allow=1", HOST_A);
-        CompletableFuture<ServerConnection> waiting = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<ServerConnection> waiting = TestSupport.supplyAsync(() -> {
             try {
                 return pool.acquire(DIRECT_A, HOST_A, 10_000, OWNER);
             } catch (IOException e) {

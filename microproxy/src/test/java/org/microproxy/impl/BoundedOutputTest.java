@@ -134,7 +134,7 @@ class BoundedOutputTest {
             next.countDown();
             await(goOn);
         }};
-        CompletableFuture<Void> both = CompletableFuture.runAsync(() -> {
+        CompletableFuture<Void> both = org.microproxy.TestSupport.runAsync(() -> {
             try {
                 write(1);
                 write(2);

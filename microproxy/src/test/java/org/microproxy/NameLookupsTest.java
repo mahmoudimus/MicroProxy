@@ -423,7 +423,7 @@ class NameLookupsTest {
         LookupsProbe.times(proxy, LONG, LONG);
         CompletableFuture<Integer> status = begin(() -> get("http://a.slow.test/"));
         TestSupport.eventually("the lookup", () -> asked.contains("a.slow.test"));
-        CompletableFuture<Void> stopped = CompletableFuture.runAsync(proxy::abort);
+        CompletableFuture<Void> stopped = TestSupport.runAsync(proxy::abort);
         stopped.get(30, TimeUnit.SECONDS);
         assertTrue(status.handle((s, e) -> true).get(30, TimeUnit.SECONDS));
     }

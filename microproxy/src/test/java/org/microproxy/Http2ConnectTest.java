@@ -136,7 +136,7 @@ class Http2ConnectTest {
         try (H2StreamClient c = h2c("unused:1")) {
             H2StreamClient.Stream tunnel = c.open(H2StreamClient.connect(target(echo)), false);
             assertEquals(200, tunnel.status());
-            CompletableFuture<byte[]> back = CompletableFuture.supplyAsync(() -> {
+            CompletableFuture<byte[]> back = TestSupport.supplyAsync(() -> {
                 try {
                     return tunnel.readAll();
                 } catch (IOException e) {

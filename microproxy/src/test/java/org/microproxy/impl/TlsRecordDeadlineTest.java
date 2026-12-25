@@ -368,7 +368,7 @@ class TlsRecordDeadlineTest {
             }
         }, 0, 100, TimeUnit.MILLISECONDS);
         // (Not by a read timeout: the proxy's answers to the key updates would restart it.)
-        CompletableFuture<Integer> read = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<Integer> read = TestSupport.supplyAsync(() -> {
             try {
                 return client.getInputStream().read();
             } catch (IOException e) {

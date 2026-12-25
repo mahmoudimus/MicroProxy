@@ -120,7 +120,7 @@ class Http3ConnectTest {
         byte[] payload = H2TestOrigin.bytes(3_000_000, 7);
         H3TestClient.Tunnel tunnel = client().open(H3TestClient.connect(target(echo)));
         assertEquals(200, tunnel.status);
-        CompletableFuture<byte[]> back = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<byte[]> back = TestSupport.supplyAsync(() -> {
             try {
                 return tunnel.readAll();
             } catch (IOException e) {

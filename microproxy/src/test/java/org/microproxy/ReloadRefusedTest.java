@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -178,7 +177,7 @@ class ReloadRefusedTest {
         start(b -> { });
         CountDownLatch changing = new CountDownLatch(1);
         CountDownLatch goOn = new CountDownLatch(1);
-        var first = CompletableFuture.supplyAsync(() -> proxy.reload(b -> {
+        var first = TestSupport.supplyAsync(() -> proxy.reload(b -> {
             changing.countDown();
             try {
                 assertTrue(goOn.await(20, TimeUnit.SECONDS));
@@ -188,7 +187,7 @@ class ReloadRefusedTest {
             b.withProxyAuthenticator(login("bob"));
         }));
         assertTrue(changing.await(20, TimeUnit.SECONDS));
-        var second = CompletableFuture.supplyAsync(() -> proxy.reload(b -> b.withAllowTrace(true)));
+        var second = TestSupport.supplyAsync(() -> proxy.reload(b -> b.withAllowTrace(true)));
         goOn.countDown();
         assertEquals(List.of(2L, 3L), List.of(first.get(20, TimeUnit.SECONDS).version(), second.get(20, TimeUnit.SECONDS).version()));
         assertEquals(login("bob"), ReloadProbe.authenticator(proxy));

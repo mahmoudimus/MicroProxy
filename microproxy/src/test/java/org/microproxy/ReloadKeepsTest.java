@@ -99,7 +99,7 @@ class ReloadKeepsTest {
                     c.requests.add(path);
                     write(s.getOutputStream(), answers.getOrDefault(path, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"));
                     if (path.equals("/held")) {
-                        goOn.await(30, TimeUnit.SECONDS);
+                        TestSupport.await(goOn, 30, TimeUnit.SECONDS);
                         write(s.getOutputStream(), "rest");
                     }
                 }
@@ -222,7 +222,7 @@ class ReloadKeepsTest {
 
     private static void await(CountDownLatch latch) {
         try {
-            latch.await(20, TimeUnit.SECONDS);
+            TestSupport.await(latch, 20, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -632,7 +632,7 @@ class ReloadKeepsTest {
                 b.withServerResolver((host, port) -> {
                     asked.countDown();
                     try {
-                        answered.await(20, TimeUnit.SECONDS);
+                        TestSupport.await(answered, 20, TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
