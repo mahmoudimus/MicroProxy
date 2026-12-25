@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import org.microproxy.FlowContext;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersBuilder;
@@ -45,7 +46,7 @@ import org.microproxy.http.HttpVersion;
  *   <li><b>Storing:</b> complete responses to {@code GET}, up to {@link Builder#maxEntrySize}, that
  *       are storable for a shared cache: not {@code no-store} or {@code private}, not to requests
  *       with {@code Authorization} or {@code Cookie} (unless {@code public} or {@code s-maxage}, or for
- *       {@code Authorization} {@code must-revalidate}), not {@code Vary: *}, not setting cookies unless {@code public}, and
+ *       {@code Authorization} {@code must-revalidate}), not {@code Vary: *}, not setting cookies (whatever they say), and
  *       not those that say nothing of caching: neither a lifetime, nor {@code Last-Modified}, nor an
  *       {@code ETag}. What is stored for others is not given to a request with {@code Authorization}
  *       or {@code Cookie} either, on the same terms.
@@ -88,6 +89,14 @@ import org.microproxy.http.HttpVersion;
  * keep its own server's answers for another's name. Its response carries {@code Cache-Status:
  * MicroProxy; fwd=bypass; detail=not-shared}.
  *
+ * <p>A response whose end is that of the server's connection is not stored: it may have been cut off
+ * ({@link FlowContext#isResponseEndedByConnection}).
+ *
+ * <p>A {@code GET} or {@code HEAD} request with a body, or with a field that the client sent and that
+ * servers may answer by without saying so (every one that begins with {@code X-}, {@code Forwarded} and
+ * a few others, but for those that are {@linkplain Builder#harmlessFields harmless}), is neither answered from the cache nor its response stored:
+ * {@code Cache-Status: MicroProxy; fwd=bypass; detail=unkeyed-request}.
+ *
  * <p>A response fetched by an exchange with a {@linkplain org.microproxy.HttpFilters#destinationAllowance()
  * destination allowance}, or whose filters chose its server's address or TLS identity or changed it as
  * it was sent ({@link FlowContext#hasOwnUpstream}), is never stored: it may come from a server other
@@ -110,6 +119,26 @@ public final class HttpCache implements HttpFiltersSource {
     /** Statuses this cache stores (with explicit freshness, or heuristically for the set above). */
     private static final Set<Integer> STORABLE_STATUSES = Set.of(200, 203, 204, 300, 301, 302, 307, 308, 404, 405, 410,
             414, 501);
+    /**
+     * Request fields, besides every one that begins with {@code X-}, that servers answer by without
+     * saying so in {@code Vary}, as another host, URL, scheme or client than the request's own. The key
+     * does not have them, and no list of them is ever whole: a {@code GET} or {@code HEAD} in which a client
+     * sent one is neither answered from the cache nor its response kept, unless the field is harmless.
+     */
+    static final Set<String> UNKEYED_FIELDS = Set.of("forwarded", "forwarded-host", "true-client-ip", "client-ip",
+            "cf-connecting-ip", "cf-visitor", "fastly-client-ip", "front-end-https", "proxy-host", "base-url", "http-url",
+            "request-uri", "surrogate-capability");
+    /**
+     * Fields that begin with {@code X-} and only name a request, for logs and traces: a server that
+     * repeats one gives nothing away and is not made to answer otherwise. {@link Builder#harmlessFields}
+     * adds others.
+     */
+    static final Set<String> HARMLESS_FIELDS = Set.of("x-request-id", "x-correlation-id", "x-trace-id", "x-b3-traceid",
+            "x-b3-spanid", "x-b3-parentspanid", "x-b3-sampled", "x-b3-flags", "x-cloud-trace-context", "x-amzn-trace-id",
+            "x-client-trace-id", "x-datadog-trace-id", "x-datadog-parent-id", "x-datadog-sampling-priority",
+            "x-datadog-origin", "x-datadog-tags");
+    /** Answers to {@code HEAD} that tell what a {@code GET} would get, and not what the server makes of the request. */
+    private static final Set<Integer> HEAD_TELLS = Set.of(200, 203, 204, 300, 301, 302, 307, 308, 404, 410);
     private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS", "TRACE");
 
     private final CacheStore store;
@@ -121,6 +150,20 @@ public final class HttpCache implements HttpFiltersSource {
     private final long maxHeuristicMillis;
     private final Clock clock;
     private final String name;
+    /** In lower case: {@link #HARMLESS_FIELDS}, and the builder's. */
+    private final Set<String> harmless;
+
+    /**
+     * When the entries of a URL were last removed by an unsafe request, counted in {@link #steps}, in the slot
+     * of the URL ({@link #slot}). Two URLs that share a slot only keep a response from being stored now and
+     * then. A slot, and what is done to the entries of its URLs for an answer, is guarded by its lock:
+     * a response that was asked for before a removal is in the store at no time after it.
+     */
+    private final long[] invalidations = new long[4096];
+    private final java.util.concurrent.locks.ReentrantLock[] locks = new java.util.concurrent.locks.ReentrantLock[256];
+    private final AtomicLong steps = new AtomicLong();
+    /** For {@link #slot}: nobody can choose URLs that share a slot with another's. */
+    private final long slotFactor = new java.security.SecureRandom().nextLong() | 1;
 
     private final AtomicLong hits = new AtomicLong();
     private final AtomicLong misses = new AtomicLong();
@@ -131,6 +174,7 @@ public final class HttpCache implements HttpFiltersSource {
     private HttpCache(Builder b) {
         this.store = Objects.requireNonNullElseGet(b.store, () -> new MemoryCacheStore(64L << 20));
         this.maxEntrySize = b.maxEntrySize;
+        java.util.Arrays.setAll(locks, i -> new java.util.concurrent.locks.ReentrantLock());
         this.shared = b.shared;
         if (!shared) {
             LOG.log(System.Logger.Level.WARNING, "the HTTP cache is for a single user (--cache-single-user): every"
@@ -142,6 +186,8 @@ public final class HttpCache implements HttpFiltersSource {
         this.maxHeuristicMillis = b.maxHeuristicFreshness.toMillis();
         this.clock = b.clock;
         this.name = b.name;
+        java.util.stream.Stream<String> all = java.util.stream.Stream.concat(HARMLESS_FIELDS.stream(), b.harmless.stream());
+        this.harmless = all.collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -164,6 +210,7 @@ public final class HttpCache implements HttpFiltersSource {
         private Duration maxHeuristicFreshness = Duration.ofDays(1);
         private Clock clock = Clock.systemUTC();
         private String name = "MicroProxy";
+        private final Set<String> harmless = new java.util.HashSet<>();
 
         private Builder() {}
 
@@ -266,6 +313,27 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         /**
+         * Request fields that do not keep a request from the cache, though they begin with {@code X-} or are
+         * known to make servers answer differently ({@code Forwarded}, {@code True-Client-IP}). Name one only if
+         * your servers do not answer by it, or if a load balancer in front sets it itself, over whatever the
+         * client sent: one that passes a client's {@code X-Forwarded-Host} on lets any client have a page of its
+         * making stored for all.
+         *
+         * @param names the fields' names, in any case
+         * @return this builder
+         */
+        public Builder harmlessFields(String... names) {
+            for (String field : names) {
+                String lower = field.strip().toLowerCase(Locale.ROOT);
+                if (!lower.matches("[a-z0-9!#$%&'*+.^_`|~-]+")) {
+                    throw new IllegalArgumentException("not the name of a request header: \"" + field + "\"");
+                }
+                harmless.add(lower);
+            }
+            return this;
+        }
+
+        /**
          * Creates the configured HTTP cache.
          *
          * @return the configured HTTP cache
@@ -332,7 +400,22 @@ public final class HttpCache implements HttpFiltersSource {
 
     @Override
     public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
-        return new Filters(flowContext);
+        return new Filters(flowContext, unkeyed(originalRequest));
+    }
+
+    /** The fields the client sent that the key should have told of ({@link #UNKEYED_FIELDS}). */
+    private List<String> unkeyed(HttpRequest request) {
+        return request.headers().names().stream().filter(name -> {
+            String lower = name.toLowerCase(Locale.ROOT);
+            return (lower.startsWith("x-") || UNKEYED_FIELDS.contains(lower)) && !harmless.contains(lower);
+        }).toList();
+    }
+
+    /** Whether {@code request} has a body, which no key tells of. */
+    private static boolean hasBody(HttpRequest request) {
+        if (request instanceof org.microproxy.http.FullHttpRequest full && full.content().length > 0) return true;
+        return request.headers().contains(HttpHeaderNames.TRANSFER_ENCODING)
+                || request.headers().getAll(HttpHeaderNames.CONTENT_LENGTH).stream().anyMatch(l -> !l.strip().equals("0"));
     }
 
     // ---------------------------------------------------------------------------------------
@@ -344,12 +427,17 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         private final FlowContext ctx;
+        private final List<String> unkeyed;
         private HttpRequest request;
         private String key;
         private boolean cacheable;
         private boolean head;
         private CacheControl requestCc = CacheControl.NONE;
         private CachedResponse candidate;
+        /** The variants that were stored as the cache looked, by {@link CachedResponse#id}. */
+        private Set<Long> known = Set.of();
+        /** How many {@link HttpCache#steps} there had been then. */
+        private long asked;
         private boolean validatorsAdded;
         private boolean answered;
         private boolean sawServerResponse;
@@ -357,8 +445,9 @@ public final class HttpCache implements HttpFiltersSource {
         /** Why the exchange neither looks up, stores nor removes anything, for {@code Cache-Status}; null if it does. */
         private String bypassed;
 
-        Filters(FlowContext ctx) {
+        Filters(FlowContext ctx, List<String> unkeyed) {
             this.ctx = ctx;
+            this.unkeyed = unkeyed;
         }
 
         @Override
@@ -391,6 +480,10 @@ public final class HttpCache implements HttpFiltersSource {
                 return requestCc.has("only-if-cached") ? answer(gatewayTimeout("the cache answers no "
                         + (get || head ? "range" : method.name()) + " request"), "fwd=bypass; detail=only-if-cached") : null;
             }
+            // (One that a filter took out reaches no server.)
+            if (bypassed == null && (hasBody(req) || unkeyed.stream().anyMatch(req.headers()::contains))) {
+                bypassed = "unkeyed-request";
+            }
             if (bypassed != null) {
                 LOG.log(System.Logger.Level.DEBUG, () -> "not caching " + org.microproxy.extras.HttpLogger.loggedUrl(key)
                         + ": the exchange shares no response with others");
@@ -417,7 +510,10 @@ public final class HttpCache implements HttpFiltersSource {
                         + "compression config"), "fwd=bypass; detail=only-if-cached") : null;
             }
             cacheable = get;
-            CachedResponse stored = select(store.get(entry(key)), req);
+            asked = steps.get();
+            List<CachedResponse> variants = store.get(entry(key));
+            known = variants.stream().map(CachedResponse::id).collect(java.util.stream.Collectors.toUnmodifiableSet());
+            CachedResponse stored = select(variants, req);
             if (stored != null && shared && !allows(stored.cacheControl(), req)) {
                 stored = null;
             }
@@ -503,16 +599,27 @@ public final class HttpCache implements HttpFiltersSource {
             if (bypassed != null) return tag(res, "fwd=bypass; detail=" + bypassed);
             if (!cacheable && !head) return httpObject;
             if (status == 304 && candidate != null && validatorsAdded) {
-                CachedResponse updated = candidate.revalidated(res.headers(), requestTime, now);
-                if (cacheable && !ofItsOwn() && storable(updated.toResponse(now, false))) store.put(updated);
+                boolean of = isOf(res.headers(), candidate);
+                CachedResponse updated = of ? candidate.revalidated(res.headers(), request, requestTime, now) : candidate;
+                // (One of another page is no word on this one, whose bytes its fields do not describe. This client is
+                // given what the server was asked about. The next one's request goes out without conditions.)
+                if (of) revalidated(updated, now);
+                else drop();
                 revalidations.incrementAndGet();
                 answered = true;
-                return tag(updated.toResponse(now, head), "fwd=stale; fwd-status=304");
+                FullHttpResponse page = updated.toResponse(now, head);
+                page.headers().remove("Set-Cookie");
+                page.headers().add("Set-Cookie", res.headers().getAll("Set-Cookie"));
+                return tag(page, "fwd=stale; fwd-status=304");
             }
             if (status == 304 && candidate != null) {
                 // (To the client's own conditions: what it has may be the stored response.)
+                if (isOf(res.headers(), candidate)) {
+                    revalidated(candidate.revalidated(res.headers(), request, requestTime, now), now);
+                }
                 candidate.describeStored(res.headers());
             }
+            if (head && candidate != null && HEAD_TELLS.contains(status)) headAnswered(status, res.headers(), now);
             if (status >= 500 && candidate != null && withinStaleIfError(candidate, now)) {
                 staleServed.incrementAndGet();
                 answered = true;
@@ -521,10 +628,12 @@ public final class HttpCache implements HttpFiltersSource {
             String fwd = candidate != null ? "fwd=stale" : "fwd=miss";
             if (cacheable && !ofItsOwn() && res instanceof FullHttpResponse full && storable(full)
                     && full.content().length <= maxEntrySize) {
-                store.put(new CachedResponse(entry(key), varyValues(full, request), status, full.status().reasonPhrase(),
-                        full.headers(), full.content(), requestTime, now));
-                stores.incrementAndGet();
-                return tag(res, fwd + "; stored");
+                CachedResponse fresh = new CachedResponse(entry(key), varyValues(full.headers(), request), status,
+                        full.status().reasonPhrase(), full.headers(), full.content(), requestTime, now);
+                if (underLock(key, () -> !invalidated() && store.put(fresh, known))) {
+                    stores.incrementAndGet();
+                    return tag(res, fwd + "; stored");
+                }
             }
             return tag(res, fwd);
         }
@@ -610,14 +719,78 @@ public final class HttpCache implements HttpFiltersSource {
             return ctx != null && (!ctx.getDestinationAllowance().isEmpty() || ctx.hasOwnUpstream());
         }
 
+        /** Has the store keep what the server said of the {@link #candidate}: what it is now, or that it may not be kept. */
+        private void revalidated(CachedResponse updated, long now) {
+            if (!storable(updated.toResponse(now, false))) drop();
+            else if (speaksForAll()) underLock(key, () -> store.replace(candidate, updated, known));
+        }
+
+        /** The {@link #candidate} is not to be given out any more. */
+        private void drop() {
+            if (speaksForAll()) underLock(key, () -> store.replace(candidate, null, known));
+        }
+
+        /** Whether the answer says something for others: not one that came for this exchange alone, or that it wants not stored. */
+        private boolean speaksForAll() {
+            return !ofItsOwn() && !requestCc.has("no-store");
+        }
+
+        /** Whether an unsafe request removed the URL's entries since the cache looked: what was asked for before is outdated. */
+        private boolean invalidated() {
+            return invalidations[slot(key)] > asked;
+        }
+
+        /**
+         * Whether a {@code 304} is about {@code stored}, by the validators it brings (RFC 9111 section 4.3.4): a
+         * strong {@code ETag} must be that one's, a weak one, or a {@code Last-Modified} without any, must
+         * agree with it. (The stored one may be weak where the server's is strong: the proxy has compressed the
+         * response, and made it so.)
+         *
+         * <p>Many servers send none. If the cache asked, the server was asked about exactly this one, and says
+         * nothing that points to another: it is about this one, also in that it may not be kept any more.
+         * If the client asked, it is if that asked about this one alone.
+         */
+        private boolean isOf(HttpHeaders notModified, CachedResponse stored) {
+            String etag = stored.header("ETag");
+            String modified = stored.header("Last-Modified");
+            String saidEtag = notModified.get("ETag");
+            String saidModified = notModified.get("Last-Modified");
+            if (saidEtag != null && (etag != null || !weak(saidEtag))) return opaque(saidEtag).equals(opaque(etag));
+            if (saidModified != null) return modified != null && saidModified.strip().equals(modified.strip());
+            if (validatorsAdded) return saidEtag == null;
+            List<String> asked = request.headers().getAll("If-None-Match");
+            if (!asked.isEmpty()) return etag != null && asked.size() == 1 && opaque(asked.getFirst()).equals(opaque(etag));
+            String since = request.headers().get("If-Modified-Since");
+            return since != null && modified != null && since.strip().equals(modified.strip());
+        }
+
+        /** The server answered a {@code HEAD}: the stored page is as it says, or is outdated (RFC 9111 section 4.3.5). */
+        private void headAnswered(int status, HttpHeaders now, long time) {
+            String etag = candidate.header("ETag");
+            boolean same = status == candidate.status() && opaque(now.get("ETag")).equals(opaque(etag))
+                    && Objects.equals(now.get("Last-Modified"), candidate.header("Last-Modified"));
+            // (The length of another coding says nothing: the proxy may have compressed what is stored, which made its
+            // ETag weak. With a strong one, another coding is another page.)
+            if (Objects.equals(now.get("Content-Encoding"), candidate.header("Content-Encoding"))) {
+                String length = now.get(HttpHeaderNames.CONTENT_LENGTH);
+                same &= length == null || length.strip().equals(String.valueOf(candidate.bodyLength()));
+            } else {
+                same &= weak(etag);
+            }
+            if (same) revalidated(candidate.revalidated(now, request, requestTime, time), time);
+            else drop();
+        }
+
         private boolean storable(HttpResponse res) {
+            if (ctx != null && ctx.isResponseEndedByConnection()) return false;
             if (!STORABLE_STATUSES.contains(res.status().code())) return false;
             if (requestCc.has("no-store")) return false;
             CacheControl cc = CacheControl.of(res.headers(), false);
             if (cc.has("no-store") || (shared && cc.has("private"))) return false;
             if (shared && !allows(cc, request)) return false;
             if (varyNames(res.headers()).contains("*")) return false;
-            if (res.headers().contains("Set-Cookie") && !cc.has("public")) return false;
+            // (RFC 9111 lets a shared cache store it with public. Its cookie would be everybody's.)
+            if (res.headers().contains("Set-Cookie") && (shared || !cc.has("public"))) return false;
             boolean explicit = cc.has("max-age") || (shared && cc.has("s-maxage")) || cc.has("public")
                     || res.headers().contains("Expires");
             // (Nothing would ever let it be used but a failure: whom it was for, the server does not say.)
@@ -633,14 +806,14 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         private void invalidate(HttpResponse res) {
-            store.remove(entry(key));
+            remove(key);
             for (String field : List.of("Location", "Content-Location")) {
                 String value = res.headers().get(field);
                 if (value == null) continue;
                 try {
                     URI base = URI.create(key);
                     String target = canonicalUrl(base.resolve(value.strip()).toString());
-                    if (origin(key).equals(origin(target))) store.remove(entry(target));
+                    if (origin(key).equals(origin(target))) remove(target);
                 } catch (IllegalArgumentException e) {
                     // Not a usable URL; nothing to invalidate.
                 }
@@ -649,6 +822,42 @@ public final class HttpCache implements HttpFiltersSource {
     }
 
     // ---------------------------------------------------------------------------------------
+
+    private void remove(String url) {
+        underLock(url, () -> {
+            invalidations[slot(url)] = steps.incrementAndGet();
+            store.remove(entry(url));
+            return true;
+        });
+    }
+
+    /** Runs {@code step} with the lock of {@code url}'s slot. */
+    private boolean underLock(String url, BooleanSupplier step) {
+        java.util.concurrent.locks.ReentrantLock lock = locks[slot(url) % locks.length];
+        lock.lock();
+        try {
+            return step.getAsBoolean();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private int slot(String url) {
+        long hash = 0;
+        for (int i = 0; i < url.length(); i++) hash = (hash + url.charAt(i) + 1) * slotFactor;
+        return (int) ((hash ^ hash >>> 32) >>> 20 & invalidations.length - 1);
+    }
+
+    private static boolean weak(String etag) {
+        return etag != null && etag.strip().startsWith("W/");
+    }
+
+    /** An {@code ETag} without its mark for a weak one; empty for none. */
+    private static String opaque(String etag) {
+        if (etag == null) return "";
+        String e = etag.strip();
+        return e.startsWith("W/") ? e.substring(2) : e;
+    }
 
     private long lifetime(CachedResponse r) {
         return r.freshnessLifetime(shared, heuristicFraction, maxHeuristicMillis);
@@ -691,9 +900,9 @@ public final class HttpCache implements HttpFiltersSource {
     }
 
     /** The request's values for the fields the response varies on. */
-    static Map<String, String> varyValues(HttpResponse response, HttpRequest request) {
+    static Map<String, String> varyValues(HttpHeaders response, HttpRequest request) {
         Map<String, String> values = new HashMap<>();
-        for (String name : varyNames(response.headers())) {
+        for (String name : varyNames(response)) {
             values.put(name, normalized(request.headers(), name));
         }
         return values;

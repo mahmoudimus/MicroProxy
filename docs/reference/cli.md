@@ -335,6 +335,7 @@ See [HTTP cache](../guides/caching.md), [WARC recording](../guides/warc.md), [HA
 | `--cache-size <MB>` | disk cache limit (default 1024) | `cache_max_mb` |
 | `--cache-memory <MB>` | cache responses in memory instead | `cache_memory_mb` |
 | `--offline` | answer only from the cache (needs --cache-dir or --cache-memory) | `offline` |
+| `--cache-harmless-headers <names>` | request headers that do not keep a request from the cache though they begin with `X-` (comma-separated); see [behind a load balancer](../guides/caching.md#behind-a-load-balancer) before you use it | `cache_harmless_headers` |
 | `--cache-single-user` | the cache is one person's: it also keeps pages that belong to a login or a cookie, and [every client gets them](../guides/caching.md#one-persons-cache). Refused where the proxy may have more users | `cache_single_user` |
 | `--warc-dir <dir>` | record traffic with servers as WARC files |  |
 | `--save-har <file>` | record exchanges as a HAR file, written on exit (.zhar: zlib-compressed) |  |

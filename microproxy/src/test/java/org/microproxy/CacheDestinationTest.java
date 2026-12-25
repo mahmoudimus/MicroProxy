@@ -177,14 +177,14 @@ class CacheDestinationTest {
         HttpCache cache = HttpCache.builder().build();
         proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource((request, flow) -> cache.filterRequest(request, flow))
                 .withReverseRoutes(ReverseRoutes.of(
-                        ReverseRoutes.route().header("X-Tenant", "b").to(UpstreamCluster.parse(
+                        ReverseRoutes.route().header("Tenant", "b").to(UpstreamCluster.parse(
                                 "b=http://127.0.0.1:" + other.getAddress().getPort())),
                         ReverseRoutes.route().to(UpstreamCluster.parse("a=http://127.0.0.1:" + port)))).start();
         for (int i = 0; i < 2; i++) {
             try (Socket s = RawProxyClient.open(proxy.getListenAddress())) {
                 String request = "GET /page HTTP/1.1\r\nHost: shop.test\r\n";
                 assertEquals("the bank's page", RawProxyClient.exchange(s, request + "\r\n").body());
-                assertEquals("the other's page", RawProxyClient.exchange(s, request + "X-Tenant: b\r\n\r\n").body());
+                assertEquals("the other's page", RawProxyClient.exchange(s, request + "Tenant: b\r\n\r\n").body());
             }
         }
         assertEquals(0, cache.stats().stores());
@@ -202,7 +202,7 @@ class CacheDestinationTest {
         proxy = MicroProxy.bootstrap().withPort(0).withFiltersSource((original, flow) -> new HttpFilters() {
             @Override
             public org.microproxy.http.HttpResponse clientToProxyRequest(org.microproxy.http.HttpObject o) {
-                if (o instanceof org.microproxy.http.HttpRequest r && r.headers().contains("X-Tenant")) {
+                if (o instanceof org.microproxy.http.HttpRequest r && r.headers().contains("Tenant")) {
                     r.headers().set("Host", "b.test");
                 }
                 return null;
@@ -215,7 +215,7 @@ class CacheDestinationTest {
             try (Socket s = RawProxyClient.open(proxy.getListenAddress())) {
                 String request = "GET /page HTTP/1.1\r\nHost: shop.test\r\n";
                 assertEquals("the bank's page", RawProxyClient.exchange(s, request + "\r\n").body());
-                assertEquals("the other's page", RawProxyClient.exchange(s, request + "X-Tenant: b\r\n\r\n").body());
+                assertEquals("the other's page", RawProxyClient.exchange(s, request + "Tenant: b\r\n\r\n").body());
             }
         }
         assertEquals(2, cache.stats().stores());

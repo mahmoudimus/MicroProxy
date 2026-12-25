@@ -6808,6 +6808,8 @@ final class ClientConnection implements Runnable {
         } catch (HttpParseException e) {
             throw new ServerFailure("malformed response framing", e);
         }
+        // (A stream has an end of its own.)
+        ex.flow.responseEndedByConnection(framing.kind() == Framing.Kind.UNTIL_CLOSE && !conn.multiplexed());
         RequestPump pump = ex.pump;
         if (pump != null && response.status().code() >= 300 && !pump.finishIfSent()) {
             // Early 3xx/4xx/5xx mid-upload (RFC 9112 section 9.6 / RFC 9110 section 15): stop

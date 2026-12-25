@@ -202,9 +202,11 @@ class HttpCacheTest {
             HttpResponse<String> own = fetch("/strong-304", "If-None-Match", "W/\"v1\"");
             assertEquals(304, own.statusCode());
             describedAsStored(own, weak);
+            clock.advance(Duration.ofSeconds(100));
             HttpResponse<String> head = send(client(proxy), HttpRequest.newBuilder(URI.create(url(origin, "/strong-304")))
                     .timeout(Duration.ofSeconds(20)).HEAD().build());
             describedAsStored(head, weak);
+            clock.advance(Duration.ofSeconds(100));
             HttpResponse<String> get = fetch("/strong-304");
             assertEquals("stored", get.body());
             assertTrue(cacheStatus(get).contains("fwd-status=304"), cacheStatus(get));

@@ -219,6 +219,137 @@ class CachePoisoningTest {
         assertEquals("BANK 5", victim(lower).body(), "removed by the other form");
     }
 
+    /** What a client can have a server answer differently for, and the key does not tell. */
+    static List<String> unkeyed() {
+        List<String> all = new ArrayList<>();
+        for (String field : List.of("X-Forwarded-Host", "x-forwarded-proto", "Forwarded", "X-Original-URL", "X-Rewrite-URL",
+                "X-HTTP-Method-Override", "X-Method-Override", "X-Host", "X-Forwarded-For", "x-made-up-tomorrow",
+                "X-Requested-With", "X-Api-Key", "True-Client-IP", "Front-End-Https")) {
+            all.add(field + ": evil.test\r\n\r\n");
+        }
+        all.add("Content-Length: 4\r\n\r\nEVIL");
+        all.add("Transfer-Encoding: chunked\r\n\r\n4\r\nEVIL\r\n0\r\n\r\n");
+        return all;
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("unkeyed")
+    void whatTheKeyDoesNotTellIsNotKept(String rest) throws Exception {
+        String url = "http://bank.test:" + bank + "/login";
+        String request = "GET " + url + " HTTP/1.1\r\nHost: bank.test:" + bank + "\r\n" + rest;
+        RawProxyClient.Response odd = RawProxyClient.exchange(client(), request);
+        assertEquals("BANK 1", odd.body());
+        assertTrue(odd.header("cache-status").contains("detail=unkeyed-request"), odd.toString());
+        assertEquals("BANK 2", victim(url).body(), "the server is asked");
+        assertEquals("BANK 2", victim(url).body());
+        assertEquals("BANK 3", RawProxyClient.exchange(client(), request).body(), "nor does it get what others stored");
+        assertEquals("BANK 2", victim(url).body(), "nor take its place");
+    }
+
+    /** What only names a request keeps none from the cache, nor what the operator calls harmless. */
+    @Test
+    void whatIsHarmlessIsKept() throws Exception {
+        String url = "http://bank.test:" + bank + "/login";
+        String request = "GET " + url + " HTTP/1.1\r\nHost: bank.test:" + bank + "\r\n";
+        assertEquals("BANK 1", RawProxyClient.exchange(client(), request + "X-Request-Id: 1\r\nX-B3-TraceId: 2\r\n"
+                + "traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\r\nOrigin: http://a.test\r\n\r\n").body());
+        assertEquals("BANK 1", victim(url).body());
+        for (HttpProxyServerBootstrap b : List.of(
+                TestBootstrap.bootstrap().withHttpCache(HttpCache.builder().harmlessFields("X-Forwarded-Proto").build()),
+                Launcher.parse(TestBootstrap.permissive("--cache-memory", "1", "--cache-harmless-headers", "x-Forwarded-PROTO, X-Two"),
+                        new java.io.PrintStream(new java.io.ByteArrayOutputStream())).bootstrap())) {
+            proxy.abort();
+            proxy = b.withPort(0).withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, port)).start();
+            String first = RawProxyClient.exchange(client(), request + "X-Forwarded-Proto: https\r\n\r\n").body();
+            assertEquals(first, victim(url).body());
+            assertTrue(RawProxyClient.exchange(client(), request + "X-Forwarded-Host: evil.test\r\n\r\n")
+                    .header("cache-status").contains("unkeyed-request"));
+        }
+        IllegalArgumentException e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> HttpCache.builder().harmlessFields("X-A, X-B"));
+        assertEquals("not the name of a request header: \"X-A, X-B\"", e.getMessage());
+    }
+
+    /** An HTTP/2 stream's body needs no length. */
+    @Test
+    void anHttp2RequestsBodyIsSeen() throws Exception {
+        proxy.abort();
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withHttpCache(cache)
+                .withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, port)).start();
+        try (H2TestClient c = H2TestClient.cleartext(proxy.getListenAddress(), "bank.test:" + bank).handshake()) {
+            c.headers(1, c.request("GET", "/login"), false);
+            c.data(1, "EVIL".getBytes(), true);
+            assertEquals("BANK 1", c.response(1).text());
+        }
+        assertEquals(0, cache.stats().stores());
+    }
+
+    /** A field that a filter takes out reaches no server: the request is as any other. */
+    @Test
+    void aFieldThatAFilterRemovesIsNone() throws Exception {
+        proxy.abort();
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttpCache(cache)
+                .withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, port))
+                .withFiltersSource((original, flow) -> new HttpFilters() {
+                    @Override
+                    public org.microproxy.http.HttpResponse clientToProxyRequest(org.microproxy.http.HttpObject o) {
+                        if (o instanceof org.microproxy.http.HttpRequest r) r.headers().remove("X-Forwarded-Host");
+                        return null;
+                    }
+                }).start();
+        String url = "http://bank.test:" + bank + "/login";
+        RawProxyClient.exchange(client(), "GET " + url + " HTTP/1.1\r\nHost: x\r\nX-Forwarded-Host: evil.test\r\n\r\n");
+        assertEquals("BANK 1", victim(url).body());
+    }
+
+    /**
+     * An HTTP/2 or HTTP/3 request with an {@code :authority} and a {@code host} that differ (RFC 9113
+     * section 8.3.1, RFC 9114 section 4.3.1) is malformed: its stream is reset, no server is asked, and
+     * nothing is kept for either name.
+     */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"HTTP/2", "HTTP/2 in a session", "HTTP/3"})
+    void anAuthorityAndAHostThatDifferReachNoServer(String version) throws Exception {
+        org.microproxy.tls.SelfSignedSslContextSource listener = new org.microproxy.tls.SelfSignedSslContextSource();
+        List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        com.sun.net.httpserver.HttpHandler answer = exchange -> {
+            asked.add(String.valueOf(exchange.getRequestHeaders().get("Host")));
+            exchange.getResponseHeaders().set("Cache-Control", KEPT);
+            TestSupport.fixed(200, "for " + exchange.getRequestHeaders().getFirst("Host")).handle(exchange);
+        };
+        HttpServer plain = TestSupport.origin(answer);
+        closing.add(() -> plain.stop(0));
+        com.sun.net.httpserver.HttpsServer secure = TestSupport.httpsOrigin(ORIGIN_CA.serverContext("shop.test"), answer);
+        closing.add(() -> secure.stop(0));
+        proxy.abort();
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).withHttpCache(cache)
+                .withServerResolver((host, port) -> new InetSocketAddress(TestSupport.LOOPBACK, port))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(PROXY_CA, ORIGIN_CA.clientContext()))
+                .withHttp3(version.equals("HTTP/3")).withSslContextSource(version.equals("HTTP/3") ? listener : null).start();
+        boolean session = version.endsWith("session");
+        String shop = "shop.test:" + (session ? secure : plain).getAddress().getPort();
+        if (version.equals("HTTP/3")) {
+            try (H3TestClient c = H3TestClient.connect(proxy.getListenAddress(), "localhost", listener.getCertificate())) {
+                io.github.mahmoudimus.quic.QuicStreamException e = org.junit.jupiter.api.Assertions.assertThrows(
+                        io.github.mahmoudimus.quic.QuicStreamException.class, () -> c.readResponse(c.send(List.of(
+                                new io.github.mahmoudimus.http3.HeaderField(":method", "GET"),
+                                new io.github.mahmoudimus.http3.HeaderField(":scheme", "http"),
+                                new io.github.mahmoudimus.http3.HeaderField(":authority", shop),
+                                new io.github.mahmoudimus.http3.HeaderField(":path", "/page"),
+                                new io.github.mahmoudimus.http3.HeaderField("host", "evil.test")), true)));
+                assertTrue(e.getMessage().contains("code 270"), "H3_MESSAGE_ERROR: " + e);
+            }
+        } else {
+            try (H2TestClient c = (session ? H2TestClient.connect(proxy.getListenAddress(), shop, PROXY_CA.clientContext())
+                    : H2TestClient.cleartext(proxy.getListenAddress(), shop)).handshake()) {
+                c.get(1, "/page", "host", "evil.test");
+                assertEquals(io.github.mahmoudimus.http2.ErrorCode.PROTOCOL_ERROR, c.response(1).reset());
+            }
+        }
+        assertEquals(List.of(), asked);
+        assertEquals(0, cache.store().count());
+    }
+
     /** A request without a Host (HTTP/1.0), or with an empty one, is answered by the server's default host. */
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"HTTP/1.0\r\n", "HTTP/1.1\r\nHost:\r\n"})

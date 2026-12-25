@@ -37,10 +37,15 @@ Complete `GET` responses up to 8 MiB that a cache for several users may keep. Th
 - `no-store`, `private` and `Vary: *`;
 - answers to requests with `Cookie`, unless marked `public` or `s-maxage`, and to requests with `Authorization`, unless marked
   one of these or `must-revalidate`. Such requests are not answered from the cache either, on the same terms;
-- responses that set cookies, unless `public`;
+- responses that set cookies, even with `public`. The standard allows those, but every client would get the same cookie;
 - responses that say nothing of caching: no `max-age` or `Expires`, no `Last-Modified` and no `ETag`;
 - what was fetched with a [destination allowance](../security.md#which-servers-clients-can-reach-ssrf), because others may not be
   allowed to reach that server;
+- responses with neither a `Content-Length` nor `chunked` from an HTTP/1 server. They end when the connection does, and nothing
+  tells whether they are whole;
+- answers to a `GET` with a body, or with a request header that begins with `X-`, or `Forwarded`, `True-Client-IP` and a few like
+  them. Many servers answer by these and do not say so. Such requests are not answered from the cache either
+  (`detail=unkeyed-request`). Headers that only name a request, such as `X-Request-Id` and those of tracing systems, do not count;
 - what a filter sent somewhere of its own: to an address it chose (`resolveWith`), with a TLS identity it chose, or with a path
   or `Host` it changed in `proxyToServerRequest`.
 
@@ -107,6 +112,11 @@ With `--mitm`, HTTPS sites work from the cache too when their server is down.
 - A request can say `max-age`, `min-fresh`, `max-stale`, `no-cache` (or `Pragma: no-cache`), `no-store` and `only-if-cached`.
 - `only-if-cached` gets `504` when the cache has no answer, also for `Range` and for methods other than `GET` and `HEAD`.
 - A URL can have several responses, by `Vary`. `HEAD` is answered from a stored `GET`.
+- A `304` that says `no-store`, `private` or `Vary: *` removes the response. One that changes `Vary` makes it a response for the
+  request that asked. One with another `ETag` than the stored response removes it as well.
+- A `HEAD` that goes to the server updates the response, or removes it if the status, `ETag`, `Last-Modified` or length is
+  another. Other variants of the URL are asked for when they are needed.
+- What was asked for before a `POST` or the like, and is answered after it, is not stored.
 - `Age` and the time the response took count toward its age.
 - `HTTP://Example.com:80` and `http://example.com/` are one URL. Paths and queries count as they are written.
 - `POST` and the like also remove the URLs in `Location` and `Content-Location` on the same site.
@@ -116,6 +126,27 @@ With `--mitm`, HTTPS sites work from the cache too when their server is down.
 
 </details>
 
+## Behind a load balancer
+
+A load balancer often adds `X-Forwarded-For`, `X-Forwarded-Proto` or `X-Forwarded-Host` to every request. Nothing is cached then,
+as the proxy cannot tell the balancer's headers from a client's. You have two ways out:
+
+```bash
+# your servers do not need them: a filter removes them
+java -jar microproxy.jar --reverse http://127.0.0.1:9000 --cache-memory 64 \
+    --modify-headers '|X-Forwarded-Host|' --modify-headers '|X-Forwarded-For|'
+# your balancer sets them itself
+java -jar microproxy.jar --reverse http://127.0.0.1:9000 --cache-memory 64 \
+    --cache-harmless-headers X-Forwarded-For,X-Forwarded-Proto
+```
+
+**Name a header only if the balancer writes over what the client sent.** Many pass a client's own `X-Forwarded-Host` on, or
+append to its `X-Forwarded-For`. If your server answers by such a header, any client can then have a page of its making stored for
+all. `--trusted-proxies` therefore changes nothing here.
+
+`X-Request-Id`, `X-Correlation-Id` and the headers of tracing systems count as harmless from the start. A server that prints one
+in its pages has the value of whoever asked first in the stored page. Remove it with a filter, or do not print it.
+
 ## With filters, compression and relays
 
 The cache runs after all filters and scripts. They see each request first, and the cache stores what they made of the response.
@@ -124,6 +155,8 @@ The cache runs after all filters and scripts. They see each request first, and t
   `MicroProxy; fwd=bypass; detail=route-compression`.
 - A [relay](reverse-tunnels.md#routing) whose routes look at a header cannot have a cache: responses are stored by URL, which does
   not name the backend.
+- **`Vary` is the server's job.** If its answers depend on `Origin`, `User-Agent`, `Accept` or `Accept-Language`, it must name
+  them in `Vary`. The cache does not guess.
 - **What picks the answer must be in the URL.** The cache cannot tell when a chained proxy manager, or a request field that
   a filter adds (such as the user's name), makes the server answer differently. Have the server send `private` or `Vary`, or
   have the filter set `Cache-Control: no-store, no-cache` on the request.

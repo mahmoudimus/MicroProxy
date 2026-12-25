@@ -642,6 +642,9 @@ public class FlowContext {
      * answers, the proxy does: inside an intercepted session it is the session's server, whatever port
      * the {@code Host} names.
      *
+     * <p>For {@link HttpFilters#clientToProxyRequest} and after: before that, as a source's {@code
+     * filterRequest} runs, it is empty.
+     *
      * <p>Empty where the server that answers is not known to be the one the request names, so that
      * nothing may be kept for that name, looked up, or removed: in a session with an IP address and a
      * {@code Host} that is another name; for a request sent to the session's server as to a proxy; and
@@ -682,6 +685,18 @@ public class FlowContext {
      */
     public boolean hasOwnUpstream() {
         return root != this && root.hasOwnUpstream();
+    }
+
+    /**
+     * Whether the body of the server's response ends with the server's connection: an HTTP/1 response with
+     * neither a {@code Content-Length} nor {@code chunked}. Nothing then tells a whole body from one
+     * that was cut off, over TLS neither: the JDK takes a connection that ended without a
+     * {@code close_notify} for one that ended well. Known as the response's head is there.
+     *
+     * @return whether the response's end cannot be trusted
+     */
+    public boolean isResponseEndedByConnection() {
+        return root != this && root.isResponseEndedByConnection();
     }
 
     /** The URL {@code request} names itself, with the scheme of the client's connection. */

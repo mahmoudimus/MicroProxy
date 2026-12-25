@@ -157,6 +157,7 @@ final class ClientFlowContext extends FlowContext {
     private volatile boolean otherUsers;
     private volatile boolean destinationDenied;
     private volatile boolean ownUpstream;
+    private volatile boolean responseEndedByConnection;
     /** The extra destinations the current exchange may reach ({@link org.microproxy.HttpFilters#destinationAllowance}). */
     private volatile DestinationPolicy.Allowance destinationAllowance = DestinationPolicy.Allowance.NONE;
 
@@ -403,6 +404,7 @@ final class ClientFlowContext extends FlowContext {
         sharedCacheUrls = null;
         destinationDenied = false;
         ownUpstream = false;
+        responseEndedByConnection = false;
         startMillis = System.currentTimeMillis();
         startNanos = now();
     }
@@ -426,6 +428,15 @@ final class ClientFlowContext extends FlowContext {
         return otherUsers;
     }
 
+    void responseEndedByConnection(boolean ended) {
+        responseEndedByConnection = ended;
+    }
+
+    @Override
+    public boolean isResponseEndedByConnection() {
+        return responseEndedByConnection;
+    }
+
     /** Its filters gave the exchange an upstream of its own ({@link #hasOwnUpstream}). */
     void ownUpstream() {
         ownUpstream = true;
@@ -441,7 +452,7 @@ final class ClientFlowContext extends FlowContext {
         destinationDenied = true;
     }
 
-    /** Says how the exchange's requests are kept for others ({@link #sharedCacheUrl}); null as they name themselves. */
+    /** Says how the exchange's requests are kept for others ({@link #sharedCacheUrl}); null for not at all. */
     void sharedCacheUrls(java.util.function.Function<HttpRequest, String> urls) {
         sharedCacheUrls = urls;
     }
@@ -461,7 +472,7 @@ final class ClientFlowContext extends FlowContext {
     public java.util.Optional<String> sharedCacheUrl(HttpRequest request) {
         if (destinationDenied) return java.util.Optional.empty();
         java.util.function.Function<HttpRequest, String> urls = sharedCacheUrls;
-        return urls == null ? java.util.Optional.of(ownUrl(request)) : java.util.Optional.ofNullable(urls.apply(request));
+        return urls == null ? java.util.Optional.empty() : java.util.Optional.ofNullable(urls.apply(request));
     }
 
     /** Records that phase {@code mark} happened now. */

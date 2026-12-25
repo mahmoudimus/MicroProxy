@@ -533,6 +533,10 @@ public final class Launcher {
               --cache-size <MB>            disk cache limit (default 1024)
               --cache-memory <MB>          cache responses in memory instead
               --offline                    answer only from the cache (needs --cache-dir or --cache-memory)
+              --cache-harmless-headers <names>  request headers that do not keep a request from the
+                                           cache though they begin with X- (comma-separated):
+                                           only ones your servers do not answer by, or that your
+                                           load balancer sets over what the client sent
               --cache-single-user          the proxy has one user: also keep pages that belong to a login
                                            or a cookie, which every client then gets. Refused beyond
                                            loopback without a login, and with a login of several users
@@ -851,6 +855,7 @@ public final class Launcher {
         long cacheMemoryMb = 0;
         boolean offline = false;
         boolean cacheSingleUser = false;
+        String cacheHarmless = null;
         Path warcDir = null;
         String accessLog = null;
         String accessLogFormat = null;
@@ -1207,6 +1212,7 @@ public final class Launcher {
                 case "--cache-memory" -> cacheMemoryMb = longValue(queue, arg);
                 case "--offline" -> offline = true;
                 case "--cache-single-user" -> cacheSingleUser = true;
+                case "--cache-harmless-headers" -> cacheHarmless = value(queue, arg);
                 case "--warc-dir" -> warcDir = Path.of(value(queue, arg));
                 case "--save-har" -> saveHar = Path.of(value(queue, arg));
                 case "--save-har-filter" -> saveHarFilter = value(queue, arg);
@@ -1551,6 +1557,7 @@ public final class Launcher {
         }
         if (cacheDir != null || cacheMemoryMb > 0) {
             HttpCache.Builder cache = HttpCache.builder().offline(offline).shared(!cacheSingleUser);
+            if (cacheHarmless != null) cache.harmlessFields(cacheHarmless.split(","));
             cache.store(cacheDir != null ? new DiskCacheStore(cacheDir, cacheSizeMb << 20)
                     : new MemoryCacheStore(cacheMemoryMb << 20));
             bootstrap.withHttpCache(cache.build());
@@ -1560,6 +1567,8 @@ public final class Launcher {
             throw new IllegalArgumentException("--offline needs --cache-dir or --cache-memory");
         } else if (cacheSingleUser) {
             throw new IllegalArgumentException("--cache-single-user needs --cache-dir or --cache-memory");
+        } else if (cacheHarmless != null) {
+            throw new IllegalArgumentException("--cache-harmless-headers needs --cache-dir or --cache-memory");
         }
         if (metrics || statsd != null || statsOptions != null) {
             // Before the extensions, whose scripts may count into the registry.

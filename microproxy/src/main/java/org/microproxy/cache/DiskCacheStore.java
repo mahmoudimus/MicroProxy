@@ -57,7 +57,7 @@ public final class DiskCacheStore implements CacheStore {
     private int count;
 
     // @value-candidate: becomes a value class in the valhalla build profile
-    private record Meta(String key, String signature, Path file, long weight) {}
+    private record Meta(String key, String signature, Path file, long weight, long id) {}
 
     /**
      * Opens (creating if needed) a store in {@code dir}, indexing the entries already there. Entries
@@ -170,7 +170,47 @@ public final class DiskCacheStore implements CacheStore {
 
     @Override
     public void put(CachedResponse response) {
-        if (response.weight() > maxSize) return;
+        put(response, there -> true);
+    }
+
+    @Override
+    public boolean put(CachedResponse response, java.util.Set<Long> known) {
+        return put(response, there -> there == null || known.contains(there.id()));
+    }
+
+    @Override
+    public boolean replace(CachedResponse old, CachedResponse updated, java.util.Set<Long> known) {
+        if (updated != null && updated.weight() <= maxSize) {
+            if (updated.vary().equals(old.vary())) return put(updated, there -> there != null && there.id() == old.id());
+            boolean[] dropped = new boolean[1];
+            put(updated, there -> (dropped[0] = drop(old)) && (there == null || known.contains(there.id())));
+            return dropped[0];
+        }
+        lock.lock();
+        try {
+            return drop(old);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Removes {@code old} if it is stored still. Returns whether it was. Holds the lock. */
+    private boolean drop(CachedResponse old) {
+        String signature = signature(old.vary());
+        Map<String, Meta> variants = index.get(old.key());
+        Meta there = variants == null ? null : variants.get(signature);
+        if (there == null || there.id() != old.id()) return false;
+        unindex(old.key(), signature);
+        delete(there.file());
+        return true;
+    }
+
+    /**
+     * Stores {@code response} if {@code may} says so, under the lock, of the variant with its {@code vary}
+     * values that is there (null for none).
+     */
+    private boolean put(CachedResponse response, java.util.function.Predicate<Meta> may) {
+        if (response.weight() > maxSize) return false;
         Path file = dir.resolve(fileName(response.key(), response.vary()));
         Path tmp = null;
         try {
@@ -181,6 +221,11 @@ public final class DiskCacheStore implements CacheStore {
             }
             lock.lock();
             try {
+                Map<String, Meta> variants = index.get(response.key());
+                if (!may.test(variants == null ? null : variants.get(signature(response.vary())))) {
+                    Files.deleteIfExists(tmp);
+                    return false;
+                }
                 if (Files.exists(file, LinkOption.NOFOLLOW_LINKS) && version(file) < 0) {
                     throw new IOException(file + " is not the cache's, and is left alone");
                 }
@@ -195,6 +240,7 @@ public final class DiskCacheStore implements CacheStore {
             } finally {
                 lock.unlock();
             }
+            return true;
         } catch (IOException e) {
             LOG.log(Level.WARNING, "cannot store " + HttpLogger.loggedUrl(response.key()) + ": " + e.getMessage());
             try {
@@ -202,6 +248,7 @@ public final class DiskCacheStore implements CacheStore {
             } catch (IOException ignored) {
                 // nothing more to do
             }
+            return false;
         }
     }
 
@@ -245,7 +292,7 @@ public final class DiskCacheStore implements CacheStore {
     // ---------------------------------------------------------------------------------------
 
     private void index(CachedResponse r, Path file) {
-        Meta m = new Meta(r.key(), signature(r.vary()), file, r.weight());
+        Meta m = new Meta(r.key(), signature(r.vary()), file, r.weight(), r.id());
         index.computeIfAbsent(r.key(), k -> new LinkedHashMap<>()).put(m.signature(), m);
         lru.put(file, m);
         size += m.weight();
@@ -316,6 +363,7 @@ public final class DiskCacheStore implements CacheStore {
     private static void write(CachedResponse r, DataOutputStream out) throws IOException {
         out.writeInt(MAGIC);
         out.flush(); // (At once: a file that is left half written is known as the cache's by it.)
+        out.writeLong(r.id());
         writeString(out, r.key());
         out.writeLong(r.requestTime());
         out.writeLong(r.responseTime());
@@ -341,6 +389,7 @@ public final class DiskCacheStore implements CacheStore {
         try (InputStream raw = Files.newInputStream(file);
                 DataInputStream in = new DataInputStream(new BufferedInputStream(raw))) {
             if (in.readInt() != MAGIC) throw new IOException("not a cache entry");
+            long id = in.readLong();
             String key = readString(in);
             long requestTime = in.readLong();
             long responseTime = in.readLong();
@@ -363,7 +412,7 @@ public final class DiskCacheStore implements CacheStore {
             if (length < 0) throw new IOException("bad body length");
             byte[] body = in.readNBytes(length);
             if (body.length != length) throw new IOException("truncated body");
-            return new CachedResponse(key, vary, status, reason, headers, body, requestTime, responseTime);
+            return new CachedResponse(id, key, vary, status, reason, headers, body, requestTime, responseTime);
         } catch (IllegalArgumentException e) {
             throw new IOException("invalid cache entry: " + e.getMessage(), e);
         }
