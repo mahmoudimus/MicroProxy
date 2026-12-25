@@ -71,8 +71,8 @@ class ScriptedLargeResponseTest {
                 return "json" in res.headers.get("content-type", "")
 
             def on_response(req, res, ctx):
-                res.headers["x-hook"] = str(res.body == None)
-                if res.text != None:
+                res.headers["x-hook"] = str(not res.has_body)
+                if res.has_body:
                     res.text = res.text.replace("4111111111111111", "[card]")
             """;
 
@@ -237,7 +237,7 @@ class ScriptedLargeResponseTest {
                     return "json" in res.headers.get("Content-Type", "")
 
                 def on_response(req, res, ctx):
-                    if res.text != None:  # None: not JSON, so not asked for
+                    if buffer_response(req, res, ctx):  # the same question: the body is here if it was asked for
                         res.text = re.sub(r"\\b[0-9]{13,16}\\b", "[card]", res.text)
                 """)));
         assertTrue(client.send("GET", url("/json/chunked/1000")).body().startsWith("{\"card\": \"[card]\"}"));
@@ -400,7 +400,7 @@ class ScriptedLargeResponseTest {
                     return {"yes": True, "fits": "if_fits", "no": False}[choice]
 
                 def on_response(req, res, ctx):
-                    res.headers["x-hook"] = str(res.body == None)
+                    res.headers["x-hook"] = str(not res.has_body)
                 """);
         TestSupport.RawServer server = TestSupport.rawServer(s -> {
             TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
@@ -483,7 +483,7 @@ class ScriptedLargeResponseTest {
 
                 def on_response(req, res, ctx):
                     res.headers["x-hook"] = "ran"
-                    if res.text != None:
+                    if res.has_body:
                         res.text = res.text.replace("4111111111111111", "[card]")
                 """.formatted(fails), "large.star").maxBodySize(LIMIT)
                 .limits(fails.contains("#") ? new StarlarkScript.Limits(Long.MAX_VALUE, Duration.ofMillis(300))
@@ -510,7 +510,7 @@ class ScriptedLargeResponseTest {
     void textThatIsReadByDefaultPassesWithALineInTheLog() throws Exception {
         RawHttp client = client(start("""
                 def on_response(req, res, ctx):
-                    res.headers["x-hook"] = str(res.body == None)
+                    res.headers["x-hook"] = str(not res.has_body)
                 """));
         // (No one chose that, so it is a warning, which says how to choose.)
         assertPasses(client, "/text/length/1001", Level.WARNING);
@@ -663,7 +663,7 @@ class ScriptedLargeResponseTest {
                     return True
 
                 def on_request(req, ctx):
-                    if req.body != None and "secret" in req.text:
+                    if req.has_body and "secret" in req.text:
                         return response(403, "no")
                     return None
                 """.formatted(fails), "large.star").limits(fails.contains("#")

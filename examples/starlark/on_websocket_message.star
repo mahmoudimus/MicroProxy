@@ -7,5 +7,5 @@
 # See: `my card is [card]`
 
 def on_websocket_message(msg, ctx):
-    if msg.type == "text" and msg.text != None:
+    if msg.type == "text":  # one that is not UTF-8 fails the hook, which closes the connection
         msg.text = re.sub(r"\b[0-9]{13,16}\b", "[card]", msg.text)

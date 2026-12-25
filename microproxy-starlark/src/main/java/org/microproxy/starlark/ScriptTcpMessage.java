@@ -1,8 +1,6 @@
 package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import org.microproxy.thirdparty.starlark.annot.Param;
@@ -20,8 +18,8 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
 
 /**
  * Bytes read from one side of a raw TCP tunnel, as {@code on_tcp_message} sees them: {@code data},
- * {@code text} ({@code None} when the bytes are not valid UTF-8, as a character split between two
- * messages is not), {@code from_client} and {@code timestamp} (seconds since the epoch). Assign
+ * {@code text} (reading it fails when the bytes are not valid UTF-8, as a character split between two
+ * messages is not: {@code has_text}), {@code from_client} and {@code timestamp} (seconds since the epoch). Assign
  * {@code data} or {@code text} to change what is passed on, or make a changed copy with {@code
  * with_data} and {@code with_text} and return it. TCP has no message boundaries: a message is
  * whatever one read returned.
@@ -29,7 +27,7 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
 @StarlarkBuiltin(name = "tcp_message", doc = "Bytes read from one side of a raw TCP tunnel.")
 public final class ScriptTcpMessage implements Structure {
 
-    private static final ImmutableList<String> FIELDS = ImmutableList.of("data", "text", "from_client", "timestamp");
+    private static final ImmutableList<String> FIELDS = ImmutableList.of("data", "text", "has_text", "from_client", "timestamp");
 
     private final boolean fromClient;
     private final Instant timestamp;
@@ -61,22 +59,15 @@ public final class ScriptTcpMessage implements Structure {
     }
 
     @Override
-    public Object getValue(String name) {
+    public Object getValue(String name) throws EvalException {
         return switch (name) {
             case "data" -> StarlarkBytes.of(null, data);
-            case "text" -> text();
+            case "text" -> Builtins.text(data);
+            case "has_text" -> Builtins.textOrNull(data) != null;
             case "from_client" -> fromClient;
             case "timestamp" -> StarlarkFloat.of(timestamp.getEpochSecond() + timestamp.getNano() / 1e9);
             default -> null;
         };
-    }
-
-    private Object text() {
-        try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
-        } catch (CharacterCodingException e) {
-            return Starlark.NONE;
-        }
     }
 
     @Override

@@ -31,11 +31,11 @@ What happens to a larger one depends on how it was asked for:
 |---|---|
 | `buffer_request` returns `True` | the client gets a `413` |
 | `buffer_response` returns `True` | the client gets a `502` and nothing of the body |
-| `buffer_response` returns `"if_fits"` | it goes to the client as it is. `res.body` is `None`, and the log has a line at info level |
+| `buffer_response` returns `"if_fits"` | it goes to the client as it is, unless `on_response` reads `res.body` or `res.text`: that fails, and the client gets a `500`. The log has a line at info level |
 | no `buffer_response`, for text | the same, but the log line is a warning. Define the hook to choose |
 
-> **A script that hides data needs `buffer_response` with `True`.** With `"if_fits"`, or without the hook, a large response
-> passes with everything in it. It must [take `Range` away](../guides/scripting.md#hiding-data-in-responses) from requests too.
+> **A script that hides data needs `buffer_response` with `True`.** With `"if_fits"`, a large response passes with everything in
+> it when the script asks `has_body` first. It must [take `Range` away](../guides/scripting.md#hiding-data-in-responses) from requests too.
 
 <details markdown>
 <summary>What the 502 means for the other hooks, logs and streams</summary>
@@ -132,7 +132,8 @@ What happens to a larger one depends on how it was asked for:
 | `method` | to read and assign |
 | `uri` | assign it to change the path, or to send the request to another server |
 | `headers` | [headers](#headers), to read and change |
-| `body`, `text` | the decoded body as bytes or text, to read and assign. `None` if it was not buffered, or [too large](#large-bodies) |
+| `body`, `text` | the decoded body as bytes or text, to read and assign. [Reading it fails](../guides/scripting.md#reading-what-is-not-there) if it was not buffered, is [too large](#large-bodies) or cannot be decoded |
+| `has_body`, `has_text` | whether the script holds the body (or there is none), and whether it is text |
 | `http_version` | what the client speaks: `"HTTP/1.0"`, `"HTTP/1.1"`, `"HTTP/2"` or `"HTTP/3"` |
 | `mirror` | assign it in `on_request` to decide about [mirroring](../guides/mirroring.md#per-request-from-filters-and-scripts): `True`, `False`, a target or `None` |
 
@@ -169,7 +170,7 @@ assigns `req.uri` or changes the header.
 | Field | |
 |---|---|
 | `status`, `reason` | to read and assign |
-| `headers`, `body`, `text` | as in `req` |
+| `headers`, `body`, `text`, `has_body`, `has_text` | as in `req` |
 | `source`, `upstream_status` | [where the response came from](#where-a-response-came-from-and-how-long-it-took) |
 
 Assigning `body` or `text` compresses it again as it was.
@@ -243,10 +244,11 @@ that failure.
 
 | | Fields |
 |---|---|
-| `msg` | `type` (`"text"` or `"binary"`), `from_client`, `length`, and `text` and `payload`, to assign |
+| `msg` | `type` (`"text"` or `"binary"`), `from_client`, `length`, `has_text`, and `text` and `payload`, to assign |
 | `frame` | the same, and `opcode`, `fin`, `truncated`. `type` can also be `"continuation"`, `"close"`, `"ping"` or `"pong"` |
 
-`text` is `None` if the content is not UTF-8. A truncated frame has neither `text` nor `payload`. The types are
+Reading `text` fails if the content is not UTF-8: `has_text` tells. A truncated frame has neither `text` nor `payload`, and
+reading them fails. The types are
 `WebSocketMessage` and `WebSocketFrame`.
 
 ### frame in on_frame
@@ -260,7 +262,7 @@ that failure.
 | `type`, `type_code` | `"DATA"`, `"HEADERS"`, `"PRIORITY"`, `"RST_STREAM"`, `"SETTINGS"`, `"PUSH_PROMISE"`, `"PING"`, `"GOAWAY"`, `"WINDOW_UPDATE"`, `"CANCEL_PUSH"`, `"MAX_PUSH_ID"`, or `"UNKNOWN"` for extension frames |
 | `direction` | `"from_client"`, `"to_client"`, `"from_server"` or `"to_server"`. `None` for frames the script made |
 | `stream_id`, `end_stream`, `ack` | |
-| `payload`, `text` | of `DATA` and extension frames, to assign. `text` is `None` if it is not UTF-8 |
+| `payload`, `text`, `has_text` | of `DATA` and extension frames, to assign. Reading `text` fails if it is not UTF-8 |
 | `headers` | of `HEADERS`: [headers](#headers), with `:method` and the like. Names are set in lower case |
 | `settings` | of `SETTINGS`: a dict to change, by name (`"MAX_CONCURRENT_STREAMS"`) or `"0x..."` |
 | `error_code`, `error` | of `RST_STREAM` and `GOAWAY`: the number, to assign, and its name |
@@ -278,7 +280,7 @@ A field the frame does not have is `None`. `ctx` has `protocol`, `connection_id`
 
 | `msg` | |
 |---|---|
-| `data`, `text` | bytes and text, to assign. `text` is `None` if it is not UTF-8 |
+| `data`, `text`, `has_text` | bytes and text, to assign. Reading `text` fails if it is not UTF-8: `has_text` tells |
 | `from_client`, `timestamp` | who sent it, and when, in seconds since the epoch |
 | `with_data(data)`, `with_text(text)` | a changed copy |
 | `stream_id`, `with_from_client(bool)` | QUIC only. `stream_id` is `None` for a datagram |
@@ -344,7 +346,7 @@ def buffer_response(req, res, ctx):
     return res.headers.get("content-type", "").startswith("application/grpc")
 
 def on_response(req, res, ctx):
-    if res.body == None:
+    if not res.has_body:
         return None
     encoding = res.headers.get("grpc-encoding")
     messages = grpc.decode(res.body, encoding=encoding)

@@ -1,8 +1,6 @@
 package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import org.microproxy.http.WebSocketFrame;
 import org.microproxy.thirdparty.starlark.annot.StarlarkBuiltin;
@@ -18,14 +16,15 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
 
 /**
  * A WebSocket frame as {@code on_websocket_frame} sees it. {@code text} and {@code payload} can
- * be assigned to change what is forwarded. {@code text} is {@code None} for a frame whose payload
- * is not valid UTF-8 or was too large to buffer ({@code truncated}).
+ * be assigned to change what is forwarded. Reading them fails for a frame too large to buffer
+ * ({@code truncated}), and reading {@code text} for a payload that is not valid UTF-8 ({@code
+ * has_text}).
  */
 @StarlarkBuiltin(name = "websocket_frame", doc = "A WebSocket frame.")
 public final class ScriptFrame implements Structure {
 
     private static final ImmutableList<String> FIELDS = ImmutableList.of(
-            "type", "opcode", "fin", "from_client", "truncated", "length", "text", "payload");
+            "type", "opcode", "fin", "from_client", "truncated", "length", "text", "has_text", "payload");
 
     private final boolean fromClient;
     private WebSocketFrame frame;
@@ -55,36 +54,39 @@ public final class ScriptFrame implements Structure {
     }
 
     @Override
-    public Object getValue(String name) {
+    public Object getValue(String name) throws EvalException {
         return switch (name) {
-            case "type" -> switch (frame.opcode()) {
-                case WebSocketFrame.OPCODE_TEXT -> "text";
-                case WebSocketFrame.OPCODE_BINARY -> "binary";
-                case WebSocketFrame.OPCODE_CONTINUATION -> "continuation";
-                case WebSocketFrame.OPCODE_CLOSE -> "close";
-                case WebSocketFrame.OPCODE_PING -> "ping";
-                case WebSocketFrame.OPCODE_PONG -> "pong";
-                default -> "other";
-            };
+            case "type" -> type();
             case "opcode" -> StarlarkInt.of(frame.opcode());
             case "fin" -> frame.isFinal();
             case "from_client" -> fromClient;
             case "truncated" -> frame.isTruncated();
             case "length" -> StarlarkInt.of(frame.payloadLength());
-            case "text" -> text();
-            case "payload" -> frame.isTruncated() ? Starlark.NONE : StarlarkBytes.of(null, frame.payload());
+            case "text" -> Builtins.text(payload());
+            case "has_text" -> !frame.isTruncated() && Builtins.textOrNull(frame.payload()) != null;
+            case "payload" -> StarlarkBytes.of(null, payload());
             default -> null;
         };
     }
 
-    private Object text() {
-        byte[] payload = frame.payload();
-        if (payload == null) return Starlark.NONE;
-        try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(payload)).toString();
-        } catch (CharacterCodingException e) {
-            return Starlark.NONE;
+    private String type() {
+        return switch (frame.opcode()) {
+            case WebSocketFrame.OPCODE_TEXT -> "text";
+            case WebSocketFrame.OPCODE_BINARY -> "binary";
+            case WebSocketFrame.OPCODE_CONTINUATION -> "continuation";
+            case WebSocketFrame.OPCODE_CLOSE -> "close";
+            case WebSocketFrame.OPCODE_PING -> "ping";
+            case WebSocketFrame.OPCODE_PONG -> "pong";
+            default -> "other";
+        };
+    }
+
+    private byte[] payload() throws EvalException {
+        if (frame.isTruncated()) {
+            throw Starlark.errorf("the payload is not available: the frame is too large to be held (truncated tells"
+                    + " beforehand)");
         }
+        return frame.payload();
     }
 
     @Override
@@ -126,7 +128,7 @@ public final class ScriptFrame implements Structure {
 
     @Override
     public void repr(Printer printer, StarlarkSemantics semantics) {
-        printer.append("<websocket_frame ").append((String) getValue("type"))
+        printer.append("<websocket_frame ").append(type())
                 .append(fromClient ? " from client, " : " from server, ")
                 .append(frame.payloadLength()).append(" bytes>");
     }

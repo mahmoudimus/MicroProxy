@@ -1,8 +1,6 @@
 package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,13 +28,14 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  * An HTTP/2 or HTTP/3 frame as {@code on_frame} sees it, or as {@code h2.data(...)} and the like
  * make it. Like {@link ScriptFrame}, it is edited in place: assign {@code payload}, {@code text},
  * {@code error_code} or {@code debug_data}, or change {@code headers} and {@code settings}, which
- * are live. Fields a frame type does not have are {@code None}.
+ * are live. Fields a frame type does not have are {@code None}; reading the {@code text} of a payload
+ * that is not valid UTF-8 fails ({@code has_text}).
  */
 @StarlarkBuiltin(name = "frame", doc = "An HTTP/2 or HTTP/3 frame.")
 public final class ScriptHttpFrame implements Structure {
 
     private static final ImmutableList<String> FIELDS = ImmutableList.of("protocol", "type", "type_code", "stream_id",
-            "end_stream", "direction", "ack", "payload", "text", "headers", "settings", "error_code", "error", "debug_data",
+            "end_stream", "direction", "ack", "payload", "text", "has_text", "headers", "settings", "error_code", "error", "debug_data",
             "last_stream_id");
 
     private final FrameDirection direction;
@@ -134,6 +133,7 @@ public final class ScriptHttpFrame implements Structure {
                 yield p == null ? Starlark.NONE : StarlarkBytes.of(null, p);
             }
             case "text" -> text();
+            case "has_text" -> payload() != null && Builtins.textOrNull(payload()) != null;
             case "headers" -> headers();
             case "settings" -> settings();
             case "error_code" -> switch (frame) {
@@ -166,14 +166,9 @@ public final class ScriptHttpFrame implements Structure {
         };
     }
 
-    private Object text() {
+    private Object text() throws EvalException {
         byte[] payload = payload();
-        if (payload == null) return Starlark.NONE;
-        try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(payload)).toString();
-        } catch (CharacterCodingException e) {
-            return Starlark.NONE;
-        }
+        return payload == null ? Starlark.NONE : Builtins.text(payload);
     }
 
     private Object headers() {

@@ -83,7 +83,7 @@ class ScriptedQuicMessageTest {
 
             def on_quic_message(msg, ctx):
                 # The message as quic_message_length cut it, its length byte included.
-                if msg.from_client and msg.text != None:
+                if msg.from_client and msg.has_text:
                     return msg.text.upper()
             """;
 
@@ -91,7 +91,7 @@ class ScriptedQuicMessageTest {
             def on_quic_message(msg: QuicMessage, ctx: QuicContext) -> list[QuicMessage] | QuicMessage | str | bool | None:
                 if not msg.from_client:
                     return None
-                text = cast(str, msg.text)
+                text = msg.text
                 if text == "drop":
                     return False
                 if text == "ping":

@@ -17,13 +17,13 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
 /**
  * A whole WebSocket message as {@code on_websocket_message} sees it, or one a script made with
  * {@code websocket_message(...)}. {@code text} and {@code payload} can be assigned to change what
- * is sent; {@code text} is {@code None} for a payload that is not valid UTF-8.
+ * is sent; reading {@code text} fails for a payload that is not valid UTF-8 ({@code has_text}).
  */
 @StarlarkBuiltin(name = "websocket_message", doc = "A whole WebSocket message.")
 public final class ScriptWebSocketMessage implements Structure {
 
     private static final ImmutableList<String> FIELDS =
-            ImmutableList.of("type", "from_client", "length", "text", "payload");
+            ImmutableList.of("type", "from_client", "length", "text", "has_text", "payload");
 
     private WebSocketMessage message;
 
@@ -51,15 +51,13 @@ public final class ScriptWebSocketMessage implements Structure {
     }
 
     @Override
-    public Object getValue(String name) {
+    public Object getValue(String name) throws EvalException {
         return switch (name) {
             case "type" -> message.isText() ? "text" : "binary";
             case "from_client" -> message.fromClient();
             case "length" -> StarlarkInt.of(message.length());
-            case "text" -> {
-                String text = message.textOrNull();
-                yield text == null ? Starlark.NONE : text;
-            }
+            case "text" -> Builtins.text(message.payload());
+            case "has_text" -> message.textOrNull() != null;
             case "payload" -> StarlarkBytes.of(null, message.payload());
             default -> null;
         };
@@ -93,7 +91,7 @@ public final class ScriptWebSocketMessage implements Structure {
 
     @Override
     public void repr(Printer printer, StarlarkSemantics semantics) {
-        printer.append("<websocket_message ").append((String) getValue("type"))
+        printer.append("<websocket_message ").append(message.isText() ? "text" : "binary")
                 .append(message.fromClient() ? " from client, " : " from server, ")
                 .append(message.length()).append(" bytes>");
     }

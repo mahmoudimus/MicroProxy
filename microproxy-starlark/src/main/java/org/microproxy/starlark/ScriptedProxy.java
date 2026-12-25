@@ -24,6 +24,7 @@ import org.microproxy.ChainedProxyManager;
 import org.microproxy.ClientDetails;
 import org.microproxy.ClientHello;
 import org.microproxy.FlowContext;
+import org.microproxy.HookFailedException;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersBuilder.Body;
 import org.microproxy.HttpFiltersSource;
@@ -55,6 +56,7 @@ import org.microproxy.http.HttpVersion;
 import org.microproxy.http.WebSocketFrame;
 import org.microproxy.http.WebSocketMessage;
 import org.microproxy.quic.MessageFramer;
+import org.microproxy.impl.FailureLog;
 import org.microproxy.quic.QuicContext;
 import org.microproxy.quic.QuicDatagram;
 import org.microproxy.quic.QuicInterceptor;
@@ -159,8 +161,7 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
  *       Http3FramePipeline} with it. Change the frame in place and
  *       return {@code None} (or the frame) to pass it on, {@code False} to drop it, another frame
  *       to replace it, or a list of frames to replace it with (an empty list drops it). The rules
- *       of {@link FrameInterceptor} apply; a result that breaks them is logged, and the frame
- *       passed on unchanged.
+ *       of {@link FrameInterceptor} apply.
  *   <li>{@code on_tcp_start(ctx)}, {@code on_tcp_message(msg, ctx)} and {@code on_tcp_end(ctx)}:
  *       for raw TCP tunnels (see {@link TcpInterceptor}), when this object's {@link
  *       #tcpInterceptor()} is installed ({@code withTcpInterceptor}). {@code msg} is a {@code
@@ -169,8 +170,7 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
  *       {@code False} to drop it, or bytes, a string or another message to replace it. {@code ctx}
  *       is a {@code TcpContext}: the target, {@code tls}, {@code sni}, {@code alpn}, {@code vars}
  *       for the tunnel, {@code error} in {@code on_tcp_end} after a failure, and {@code
- *       send(from_client, data)} to add bytes. A failing {@code on_tcp_message} passes the bytes
- *       on unchanged.
+ *       send(from_client, data)} to add bytes.
  *   <li>{@code on_udp_start(ctx)}, {@code on_udp_message(msg, ctx)} and {@code on_udp_end(ctx)}:
  *       for the datagrams of CONNECT-UDP flows (see {@link UdpInterceptor}), when this object's
  *       {@link #udpInterceptor()} is installed ({@code withUdpInterceptor}). {@code msg} is a
@@ -201,12 +201,15 @@ import org.microproxy.thirdparty.starlark.eval.Tuple;
  *       whole), or {@code None} until the bytes say.
  * </ul>
  *
- * <p>A failing hook ({@code buffer_request} and {@code buffer_response} too: nothing of the message passes) is logged and
- * answered with {@code 500}; a failing {@code allow_mitm} or
- * {@code on_client_hello} declines interception, a failing {@code upstream} rejects the request with {@code 502}, and a
- * failing {@code on_failure} leaves the answer to the responder or the default, and a failing
- * {@code upstream_policy} the proxy's policy and limits. A failing {@code filter_config} sets no
- * filter config and is answered with {@code 500}. When
+ * <p>A hook that fails has judged nothing, so nothing passes: a request or response is answered with
+ * {@code 500} ({@code buffer_request}, {@code buffer_response}, {@code upstream_policy} and {@code
+ * filter_config} included), a failing {@code upstream} is a {@code 502}, and one that fails to say
+ * whether to intercept ({@code allow_mitm}, {@code on_client_hello}) refuses the connection. The
+ * hooks of WebSockets, frames, TCP, UDP and QUIC throw a {@link HookFailedException}, for which the
+ * proxy ends what they were to judge ({@link
+ * org.microproxy.HttpProxyServerBootstrap#withHookFailureModeAllow}). A failing {@code on_failure}
+ * leaves the answer to the responder or the default. Failures are logged at most once per interval
+ * and hook. When
  * the script is a file it is re-read when it changes (checked at most once a second); a version
  * that does not compile is logged and the previous one stays in use.
  */
@@ -231,8 +234,12 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
      * Builder#allowAmbiguousPathsInFilterConfig}).
      */
     private final boolean allowAmbiguousPaths;
+    /** What clients can cause as often as they like: at most a line per interval for each hook. */
+    private final FailureLog failures = new FailureLog();
     private final ReentrantLock reloadLock = new ReentrantLock();
     private volatile StarlarkScript script;
+    /** {@link #installedAtStart} of the first version. */
+    private final List<String> atStart;
     private volatile FileTime loadedModified;
     private volatile long lastCheck;
 
@@ -249,6 +256,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         this.observer = b.observer;
         this.allowAmbiguousPaths = b.allowAmbiguousPaths;
         this.script = script;
+        this.atStart = installedAtStart(script);
         this.loadedModified = modified;
         this.lastCheck = System.nanoTime();
     }
@@ -452,6 +460,23 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         }
     }
 
+    /** The hooks {@code s} defines that run only if they were there when the proxy started. */
+    private static List<String> installedAtStart(StarlarkScript s) {
+        List<String> hooks = new ArrayList<>();
+        for (String hook : List.of("authenticate", "on_frame", "quic_message_length", "on_quic_message")) {
+            if (s.defines(hook)) hooks.add(hook);
+        }
+        for (String family : List.of("on_tcp_", "on_udp_", "on_quic_")) {
+            for (String hook : List.of("start", "message", "stream_data", "datagram", "end")) {
+                // (Any hook of a family installs them all.)
+                if (!s.defines(family + hook)) continue;
+                hooks.add(family + "*");
+                break;
+            }
+        }
+        return hooks;
+    }
+
     /** {@code script} with a protobuf schema, a stats name and an observer, as the builder gave them. */
     private static StarlarkScript configure(StarlarkScript script, ProtoSchema protoSchema, String statsName,
             ScriptCallObserver observer) {
@@ -474,6 +499,12 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                     loadedModified = modified;
                     script = configure(StarlarkScript.load(path, limits, constants, stats), protoSchema, statsName, observer);
                     LOG.log(Level.INFO, "reloaded {0}", path);
+                    List<String> added = installedAtStart(script);
+                    added.removeAll(atStart);
+                    if (!added.isEmpty()) {
+                        LOG.log(Level.WARNING, path + " now defines hooks that a proxy installs only as it starts;"
+                                + " they judge nothing until it restarts: " + String.join(", ", added));
+                    }
                 }
             } catch (IOException | ScriptException e) {
                 LOG.log(Level.WARNING, "keeping the previous version of " + path + ": " + e.getMessage());
@@ -548,6 +579,12 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             };
         }
 
+        /** Reading the payload of one fails the hook, unless the script asks {@code frame.truncated}. */
+        @Override
+        public boolean takesTruncatedWebSocketFrames() {
+            return true;
+        }
+
         @Override
         public WebSocketFrame filterWebSocketFrame(WebSocketFrame frame, boolean fromClient) {
             if (!frames) return frame;
@@ -561,12 +598,9 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 throw Starlark.errorf("on_websocket_frame must return None, True, False or a frame, not %s",
                         Starlark.type(r));
             } catch (EvalException e) {
-                LOG.log(Level.WARNING, s.name() + ": on_websocket_frame failed; forwarding the frame: "
-                        + e.getMessageWithStack());
-                return frame;
+                throw unjudged(s, "on_websocket_frame", e);
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return frame;
+                throw interrupted(s, "on_websocket_frame");
             } finally {
                 frameLock.unlock();
             }
@@ -595,12 +629,9 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 throw Starlark.errorf("on_websocket_message must return None, True, False, a message or a list of"
                         + " messages, not %s", Starlark.type(r));
             } catch (EvalException e) {
-                LOG.log(Level.WARNING, s.name() + ": on_websocket_message failed; forwarding the message: "
-                        + e.getMessageWithStack());
-                return List.of(message);
+                throw unjudged(s, "on_websocket_message", e);
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return List.of(message);
+                throw interrupted(s, "on_websocket_message");
             } finally {
                 frameLock.unlock();
             }
@@ -618,6 +649,8 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         private ScriptRequest req;
         /** What {@code upstream_policy} chose, once asked. */
         private ScriptUpstreamPolicy upstreamPolicy;
+        /** Set when {@code upstream_policy} failed: the request is answered {@code 500}. */
+        private boolean upstreamPolicyFailed;
         /** Set when {@code filter_config} failed: the request is answered {@code 500}. */
         private boolean filterConfigFailed;
         /**
@@ -697,8 +730,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                         .applyTo(flow);
             } catch (EvalException e) {
                 filterConfigFailed = true;
-                LOG.log(Level.WARNING, s.name() + ": filter_config failed; answering the request 500: "
-                        + e.getMessageWithStack());
+                failed("filter_config", e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 filterConfigFailed = true;
@@ -709,6 +741,9 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         public HttpResponse clientToProxyRequest(HttpObject httpObject) {
             if (!(httpObject instanceof HttpRequest request)) return null;
             if (filterConfigFailed) return scriptError();
+            // (Asked for when the filters were made, but for a source inside another one.)
+            upstreamPolicy();
+            if (upstreamPolicyFailed) return scriptError();
             if (filterConfigAmbiguous) return ambiguousPath();
             if (bufferRequestFailed) return scriptError();
             req = new ScriptRequest(request, secure, false, flow);
@@ -739,11 +774,10 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             try {
                 return s.truth(s.call(flow, "allow_mitm", mu, req, ctx));
             } catch (EvalException e) {
-                failed("allow_mitm", e);
+                throw unjudged(s, "allow_mitm", e);
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                throw interrupted(s, "allow_mitm");
             }
-            return false;
         }
 
         @Override
@@ -755,11 +789,10 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 if (r == Boolean.FALSE) return false;
                 throw Starlark.errorf("on_client_hello must return True, False or None, not %s", Starlark.type(r));
             } catch (EvalException e) {
-                failed("on_client_hello", e);
+                throw unjudged(s, "on_client_hello", e);
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                throw interrupted(s, "on_client_hello");
             }
-            return false;
         }
 
         @Override
@@ -827,7 +860,8 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         /** A response arriving at serverToProxyResponse (or its head, to decide on buffering). */
         private ScriptResponse received(HttpResponse response, boolean readOnly) {
             OptionalInt upstream = flow.upstreamStatus();
-            return new ScriptResponse(response, readOnly, source(response, upstream), upstream.orElse(-1));
+            return new ScriptResponse(response, readOnly, source(response, upstream), upstream.orElse(-1),
+                    original != null && original.method().equals(HttpMethod.HEAD));
         }
 
         /**
@@ -861,8 +895,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 }
             } catch (EvalException e) {
                 // Falls through to the FailureResponder or the default: a failure stays a failure.
-                LOG.log(Level.WARNING, s.name() + ": on_failure failed; sending the default answer: "
-                        + e.getMessageWithStack());
+                failed("on_failure", e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -887,7 +920,8 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         /**
          * What {@code upstream_policy} chose for this exchange, calling it the first time: the
          * proxy asks for its limits and retry policy one after another once the filters are made.
-         * A failure, or a result that is not a valid choice, is logged and chooses nothing.
+         * A failure, or a result that is not a valid choice, chooses nothing, and has the request
+         * answered {@code 500}: the proxy's own limits could be looser than those the script sets.
          */
         private ScriptUpstreamPolicy upstreamPolicy() {
             ScriptUpstreamPolicy chosen = upstreamPolicy;
@@ -897,9 +931,10 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 try {
                     chosen = ScriptUpstreamPolicy.parse(s.call(flow, "upstream_policy", mu, request(), ctx));
                 } catch (EvalException e) {
-                    LOG.log(Level.WARNING, s.name() + ": upstream_policy failed; using the proxy's policy and limits: "
-                            + e.getMessageWithStack());
+                    upstreamPolicyFailed = true;
+                    failed("upstream_policy", e);
                 } catch (InterruptedException e) {
+                    upstreamPolicyFailed = true;
                     Thread.currentThread().interrupt();
                 }
             }
@@ -914,9 +949,19 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         }
 
         private FullHttpResponse failed(String hook, EvalException e) {
-            LOG.log(Level.WARNING, s.name() + ": " + hook + " failed: " + e.getMessageWithStack());
+            failures.warn(LOG, hook, s.name() + ": " + hook + " failed: " + e.getMessageWithStack(), null);
             return scriptError();
         }
+    }
+
+    /** What the proxy is told when {@code hook} gave no verdict: it ends what the hook was to judge, and logs it. */
+    private static HookFailedException unjudged(StarlarkScript s, String hook, EvalException e) {
+        return new HookFailedException(s.name(), s.name() + ": " + hook + " failed: " + e.getMessageWithStack());
+    }
+
+    private static HookFailedException interrupted(StarlarkScript s, String hook) {
+        Thread.currentThread().interrupt();
+        return new HookFailedException(s.name(), s.name() + ": " + hook + " was interrupted");
     }
 
     /** The answer to a request whose path a server may read as another one, not given to {@code filter_config}. */
@@ -957,7 +1002,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
      * org.microproxy.HttpProxyServerBootstrap#withFrameInterceptor} (live HTTP/2 and HTTP/3) or
      * {@link Http3FramePipeline#builder} (HTTP/3 streams relayed otherwise). Frames pass on
      * unchanged when the script in use (after
-     * a reload) has no {@code on_frame}, and when the call fails, which is logged.
+     * a reload) has no {@code on_frame}.
      *
      * @return the interceptor
      */
@@ -990,11 +1035,9 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             throw Starlark.errorf("on_frame must return None, True, False, a frame or a list of frames, not %s",
                     Starlark.type(r));
         } catch (EvalException e) {
-            LOG.log(Level.WARNING, s.name() + ": on_frame failed; passing the frame on: " + e.getMessageWithStack());
-            return frame;
+            throw unjudged(s, "on_frame", e);
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return frame;
+            throw interrupted(s, "on_frame");
         }
     }
 
@@ -1021,7 +1064,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
      * they can share {@code ctx.vars}. {@code on_udp_message} returns what to send on: {@code None}
      * or {@code True} for the message (as changed), {@code False} to drop it, or bytes, a string
      * or a message to send instead. A datagram passes on unchanged when the script in use has no
-     * {@code on_udp_message}, and when the call fails, which is logged.
+     * {@code on_udp_message}. A call that fails throws, and the proxy ends the flow.
      *
      * @return the interceptor
      */
@@ -1073,12 +1116,9 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 throw Starlark.errorf("on_udp_message must return None, True, False, bytes, a string or a message,"
                         + " not %s", Starlark.type(r));
             } catch (EvalException e) {
-                LOG.log(Level.WARNING, s.name() + ": on_udp_message failed; passing the datagram on: "
-                        + e.getMessageWithStack());
-                return message.data();
+                throw unjudged(s, "on_udp_message", e);
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return message.data();
+                throw interrupted(s, "on_udp_message");
             } finally {
                 f.lock.unlock();
             }
@@ -1092,14 +1132,16 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             if (s.defines("on_udp_end")) call(s, f, "on_udp_end", f.ctx);
         }
 
-        /** Calls a hook whose result does not matter; a failure is logged. */
+        /** Calls a hook that decides nothing. The failure of one that starts something is the proxy's to handle. */
         private void call(StarlarkScript s, UdpFlowState f, String hook, Object... args) {
             f.lock.lock();
             try {
                 s.call(f.flow, hook, f.mu, args);
             } catch (EvalException e) {
-                LOG.log(Level.WARNING, s.name() + ": " + hook + " failed: " + e.getMessageWithStack());
+                if (hook.endsWith("_start")) throw unjudged(s, hook, e);
+                failures.warn(LOG, hook, s.name() + ": " + hook + " failed: " + e.getMessageWithStack(), null);
             } catch (InterruptedException e) {
+                if (hook.endsWith("_start")) throw interrupted(s, hook);
                 Thread.currentThread().interrupt();
             } finally {
                 f.lock.unlock();
@@ -1133,8 +1175,8 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
      * stream and of datagrams, run one at a time, so they can share {@code ctx.vars}. {@code
      * on_quic_stream_data} and {@code on_quic_datagram} return what to send on: {@code None} or
      * {@code True} for the message (as changed), {@code False} to drop it, or bytes, a string or a
-     * message to send instead. Bytes pass on unchanged when the script in use has no such hook, and
-     * when the call fails, which is logged.
+     * message to send instead. Bytes pass on unchanged when the script in use has no such hook. A
+     * call that fails throws, and the proxy resets the stream, or closes a datagram's connection.
      *
      * <p>When the script defines {@code on_quic_message} as this is called, the interceptor also
      * overrides {@link QuicInterceptor#streamMessage}, so the streams that the proxy's {@link
@@ -1239,11 +1281,9 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 throw Starlark.errorf("%s must return None, True, False, bytes, a string or a message, not %s", hook,
                         Starlark.type(r));
             } catch (EvalException e) {
-                LOG.log(Level.WARNING, s.name() + ": " + hook + " failed; passing the bytes on: " + e.getMessageWithStack());
-                return data;
+                throw unjudged(s, hook, e);
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return data;
+                throw interrupted(s, hook);
             } finally {
                 c.lock.unlock();
             }
@@ -1272,14 +1312,16 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             call(s, c, context.flowContext(), "on_quic_end", new ScriptQuicContext(context, null, c.vars, why));
         }
 
-        /** Calls a hook whose result does not matter; a failure is logged. */
+        /** Calls a hook that decides nothing. The failure of one that starts something is the proxy's to handle. */
         private void call(StarlarkScript s, QuicConnectionState c, FlowContext flow, String hook, Object... args) {
             c.lock.lock();
             try {
                 s.call(flow, hook, c.mu, args);
             } catch (EvalException e) {
-                LOG.log(Level.WARNING, s.name() + ": " + hook + " failed: " + e.getMessageWithStack());
+                if (hook.endsWith("_start")) throw unjudged(s, hook, e);
+                failures.warn(LOG, hook, s.name() + ": " + hook + " failed: " + e.getMessageWithStack(), null);
             } catch (InterruptedException e) {
+                if (hook.endsWith("_start")) throw interrupted(s, hook);
                 Thread.currentThread().interrupt();
             } finally {
                 c.lock.unlock();
@@ -1310,12 +1352,9 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 }
                 return List.of(result(message, r));
             } catch (EvalException e) {
-                LOG.log(Level.WARNING, s.name() + ": on_quic_message failed; passing the message on: "
-                        + e.getMessageWithStack());
-                return List.of(message);
+                throw unjudged(s, "on_quic_message", e);
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return List.of(message);
+                throw interrupted(s, "on_quic_message");
             } finally {
                 c.lock.unlock();
             }
@@ -1352,7 +1391,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
      * org.microproxy.HttpProxyServerBootstrap#withTcpInterceptor}. The calls of one tunnel, which
      * come from a thread per direction, run one at a time, so they can share {@code ctx.vars}.
      * Bytes pass on unchanged when the script in use (after a reload) has no {@code
-     * on_tcp_message}, and when the call fails, which is logged.
+     * on_tcp_message}. A call that fails throws, and the proxy ends the tunnel.
      *
      * @return the interceptor
      */
@@ -1404,12 +1443,9 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
                 throw Starlark.errorf("on_tcp_message must return None, True, False, bytes, a string or a message,"
                         + " not %s", Starlark.type(r));
             } catch (EvalException e) {
-                LOG.log(Level.WARNING, s.name() + ": on_tcp_message failed; passing the bytes on: "
-                        + e.getMessageWithStack());
-                return message.data();
+                throw unjudged(s, "on_tcp_message", e);
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return message.data();
+                throw interrupted(s, "on_tcp_message");
             } finally {
                 t.lock.unlock();
             }
@@ -1433,14 +1469,16 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             if (s.defines("on_tcp_end")) call(s, t, "on_tcp_end", t.ctx);
         }
 
-        /** Calls a hook whose result does not matter; a failure is logged. */
+        /** Calls a hook that decides nothing. The failure of one that starts something is the proxy's to handle. */
         private void call(StarlarkScript s, TcpTunnel t, String hook, Object... args) {
             t.lock.lock();
             try {
                 s.call(t.flow, hook, t.mu, args);
             } catch (EvalException e) {
-                LOG.log(Level.WARNING, s.name() + ": " + hook + " failed: " + e.getMessageWithStack());
+                if (hook.endsWith("_start")) throw unjudged(s, hook, e);
+                failures.warn(LOG, hook, s.name() + ": " + hook + " failed: " + e.getMessageWithStack(), null);
             } catch (InterruptedException e) {
+                if (hook.endsWith("_start")) throw interrupted(s, hook);
                 Thread.currentThread().interrupt();
             } finally {
                 t.lock.unlock();
@@ -1499,7 +1537,8 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             throw Starlark.errorf("authenticate must return a user name, True, False, None or response(...), not %s",
                     Starlark.type(r));
         } catch (EvalException e) {
-            LOG.log(Level.WARNING, s.name() + ": authenticate failed; rejecting the request: " + e.getMessageWithStack());
+            failures.warn(LOG, "authenticate", s.name() + ": authenticate failed; rejecting the request: "
+                    + e.getMessageWithStack(), null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (RuntimeException e) {
@@ -1571,7 +1610,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
             }
         } catch (EvalException e) {
             chainedProxies.clear();
-            LOG.log(Level.WARNING, s.name() + ": upstream failed: " + e.getMessageWithStack());
+            failures.warn(LOG, "upstream", s.name() + ": upstream failed: " + e.getMessageWithStack(), null);
         } catch (InterruptedException e) {
             chainedProxies.clear();
             Thread.currentThread().interrupt();

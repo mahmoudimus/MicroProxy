@@ -16,7 +16,7 @@ def on_request(req, ctx):
     req.headers["X-Client"] = ctx.client_ip
 
 def on_response(req, res, ctx):
-    if res.text != None:
+    if res.has_text:
         res.text = res.text.replace("Example Domain", "Scripted Domain")
 
 def allow_mitm(req, ctx):
@@ -88,18 +88,20 @@ def buffer_response(req, res, ctx):
     return "json" in res.headers.get("Content-Type", "")
 
 def on_response(req, res, ctx):
-    if res.text != None:  # None: not JSON, so not asked for
+    if buffer_response(req, res, ctx):  # the same question: the body is here if it was asked for
         res.text = re.sub(r"\b[0-9]{13,16}\b", "[card]", res.text)
 ```
 
 A body over 10 MiB that the hook asked for is refused with a `502`, so none passes unmasked. To let large ones pass as they
-are, return `"if_fits"` instead of `True`.
+are, return `"if_fits"` instead of `True`. One that is not text, or not in the coding it names, fails `on_response`: the
+client gets a `500`, not the unmasked body. [Reading what is not there](#reading-what-is-not-there) says how to ask first.
 
 > **Take `Range` away from requests, or refuse a `206`.** A client can ask for an answer in parts. The script sees each part,
-> also of a body that is too large as a whole, but finds no number that is split across two of them.
+> also of a body that is too large as a whole, but finds no number or word that is split across two of them. The first two
+> lines of the example do it. A script that only looks for something, without `buffer_response`, needs them too.
 
-> **Without `buffer_response`, a large response passes unmasked.** Text is then read by itself, but a body over 10 MiB goes
-> to the client as it is, with a warning in the log. [Large bodies](../reference/starlark-api.md#large-bodies) has the details.
+> **Without `buffer_response`, only text of up to 10 MiB is read by itself.** Reading `res.text` of anything else fails the
+> hook, so the client gets a `500`. A hook that only looks at `res.headers` lets every body pass. [Large bodies](../reference/starlark-api.md#large-bodies) has the details.
 
 ## Deciding by the ClientHello
 
@@ -157,7 +159,7 @@ def upstream_policy(req, ctx):
 - Requests with a method that is not idempotent, such as `POST`, are never retried this way.
 - A dict with a retry key replaces the proxy's whole retry policy. What you leave out takes Envoy's default: one retry, with
   a wait of 25 to 250 ms.
-- A mistake in the dict is logged, and the request keeps the proxy's settings.
+- If the hook fails, or the dict has a mistake, the client gets `500`: the proxy's own limits could be looser.
 
 <details markdown>
 <summary>All keys, and what still applies</summary>
@@ -417,7 +419,7 @@ def on_request(req: Request, ctx: Context) -> Response | None:
 def on_websocket_message(msg: WebSocketMessage, ctx: Context) -> None:
     if msg.type == "text":
         sender = "client" if msg.from_client else "server"
-        log.info("%s %s: %s" % (ctx.vars["chat"], sender, cast(str, msg.text)))
+        log.info("%s %s: %s" % (ctx.vars["chat"], sender, msg.text))
     return None
 ```
 
@@ -426,9 +428,13 @@ def on_websocket_message(msg: WebSocketMessage, ctx: Context) -> None:
 - [`on_websocket_frame`](../reference/starlark-examples.md#on_websocket_frame) gets the request and each frame, pings included.
   With both hooks, frames go through it first.
 - A frame over `withMaxWebSocketFrameBufferSize` (1 MiB) arrives without its content and with `truncated` set. A script can
-  forward or drop it, not change it.
+  forward or drop it, not change it, and reading `frame.payload` or `frame.text` of it fails the hook.
 - A message over `withMaxWebSocketMessageSize` (16 MiB) closes the connection with code 1009.
-- If the hook fails, that is logged and the message goes on unchanged.
+- If the hook fails, nothing is sent and [the connection is closed](#errors-and-reloading), with code 1011.
+- `msg.text` of a message that is not UTF-8 fails the hook. `msg.payload` has its bytes, and `msg.has_text` tells before.
+- Pings, pongs and closes do not go through `on_websocket_message`. A ping can carry 125 bytes that only
+  `on_websocket_frame` sees.
+- `on_websocket_frame` sees each piece of a message by itself. A word split over two frames is not found.
 
 More in [WebSocket frames and messages](websockets.md#websocket-frames-and-messages).
 
@@ -462,7 +468,7 @@ Hide card numbers in both directions. A number split over two frames is not foun
 def on_frame(frame, ctx):
     if frame.type == "HEADERS":
         frame.headers.remove("content-length")  # redacting changes the body's length
-    elif frame.type == "DATA" and frame.text != None:
+    elif frame.type == "DATA" and frame.has_text:
         frame.text = re.sub(r"\b[0-9]{13,16}\b", "<card>", frame.text)
 ```
 
@@ -508,7 +514,7 @@ def on_frame(frame, ctx):
     elif frame.type == "HEADERS" and frame.direction == "to_client" and ":status" in frame.headers:
         frame.headers.remove("content-length")  # the DATA below changes the body's length
         frame.headers["x-h3-frame"] = "edited"
-    elif frame.type == "DATA" and frame.direction == "to_client" and frame.text != None:
+    elif frame.type == "DATA" and frame.direction == "to_client" and frame.has_text:
         frame.text = frame.text.replace("secret", "[redacted]")
 ```
 
@@ -545,13 +551,14 @@ def on_frame(frame, ctx):
         return None
     if frame.type == "HEADERS" and ":method" in frame.headers:
         frame.headers["x-seen-by"] = "MicroProxy"
-    elif frame.type == "DATA" and frame.text != None:
+    elif frame.type == "DATA" and frame.has_text:
         return [frame, h3.data(" (checked)")]
     elif frame.type == "SETTINGS":
         frame.settings["MAX_FIELD_SECTION_SIZE"] = 16384
 ```
 
-- If the hook fails, or returns something the protocol does not allow, that is logged and the frame goes on unchanged.
+- If the hook fails, or returns something the protocol does not allow, [the stream is reset](#errors-and-reloading). Other
+  streams of the connection go on.
 - Calls for different streams and directions run at the same time. There is no `ctx.vars`.
 - If you remove the hook and the script reloads, frames pass unchanged.
 
@@ -567,13 +574,14 @@ def on_tcp_message(msg, ctx):
     # The server's first message is its greeting.
     if not msg.from_client and not ctx.vars.get("greeted"):
         ctx.vars["greeted"] = True
-        if msg.text != None:
+        if msg.has_text:
             return msg.text.replace("ESMTP", "ESMTP (via MicroProxy)")
 ```
 
 Return `None` to pass the bytes on, `False` to drop them, or text or bytes to send instead.
 
-**TCP has no messages.** A call gets what one read returned: half a line, or several.
+**TCP has no messages.** A call gets what one read returned: half a line, or several. A word split over two reads is in neither, and the client decides how it sends.
+To stop something for certain, keep the bytes in `ctx.vars` until the line is whole.
 
 `ctx.send(from_client, data)` adds bytes as if that side had sent them. With `True` they go to the server. Answer a command in
 the server's place:
@@ -581,7 +589,7 @@ the server's place:
 ```python
 def on_tcp_message(msg, ctx):
     # Never let a POP3 client delete mail: answer DELE in the server's place.
-    if msg.from_client and msg.text != None and msg.text.upper().startswith("DELE "):
+    if msg.from_client and msg.text.upper().startswith("DELE "):
         ctx.send(False, "-ERR deleting is disabled here\r\n")
         return False
 ```
@@ -598,7 +606,7 @@ def on_tcp_start(ctx):
 def on_tcp_message(msg, ctx):
     # TCP has no message boundaries: keep a line's start until its end arrives.
     side = "C" if msg.from_client else "S"
-    lines = (ctx.vars.get(side, "") + (msg.text or "")).split("\n")
+    lines = (ctx.vars.get(side, "") + (msg.text if msg.has_text else "")).split("\n")
     for line in lines[:-1]:
         log.info("%s: %s" % (side, line.rstrip("\r")))
     ctx.vars[side] = lines[-1]
@@ -611,9 +619,9 @@ With types:
 
 ```python
 def on_tcp_message(msg: TcpMessage, ctx: TcpContext) -> TcpMessage | str | bool | None:
-    if msg.text == None:
+    if not msg.has_text:
         return None
-    text = cast(str, msg.text)
+    text = msg.text
     if msg.from_client:
         return msg.with_text(text.upper())
     ctx.vars["lines"] = ctx.vars.get("lines", 0) + text.count("\n")
@@ -623,7 +631,7 @@ def on_tcp_message(msg: TcpMessage, ctx: TcpContext) -> TcpMessage | str | bool 
 - From Java, with `script.definesTcpHooks()`: `bootstrap.withTcpInterceptor(script.tcpInterceptor())`.
 - The hooks must be in the script when it starts. Without them, tunnels stay on their fast path.
 - The hooks of one tunnel run one at a time.
-- If `on_tcp_message` fails or returns something else, that is logged and the bytes go on unchanged.
+- If `on_tcp_start` or `on_tcp_message` fails, or returns something else, [the tunnel is closed](#errors-and-reloading).
 - The fields of `msg` and `ctx` are in the [reference](../reference/starlark-api.md#tcp-udp-and-quic).
 
 </details>
@@ -638,7 +646,7 @@ def on_udp_start(ctx):
 
 def on_udp_message(msg, ctx):
     # Drop the client's datagrams that mention "blocked"; tag the target's answers.
-    if msg.text == None:
+    if not msg.from_client and not msg.has_text:
         return None
     if msg.from_client and "blocked" in msg.text:
         return False
@@ -689,7 +697,7 @@ def on_quic_start(ctx):
 
 def on_quic_stream_data(msg, ctx):
     # A stream is a byte stream, as TCP is: a message is whatever one read returned.
-    if not msg.from_client and msg.text != None:
+    if not msg.from_client and msg.has_text:
         return msg.text.replace("secret", "******")
 
 def on_quic_datagram(msg, ctx):
@@ -708,7 +716,7 @@ def quic_message_length(data):
 
 def on_quic_message(msg, ctx):
     # The message as quic_message_length cut it, its length byte included.
-    if msg.from_client and msg.text != None:
+    if msg.from_client and msg.has_text:
         return msg.text.upper()
 ```
 
@@ -723,7 +731,8 @@ If this function fails, the stream is reset. The message keeps its own prefix, a
   stream. The proxy writes the length prefix of what you return.
 - `ctx.send(from_client, data)` adds bytes to the stream, unframed. `ctx.send_datagram(from_client, data)` adds a datagram.
 - A message over `--quic-max-message-size` (1 MiB) resets the stream, with the code in `--quic-message-error-code` (2).
-- The hooks of one connection run one at a time. If one fails, that is logged and the bytes go on unchanged.
+- The hooks of one connection run one at a time. If one fails, [the stream is
+  reset](#errors-and-reloading), or the connection closed for a datagram.
 - From Java, with `script.definesQuicHooks()`: `bootstrap.withQuicInterceptor(script.quicInterceptor())`. It overrides
   `streamMessage` only when the script defines `on_quic_message`.
 
@@ -739,9 +748,8 @@ def on_request(req: Request, ctx: Context) -> Response | None:
     return None
 
 def on_response(req: Request, res: Response, ctx: Context) -> None:
-    if res.text != None:
-        text = cast(str, res.text)   # needed: the checker still sees `str | None`
-        res.text = text.replace("http://", "https://")
+    if res.has_text:
+        res.text = res.text.replace("http://", "https://")
 ```
 
 A misspelt field, such as `req.hots`, or a value of the wrong type stops the script from loading, with the line and column.
@@ -752,25 +760,101 @@ Functions without types are not checked, so you can add them one at a time.
 
 - `Request`, `Response`, `Headers`, `Context`, `ClientHello`, `Failure`, `Timings`, `WebSocketFrame`, `WebSocketMessage`,
   `Frame`, `FrameContext`, `TcpMessage`, `TcpContext`, `UdpMessage`, `UdpContext`, `QuicMessage`, `QuicContext`.
-- `str | None`: `text`, `ctx.user`, `res.source`, `failure.host`. `bytes | None`: `body`. `int | None`:
-  `res.upstream_status`. `float | None`: the fields of `ctx.timings`.
+- `str | None`: `ctx.user`, `res.source`, `failure.host`, and `text` of a `Frame`. `bytes | None`: `payload` of a `Frame`.
+  `int | None`: `res.upstream_status`. `float | None`: the fields of `ctx.timings`.
 - An argument of the wrong type fails the call.
 
 </details>
 
 ## Errors and reloading
 
-A hook that fails is logged with its stack trace. Then:
+**A hook that fails means no.** A hook fails when it has an error, runs out of its
+[time, steps or memory](../reference/starlark-api.md#script-budgets), returns something it may not, or
+[reads what is not there](#reading-what-is-not-there). What it was to judge is then not passed on:
 
-| Hook | What happens |
+| Hook that fails | What happens |
 |---|---|
-| `on_request`, `on_response`, `buffer_request`, `buffer_response`, `filter_config` | the client gets a `500` that says nothing about the script |
+| `on_request`, `on_response`, `buffer_request`, `buffer_response`, `filter_config`, `upstream_policy` | the client gets a `500` that says nothing about the script |
 | `upstream` | the client gets a `502` |
 | `authenticate` | the request is refused |
-| `allow_mitm`, `on_client_hello` | the connection stays closed |
+| `allow_mitm` | the `CONNECT` gets a `500` |
+| `on_client_hello` | the connection is closed; a QUIC flow is dropped |
+| `on_websocket_message`, `on_websocket_frame` | both sides get a close with code 1011 |
+| `on_tcp_start`, `on_tcp_message` | the tunnel is closed |
+| `on_udp_start`, `on_udp_message` | the flow is ended |
+| `on_quic_stream_data`, `on_quic_message` | the stream is reset, with the code of `--quic-message-error-code` |
+| `on_quic_start`, `on_quic_datagram` | the client's connection is closed |
+| `on_frame`, for `DATA` and `HEADERS` | the stream is reset; other streams go on |
+| `on_frame`, for a client's `SETTINGS` | the client's connection is closed |
 | `on_failure` | the `FailureResponder` or the proxy answers |
-| `upstream_policy` | the proxy's settings apply |
-| WebSocket, frame, TCP, UDP and QUIC hooks | the data goes on unchanged |
+| `on_tcp_end`, `on_udp_end`, `on_quic_end` | nothing: it is over |
+
+The log gets one line in ten seconds for each hook, with the stack trace and the number of failures it left out.
+`hooks.starlark.*` [counts them all](../reference/stats.md). The [access log](../observability/access-logs.md) has the flag `LR`
+and [details](../reference/response-flags.md) such as `tcp_hook_failed`.
+
+> **`--hook-failure-mode-allow` passes traffic on when its hook fails.** It is for scripts that only log or improve traffic. A
+> client can make most hooks fail, with bytes that are no text or with a long message. The proxy logs a warning when it
+> starts. The flag covers `allow_mitm`, `on_client_hello` and the hooks of WebSockets, frames, TCP, UDP and QUIC.
+
+### Reading what is not there
+
+Reading a body or a text that the script does not have fails the hook. A script that looks for something can then not
+mistake it for "not found":
+
+| Reading | Fails when | Ask first |
+|---|---|---|
+| `req.body`, `res.body` | it was not asked for, is over 10 MiB, or cannot be unpacked | `has_body`: the script holds a body, or there is none |
+| `req.text`, `res.text` | the same, or it is not valid in its charset (UTF-8 if none is named) | `has_text` |
+| `msg.text`, `frame.text` | the bytes are not valid UTF-8 | `has_text` |
+| `frame.payload` of a WebSocket frame | the frame is over 1 MiB | `truncated` |
+
+A failed `on_response` answers `500`. The `502` is for a body that `buffer_response` asked for and that is too large: then
+`on_response` does not run. `msg.payload` and `msg.data` always have the bytes. `res.headers.get("Content-Length")` may tell a body's size.
+
+**What can be read can not always be written.** A `204`, an answer to `HEAD` and one with an empty body have the text `""`, and
+`has_body` is true for them. Assigning `""` changes nothing. Assigning anything else to an answer without a body fails the hook,
+unless `buffer_response` asked for it. So change a body only when `buffer_response` asked for it, as
+[above](#hiding-data-in-responses).
+
+> **Do not skip a check with `has_text`.** `if msg.has_text and "secret" in msg.text` lets the word pass behind one byte that is
+> not UTF-8. Leave `has_text` out, or search the bytes: `b"secret" in msg.payload`.
+
+<details markdown>
+<summary>Other cases: large messages, broken framing, reloading</summary>
+
+| Case | What happens |
+|---|---|
+| a WebSocket message over 16 MiB, compressed or not | both sides get a close with code 1009 |
+| a WebSocket frame that the standard forbids: a length of more than 63 bits, an unknown opcode or bit | a close with code 1002 |
+| a server that agrees on a WebSocket extension the proxy does not know | the client gets a `502` |
+| a QUIC message over 1 MiB, or bytes at the end of a stream that are no whole message | the stream is reset |
+| the script is reloaded | a request, and the WebSocket it opened, keep the version they began with. TCP, UDP, QUIC and frame hooks use the new one from the next call |
+| the new version does not compile | the old one stays |
+| the new version has a hook of TCP, UDP, QUIC or frames less | the traffic passes: you took the hook away |
+| the new version has such a hook more | it does not run until the proxy restarts, and a warning says so |
+| `authenticate` is taken away | every request is refused |
+
+</details>
+
+### Rules on content
+
+| To stop a word or a pattern | Use | Not |
+|---|---|---|
+| in WebSocket messages | `on_websocket_message`, which sees them whole and unpacked | `on_websocket_frame`: a client may split a word over two frames, the second of type `"continuation"` |
+| in pings, pongs and closes | `on_websocket_frame`, with `frame.payload` | `on_websocket_message`, which does not see them |
+| in responses | `buffer_response` and `on_response`, with `Range` taken away in `on_request` | `on_response` alone: a client may fetch a body in parts (`206`) |
+| in requests | `buffer_request` and `on_request` | |
+| in TCP, or QUIC without framing | the bytes kept in `ctx.vars` until the line or message is whole | one call alone: a word may be split over two reads |
+
+### What a script cannot see
+
+- Without `--mitm`, HTTPS is a tunnel. `on_request` sees its `CONNECT` and nothing inside.
+- With `--mitm`, a client that sends neither TLS nor HTTP after its `CONNECT` gets a tunnel too. Only the TCP hooks see it.
+- With `--mitm`, TLS that offers only protocols other than HTTP is tunnelled closed, unless the script has a TCP hook.
+- The WebSocket hooks see WebSockets. Two programs that agree on a code of their own can hide anything in any protocol.
+
+### Reloading
 
 - The script is read again when the file changes, checked at most once a second. If the new version does not compile, that is
   logged and the old one stays. `--script-no-reload` turns this off.

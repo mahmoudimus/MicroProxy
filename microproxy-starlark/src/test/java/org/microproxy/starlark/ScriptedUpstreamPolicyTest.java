@@ -187,9 +187,9 @@ class ScriptedUpstreamPolicyTest {
     }
 
     @Test
-    void aDictTheProxyCannotReadFailsTheHookAndTheProxysPolicyStands() throws Exception {
+    void aDictTheProxyCannotReadFailsTheHookAndTheRequest() throws Exception {
         Origin origin = origin();
-        // Each would turn retries off if it were read; instead each fails the hook.
+        // Each fails the hook: whatever limit it was to set, the request does not go on without it.
         HttpProxyServer proxy = start("""
                 def upstream_policy(req, ctx):
                     if req.path == "/unknown":
@@ -211,10 +211,9 @@ class ScriptedUpstreamPolicyTest {
         List<String> paths = List.of("/unknown", "/type", "/name", "/negative", "/code", "/list", "/error");
         for (String path : paths) {
             HttpResponse<String> response = get(proxy, origin.url(path));
-            assertEquals(200, response.statusCode(), path + ": retried by the proxy's policy: " + response.body());
+            assertEquals(500, response.statusCode(), path + ": " + response.body());
         }
-        assertEquals(paths.size(), stat("upstream_rq_retry"));
-        assertEquals(2 * paths.size(), origin.arrivals.get());
+        assertEquals(0, origin.arrivals.get());
     }
 
     @Test

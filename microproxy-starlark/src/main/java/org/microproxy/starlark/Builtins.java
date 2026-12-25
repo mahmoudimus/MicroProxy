@@ -113,6 +113,27 @@ final class Builtins {
         return value;
     }
 
+    /**
+     * {@code data} as text. It fails when that is not valid UTF-8, rather than giving the script
+     * something else than what was sent: {@code has_text} tells beforehand.
+     */
+    static String text(byte[] data) throws EvalException {
+        String text = textOrNull(data);
+        if (text == null) {
+            throw Starlark.errorf("text is not available: the content is not valid UTF-8 (has_text tells beforehand)");
+        }
+        return text;
+    }
+
+    /** {@code data} as text, or null when it is not valid UTF-8. */
+    static String textOrNull(byte[] data) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(data)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return null;
+        }
+    }
+
     static byte[] bytes(Object data, String what) throws EvalException {
         if (data instanceof String s) return s.getBytes(StandardCharsets.UTF_8);
         if (data instanceof StarlarkBytes b) return b.toByteArray();

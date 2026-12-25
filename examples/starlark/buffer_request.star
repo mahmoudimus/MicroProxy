@@ -12,8 +12,7 @@ def buffer_request(req, ctx):
     return True  # hold every body until it is whole; one over 10 MiB is refused with 413
 
 def on_request(req, ctx):
-    # None: no body, or one that was not buffered.
-    if req.body != None and b"PRIVATE KEY-----" in req.body:
+    if req.has_body and b"PRIVATE KEY-----" in req.body:
         log.warn("%s tried to upload a private key to %s" % (ctx.client_ip, req.host))
         return response(403, "refused: this upload holds a private key\n")
     return None

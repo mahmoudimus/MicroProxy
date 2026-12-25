@@ -192,7 +192,7 @@ class ProtoModulesTest {
                 return res.headers.get("content-type", "").startswith("application/grpc")
 
             def on_response(req, res, ctx):
-                if res.body == None:
+                if not res.has_body:
                     return None
                 encoding = res.headers.get("grpc-encoding")
                 messages = grpc.decode(res.body, encoding=encoding)

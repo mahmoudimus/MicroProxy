@@ -20,12 +20,11 @@ import org.microproxy.thirdparty.starlark.syntax.Types;
  */
 final class ScriptType extends StarlarkType {
 
-    /**
-     * Bodies (and frame payloads) are {@code None} when they were streamed rather than buffered, or
-     * the frame has none.
-     */
-    private static final StarlarkType BODY = Types.union(
-            Starlark.getStarlarkType(StarlarkBytes.of(null, new byte[0]), StarlarkSemantics.DEFAULT), Types.NONE);
+    private static final StarlarkType BYTES =
+            Starlark.getStarlarkType(StarlarkBytes.of(null, new byte[0]), StarlarkSemantics.DEFAULT);
+
+    /** What an HTTP/2 or HTTP/3 frame's fields are when its type may have none. */
+    private static final StarlarkType BODY = Types.union(BYTES, Types.NONE);
 
     private static final StarlarkType TEXT = Types.union(Types.STR, Types.NONE);
 
@@ -42,8 +41,10 @@ final class ScriptType extends StarlarkType {
             .put("path", Types.STR)
             .put("query", Types.STR)
             .put("headers", HEADERS)
-            .put("body", BODY)
-            .put("text", TEXT)
+            .put("body", BYTES)
+            .put("text", Types.STR)
+            .put("has_body", Types.BOOL)
+            .put("has_text", Types.BOOL)
             .put("http_version", Types.STR)
             .put("mirror", Types.union(Types.BOOL, Types.STR, Types.NONE))
             .buildOrThrow(), true);
@@ -54,8 +55,10 @@ final class ScriptType extends StarlarkType {
             "status", Types.INT,
             "reason", Types.STR,
             "headers", HEADERS,
-            "body", BODY,
-            "text", TEXT,
+            "body", BYTES,
+            "text", Types.STR,
+            "has_body", Types.BOOL,
+            "has_text", Types.BOOL,
             "source", Types.union(Types.STR, Types.NONE),
             "upstream_status", Types.union(Types.INT, Types.NONE)), true);
 
@@ -117,8 +120,9 @@ final class ScriptType extends StarlarkType {
             .put("from_client", Types.BOOL)
             .put("truncated", Types.BOOL)
             .put("length", Types.INT)
-            .put("text", TEXT)
-            .put("payload", BODY)
+            .put("text", Types.STR)
+            .put("has_text", Types.BOOL)
+            .put("payload", BYTES)
             .buildOrThrow(), true);
 
     /** A whole WebSocket message ({@code on_websocket_message}); named {@code WebSocketMessage}. */
@@ -127,8 +131,9 @@ final class ScriptType extends StarlarkType {
                     "type", Types.STR,
                     "from_client", Types.BOOL,
                     "length", Types.INT,
-                    "text", TEXT,
-                    "payload", Starlark.getStarlarkType(StarlarkBytes.of(null, new byte[0]), StarlarkSemantics.DEFAULT)),
+                    "text", Types.STR,
+                    "has_text", Types.BOOL,
+                    "payload", BYTES),
             true);
 
     private static final StarlarkType INT_OR_NONE = Types.union(Types.INT, Types.NONE);
@@ -144,6 +149,7 @@ final class ScriptType extends StarlarkType {
             .put("ack", Types.BOOL)
             .put("payload", BODY)
             .put("text", TEXT)
+            .put("has_text", Types.BOOL)
             .put("headers", Types.union(HEADERS, Types.NONE))
             .put("settings", Types.union(Types.dict(Types.STR, Types.INT), Types.NONE))
             .put("error_code", INT_OR_NONE)
@@ -162,8 +168,9 @@ final class ScriptType extends StarlarkType {
 
     /** Bytes of a raw TCP tunnel ({@code on_tcp_message}); named {@code TcpMessage}. */
     static final ScriptType TCP_MESSAGE = new ScriptType("TcpMessage", ScriptTcpMessage.class, ImmutableMap.of(
-            "data", Starlark.getStarlarkType(StarlarkBytes.of(null, new byte[0]), StarlarkSemantics.DEFAULT),
-            "text", TEXT,
+            "data", BYTES,
+            "text", Types.STR,
+            "has_text", Types.BOOL,
             "from_client", Types.BOOL,
             "timestamp", Types.FLOAT), true);
 
@@ -184,8 +191,9 @@ final class ScriptType extends StarlarkType {
 
     /** One datagram of a UDP flow ({@code on_udp_message}); named {@code UdpMessage}. */
     static final ScriptType UDP_MESSAGE = new ScriptType("UdpMessage", ScriptUdpMessage.class, ImmutableMap.of(
-            "data", Starlark.getStarlarkType(StarlarkBytes.of(null, new byte[0]), StarlarkSemantics.DEFAULT),
-            "text", TEXT,
+            "data", BYTES,
+            "text", Types.STR,
+            "has_text", Types.BOOL,
             "from_client", Types.BOOL,
             "timestamp", Types.FLOAT), true);
 
@@ -206,8 +214,9 @@ final class ScriptType extends StarlarkType {
      * {@code on_quic_datagram}); named {@code QuicMessage}.
      */
     static final ScriptType QUIC_MESSAGE = new ScriptType("QuicMessage", ScriptQuicMessage.class, ImmutableMap.of(
-            "data", Starlark.getStarlarkType(StarlarkBytes.of(null, new byte[0]), StarlarkSemantics.DEFAULT),
-            "text", TEXT,
+            "data", BYTES,
+            "text", Types.STR,
+            "has_text", Types.BOOL,
             "from_client", Types.BOOL,
             "stream_id", INT_OR_NONE,
             "timestamp", Types.FLOAT), true);

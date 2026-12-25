@@ -63,7 +63,7 @@ class LauncherScriptTest {
         Files.writeString(tcp, """
                 def on_tcp_message(msg, ctx):
                     if not msg.from_client:
-                        return msg.text.replace("ready", "scripted") if msg.text != None else None
+                        return msg.text.replace("ready", "scripted") if msg.has_text else None
                 """);
         Path http = dir.resolve("http.star");
         Files.writeString(http, """

@@ -8,7 +8,7 @@
 #        `dropped a command from 127.0.0.1`.
 
 def on_websocket_frame(req, frame, ctx):
-    if frame.from_client and frame.type == "text" and (frame.text or "").startswith("/"):
+    if frame.from_client and frame.type == "text" and frame.payload[:1] == b"/":
         log.warn("dropped a command from %s on %s" % (ctx.client_ip, req.path))
         return False
     return None  # pass it on

@@ -51,9 +51,8 @@ class TypedScriptTest {
 
                     def on_response(req: Request, resp: Response, ctx: Context) -> None:
                         resp.headers["X-Status"] = str(resp.status)
-                        if resp.text != None:
-                            text = cast(str, resp.text)  # the checker does not narrow `str | None`
-                            resp.text = text.replace("method", "METHOD")
+                        if resp.has_text:
+                            resp.text = resp.text.replace("method", "METHOD")
                     """, "typed.star").build();
             proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(script).start();
             HttpResponse<String> ok = get(client(proxy), url(origin, "/hello"));
@@ -100,9 +99,9 @@ class TypedScriptTest {
         assertTrue(error.contains("declares return type 'str' but may return 'int'"), error);
         error = loadError("""
                 def on_response(req: Request, resp: Response, ctx: Context):
-                    resp.text = resp.text.upper()
+                    resp.text = ctx.user.upper()
                 """);
-        assertTrue(error.contains("'resp.text' of type 'str | None' does not have field 'upper'"), error);
+        assertTrue(error.contains("'ctx.user' of type 'str | None' does not have field 'upper'"), error);
     }
 
     @Test
