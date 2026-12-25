@@ -219,6 +219,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * drain timeout. Unlike {@link #goingAway}, the streams already reserved may still be opened.
      */
     private UpstreamConnectionLimits.Reason retired;
+    /** When its age began ({@link #startAge}, {@link System#nanoTime()}); null before, and without a limit on it. Guarded by stateLock. */
+    private Long agedFrom;
     /** Taken out of service with no streams ({@link #retireUnused}). Guarded by stateLock. */
     private boolean unused;
     /**
@@ -618,16 +620,29 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         watchdog = ticking;
         // (Closed meanwhile, before there was one to cancel: it would keep the connection for good.)
         if (closing.get()) ticking.cancel(false);
+        origins.closing.start(server.name + (toProxy ? "-h2-proxy-" : tunnel ? "-h2-tunnel-" : "-h2-upstream-")
+                + carrier.hostAndPort, this::run);
+    }
+
+    /**
+     * Starts the connection's age, for the upstream max_connection_duration: once the exchange it was
+     * made for has its stream, which it would not get if the server took that long to send its SETTINGS.
+     */
+    void startAge() {
         UpstreamConnectionLimits limits = server.upstreamLimits;
         // (An agent's tunnel is the relay's only way to it: the upstream connection limits, for
         // connections the proxy makes and can make again, do not retire it.)
-        if (!tunnel && limits.maxDurationNanos() > 0) {
-            lifetime = UpstreamConnectionLimits.schedule(() -> retire(UpstreamConnectionLimits.Reason.MAX_DURATION),
-                    limits.untilExpiry(carrier.openedAt, System.nanoTime()));
-            if (closed) lifetime.cancel(false);
+        if (tunnel || limits.maxDurationNanos() == 0) return;
+        long now = System.nanoTime();
+        stateLock.lock();
+        try {
+            agedFrom = now;
+        } finally {
+            stateLock.unlock();
         }
-        origins.closing.start(server.name + (toProxy ? "-h2-proxy-" : tunnel ? "-h2-tunnel-" : "-h2-upstream-")
-                + carrier.hostAndPort, this::run);
+        lifetime = UpstreamConnectionLimits.schedule(() -> retire(UpstreamConnectionLimits.Reason.MAX_DURATION),
+                limits.untilExpiry(now, now));
+        if (closed) lifetime.cancel(false);
     }
 
     private static String describe(long limit) {
@@ -1189,7 +1204,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         stateLock.lock();
         try {
             if (goingAway || closed || ending || retired != null || unused) return null;
-            if (!tunnel && limits.expired(carrier.openedAt, System.nanoTime())) {
+            if (agedFrom != null && limits.expired(agedFrom, System.nanoTime())) {
                 retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
             } else if (reserved < peerSettings.maxConcurrentStreams()) {
                 reserved++;

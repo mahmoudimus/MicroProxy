@@ -75,10 +75,9 @@ final class Http3UpstreamConnection extends Http3Endpoint {
      */
     final TrackedBytes tracked;
 
-    /** When the connection was made ({@link System#nanoTime()}), for the upstream max_connection_duration. */
-    private final long openedAt = System.nanoTime();
-
     // Guarded by stateLock.
+    /** When its age began ({@link #startAge}, {@link System#nanoTime()}); null before, and without a limit on it. */
+    private Long agedFrom;
     private final Map<Long, Http3UpstreamStream> streams = new HashMap<>();
     /** Streams being opened ({@link #open}), not in {@link #streams} yet. */
     private int opening;
@@ -144,12 +143,26 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     void begin() throws IOException {
         start();
         Thread.ofVirtual().name(server.name + "-h3-upstream-" + hostAndPort).start(this::acceptStreams);
+    }
+
+    /**
+     * Starts the connection's age, for the upstream max_connection_duration, unless it has begun: once
+     * the exchange that made it has taken a stream, which it could not on one too old, or goes without.
+     */
+    void startAge() {
         UpstreamConnectionLimits limits = server.upstreamLimits;
-        if (limits.maxDurationNanos() > 0) {
-            lifetime = UpstreamConnectionLimits.schedule(() -> retire(UpstreamConnectionLimits.Reason.MAX_DURATION),
-                    limits.untilExpiry(openedAt, System.nanoTime()));
-            if (closed) lifetime.cancel(false);
+        if (limits.maxDurationNanos() == 0) return;
+        long now = System.nanoTime();
+        stateLock.lock();
+        try {
+            if (agedFrom != null) return;
+            agedFrom = now;
+        } finally {
+            stateLock.unlock();
         }
+        lifetime = UpstreamConnectionLimits.schedule(() -> retire(UpstreamConnectionLimits.Reason.MAX_DURATION),
+                limits.untilExpiry(now, now));
+        if (closed) lifetime.cancel(false);
     }
 
     /**
@@ -313,6 +326,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
             throw new Unprocessed("the QUIC handshake with " + hostAndPort + " is not complete");
         }
         take();
+        // (Before the wait for a stream, which nothing else may end: a server need not grant any.)
+        startAge();
         boolean opened = false;
         try {
             QuicStream s = openStream(left);
@@ -413,7 +428,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         try {
             if (retired != null) {
                 refused = true;
-            } else if (limits.expired(openedAt, System.nanoTime())) {
+            } else if (agedFrom != null && limits.expired(agedFrom, System.nanoTime())) {
                 retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
                 refused = true;
             } else {

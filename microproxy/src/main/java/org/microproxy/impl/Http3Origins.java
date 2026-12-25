@@ -276,7 +276,10 @@ final class Http3Origins {
                 }
                 made = c != null;
                 // (Too late for this exchange: a stream would count against the connection's limits.)
-                if (limit != left && left.getAsLong() <= 0) return null;
+                if (limit != left && left.getAsLong() <= 0) {
+                    if (made) c.startAge();
+                    return null;
+                }
                 // (If it was to replace a tired one, that one goes on.)
                 if (c == null) c = usable(connectionKey);
                 if (c == null) return tcpFallback(left);
@@ -295,6 +298,8 @@ final class Http3Origins {
             } catch (IOException e) {
                 LOG.log(Level.DEBUG, log + "no HTTP/3 stream to " + hostAndPort + ": " + e.getMessage() + "; going over TCP");
                 return tcpFallback(left);
+            } finally {
+                if (made) c.startAge();
             }
         }
     }

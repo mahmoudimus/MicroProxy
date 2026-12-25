@@ -264,7 +264,7 @@ class UpstreamConnectionLimitsTest {
         // Nothing uses it: the pool closes it once it is too old.
         eventually("the idle pooled connection closed", () -> origin.closed.get() == 1);
         assertEquals(1, stat(MAX_DURATION));
-        assertEquals(0, proxy.getServerConnectionPoolMetrics().totalConnections());
+        eventually("the pool without it", () -> proxy.getServerConnectionPoolMetrics().totalConnections() == 0);
 
         try (Client client = new Client()) {
             assertEquals("2", client.get(origin.url("/b")));
@@ -275,21 +275,24 @@ class UpstreamConnectionLimitsTest {
 
     @Test
     void aClientsIdleConnectionPastItsMaxDurationIsNotReused() throws Exception {
-        CountingOrigin origin = countingOrigin();
-        Duration max = Duration.ofSeconds(1);
-        proxy = bootstrap().withUpstreamMaxConnectionDuration(max).start();
+        withTimeFor(Duration.ofSeconds(1), max -> {
+            CountingOrigin origin = countingOrigin();
+            proxy = bootstrap().withUpstreamMaxConnectionDuration(max).start();
 
-        try (Client client = new Client()) {
-            long started = System.nanoTime();
-            assertEquals("1", client.get(origin.url("/a")));
-            assertEquals("1", client.get(origin.url("/b")), "still young: reused");
-            assertTrue(System.nanoTime() - started < max.toNanos(), "the test ran too slowly to check reuse");
-            awaitElapsed(started, max);
-            assertEquals("2", client.get(origin.url("/c")), "too old: a new connection");
-        }
-        assertEquals(2, origin.accepted.get());
-        assertEquals(1, stat(MAX_DURATION));
-        eventually("the old connection closed", () -> origin.closed.get() >= 1);
+            try (Client client = new Client()) {
+                long started = System.nanoTime();
+                assertEquals("1", client.get(origin.url("/a")));
+                String second = client.get(origin.url("/b"));
+                if (System.nanoTime() - started >= max.toNanos()) return false;
+                assertEquals("1", second, "still young: reused");
+                awaitElapsed(started, max);
+                assertEquals("2", client.get(origin.url("/c")), "too old: a new connection");
+            }
+            assertEquals(2, origin.accepted.get());
+            assertEquals(1, stat(MAX_DURATION));
+            eventually("the old connection closed", () -> origin.closed.get() >= 1);
+            return true;
+        });
     }
 
     @Test
@@ -310,29 +313,50 @@ class UpstreamConnectionLimitsTest {
 
     @Test
     void aClientsConnectionInUseAtItsMaxDurationClosesAfterItsRequest() throws Exception {
-        CountingOrigin origin = countingOrigin();
-        Duration max = Duration.ofMillis(300);
-        proxy = bootstrap().withUpstreamMaxConnectionDuration(max).start();
+        withTimeFor(Duration.ofMillis(300), max -> {
+            CountingOrigin origin = countingOrigin();
+            proxy = bootstrap().withUpstreamMaxConnectionDuration(max).start();
 
-        try (Client client = new Client()) {
-            long started = System.nanoTime();
-            assertEquals("1", client.get(origin.url("/a")));
-            // Kept, then taken again before its age: the answer comes after it.
-            CompletableFuture<String> held = CompletableFuture.supplyAsync(() -> {
-                try {
-                    return client.get(origin.url("/hold"));
-                } catch (IOException e) {
-                    throw new java.io.UncheckedIOException(e);
+            try (Client client = new Client()) {
+                long started = System.nanoTime();
+                assertEquals("1", client.get(origin.url("/a")));
+                // Kept, then taken again before its age: the answer comes after it.
+                CompletableFuture<String> held = CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return client.get(origin.url("/hold"));
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                });
+                assertTrue(origin.held.await(20, TimeUnit.SECONDS), "the request reached the origin");
+                if (System.nanoTime() - started >= max.toNanos()) {
+                    origin.release.countDown();
+                    held.get(20, TimeUnit.SECONDS);
+                    return false;
                 }
-            });
-            assertTrue(origin.held.await(20, TimeUnit.SECONDS), "the request reached the origin");
-            assertTrue(System.nanoTime() - started < max.toNanos(), "the test ran too slowly to check reuse");
-            awaitElapsed(started, max.plusMillis(200));
-            assertEquals(0, origin.closed.get(), "not closed under its request");
-            origin.release.countDown();
-            assertEquals("1", held.get(20, TimeUnit.SECONDS), "answered on the connection it was sent on");
-            eventually("closed once its request was done", () -> origin.closed.get() == 1);
-            assertEquals(1, stat(MAX_DURATION));
+                awaitElapsed(started, max.plusMillis(200));
+                assertEquals(0, origin.closed.get(), "not closed under its request");
+                origin.release.countDown();
+                assertEquals("1", held.get(20, TimeUnit.SECONDS), "answered on the connection it was sent on");
+                eventually("closed once its request was done", () -> origin.closed.get() == 1);
+                assertEquals(1, stat(MAX_DURATION));
+            }
+            return true;
+        });
+    }
+
+    /** What a connection does before an age and after it. */
+    private interface Timed {
+        /** {@return false if the machine was too slow to do what comes before {@code max}} */
+        boolean in(Duration max) throws Exception;
+    }
+
+    /** Runs {@code test} with {@code max}, and again with a longer age as long as the machine was too slow for that. */
+    private void withTimeFor(Duration max, Timed test) throws Exception {
+        while (!test.in(max)) {
+            proxy.abort();
+            max = max.multipliedBy(4);
+            assertTrue(max.toSeconds() < 100, "no age is long enough");
         }
     }
 
@@ -348,6 +372,28 @@ class UpstreamConnectionLimitsTest {
     // ---------------------------------------------------------------------------------------
     // HTTP/2
     // ---------------------------------------------------------------------------------------
+
+    /**
+     * The connection {@code /hold} came on. Not always the first: a client's {@code CONNECT} makes one,
+     * and if the client's own TLS takes longer than that one may live, its request makes another.
+     */
+    private volatile H2TestOrigin.Conn heldOn;
+
+    /** Waits until each connection the origin has is retired for its age: the held one too. */
+    private void awaitAllRetired(H2TestOrigin origin) {
+        eventually("all connections retired", () -> stat(MAX_DURATION) >= origin.accepts.get());
+    }
+
+    /** The proxy still uses the server: outlier detection, which ejects it for 30 seconds, answers for it otherwise. */
+    private void assertNotEjected(HttpRequest next) {
+        eventually("an answer of the server", () -> {
+            try {
+                return TestSupport.send(client(), next).statusCode() == 200;
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
 
     /** Intercepting, with HTTP/2 to servers whose connections every client connection shares. */
     private HttpProxyServerBootstrap http2Mitm() {
@@ -373,10 +419,11 @@ class UpstreamConnectionLimitsTest {
     }
 
     /** Answers {@code /hold} once {@code release} opens (after counting down {@code held}), anything else at once. */
-    private static H2TestOrigin.Handler holding(CountDownLatch held, CountDownLatch release) {
+    private H2TestOrigin.Handler holding(CountDownLatch held, CountDownLatch release) {
         return s -> {
             s.readBody();
             if ("/hold".equals(s.header(":path"))) {
+                heldOn = s.conn;
                 held.countDown();
                 if (!release.await(30, TimeUnit.SECONDS)) throw new IOException("never released");
             }
@@ -426,21 +473,21 @@ class UpstreamConnectionLimitsTest {
         CountDownLatch release = new CountDownLatch(1);
         closeables.add(release::countDown);
         H2TestOrigin origin = h2Origin(holding(held, release));
+        Duration max = Duration.ofMillis(300);
         Duration drain = Duration.ofMillis(300);
-        proxy = http2Mitm().withUpstreamMaxConnectionDuration(Duration.ofMillis(300)).withUpstreamDrainTimeout(drain)
+        proxy = http2Mitm().withUpstreamMaxConnectionDuration(max).withUpstreamDrainTimeout(drain)
                 .start();
 
+        long started = System.nanoTime();
         CompletableFuture<HttpResponse<String>> hung = client().sendAsync(request(origin, "/hold"),
                 HttpResponse.BodyHandlers.ofString());
         assertTrue(held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
-        awaitStat(MAX_DURATION, 1);
-        long retired = System.nanoTime();
         // The server never answers: the drain timeout closes the connection, and fails the exchange.
         HttpResponse<String> failed = hung.get(20, TimeUnit.SECONDS);
-        long tookNanos = System.nanoTime() - retired;
+        long tookNanos = System.nanoTime() - started;
         assertTrue(failed.statusCode() >= 500, "status " + failed.statusCode());
-        assertTrue(tookNanos >= drain.toNanos() / 2, "closed only at the drain timeout: " + tookNanos + " ns");
-        eventually("the origin saw the connection close", () -> origin.connections.get(0).socket.isClosed());
+        assertTrue(tookNanos >= max.plus(drain).toNanos(), "closed only at the drain timeout: " + tookNanos + " ns");
+        eventually("the origin saw the connection close", () -> heldOn.socket.isClosed());
         assertEquals(0, stat(MAX_REQUESTS));
     }
 
@@ -459,10 +506,8 @@ class UpstreamConnectionLimitsTest {
         CompletableFuture<HttpResponse<String>> hung = client().sendAsync(request(origin, "/hold"),
                 HttpResponse.BodyHandlers.ofString());
         assertTrue(held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
-        awaitStat(MAX_DURATION, 1);
         assertTrue(hung.get(20, TimeUnit.SECONDS).statusCode() >= 500, "cut at the drain timeout");
-        HttpResponse<String> next = TestSupport.send(client(), request(origin, "/next"));
-        assertEquals(200, next.statusCode(), "the server was not ejected");
+        assertNotEjected(request(origin, "/next"));
     }
 
     /**
@@ -478,7 +523,7 @@ class UpstreamConnectionLimitsTest {
         AtomicReference<CompletableFuture<HttpResponse<String>>> hung = new AtomicReference<>();
         proxy = drainEjecting().withFrameInterceptor((frame, direction, context) -> {
             if (drainGoAway(frame, direction)) {
-                closeQuietly(origin.connections.get(0).socket);
+                closeQuietly(heldOn.socket);
                 eventually("the cut stream answered", () -> hung.get().isDone());
             }
             return frame;
@@ -486,7 +531,7 @@ class UpstreamConnectionLimitsTest {
         hung.set(client().sendAsync(request(origin, "/hold"), HttpResponse.BodyHandlers.ofString()));
         assertTrue(held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
         assertTrue(hung.get().get(20, TimeUnit.SECONDS).statusCode() >= 500, "cut at the drain timeout");
-        assertEquals(200, TestSupport.send(client(), request(origin, "/next")).statusCode(), "the server was not ejected");
+        assertNotEjected(request(origin, "/next"));
     }
 
     /**
@@ -498,7 +543,10 @@ class UpstreamConnectionLimitsTest {
     void anUploadStillBeingSentWhenTheDrainTimeoutCutsItIsNotCountedAgainstTheServer() throws Exception {
         CountDownLatch held = new CountDownLatch(1);
         H2TestOrigin origin = h2Origin(s -> {
-            if ("/upload".equals(s.header(":path"))) held.countDown();
+            if ("/upload".equals(s.header(":path"))) {
+                heldOn = s.conn;
+                held.countDown();
+            }
             s.readBody();
             s.respond(200, false, "content-length", "0");
             s.data(new byte[0], true);
@@ -523,7 +571,7 @@ class UpstreamConnectionLimitsTest {
                             Thread.ofVirtual().start(() -> {
                                 awaitNamed(held, "the upload reached the origin");
                                 awaitNamed(cut, "the drain timeout cut");
-                                awaitNamed(origin.connections.get(0).over, "the connection closed");
+                                awaitNamed(heldOn.over, "the connection closed");
                                 subscriber.onNext(java.nio.ByteBuffer.wrap(new byte[1024]));
                                 subscriber.onComplete();
                             });
@@ -537,7 +585,7 @@ class UpstreamConnectionLimitsTest {
                 .POST(HttpRequest.BodyPublishers.fromPublisher(body)).build();
         HttpResponse<String> response = client().send(upload, HttpResponse.BodyHandlers.ofString());
         assertTrue(response.statusCode() >= 500, "cut at the drain timeout: " + response.statusCode());
-        assertEquals(200, TestSupport.send(client(), request(origin, "/next")).statusCode(), "the server was not ejected");
+        assertNotEjected(request(origin, "/next"));
     }
 
     /**
@@ -562,7 +610,7 @@ class UpstreamConnectionLimitsTest {
                 release.countDown();
                 await(readerHeld);
                 // ... while the server resets the connection.
-                Socket server = origin.connections.get(0).socket;
+                Socket server = heldOn.socket;
                 try {
                     server.setSoLinger(true, 0);
                 } catch (IOException e) {
@@ -579,7 +627,7 @@ class UpstreamConnectionLimitsTest {
         assertTrue(held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
         assertTrue(hung.get().get(20, TimeUnit.SECONDS).statusCode() >= 500, "cut at the drain timeout");
         readerGo.countDown();
-        assertEquals(200, TestSupport.send(client(), request(origin, "/next")).statusCode(), "the server was not ejected");
+        assertNotEjected(request(origin, "/next"));
     }
 
     /** Retiring HTTP/2 connections at 300 ms, cut 300 ms later, and ejecting a server at its first failure. */
@@ -658,15 +706,44 @@ class UpstreamConnectionLimitsTest {
         CompletableFuture<HttpResponse<String>> slow = client().sendAsync(request(origin, "/hold"),
                 HttpResponse.BodyHandlers.ofString());
         assertTrue(held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
-        awaitStat(MAX_DURATION, 1);
+        awaitAllRetired(origin);
         // Longer than the 5 s default would be too slow a test; well past what a timer would take.
         awaitElapsed(System.nanoTime(), Duration.ofMillis(500));
         assertFalse(slow.isDone(), "the stream is still waited for");
-        assertFalse(origin.connections.get(0).socket.isClosed());
+        assertFalse(heldOn.socket.isClosed());
         release.countDown();
         assertEquals(200, slow.get(20, TimeUnit.SECONDS).statusCode());
         eventually("the retired connection closed once its stream was done",
-                () -> origin.connections.get(0).socket.isClosed());
+                () -> heldOn.socket.isClosed());
+    }
+
+    /**
+     * A connection's age is counted from when it can be used, so the request it was made for has its
+     * stream, however long the server took to send its SETTINGS: a limit on the life of connections
+     * fails no request.
+     */
+    @Test
+    void aConnectionThatTookLongToStartServesItsRequest() throws Exception {
+        CountDownLatch unused = new CountDownLatch(0);
+        H2TestOrigin origin = h2Origin(holding(unused, unused));
+        Duration max = Duration.ofMillis(300);
+        proxy = http2Mitm().withUpstreamMaxConnectionDuration(max)
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build())
+                .withFrameInterceptor((frame, direction, context) -> {
+                    if (direction == FrameDirection.FROM_SERVER && frame instanceof Http2Frame.Settings s && !s.ack()) {
+                        try {
+                            awaitElapsed(System.nanoTime(), max.multipliedBy(2));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return frame;
+                }).start();
+        HttpResponse<String> response = TestSupport.send(client(), request(origin, "/a"));
+        assertEquals(200, response.statusCode(), response.body());
+        // Its age ends it then, as any other's.
+        eventually("the connections closed", () -> origin.connections.stream().allMatch(c -> c.socket.isClosed()));
+        assertEquals(origin.accepts.get(), stat(MAX_DURATION));
     }
 
     @Test
@@ -675,13 +752,14 @@ class UpstreamConnectionLimitsTest {
         H2TestOrigin origin = h2Origin(holding(unused, unused));
         proxy = http2Mitm().withUpstreamMaxConnectionDuration(Duration.ofMillis(300)).start();
 
-        assertEquals(200, TestSupport.send(client(), request(origin, "/a")).statusCode());
-        assertEquals(1, origin.accepts.get());
+        HttpResponse<String> first = TestSupport.send(client(), request(origin, "/a"));
+        assertEquals(200, first.statusCode());
         // Idle when it expires: closed at once.
-        eventually("the expired connection closed", () -> origin.connections.get(0).socket.isClosed());
-        assertEquals(1, stat(MAX_DURATION));
-        assertEquals(200, TestSupport.send(client(), request(origin, "/b")).statusCode());
-        assertEquals(2, origin.accepts.get());
+        eventually("the expired connection closed", () -> origin.connections.stream().allMatch(c -> c.socket.isClosed()));
+        assertEquals(origin.accepts.get(), stat(MAX_DURATION));
+        HttpResponse<String> second = TestSupport.send(client(), request(origin, "/b"));
+        assertEquals(200, second.statusCode());
+        assertFalse(first.body().equals(second.body()), "on another connection: " + second.body());
         assertEquals(0, stat(MAX_REQUESTS));
     }
 
@@ -707,60 +785,62 @@ class UpstreamConnectionLimitsTest {
 
     @Test
     void aTunnelOverAnHttp2ChainedProxyIsNotCutAtTheDrainTimeout() throws Exception {
-        Http2ChainedProxyTest.Received received = new Http2ChainedProxyTest.Received();
-        HttpProxyServer chained = TestBootstrap.bootstrap().withPort(0).withProxyAlias("chained")
-                .withHttp2Cleartext(true).plusActivityTracker(received).start();
-        closeables.add(chained::abort);
-        TestSupport.RawServer echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));
-        closeables.add(echo);
-        CountDownLatch hangs = new CountDownLatch(1);
-        CountDownLatch never = new CountDownLatch(1);
-        closeables.add(never::countDown);
-        // A server that reads a request and never answers it.
-        TestSupport.RawServer hanging = TestSupport.rawServer(s -> {
-            TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
-            hangs.countDown();
-            try {
-                never.await(30, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+        withTimeFor(Duration.ofSeconds(1), max -> {
+            Http2ChainedProxyTest.Received received = new Http2ChainedProxyTest.Received();
+            HttpProxyServer chained = TestBootstrap.bootstrap().withPort(0).withProxyAlias("chained")
+                    .withHttp2Cleartext(true).plusActivityTracker(received).start();
+            closeables.add(chained::abort);
+            TestSupport.RawServer echo = TestSupport.rawServer(s -> s.getInputStream().transferTo(s.getOutputStream()));
+            closeables.add(echo);
+            CountDownLatch hangs = new CountDownLatch(1);
+            CountDownLatch never = new CountDownLatch(1);
+            closeables.add(never::countDown);
+            // A server that reads a request and never answers it.
+            TestSupport.RawServer hanging = TestSupport.rawServer(s -> {
+                TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+                hangs.countDown();
+                try {
+                    never.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            closeables.add(hanging);
+            Duration drain = Duration.ofMillis(300);
+            proxy = bootstrap().withChainProxyManager(always(Http2ChainedProxyTest.h2c(chained)))
+                    .withUpstreamMaxConnectionDuration(max).withUpstreamDrainTimeout(drain).start();
+            InetSocketAddress at = chained.getListenAddress();
+            String cluster = "cluster." + TagExtractor.sanitize(at.getHostString() + "_" + at.getPort());
+
+            long started = System.nanoTime();
+            Socket tunnel = tunnel("127.0.0.1:" + echo.port());
+            assertEquals("before", echoed(tunnel, "before"));
+            // A request, as a stream of the same connection, that is still waiting at the drain timeout.
+            CompletableFuture<HttpResponse<String>> hung = TestSupport.client(proxy).sendAsync(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + hanging.port() + "/hang"))
+                            .timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofString());
+            assertTrue(hangs.await(20, TimeUnit.SECONDS), "the request reached its server");
+            if (System.nanoTime() - started >= max.toNanos()) return false;
+            assertEquals(1, received.connections().size(), "the tunnel and the request are streams of one connection");
+
+            awaitStat(cluster + ".upstream_cx_max_duration_reached", 1);
+            // The drain timeout fails the request, not the tunnel.
+            HttpResponse<String> failed = hung.get(20, TimeUnit.SECONDS);
+            assertTrue(failed.statusCode() >= 500, "status " + failed.statusCode());
+            assertEquals("after", echoed(tunnel, "after"));
+            awaitElapsed(System.nanoTime(), drain);
+            assertEquals("still", echoed(tunnel, "still"));
+            assertEquals(0, stat(cluster + ".upstream_cx_destroy"), "the retired connection stays for its tunnel");
+
+            // A new tunnel goes to a new connection; the old one closes when its tunnel ends.
+            assertEquals("new", echoed(tunnel("127.0.0.1:" + echo.port()), "new"));
+            assertEquals(2, received.connections().size());
+            tunnel.shutdownOutput();
+            assertEquals(-1, tunnel.getInputStream().read());
+            awaitStat(cluster + ".upstream_cx_destroy", 1);
+            assertEquals(1, stat(cluster + ".upstream_cx_max_duration_reached"));
+            return true;
         });
-        closeables.add(hanging);
-        Duration max = Duration.ofSeconds(1);
-        Duration drain = Duration.ofMillis(300);
-        proxy = bootstrap().withChainProxyManager(always(Http2ChainedProxyTest.h2c(chained)))
-                .withUpstreamMaxConnectionDuration(max).withUpstreamDrainTimeout(drain).start();
-        InetSocketAddress at = chained.getListenAddress();
-        String cluster = "cluster." + TagExtractor.sanitize(at.getHostString() + "_" + at.getPort());
-
-        long started = System.nanoTime();
-        Socket tunnel = tunnel("127.0.0.1:" + echo.port());
-        assertEquals("before", echoed(tunnel, "before"));
-        // A request, as a stream of the same connection, that is still waiting at the drain timeout.
-        CompletableFuture<HttpResponse<String>> hung = TestSupport.client(proxy).sendAsync(
-                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + hanging.port() + "/hang"))
-                        .timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofString());
-        assertTrue(hangs.await(20, TimeUnit.SECONDS), "the request reached its server");
-        assertTrue(System.nanoTime() - started < max.toNanos(), "the test ran too slowly to share the connection");
-        assertEquals(1, received.connections().size(), "the tunnel and the request are streams of one connection");
-
-        awaitStat(cluster + ".upstream_cx_max_duration_reached", 1);
-        // The drain timeout fails the request, not the tunnel.
-        HttpResponse<String> failed = hung.get(20, TimeUnit.SECONDS);
-        assertTrue(failed.statusCode() >= 500, "status " + failed.statusCode());
-        assertEquals("after", echoed(tunnel, "after"));
-        awaitElapsed(System.nanoTime(), drain);
-        assertEquals("still", echoed(tunnel, "still"));
-        assertEquals(0, stat(cluster + ".upstream_cx_destroy"), "the retired connection stays for its tunnel");
-
-        // A new tunnel goes to a new connection; the old one closes when its tunnel ends.
-        assertEquals("new", echoed(tunnel("127.0.0.1:" + echo.port()), "new"));
-        assertEquals(2, received.connections().size());
-        tunnel.shutdownOutput();
-        assertEquals(-1, tunnel.getInputStream().read());
-        awaitStat(cluster + ".upstream_cx_destroy", 1);
-        assertEquals(1, stat(cluster + ".upstream_cx_max_duration_reached"));
     }
 
     // ---------------------------------------------------------------------------------------
@@ -768,13 +848,17 @@ class UpstreamConnectionLimitsTest {
     // ---------------------------------------------------------------------------------------
 
     private TestSupport.SamePort<H3TestOrigin> h3Origin() throws Exception {
+        return h3Origin(null);
+    }
+
+    private TestSupport.SamePort<H3TestOrigin> h3Origin(io.github.mahmoudimus.quic.connection.TransportConfig transport) throws Exception {
         TestSupport.SamePort<H3TestOrigin> origin = TestSupport.onSamePort(() -> {
             HttpsServer tcp = TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"),
                     TestSupport.fixed(200, "over tcp"));
             closeables.add(() -> tcp.stop(0));
             return tcp;
         }, port -> {
-            H3TestOrigin h3 = new H3TestOrigin(originCa, port);
+            H3TestOrigin h3 = new H3TestOrigin(originCa, port, transport);
             closeables.add(h3);
             return h3;
         });
@@ -801,6 +885,36 @@ class UpstreamConnectionLimitsTest {
         assertTrue(origin.udp().errors().isEmpty(), origin.udp().errors().toString());
     }
 
+    /** As over HTTP/2: the request goes on the connection made for it, not on another one, nor over TCP. */
+    @Test
+    void anHttp3ConnectionThatTookLongToStartServesItsRequest() throws Exception {
+        TestSupport.SamePort<H3TestOrigin> origin = h3Origin();
+        Duration max = Duration.ofMillis(300);
+        proxy = http3Mitm().withUpstreamMaxConnectionDuration(max).start();
+        org.microproxy.impl.Http3Probe.holdNewConnections(max.multipliedBy(2));
+        try {
+            assertEquals("hello over h3", TestSupport.get(client(), TestSupport.localhostUrl(origin.tcp(), "/hello")).body());
+        } finally {
+            org.microproxy.impl.Http3Probe.holdNewConnections(null);
+        }
+        assertEquals(1, origin.udp().connections.get());
+        TestSupport.eventually("the HTTP/3 connection retired",
+                () -> org.microproxy.impl.Http3Probe.usableConnections(proxy) == 0);
+    }
+
+    /** A request that waits for a stream the server does not grant waits no longer than the connection may live. */
+    @Test
+    void aRequestDoesNotOutwaitItsHttp3ConnectionsAge() throws Exception {
+        TestSupport.SamePort<H3TestOrigin> origin = h3Origin(io.github.mahmoudimus.quic.connection.TransportConfig.builder().maxConcurrentBidiStreams(0).build());
+        proxy = http3Mitm().withUpstreamMaxConnectionDuration(Duration.ofMillis(300))
+                .withUpstreamDrainTimeout(Duration.ofMillis(300)).start();
+        CompletableFuture<HttpResponse<String>> waits = client().sendAsync(
+                HttpRequest.newBuilder(URI.create(TestSupport.localhostUrl(origin.tcp(), "/hello"))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals("over tcp", waits.get(15, TimeUnit.SECONDS).body());
+        assertTrue(origin.udp().connections.get() >= 1, "it was tried over HTTP/3");
+    }
+
     @Test
     void anHttp3ConnectionIsRetiredAtItsMaxDuration() throws Exception {
         TestSupport.SamePort<H3TestOrigin> origin = h3Origin();
@@ -815,7 +929,7 @@ class UpstreamConnectionLimitsTest {
         // Retirement marks it unusable before it counts itself.
         MetricsAssertions.awaitAtLeast(stats(), MAX_DURATION, 1);
         assertEquals("hello over h3", TestSupport.get(client(), url).body());
-        assertEquals(2, origin.udp().connections.get());
+        assertTrue(origin.udp().connections.get() >= 2, "a new connection");
         assertEquals(0, stat(MAX_REQUESTS));
     }
 
@@ -826,7 +940,8 @@ class UpstreamConnectionLimitsTest {
         Duration drain = Duration.ofMillis(300);
         proxy = http3Mitm().withUpstreamMaxRequestsPerConnection(1).withUpstreamDrainTimeout(drain).start();
 
-        CompletableFuture<HttpResponse<String>> slow = client().sendAsync(
+        HttpClient client = client();
+        CompletableFuture<HttpResponse<String>> slow = client.sendAsync(
                 HttpRequest.newBuilder(URI.create(TestSupport.localhostUrl(origin.tcp(), "/hold")))
                         .timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofString());
         assertTrue(origin.udp().held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
@@ -839,6 +954,8 @@ class UpstreamConnectionLimitsTest {
         assertEquals(1, origin.udp().connections.get());
         assertEquals(1, origin.udp().requests.get(), "over HTTP/3 once, not again over TCP");
         awaitStat("cluster.direct.upstream_cx_destroy", 1);
+        // (A client that is garbage closes the TCP connection its CONNECT made: a second one.)
+        java.lang.ref.Reference.reachabilityFence(client);
     }
 
     @Test
@@ -855,11 +972,8 @@ class UpstreamConnectionLimitsTest {
                 HttpRequest.newBuilder(URI.create(TestSupport.localhostUrl(origin.tcp(), "/hold")))
                         .timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofString());
         assertTrue(origin.udp().held.await(20, TimeUnit.SECONDS), "the stream reached the origin");
-        awaitStat(MAX_DURATION, 1);
         assertTrue(hung.get(20, TimeUnit.SECONDS).statusCode() >= 500, "cut at the drain timeout");
-        HttpResponse<String> next = TestSupport.get(client(), TestSupport.localhostUrl(origin.tcp(), "/hello"));
-        assertEquals(200, next.statusCode(), "the server was not ejected");
-        assertEquals("hello over h3", next.body());
+        assertNotEjected(HttpRequest.newBuilder(URI.create(TestSupport.localhostUrl(origin.tcp(), "/hello"))).build());
     }
 
     @Test

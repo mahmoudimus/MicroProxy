@@ -349,6 +349,22 @@ class MaxStreamDurationSharedSetupTest {
         assertAtItsLimit();
     }
 
+    /** A connection whose request had gone by the time it was made has an age all the same: it is not kept for ever. */
+    @ParameterizedTest
+    @EnumSource(value = Way.class, names = {"SERVER", "HTTP3"})
+    void aConnectionLeftWithoutARequestIsRetiredAtItsAge(Way way) throws Exception {
+        more = b -> b.withUpstreamMaxConnectionDuration(Duration.ofMillis(300));
+        start(way);
+        assertEquals(408, status(send(LIMITED)));
+        Socket second = send(LIMITED);
+        assertStillConnecting(second);
+        answer();
+        assertEquals(408, status(second));
+        TestSupport.eventually("it was made", () -> way == Way.HTTP3 ? origin.connections.get() == 1 : connections.get() == 2);
+        TestSupport.eventually("its age ended it",
+                () -> Http2OriginsProbe.open(proxy) == 0 && Http3Probe.usableConnections(proxy) == 0);
+    }
+
     /** The connection made, whose one request is over, goes, and the server answers no other. */
     private void silentAgain() throws IOException {
         if (relay != null) relay.dropping = true;
