@@ -20,8 +20,8 @@ import javax.net.ssl.TrustManagerFactory;
 
 /**
  * Makes the image's AOT cache: runs the proxy once with its usual features, sends it requests, and stops it, upon which
- * the JVM writes the classes it loaded. Arguments: the java command to train, the two jars of the image's class path,
- * and the cache. The build fails if a request does, or if no cache comes out.
+ * the JVM writes the classes it loaded. Arguments: the java command to train, the jar, and the cache. The build fails
+ * if a request does, or if no cache comes out.
  */
 public final class Train {
     private static final int PORT = 18080;
@@ -37,7 +37,7 @@ public final class Train {
     }
 
     private static void train(String[] args) throws Exception {
-        Path cache = Path.of(args[3]);
+        Path cache = Path.of(args[2]);
         Path dir = Files.createTempDirectory("train");
         Path originKey = dir.resolve("origin.p12");
         run("keytool", "-genkeypair", "-alias", "origin", "-keyalg", "EC", "-groupname", "secp256r1", "-dname",
@@ -49,7 +49,7 @@ public final class Train {
                 "def on_response(req, res, ctx):\n    res.headers[\"x-trained\"] = \"yes\"\n");
         Path ca = dir.resolve("ca.p12");
         ProcessBuilder command = new ProcessBuilder(args[0], "-XX:AOTCacheOutput=" + cache, "-Xlog:aot=error","-Djava.io.tmpdir=" + dir,
-                "-cp", args[1] + ":" + args[2], "org.microproxy.Launcher", "--port", String.valueOf(PORT),
+                "-cp", args[1], "org.microproxy.Launcher", "--port", String.valueOf(PORT),
                 "--allow-internal", "127.0.0.0/8", "--allow-internal", "localhost", "--connect-any-port",
                 "--stats-address", "127.0.0.1:9902", "--tls-handshake-timeout", "0",
                 "--access-log", dir.resolve("access.log").toString(),

@@ -61,6 +61,7 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--listener-keystore <file>` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2, and the certificate --http3 presents); read again when it changes; not with `--listener-cert` | `listener_keystore` |
 | `--listener-keystore-password <pw>` | the key store's password (default empty) | `listener_keystore_password` |
 | `--listener-keystore-password-file <file>` | the same, the file's first line as it is: spaces at its ends belong to the password |  |
+| `--check-ready [<host:port>]` | alone: ask the `/ready` of a running proxy's [stats or admin listener](../observability/admin.md), print the answer, and exit with 0 if it is `200`, else with 1. For health checks without curl. It takes 4 seconds at most. Without an address it asks the one in the environment variable `MICROPROXY_READY`, else `127.0.0.1:9902`. An IPv6 address goes in brackets, `[::1]:9902` |  |
 | `--help` | show this help |  |
 | `-h` | the same as `--help` | |
 

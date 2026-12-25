@@ -52,6 +52,7 @@ import org.microproxy.impl.KeyFiles;
 import org.microproxy.impl.ListenerCertificates;
 import org.microproxy.impl.NativeImage;
 import org.microproxy.impl.ProxyUtils;
+import org.microproxy.impl.ReadyCheck;
 import org.microproxy.impl.RouteSettings;
 import org.microproxy.impl.TunnelSettings;
 import org.microproxy.simd.Simd;
@@ -716,6 +717,9 @@ public final class Launcher {
                                            server, http://host:port; its replies are discarded and
                                            its Host gets -shadow
 
+              --check-ready [<host:port>]  alone: ask the /ready of a running proxy's stats or admin
+                                           listener, print the answer, and exit with 0 if it is 200
+                                           (default: $MICROPROXY_READY, else 127.0.0.1:9902)
               --help                       show this help
             """;
 
@@ -733,6 +737,9 @@ public final class Launcher {
      * @throws IOException if configuration cannot be read or the proxy cannot be started
      */
     public static void main(String[] args) throws IOException {
+        if (args.length > 0 && args.length < 3 && args[0].equals("--check-ready")) {
+            System.exit(ReadyCheck.run(args.length == 2 ? args[1] : null, System.getenv(), 4000, System.out));
+        }
         registerSocketWaitsDirectly();
         LastResort.install();
         HttpProxyServer server;
@@ -1092,6 +1099,7 @@ public final class Launcher {
                     }
                     configFile = file;
                 }
+                case "--check-ready" -> throw new IllegalArgumentException("--check-ready goes with no other flag");
                 case "--port" -> bootstrap.withPort(intValue(queue, arg));
                 case "--address" -> {
                     String[] parts = value(queue, arg).split(":(?=[0-9]+$)");

@@ -197,7 +197,7 @@ class Smoke:
         proxy = self.containers[0]
         command = json.loads(run('docker', 'image', 'inspect', self.image).stdout)[0]['Config']['Healthcheck']['Test'][1:]
         good = run('docker', 'exec', proxy, *command, check=False)
-        expect((good.returncode, good.stdout) == (0, 'LIVE\n'), 'the health check: %d %s' % (good.returncode, good.stdout))
+        expect((good.returncode, good.stdout) == (0, 'LIVE (127.0.0.1:9902)\n'), 'the health check: %d %s' % (good.returncode, good.stdout))
         bad = run('docker', 'exec', '--env', 'MICROPROXY_READY=127.0.0.1:9', proxy, *command, check=False)
         expect(bad.returncode == 1, 'the health check of nothing: %d %s' % (bad.returncode, bad.stdout))
 

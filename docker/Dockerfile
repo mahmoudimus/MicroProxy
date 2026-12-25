@@ -18,12 +18,11 @@ RUN --network=none jlink --add-modules java.base,java.logging,java.management,ja
         --output /opt/jre
 
 WORKDIR /build
-COPY docker/Ready.java docker/Train.java ./
-RUN --network=none javac -d classes Ready.java && mkdir -p /opt/microproxy && jar --create --file /opt/microproxy/ready.jar -C classes . \
-    && mkdir -p /image/data /image/etc/microproxy
+COPY docker/Train.java ./
+RUN --network=none mkdir -p /opt/microproxy /image/data /image/etc/microproxy
 COPY --from=jar microproxy-starlark-*-all.jar /opt/microproxy/microproxy.jar
 # A cache of the classes a start loads. A JVM it does not fit (other flags, another collector) starts without it.
-RUN --network=none java Train.java /opt/jre/bin/java /opt/microproxy/microproxy.jar /opt/microproxy/ready.jar /opt/microproxy/microproxy.aot
+RUN --network=none java Train.java /opt/jre/bin/java /opt/microproxy/microproxy.jar /opt/microproxy/microproxy.aot
 COPY docker/microproxy.properties /image/etc/microproxy/
 
 FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
@@ -42,8 +41,8 @@ VOLUME /data
 # HTTP, HTTPS and SOCKS over TCP; HTTP/3 over UDP
 EXPOSE 8080/tcp 8080/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --start-interval=1s \
-    CMD ["java", "-XX:AOTCache=/opt/microproxy/microproxy.aot", "-XX:TieredStopAtLevel=1", "-Xmx16m", "-cp", "/opt/microproxy/microproxy.jar:/opt/microproxy/ready.jar", "Ready"]
-ENTRYPOINT ["java", "-XX:AOTCache=/opt/microproxy/microproxy.aot", "-cp", "/opt/microproxy/microproxy.jar:/opt/microproxy/ready.jar", "org.microproxy.Launcher", "--config", "/etc/microproxy/microproxy.properties"]
+    CMD ["java", "-XX:AOTCache=/opt/microproxy/microproxy.aot", "-XX:TieredStopAtLevel=1", "-Xmx16m", "-cp", "/opt/microproxy/microproxy.jar", "org.microproxy.Launcher", "--check-ready"]
+ENTRYPOINT ["java", "-XX:AOTCache=/opt/microproxy/microproxy.aot", "-cp", "/opt/microproxy/microproxy.jar", "org.microproxy.Launcher", "--config", "/etc/microproxy/microproxy.properties"]
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="MicroProxy" \
