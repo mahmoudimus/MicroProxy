@@ -27,6 +27,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -295,47 +296,62 @@ final class EndpointDriver implements AutoCloseable {
         return s != null && s.supportsEcn();
     }
 
+    /**
+     * Takes the datagrams of {@code socket} until it closes. Nothing else ends it, no error and no
+     * lack of memory: without it every connection of the endpoint would stand still, unnoticed.
+     */
     private void receiveLoop(Socket socket) {
-        if (socket.ecnSocket != null) {
-            while (!closed && socket.ecnSocket.isOpen()) {
-                EcnDatagramSocket.Received got;
-                try {
-                    got = socket.ecnSocket.receive();
-                } catch (ClosedChannelException e) {
-                    break;
-                } catch (IOException e) {
-                    if (closed) {
-                        break;
-                    }
-                    LOG.log(System.Logger.Level.DEBUG, "receive failed", e);
-                    continue;
-                }
-                receive(socket.key, got.sender(), got.ecn(), got.payload());
-            }
-            return;
-        }
-        ByteBuffer buf = ByteBuffer.allocateDirect(65536);
-        while (!closed && socket.channel.isOpen()) {
-            InetSocketAddress from;
-            buf.clear();
+        ByteBuffer buf = null;
+        long loggedAt = System.nanoTime() - LOG_EVERY_NANOS;
+        while (!closed && socket.isOpen()) {
             try {
-                from = (InetSocketAddress) socket.channel.receive(buf);
+                if (buf == null && socket.ecnSocket == null) {
+                    buf = ByteBuffer.allocateDirect(65536);
+                }
+                receiveNext(socket, buf);
             } catch (ClosedChannelException e) {
                 break;
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException | Error e) {
                 if (closed) {
                     break;
                 }
-                LOG.log(System.Logger.Level.DEBUG, "receive failed", e);
-                continue;
+                loggedAt = failed(e, loggedAt);
             }
-            if (from == null) {
-                continue;
-            }
-            buf.flip();
-            // Each datagram gets its own buffer: connections keep views of received data
-            receive(socket.key, from, 0, ByteBuffer.allocate(buf.remaining()).put(buf).flip());
         }
+    }
+
+    private void receiveNext(Socket socket, ByteBuffer buf) throws IOException {
+        if (socket.ecnSocket != null) {
+            EcnDatagramSocket.Received got = socket.ecnSocket.receive();
+            receive(socket.key, got.sender(), got.ecn(), got.payload());
+            return;
+        }
+        buf.clear();
+        InetSocketAddress from = (InetSocketAddress) socket.channel.receive(buf);
+        if (from == null) {
+            return;
+        }
+        buf.flip();
+        // Each datagram gets its own buffer: connections keep views of received data
+        receive(socket.key, from, 0, ByteBuffer.allocate(buf.remaining()).put(buf).flip());
+    }
+
+    /** Between two lines about datagrams that could not be received, at least. */
+    private static final long LOG_EVERY_NANOS = TimeUnit.SECONDS.toNanos(10);
+
+    /** Says that a datagram was lost to {@code e}, unless one was just now, and pauses a little; when it last said so. */
+    private long failed(Throwable e, long loggedAt) {
+        long now = System.nanoTime();
+        try {
+            if (now - loggedAt >= LOG_EVERY_NANOS) {
+                loggedAt = now;
+                LOG.log(System.Logger.Level.WARNING, name + " could not take a datagram: " + e);
+            }
+        } catch (Throwable another) {
+            // (No memory for the line, say.)
+        }
+        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        return loggedAt;
     }
 
     /**
