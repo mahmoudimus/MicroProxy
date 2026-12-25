@@ -700,8 +700,8 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withClientReceiveBufferSize(int bytes);
 
     /**
-     * The longest a TLS handshake may take, with clients and with servers (default 10 seconds;
-     * zero for no limit). The idle timeout alone does not bound it, since it restarts with every
+     * The longest a TLS handshake may take, with clients, over QUIC too, and with servers (default 10
+     * seconds; zero for no limit). The idle timeout alone does not bound it, since it restarts with every
      * byte received.
      *
      * @param timeout the maximum TLS handshake duration

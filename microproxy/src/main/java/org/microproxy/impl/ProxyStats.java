@@ -575,6 +575,8 @@ final class ProxyStats {
         final Counter acceptFailed;
         /** Idle connections of clients without a login whose place went to another client. */
         final Counter cxEvicted;
+        /** First datagrams of HTTP/3 clients dropped: too many handshakes under way, from their address or in all. */
+        final Counter quicHandshakesDropped;
         /** Connections closed as accepted by the overload manager's {@code reject_incoming_connections}. */
         final Counter cxOverloadReject;
 
@@ -594,6 +596,8 @@ final class ProxyStats {
             acceptFailed = registry.counter(p + "accept_failed", "Failures to accept a connection, on any port of the proxy");
             cxEvicted = registry.counter(p + "downstream_cx_evicted",
                     "Idle connections of clients without a login, closed for another client's with no place left");
+            quicHandshakesDropped = registry.counter(p + "downstream_quic_handshakes_dropped",
+                    "First datagrams of HTTP/3 clients dropped: too many QUIC handshakes were under way");
             cxOverloadReject = registry.counter(p + "downstream_cx_overload_reject",
                     "Connections closed as accepted by the overload manager's reject_incoming_connections");
         }

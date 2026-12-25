@@ -769,7 +769,7 @@ Every input has a limit. A client that exceeds one loses its stream or connectio
 |---|---|---|
 | HTTP/1 request head | 30 seconds in all, then `408`. `--request-head-timeout 0` turns it off. | [Timeouts](guides/protocol-policies.md#request-and-stream-timeouts) |
 | Idle connections and tunnels | 70 seconds, `--idle-timeout` | [Flags](reference/cli.md) |
-| TLS handshake | 10 seconds, `--tls-handshake-timeout`, and a ClientHello of 64 KiB | [ClientHello](guides/mitm.md#deciding-what-to-intercept-the-clienthello) |
+| TLS handshake, QUIC's too | 10 seconds, `--tls-handshake-timeout`, and a ClientHello of 64 KiB | [ClientHello](guides/mitm.md#deciding-what-to-intercept-the-clienthello) |
 | HTTP/2 | streams, headers, flow control, and floods such as Rapid Reset and PING | [HTTP/2 limits](guides/http2.md#limits) |
 | HTTP/3 | streams, headers, flow control, and floods of unknown frames and streams | [HTTP/3 limits](guides/http3.md#limits) |
 | SOCKS handshake | the TLS handshake timeout for all of it | [SOCKS hardening](guides/socks.md#hardening) |
@@ -786,7 +786,8 @@ Every input has a limit. A client that exceeds one loses its stream or connectio
 - HTTP/2 is on by default over TLS (`--no-http2`, `--no-http2-upstream`). Its limits cover CONTINUATION, HPACK, flow
   control, Rapid Reset (CVE-2023-44487), and floods of PING, SETTINGS, RST_STREAM, WINDOW_UPDATE and empty frames. Stalled
   writes time out.
-- HTTP/3 covers QPACK and Rapid Reset too, and can validate addresses with Retry.
+- HTTP/3 covers QPACK and Rapid Reset too. With many handshakes under way it checks addresses with a Retry first, so that
+  forged ones cannot take the places of others.
 - A WebSocket frame over 1 MiB passes through without being held in memory.
 - A Brotli body with bytes after its end, or a command past its meta-block, is refused.
 
@@ -888,7 +889,7 @@ What these rules cannot do:
   An agent on the users' port takes one of these places once it is let in; over HTTP/2 its connection stays a user's.
 - **Near the limit** the launcher drops slow and idle clients sooner, from 80% on
   ([overload manager](guides/overload-manager.md)).
-- An HTTP/3 client gets `H3_EXCESSIVE_LOAD`. A TCP client sees a close, or a reset if it had sent something.
+- An HTTP/3 client has its place from its first packet on. Nobody makes room for that packet, as its address may be forged: with no place free the client shows its address with a Retry, and room is made once its handshake is complete. One over its own share gets QUIC's `CONNECTION_REFUSED`, or no answer. A TCP client sees a close, or a reset if it had sent something.
 - A connection holds its slot until it closes, with all its requests and streams, or its tunnel.
 - Envoy has no default for `global_downstream_max_connections`, and no limit per client. There the memory is the overload
   manager's matter.

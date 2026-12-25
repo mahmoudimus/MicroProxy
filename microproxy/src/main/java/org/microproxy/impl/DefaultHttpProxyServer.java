@@ -1534,6 +1534,16 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         return true;
     }
 
+    /**
+     * As {@link #admitQuic}, for a client whose address is only what its first datagram says: nobody makes
+     * room for it. Whether it has a place is the permit's to say, and nothing is counted yet.
+     */
+    DownstreamConnectionLimits.Permit admitUnprovenQuic(InetSocketAddress client) {
+        DownstreamConnectionLimits.Permit permit = downstreamLimits.admitUnproven(client.getAddress(), addresses);
+        if (permit.admitted() && !permit.take(permit.limits().multiplexedBytes())) permit.release();
+        return permit;
+    }
+
     /** A place, with the memory of one, for a QUIC connection from {@code client}; null if there is none, which is counted. */
     DownstreamConnectionLimits.Permit admitQuic(InetSocketAddress client) {
         DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(client == null ? null : client.getAddress(), addresses);
@@ -1624,17 +1634,22 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** H3_EXCESSIVE_LOAD: the code a QUIC connection over the connection limits is closed with. */
     private static final long H3_EXCESSIVE_LOAD = 0x0107;
 
-    /** Serves a QUIC connection the HTTP/3 listener accepted, as a client connection of its own; the caller closes one it throws at. */
-    void acceptHttp3(io.github.mahmoudimus.quic.QuicConnection quic) {
+    /**
+     * Serves a QUIC connection the HTTP/3 listener accepted, as a client connection of its own; the caller closes one it throws at.
+     *
+     * @param admitted the place it has had since its first datagram; null if it has none yet
+     */
+    void acceptHttp3(io.github.mahmoudimus.quic.QuicConnection quic, DownstreamConnectionLimits.Permit admitted) {
         InetSocketAddress client = quic.remoteAddress();
         if (overload.saturated(org.microproxy.OverloadAction.REJECT_INCOMING_CONNECTIONS)) {
             // reject_incoming_connections: closed before any of its streams is read.
             stats.listener().cxOverloadReject.inc();
             LOG.log(Level.DEBUG, "{0} refused a connection from {1}: reject_incoming_connections", name, client);
+            if (admitted != null) admitted.release();
             quic.close(H3_EXCESSIVE_LOAD, "overloaded");
             return;
         }
-        DownstreamConnectionLimits.Permit permit = admitQuic(client);
+        DownstreamConnectionLimits.Permit permit = admitted != null ? admitted : admitQuic(client);
         if (permit == null) {
             // Over a limit: closed before any of its streams is read.
             quic.close(H3_EXCESSIVE_LOAD, "too many connections");

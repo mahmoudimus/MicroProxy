@@ -261,6 +261,7 @@ final class QuicFlows implements AutoCloseable {
     private final AtomicLong dropped = new AtomicLong();
     /** Relayed flows whose client moved to a new address. */
     private final AtomicLong moves = new AtomicLong();
+    private final ServerConfig smallWindow;
     private volatile QuicServer quic;
     private Thread acceptor;
     private final AcceptLoop<QuicConnection> accepts;
@@ -280,6 +281,9 @@ final class QuicFlows implements AutoCloseable {
         this.keys = keys;
         this.origins = origins;
         this.name = name;
+        // (How a flow is accepted without memory to spare for the options' receive window.)
+        this.smallWindow = keys == null || options.connectionReceiveWindow() <= QuicAdmissions.SMALL_WINDOW ? null
+                : Http3Listener.serverConfig(server, keys, false, null, null, QuicAdmissions.SMALL_WINDOW, options.retry());
         this.accepts = new AcceptLoop<>(name, () -> !closed, server::acceptFailed);
     }
 
@@ -662,7 +666,7 @@ final class QuicFlows implements AutoCloseable {
         switch (decision.verdict()) {
             case INTERCEPT -> {
                 LOG.log(Level.DEBUG, () -> flow.log() + "intercepting " + hostAndPort);
-                accept(flow, client, hello, null, null);
+                accept(flow, client, hello, spareWindow(client) ? null : smallWindow, null);
             }
             case STREAMS -> {
                 LOG.log(Level.DEBUG, () -> flow.log() + "intercepting " + hostAndPort + " stream by stream: "
@@ -692,6 +696,15 @@ final class QuicFlows implements AutoCloseable {
         int n = 0;
         for (FlowKey key : accepting.keySet()) if (key.client().getAddress().equals(source)) n++;
         return n >= options.transparentMaxPendingPerSource();
+    }
+
+    /** Whether there is memory for the options' receive window, which the client may fill before its handshake is done. */
+    private boolean spareWindow(ClientConnection client) {
+        if (smallWindow == null) return true;
+        DownstreamConnectionLimits.Permit permit = client.permit();
+        // (A flow of the transparent listener has no place yet, and is charged with it: acceptLoop.)
+        if (permit == null) return server.downstreamLimits.pressure() < 0.5;
+        return permit.takeSpare(options.connectionReceiveWindow() - QuicAdmissions.SMALL_WINDOW);
     }
 
     /** Hands an intercepted flow to the QUIC server, unless it was forgotten while being decided on. */
@@ -1029,6 +1042,9 @@ final class QuicFlows implements AutoCloseable {
                     return;
                 }
                 a.client().admitted(permit);
+                if (a.config() == null && smallWindow != null) {
+                    permit.takeSpare(options.connectionReceiveWindow() - QuicAdmissions.SMALL_WINDOW);
+                }
                 if (a.upstream() != null) permit.keep(); // no request will show its use
             }
             a.origin().intercepted(connection);

@@ -298,7 +298,8 @@ class ClientMemoryLimitsTest {
     void unfinishedHeadsOverHttp3AreChargedAsTheyCome() throws Exception {
         String target = origin();
         SelfSignedSslContextSource tls = new SelfSignedSslContextSource();
-        HttpProxyServerBootstrap b = bootstrap().withReverseProxy("http://" + target).withSslContextSource(tls).withHttp3(true);
+        HttpProxyServerBootstrap b = bootstrap().withReverseProxy("http://" + target).withSslContextSource(tls).withHttp3(true)
+                .withHttp3Options(org.microproxy.Http3Options.builder().connectionReceiveWindow(64 << 10).build());
         long budget = 4 << 20;
         ConnectionLimitsProbe.budget(b, budget);
         proxy = b.start();
@@ -360,7 +361,8 @@ class ClientMemoryLimitsTest {
 
     private HttpProxyServer http3(String target, SelfSignedSslContextSource tls, long budget) {
         HttpProxyServerBootstrap b = bootstrap().withReverseProxy("http://" + target).withSslContextSource(tls).withHttp3(true)
-                .withHttp3Options(org.microproxy.Http3Options.builder().maxFieldSectionSize(1 << 24).build());
+                // (A larger window would be charged from the start.)
+                .withHttp3Options(org.microproxy.Http3Options.builder().maxFieldSectionSize(1 << 24).connectionReceiveWindow(64 << 10).build());
         ConnectionLimitsProbe.budget(b, budget);
         return b.start();
     }
@@ -579,8 +581,10 @@ class ClientMemoryLimitsTest {
         closeables.add(h3);
         try (H2StreamClient h2 = H2StreamClient.tls(proxy.getListenAddress(),
                 org.microproxy.tls.SslContexts.systemDefaultPlus(tls.getCertificate()), target)) {
+            // (The HTTP/3 connection has its large window from the start.)
+            long before = ConnectionLimitsProbe.bytes(proxy);
             H2StreamClient.Stream first = h2.open(plain(h2.request("POST", "/")), false);
-            eventually("the large window, which stays", () -> ConnectionLimitsProbe.bytes(proxy) > 900_000);
+            eventually("the large window, which stays", () -> ConnectionLimitsProbe.bytes(proxy) > before + 900_000);
             first.end();
             assertEquals(200, first.status());
             assertEquals(200, h3.readResponse(h3.send(proxied("GET", target), true)).status());

@@ -342,7 +342,16 @@ final class DownstreamConnectionLimits {
      * @param client the connection's peer address; null counts against the global limits only
      */
     Permit admit(InetAddress client, Listener listener) {
-        return admit(client == null || listener.crowd().test(client) ? NOBODY : Client.at(client, limits.shared()), listener);
+        return admit(client(client, listener), listener, true);
+    }
+
+    /** {@link #admit}, but nobody makes room: {@code client} may be an address that somebody else made up. */
+    Permit admitUnproven(InetAddress client, Listener listener) {
+        return admit(client(client, listener), listener, false);
+    }
+
+    private Client[] client(InetAddress client, Listener listener) {
+        return client == null || listener.crowd().test(client) ? NOBODY : Client.at(client, limits.shared());
     }
 
     /**
@@ -352,15 +361,16 @@ final class DownstreamConnectionLimits {
      * place left a sixteenth more are let in to say who they are, and none makes room for them before.
      */
     Permit admitAwaitingHeader(InetAddress peer, Listener listener) {
-        return admit(peer == null ? NOBODY : new Client[] {new Client(TunnelListener.key(peer), 64, true)}, listener);
+        return admit(peer == null ? NOBODY : new Client[] {new Client(TunnelListener.key(peer), 64, true)}, listener, true);
     }
 
-    private Permit admit(Client[] client, Listener listener) {
+    private Permit admit(Client[] client, Listener listener, boolean evict) {
         Client[] counted = limits.perClient() > 0 ? client : NOBODY;
         Evicted evicted = new Evicted();
         lock.lock();
         try {
-            Refusal refusal = admissible(counted, 1, limits.connectionBytes(), evicted);
+            Refusal refusal = evict ? admissible(counted, 1, limits.connectionBytes(), evicted)
+                    : refusal(counted, 1, limits.connectionBytes(), current, bytes);
             if (refusal != null) return new Permit(this, listener, NOBODY, refusal, 0);
             // (Made before it is counted: were there no memory for it, nobody would give it back.)
             Permit permit = new Permit(this, listener, counted, null, limits.connectionBytes());
@@ -789,7 +799,7 @@ final class DownstreamConnectionLimits {
             } finally {
                 limits.lock.unlock();
             }
-            Permit tunnel = limits.admit(of, listener);
+            Permit tunnel = limits.admit(of, listener, true);
             tunnel.keep();
             return tunnel;
         }

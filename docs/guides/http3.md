@@ -382,9 +382,10 @@ Every HTTP/3 connection from a client has limits that protect the proxy. These a
 |---|---|---|---|
 | Open requests per connection | 100 | New ones wait. | `maxConcurrentStreams`, `--http3-max-streams` |
 | Bytes buffered per stream | 256 KiB | QUIC closes the connection. | `streamReceiveWindow` |
-| Bytes buffered per connection | 1 MiB | QUIC closes the connection. | `connectionReceiveWindow` |
+| Bytes buffered per connection | 1 MiB, or 64 KiB when [memory](../security.md#client-connection-limits) is short | QUIC closes the connection. | `connectionReceiveWindow` |
 | Size of a request's headers | 24 KiB | `431`, and the connection goes on. | `maxFieldSectionSize` |
-| Checking a client's address first (QUIC Retry) | off | | `retry`, `--http3-retry` |
+| Checking a client's address first (QUIC Retry) | from 64 unfinished handshakes on | | `retry`, `--http3-retry`: always |
+| Time for a handshake | 10 seconds | QUIC closes the connection. | `--tls-handshake-timeout` |
 
 ```java
 MicroProxy.bootstrap()
@@ -409,6 +410,8 @@ A window is 10 seconds (`rateWindow`).
 | Field section: names and values, plus 32 per field (SETTINGS_MAX_FIELD_SECTION_SIZE) | `max_request_headers_kb` for requests if set. Else `max_header_size` + `max_initial_line_length` (24 KiB) | `431` for a request, `502` for a response | `maxFieldSectionSize` |
 | Request header fields, without pseudo-headers | 100 | `431`, and the connection goes on | [`max_headers_count`](protocol-policies.md#header-limits) |
 | QPACK dynamic table, each way | 4096 bytes | `QPACK_ENCODER_STREAM_ERROR` | `qpackMaxTableCapacity` |
+| Handshakes under way | 2048, and 256 from one address or IPv6 `/64` | first packets are dropped, and clients send them again. `downstream_quic_handshakes_dropped` counts them | none |
+| Handshakes before addresses are checked with a Retry | 64, or a sixteenth of the [connection limit](../security.md#client-connection-limits) | the client gets a Retry, which costs one more round trip | `retry`, always |
 | Streams blocked on the peer's QPACK encoder stream | 16, each for at most `idle_connection_timeout` | `QPACK_DECOMPRESSION_FAILED`, or the stream is rejected | `qpackBlockedStreams` |
 | Frames of unknown and reserved types (`PRIORITY_UPDATE` is one), and empty DATA frames, beyond 10 for each request stream | 1000 per window | `H3_EXCESSIVE_LOAD` | `maxUnknownFrames` |
 | Unidirectional streams of unknown and reserved types | 100 per window, each abandoned with `STOP_SENDING` | `H3_EXCESSIVE_LOAD` | `maxUnknownStreams` |
