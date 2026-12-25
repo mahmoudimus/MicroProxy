@@ -245,6 +245,10 @@ trailers. Trailers go end to end, also to and from HTTP/1 clients, in the chunke
 response is read, so that filters are never called from two threads at once. Without one, both directions flow at the
 same time, between HTTP/1.1, HTTP/2 and HTTP/3 in any pairing. An `Upgrade` request is the exception.
 
+While a client holds its side of a call open, its stream idle limit ends a call that a server does not answer: `408` with the flag
+`SI`. The server is not charged with it, as the proxy cannot tell whether it waits for the client. [Active health
+checks](reverse-proxy.md#active-health-checks) find a server that hangs.
+
 To read calls, log them with [content views](content-views.md#content-views) (`--log-http-view auto`). Scripts can
 rewrite messages with the [`protobuf` and `grpc` modules](scripting.md).
 

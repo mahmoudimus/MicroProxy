@@ -238,11 +238,6 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     }
 
     @Override
-    boolean awaitResponseHeadFullDuplex() throws IOException {
-        return awaitResponseHead();
-    }
-
-    @Override
     boolean awaitResponseHead() throws IOException {
         int idle = connection.server.idleTimeoutMillis();
         long nanos = idle > 0 ? TimeUnit.MILLISECONDS.toNanos(idle) : Long.MAX_VALUE;
@@ -250,6 +245,12 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
             throw new SocketTimeoutException("no response from the server for " + idle + " ms");
         }
         return true;
+    }
+
+    @Override
+    HttpResponse readResponseInTurns(HttpCodec.Limits limits, ByteReader.Turns turns) throws IOException {
+        // (The head arrives whole: awaitResponse waited for it.)
+        return readResponse(limits);
     }
 
     @Override
