@@ -81,6 +81,7 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | Only TLS 1.3 and 1.2 are spoken. | `--tls-protocols` | [TLS versions](guides/mitm.md#tls-protocol-versions) |
 | HTTP/3 early data, which can be replayed, is refused. | `--http3-0rtt` | [0-RTT](guides/http3.md#0-rtt-to-the-proxy) |
 | `Proxy-Authorization` is never forwarded. | cannot be turned off | [Authentication](guides/authentication.md) |
+| Logs name the parameters of a URL's query, without their values. | `--log-query-values` | [Sensitive data](#sensitive-data) |
 | Header logs hide `Authorization` and cookies. Bodies are not hidden. | [the logger's settings](observability/request-logging.md) | [Sensitive data](#sensitive-data) |
 
 </div>
@@ -147,6 +148,7 @@ that others use.
 | `tunnel_user_auth`: a relay with neither a user login nor access rules | `--tunnel-user-auth`, `--tunnel-backend-access` |
 | `fault_header_control` | `--fault-header-control` |
 | `tls_protocols` with a version below 1.2 | `--tls-protocols` |
+| `log_query_values` | `--log-query-values` |
 | `request_head_timeout`, `tls_handshake_timeout`, `idle_connection_timeout` of 0 | `--request-head-timeout`, `--tls-handshake-timeout`, `--idle-timeout` |
 | `max_headers_count` of 0 | `--max-headers-count` |
 | `normalize_path` or `merge_slashes` of `false`, `path_with_escaped_slashes_action` of `keep_unchanged`, in a reverse proxy or a relay | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` |
@@ -1054,13 +1056,16 @@ The [timing review](security-timing-audit.md) lists the comparisons, advisories 
 
 - **Logged bodies are not redacted.** Header logs hide `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization`.
   With `BODY`, whatever is in a body is written as it is ([Request logging](observability/request-logging.md)).
-- **Logged URLs show their query**, tokens included, unless you name the parameters with `redactQueryParams(...)`.
+- **Logged URLs show the names in their query, not the values**: `/reset?token=██&page=██`. This holds for the access log in
+  every format, `--log-http`, OpenTelemetry, and the headers that hold a URL, such as `Referer` and `Location`.
+  `--log-query-values` shows the values, but for those you name with `redactQueryParams(...)`, and logs
+  [a warning](#settings-that-weaken-a-protection). The path is always shown.
 - **The proxy's own log lines leave out** a URL's user information and query. They name a request by its method and
   host, and lines about a replay, a mapping, a recording, a mirror's copy, the concurrency limit or the cache by its
   path too. Where the host itself might be part of a password (`http://a:b/c@d`, or a port and an `@` later in the URL),
   they write `***` for it.
-- **OpenTelemetry spans show the query and the `User-Agent`**, unless you
-  [leave them out](observability/opentelemetry.md#keep-secrets-out).
+- **OpenTelemetry spans show the `User-Agent`**, unless you
+  [leave it out](observability/opentelemetry.md#keep-secrets-out).
 - **Hiding data in responses needs the whole body.** In a script, return `True` from `buffer_response`: a body too large to
   hold is then [refused with a `502`](guides/scripting.md#hiding-data-in-responses). Take `Range` away from requests, so that
   nothing is split across two parts. Body rules (`--modify-body`,

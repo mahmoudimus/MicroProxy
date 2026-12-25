@@ -61,11 +61,13 @@ In Java the levels are `HttpLogger.Level.BASIC`, `HEADERS` and `BODY`.
 HttpLogger logger = HttpLogger.builder()
         .level(HttpLogger.Level.HEADERS)
         .redact("X-Api-Key")
-        .redactQueryParams("token", "api_key")
         .only((request, ctx) -> HttpUtil.normalizedPath(request).map(p -> p.startsWith("/api/")).orElse(true))
         .build();
 MicroProxy.bootstrap().plusFiltersSource(logger).start();
 ```
+
+The values in URLs' queries are shown as `██`, and the names stay: `/reset?token=██`. `showQueryValues(true)`, or
+`--log-query-values`, shows them, but for those you name with `redactQueryParams("token", "api_key")`.
 
 `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` are shown as `██` without asking. `redact(...)` adds
 headers, and `redactNothing()` turns redaction off. Bodies are never redacted.

@@ -281,6 +281,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     org.microproxy.OverloadManager overloadManager;
     /** The command line, for the admin's {@code /server_info}. */
     List<String> commandLineOptions = List.of();
+    /** Whether the loggers the command line and the properties file ask for show the values in URLs' queries. */
+    private boolean logQueryValues;
     /** The {@link SecurityWarnings} the servers this one is a clone of have logged. */
     final java.util.Set<String> securityWarningsTold = new java.util.HashSet<>();
 
@@ -422,28 +424,32 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.readinessCheck = readinessCheck;
         c.overloadManager = overloadManager;
         c.commandLineOptions = commandLineOptions;
+        c.logQueryValues = logQueryValues;
         c.securityWarningsTold.addAll(securityWarningsTold);
         return c;
     }
 
     /** Reads the keys documented in docs/reference/properties.md from a properties file. */
     static DefaultHttpProxyServerBootstrap fromProperties(Path path) throws IOException {
-        return fromProperties(path, null, null);
+        return fromProperties(path, null, null, false);
     }
 
     /**
      * Reads a properties file, handing its tunnel mode and {@code tunnel_*} settings, if it has any,
      * to {@code tunnel} instead of applying them when {@code tunnel} is not null: the launcher
      * applies them together with its flags (see {@link TunnelSettings.Sources}). Its clusters and
-     * routes go to {@code routes} in the same way.
+     * routes go to {@code routes} in the same way. {@code logQueryValues} is {@code log_query_values}
+     * whatever the file says.
      */
     static DefaultHttpProxyServerBootstrap fromProperties(Path path, BiConsumer<String, Map<String, String>> tunnel,
-            RouteSettings routes) throws IOException {
+            RouteSettings routes, boolean logQueryValues) throws IOException {
         Properties props = new RouteSettings.FileProperties();
         try (Reader r = Files.newBufferedReader(path)) {
             props.load(r);
         }
         DefaultHttpProxyServerBootstrap b = new DefaultHttpProxyServerBootstrap();
+        // (Before the file's loggers are made: the flag holds for them too.)
+        b.logQueryValues = logQueryValues;
         b.applyProperties(props, tunnel, routes);
         return b;
     }
@@ -454,12 +460,27 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         return b;
     }
 
+    /** {@return whether loggers made from flags and properties show the values in URLs' queries ({@code log_query_values})} */
+    public boolean logsQueryValues() {
+        return logQueryValues;
+    }
+
+    /**
+     * Has loggers that flags and properties ask for from now on show the values in URLs' queries.
+     *
+     * @param show whether to show them
+     */
+    public void logQueryValues(boolean show) {
+        this.logQueryValues = show;
+    }
+
     void applyProperties(Properties p) {
         applyProperties(p, null, null);
     }
 
     private void applyProperties(Properties p, BiConsumer<String, Map<String, String>> deferredTunnel,
             RouteSettings deferredRoutes) {
+        if (bool(p, "log_query_values")) logQueryValues = true;
         if (p.containsKey("name")) withName(p.getProperty("name"));
         if (p.containsKey("port")) withPort(Integer.parseInt(p.getProperty("port").strip()));
         if (p.containsKey("address")) withAddress(parseAddress(p.getProperty("address")));
@@ -823,15 +844,15 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             withServerResolver(DnssecHostResolver.builder().resolver(p.getProperty("dnssec_resolver")).build());
         }
         if (p.containsKey("activity_log_format")) {
-            plusActivityTracker(new ActivityLogger(LogFormat.valueOf(
-                    p.getProperty("activity_log_format").strip().toUpperCase(Locale.ROOT))));
+            plusActivityTracker(ActivityLogger.builder().showQueryValues(logQueryValues).format(LogFormat.valueOf(
+                    p.getProperty("activity_log_format").strip().toUpperCase(Locale.ROOT))).build());
         }
         if (p.containsKey("access_log") || p.containsKey("access_log_format") || p.containsKey("access_log_json")
                 || p.containsKey("access_log_filter")) {
             if (p.containsKey("access_log_format") && p.containsKey("access_log_json")) {
                 throw new IllegalArgumentException("access_log_format and access_log_json are exclusive");
             }
-            ActivityLogger.Builder logger = ActivityLogger.builder();
+            ActivityLogger.Builder logger = ActivityLogger.builder().showQueryValues(logQueryValues);
             if (p.containsKey("access_log_format")) logger.format(LogFormat.parse(p.getProperty("access_log_format")));
             if (p.containsKey("access_log_json")) {
                 logger.format(org.microproxy.extras.AccessLogFormat.envoyJson(p.getProperty("access_log_json")));
@@ -887,7 +908,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             String format = p.getProperty("log_http_format", "text").strip();
             HttpLogger.Builder builder;
             try {
-                builder = HttpLogger.builder()
+                builder = HttpLogger.builder().showQueryValues(logQueryValues)
                         .level(HttpLogger.Level.valueOf(level.toUpperCase(Locale.ROOT)))
                         .format(HttpLogger.Format.valueOf(format.toUpperCase(Locale.ROOT)));
             } catch (IllegalArgumentException e) {

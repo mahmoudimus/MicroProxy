@@ -152,9 +152,9 @@ class HttpLoggerTest {
         send(client, post(url(origin, "/b"), "hello"));
         List<String> log = await(4);
         String base = Pattern.quote("http://127.0.0.1:" + port(origin));
-        assertTrue(log.get(0).matches("\\[conn \\d+ #\\d+] --> GET " + base + "/a\\?x=1 HTTP/1\\.1"), log.get(0));
+        assertTrue(log.get(0).matches("\\[conn \\d+ #\\d+] --> GET " + base + "/a\\?x=██ HTTP/1\\.1"), log.get(0));
         assertTrue(log.get(1).matches("\\[conn \\d+ #\\d+] <-- 200 OK " + base
-                + "/a\\?x=1 \\([\\d.]+ ms, ttfb [\\d.]+ ms, source=server, \\d+-byte body\\)"), log.get(1));
+                + "/a\\?x=██ \\([\\d.]+ ms, ttfb [\\d.]+ ms, source=server, \\d+-byte body\\)"), log.get(1));
         assertTrue(log.get(2).matches("\\[conn \\d+ #\\d+] --> POST " + base + "/b HTTP/1\\.1 \\(5-byte body\\)"),
                 log.get(2));
         assertTrue(log.get(3).contains("<-- 200 OK "), log.get(3));
@@ -342,7 +342,8 @@ class HttpLoggerTest {
                     return null;
                 })
                 .build();
-        HttpClient client = start(logger(Level.HEADERS).redact("x-api-key").redactQueryParams("TOKEN").build(), rewrite);
+        HttpClient client = start(logger(Level.HEADERS).redact("x-api-key").redactQueryParams("TOKEN")
+                .showQueryValues(true).build(), rewrite);
         send(client, HttpRequest.newBuilder(URI.create(url(origin, "/cookie?token=topsecret&x=1")))
                 .header("Authorization", "Bearer topsecret")
                 .header("Cookie", "c=topsecret")

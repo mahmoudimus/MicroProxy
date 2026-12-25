@@ -217,6 +217,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `dnssec` | resolve server names with DNSSEC validation | `false` |
 | `dnssec_resolver` | DoH URL or comma-separated resolver IPs for `dnssec` | `/etc/resolv.conf` |
 | `activity_log_format` | access log to the `System.Logger`: `CLF`, `ELF`, `JSON`, `JSON_EXTENDED`, `SQUID`, `W3C`, `LTSV`, `CSV`, `HAPROXY`, `ENVOY` | off |
+| `log_query_values` | show the values in URLs' queries in the access log, `log_http` and OpenTelemetry; without it only the names are there ([Queries](access-log-format.md#queries)) | `false` |
 | `access_log` | write the access log to this file, or `-` for standard output (see [Access logs](../observability/access-logs.md#access-logs-envoy-compatible)) | off |
 | `access_log_format` | an Envoy format string, or a preset's name, for the access log | Envoy's default |
 | `access_log_json` | a JSON object of keys and Envoy format strings: one JSON line per exchange | off |

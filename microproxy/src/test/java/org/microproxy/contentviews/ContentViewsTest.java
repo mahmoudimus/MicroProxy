@@ -370,4 +370,10 @@ class ContentViewsTest {
         assertEquals(Optional.empty(), VIEWS.render(new byte[3], dns));
         assertFalse(VIEWS.get("dns").orElseThrow().matches(query, ContentView.Metadata.of("text/plain")));
     }
+
+    /** The path a view goes by is the target's, not that of a URL in its query. */
+    @Test
+    void aUrlInTheQueryIsNotTheTargets() {
+        assertEquals("/a?u=b://c/d", new ContentView.Metadata("text/plain", null, null, "/a?u=b://c/d", true).path());
+    }
 }

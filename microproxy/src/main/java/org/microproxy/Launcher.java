@@ -402,6 +402,9 @@ public final class Launcher {
               --dnssec-resolver <spec>     DoH URL or comma-separated resolver IPs for --dnssec
               --activity-log-format <fmt>  access log to the System.Logger: CLF, ELF, JSON,
                                            JSON_EXTENDED, SQUID, W3C, LTSV, CSV, HAPROXY, ENVOY
+              --log-query-values           show the values in the queries of URLs in the access log,
+                                           --log-http and OpenTelemetry; without it only their
+                                           names are there, as tokens travel in them
               --access-log <path|->        write an access log line per exchange or flow to a
                                            file, or - for standard output (Envoy's default
                                            format unless --access-log-format or -json says)
@@ -1068,8 +1071,11 @@ public final class Launcher {
             if (!java.nio.file.Files.isRegularFile(config)) {
                 throw new IllegalArgumentException("--config file not found: " + config.toAbsolutePath());
             }
-            bootstrap = tunnel.load(config, routes);
+            bootstrap = tunnel.load(config, routes, queue.contains("--log-query-values"));
         }
+        boolean logQueryValues = queue.contains("--log-query-values")
+                || bootstrap instanceof org.microproxy.impl.DefaultHttpProxyServerBootstrap d && d.logsQueryValues();
+        if (logQueryValues && bootstrap instanceof org.microproxy.impl.DefaultHttpProxyServerBootstrap d) d.logQueryValues(true);
         while (!queue.isEmpty()) {
             String arg = queue.poll();
             switch (arg) {
@@ -1245,7 +1251,9 @@ public final class Launcher {
                     dnssec = true;
                     dnssecResolver = value(queue, arg);
                 }
-                case "--activity-log-format" -> bootstrap.plusActivityTracker(new ActivityLogger(logFormat(value(queue, arg))));
+                case "--activity-log-format" -> bootstrap.plusActivityTracker(
+                        ActivityLogger.builder().format(logFormat(value(queue, arg))).showQueryValues(logQueryValues).build());
+                case "--log-query-values" -> { } // read above, before the first logger is made
                 case "--access-log" -> accessLog = value(queue, arg);
                 case "--access-log-format" -> accessLogFormat = value(queue, arg);
                 case "--access-log-json" -> accessLogJson = value(queue, arg);
@@ -1653,7 +1661,7 @@ public final class Launcher {
             if (accessLogFormat != null && accessLogJson != null) {
                 throw new IllegalArgumentException("--access-log-format and --access-log-json are exclusive");
             }
-            ActivityLogger.Builder logger = ActivityLogger.builder();
+            ActivityLogger.Builder logger = ActivityLogger.builder().showQueryValues(logQueryValues);
             if (accessLogJson != null) logger.format(AccessLogFormat.envoyJson(accessLogJson));
             if (accessLogFormat != null) logger.format(LogFormat.parse(accessLogFormat));
             for (String filter : accessLogFilters) logger.filter(AccessLogFilter.parse(filter));
@@ -1675,7 +1683,7 @@ public final class Launcher {
                     : views ? HttpLogger.Level.BODY : HttpLogger.Level.HEADERS;
             HttpLogger.Format format = logHttpJson ? HttpLogger.Format.JSON
                     : fromConfig != null ? fromConfig.format() : HttpLogger.Format.TEXT;
-            HttpLogger.Builder logger = HttpLogger.builder().level(level).format(format);
+            HttpLogger.Builder logger = HttpLogger.builder().level(level).format(format).showQueryValues(logQueryValues);
             ContentViews contentViews = fromConfig != null ? fromConfig.contentViews() : null;
             if (protoDescriptors != null) {
                 contentViews = ContentViews.defaults().withSchema(ProtoSchema.load(protoDescriptors));

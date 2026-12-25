@@ -124,8 +124,8 @@ class SpanUserInformationTest {
 
     /** An {@code @} in the path or the query of a target the proxy takes is no user information. */
     @ParameterizedTest
-    @CsvSource({"http://ORIGIN/a@b?c=d@e, http://ORIGIN/a@b?c=d@e", "http://ORIGIN?c=d@e, http://ORIGIN?c=d@e",
-        "http://alice:s3cret@ORIGIN/a@b?c=d@e, http://ORIGIN/a@b?c=d@e", "HTTP://localhost:PORT/a:1/@b, HTTP://localhost:PORT/a:1/@b",
+    @CsvSource({"http://ORIGIN/a@b?c=d@e, http://ORIGIN/a@b?c=██", "http://ORIGIN?c=d@e, http://ORIGIN?c=██",
+        "http://alice:s3cret@ORIGIN/a@b?c=d@e, http://ORIGIN/a@b?c=██", "HTTP://localhost:PORT/a:1/@b, HTTP://localhost:PORT/a:1/@b",
         "http://127.0.0.1:0000PORT/a@b, http://127.0.0.1:0000PORT/a@b", "//ORIGIN/a@b, //ORIGIN/a@b"})
     void validTargetsAreKept(String target, String kept) throws Exception {
         String port = String.valueOf(origin.getAddress().getPort());

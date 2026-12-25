@@ -190,6 +190,7 @@ public final class OtelLauncherExtension implements LauncherExtension {
             return;
         }
         Telemetry.Builder builder = Telemetry.fromEnvironment(env);
+        if (bootstrap instanceof org.microproxy.impl.DefaultHttpProxyServerBootstrap d) builder.showQueryValues(d.logsQueryValues());
         for (Consumer<Telemetry.Builder> option : options) option.accept(builder);
         Telemetry telemetry = builder.build();
         if (!telemetry.isEnabled()) {

@@ -118,9 +118,9 @@ class OtelEndToEndTest {
         // The semantic conventions.
         int port = origin.getAddress().getPort();
         assertEquals("GET", server.attr("http.request.method"));
-        assertEquals("http://127.0.0.1:" + port + "/items?id=7", server.attr("url.full"));
+        assertEquals("http://127.0.0.1:" + port + "/items?id=██", server.attr("url.full"));
         assertEquals("/items", server.attr("url.path"));
-        assertEquals("id=7", server.attr("url.query"));
+        assertEquals("id=██", server.attr("url.query"));
         assertEquals("http", server.attr("url.scheme"));
         assertEquals("127.0.0.1", server.attr("server.address"));
         assertEquals((long) port, server.attr("server.port"));
@@ -138,7 +138,7 @@ class OtelEndToEndTest {
         assertNull(server.attr("error.type"));
         assertNull(server.attr("response_flags"));
         assertEquals(0, server.statusCode());
-        assertEquals("http://127.0.0.1:" + port + "/items?id=7", client.attr("url.full"));
+        assertEquals("http://127.0.0.1:" + port + "/items?id=██", client.attr("url.full"));
         assertEquals("127.0.0.1", client.attr("server.address"));
         assertEquals(200L, client.attr("http.response.status_code"));
         assertEquals(0, client.statusCode());
@@ -464,7 +464,7 @@ class OtelEndToEndTest {
             TestCollector.Span client = collector.awaitSpan("the client span", s -> s.kind() == 3);
             // The client spoke plain HTTP to the proxy; the proxy spoke TLS to the server.
             assertEquals("http", server.attr("url.scheme"));
-            assertEquals("https://localhost:" + port + "/reverse?q=1", client.attr("url.full"));
+            assertEquals("https://localhost:" + port + "/reverse?q=██", client.attr("url.full"));
             assertEquals("http", client.attr("network.protocol.name"));
             assertEquals("1.1", client.attr("network.protocol.version"));
             assertEquals((long) port, client.attr("server.port"));
@@ -491,9 +491,9 @@ class OtelEndToEndTest {
             TestCollector.Span server = collector.awaitSpan("the server span", s -> s.kind() == 2);
             TestCollector.Span client = collector.awaitSpan("the client span", s -> s.kind() == 3);
             assertEquals("https", server.attr("url.scheme"));
-            assertEquals(url, server.attr("url.full"));
+            assertEquals(url.replace("q=1", "q=██"), server.attr("url.full"));
             assertEquals((long) port, server.attr("server.port"));
-            assertEquals(url, client.attr("url.full"));
+            assertEquals(url.replace("q=1", "q=██"), client.attr("url.full"));
             assertEquals("1.1", client.attr("network.protocol.version"));
         } finally {
             tls.stop(0);

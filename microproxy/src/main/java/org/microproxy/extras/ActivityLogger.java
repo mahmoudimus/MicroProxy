@@ -127,12 +127,18 @@ public class ActivityLogger extends ActivityTrackerAdapter {
         return "\"" + s.replace("\"", "\"\"") + "\"";
     }
 
+    /** {@return whether the values in URLs' queries show in its lines ({@link Builder#showQueryValues})} */
+    public boolean showsQueryValues() {
+        return format.showsQueryValues();
+    }
+
     /** Builds an {@link ActivityLogger}. */
     public static final class Builder {
         private LogFormat preset = LogFormat.ENVOY;
         private AccessLogFormat format;
         private AccessLogFilter filter = AccessLogFilter.ALL;
         private Consumer<String> sink;
+        private boolean showQueryValues;
 
         private Builder() {}
 
@@ -184,9 +190,22 @@ public class ActivityLogger extends ActivityTrackerAdapter {
             return this;
         }
 
+        /**
+         * Shows the values in the queries of logged URLs, whatever the format. They are hidden by
+         * default ({@link AccessLogFormat#withQueryValues}).
+         *
+         * @param show whether to show the values
+         * @return this builder
+         */
+        public Builder showQueryValues(boolean show) {
+            this.showQueryValues = show;
+            return this;
+        }
+
         /** {@return the logger} */
         public ActivityLogger build() {
-            return new ActivityLogger(preset, format != null ? format : preset.formatter(), filter, sink);
+            AccessLogFormat lines = format != null ? format : preset.formatter();
+            return new ActivityLogger(preset, showQueryValues ? lines.withQueryValues(true) : lines, filter, sink);
         }
     }
 }
