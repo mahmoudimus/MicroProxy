@@ -1,9 +1,11 @@
 package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpClient;
@@ -13,6 +15,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.Principal;
+import java.security.PrivateKey;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Duration;
@@ -21,8 +26,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509ExtendedKeyManager;
+import javax.net.ssl.X509ExtendedTrustManager;
+import javax.net.ssl.X509TrustManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -101,6 +113,7 @@ class Http2CoalescingTest {
     private void answer(H2TestOrigin o, H2TestOrigin.Stream s) throws IOException {
         String authority = s.header(":authority");
         String host = authority.substring(0, authority.lastIndexOf(':'));
+        served.add(host);
         if (refuseCoalesced && !host.equals(s.conn.sni())) {
             misdirected.incrementAndGet();
             s.respond(421, true);
@@ -506,8 +519,10 @@ class Http2CoalescingTest {
         assertEquals(3, origin.accepts.get());
     }
 
-    @Test
-    void connectionsWithAClientCertificateServeOnlyTheirOwnName() throws Exception {
+    /** @param asked whether the server asks for it: one that does not for a.test may for b.test */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void connectionsWithAClientCertificateServeOnlyTheirOwnName(boolean asked) throws Exception {
         // A server that asks for client certificates (taking any), and a proxy that has one: an
         // identity it presented to one name.
         CertificateAuthority clientCa = CertificateAuthority.generate("H2 Coalescing Client CA");
@@ -516,7 +531,7 @@ class Http2CoalescingTest {
                 originCa.issue(serverKey.getPublic(), List.of(CERTIFICATE_NAMES)), originCa.getCertificate()},
                 new TrustManager[] {new TrustingTrustManager()});
         H2TestOrigin.Options options = new H2TestOrigin.Options();
-        options.wantClientAuth = true;
+        options.wantClientAuth = asked;
         origin = origin(serverContext, options, "a.test", "b.test");
         KeyPair clientKey = ecKeyPair();
         SSLContext withClientCertificate = SslContexts.withKey(clientKey.getPrivate(), new X509Certificate[] {
@@ -527,10 +542,227 @@ class Http2CoalescingTest {
         assertEquals(answered("a.test", 0), get(client, "a.test"));
         assertEquals(answered("b.test", 1), get(client, "b.test"));
         assertEquals(0, stat("http2.upstream.coalesced_streams"));
+        if (!asked) return;
         // The server did get the certificate.
         assertEquals(clientCa.getCertificate().getSubjectX500Principal(),
                 ((X509Certificate) origin.connections.getFirst().socket.getSession().getPeerCertificates()[0])
                         .getIssuerX500Principal());
+    }
+
+    /** Trusts {@link #originCa}'s servers, but for those it is told to refuse by the name they are asked for. */
+    private static final class ByName extends X509ExtendedTrustManager {
+        private final X509TrustManager others = SslContexts.trustManagerOf(originCa.clientContext());
+        private final String refused;
+
+        ByName(String refused) {
+            this.refused = refused;
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket) throws CertificateException {
+            String name = ((SSLSocket) socket).getHandshakeSession().getPeerHost();
+            if (name.equals(refused)) throw new CertificateException("not trusted for " + name);
+            ((X509ExtendedTrustManager) others).checkServerTrusted(chain, authType, socket);
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine) throws CertificateException {
+            throw new CertificateException("no engine is used here");
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            throw new CertificateException("asked without a name");
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            throw new CertificateException("no client is checked here");
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket) throws CertificateException {
+            checkClientTrusted(chain, authType);
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine) throws CertificateException {
+            checkClientTrusted(chain, authType);
+        }
+
+        @Override
+        public X509Certificate[] getAcceptedIssuers() {
+            return others.getAcceptedIssuers();
+        }
+    }
+
+    /** The names test servers answered requests for. */
+    private final List<String> served = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /**
+     * One context for every name, whose trust manager refuses b.test: a request for b.test is
+     * refused with a connection of a.test's open, as it is without one.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aNameThatTheTrustManagerRefusesGetsNoOtherNamesConnection(boolean originFrame) throws Exception {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, new TrustManager[] {new ByName("b.test")}, null);
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        origin = origin(options, "a.test", "b.test");
+        if (originFrame) options.origins = List.of("https://b.test:" + origin.port());
+        proxy = coalescing(new CertificateAuthorityMitmManager(proxyCa, context)).start();
+        HttpClient client = client();
+        assertEquals(answered("a.test", 0), get(client, "a.test"));
+        String b;
+        try {
+            b = TestSupport.send(client, request("b.test", "/").build()).statusCode() + "";
+        } catch (RuntimeException | AssertionError e) {
+            b = "refused";
+        }
+        assertEquals(List.of("a.test"), served, "b.test: " + b);
+        assertEquals(0, stat("http2.upstream.coalesced_streams"));
+        assertEquals(answered("a.test", 0), get(client, "a.test"), "a.test goes on");
+    }
+
+    /** One context for every name, whose key manager has a certificate for b.test alone: a.test's connection has none. */
+    @Test
+    void aNameWithAClientCertificateGetsNoConnectionWithoutIt() throws Exception {
+        CertificateAuthority clientCa = CertificateAuthority.generate("H2 Coalescing Client CA");
+        KeyPair serverKey = ecKeyPair();
+        SSLContext serverContext = SslContexts.withKey(serverKey.getPrivate(), new X509Certificate[] {
+                originCa.issue(serverKey.getPublic(), List.of(CERTIFICATE_NAMES)), originCa.getCertificate()},
+                new TrustManager[] {new TrustingTrustManager()});
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.wantClientAuth = true;
+        origin = origin(serverContext, options, "a.test", "b.test");
+        KeyPair clientKey = ecKeyPair();
+        X509Certificate[] chain = {
+                clientCa.issue(clientKey.getPublic(), List.of("proxy.client.test")), clientCa.getCertificate()};
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(new KeyManager[] {new OnlyFor("b.test", clientKey.getPrivate(), chain)},
+                new TrustManager[] {SslContexts.trustManagerOf(originCa.clientContext())}, null);
+        proxy = coalescing(new CertificateAuthorityMitmManager(proxyCa, context)).start();
+        HttpClient client = client();
+        assertEquals(answered("a.test", 0), get(client, "a.test"));
+        assertThrows(SSLPeerUnverifiedException.class,
+                () -> origin.connections.getFirst().socket.getSession().getPeerCertificates(), "a.test got none");
+        assertEquals(answered("b.test", 1), get(client, "b.test"));
+        assertEquals(chain[0], origin.connections.get(1).socket.getSession().getPeerCertificates()[0]);
+        assertEquals(0, stat("http2.upstream.coalesced_streams"));
+        // And the other way round: a connection that showed the certificate serves b.test alone.
+        assertEquals(answered("a.test", 0), get(client, "a.test"));
+    }
+
+    /** Has a client certificate for the server {@code name} alone. */
+    private static final class OnlyFor extends X509ExtendedKeyManager {
+        private final String name;
+        private final PrivateKey key;
+        private final X509Certificate[] chain;
+
+        OnlyFor(String name, PrivateKey key, X509Certificate[] chain) {
+            this.name = name;
+            this.key = key;
+            this.chain = chain;
+        }
+
+        @Override
+        public String chooseClientAlias(String[] keyTypes, Principal[] issuers, Socket socket) {
+            return ((SSLSocket) socket).getHandshakeSession().getPeerHost().equals(name)
+                    && List.of(keyTypes).contains("EC") ? "key" : null;
+        }
+
+        @Override
+        public String[] getClientAliases(String keyType, Principal[] issuers) {
+            return null;
+        }
+
+        @Override
+        public String[] getServerAliases(String keyType, Principal[] issuers) {
+            return null;
+        }
+
+        @Override
+        public String chooseServerAlias(String keyType, Principal[] issuers, Socket socket) {
+            return null;
+        }
+
+        @Override
+        public X509Certificate[] getCertificateChain(String alias) {
+            return chain;
+        }
+
+        @Override
+        public PrivateKey getPrivateKey(String alias) {
+            return key;
+        }
+    }
+
+    /**
+     * A browser profile's connections are shared, whatever its trust manager: that is asked about the
+     * certificates only, and never told the name it could decide by. If this fails since it is told,
+     * {@link SslContexts#alikeForEveryName} must say no for such a context.
+     */
+    @Test
+    void aBrowserProfilesTrustManagerIsNeverToldTheName() throws Exception {
+        origin = origin(new H2TestOrigin.Options(), "a.test", "b.test");
+        List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        X509TrustManager others = SslContexts.trustManagerOf(originCa.clientContext());
+        SSLContext context = org.microproxy.tls.BrowserProfile.chrome156().sslContext(new X509ExtendedTrustManager() {
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                asked.add("certificates");
+                others.checkServerTrusted(chain, authType);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket) throws CertificateException {
+                asked.add("socket");
+                others.checkServerTrusted(chain, authType);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine) throws CertificateException {
+                asked.add("engine");
+                others.checkServerTrusted(chain, authType);
+            }
+
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket) {}
+
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {}
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return others.getAcceptedIssuers();
+            }
+        });
+        proxy = coalescing(new CertificateAuthorityMitmManager(proxyCa, context)).start();
+        HttpClient client = client();
+        assertEquals(answered("a.test", 0), get(client, "a.test"));
+        assertEquals(answered("b.test", 0), get(client, "b.test"));
+        assertEquals(List.of("certificates"), asked);
+    }
+
+    /** One manager, but a context of its own for each name: nothing is shared. */
+    @Test
+    void neverAcrossContexts() throws Exception {
+        origin = origin(new H2TestOrigin.Options(), "a.test", "b.test");
+        SSLContext forB = originCa.clientContext();
+        proxy = coalescing(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()) {
+            @Override
+            public SSLContext serverSslContext(String peerHost, int peerPort) {
+                return peerHost.equals("b.test") ? forB : super.serverSslContext(peerHost, peerPort);
+            }
+        }).start();
+        HttpClient client = client();
+        assertEquals(answered("a.test", 0), get(client, "a.test"));
+        assertEquals(answered("b.test", 1), get(client, "b.test"));
+        assertEquals(0, stat("http2.upstream.coalesced_streams"));
     }
 
     private static KeyPair ecKeyPair() throws GeneralSecurityException {

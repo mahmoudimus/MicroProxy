@@ -27,8 +27,11 @@ public final class SslContexts {
 
     private static final char[] EPHEMERAL_PASSWORD = "microproxy".toCharArray();
 
-    /** The trust manager of each context made here; weak, so contexts can be collected. */
-    private static final Map<SSLContext, X509TrustManager> TRUST = new WeakHashMap<>();
+    /** How a context validates servers, and whether it may present a certificate. */
+    private record Known(X509TrustManager trust, boolean keys) {}
+
+    /** What is known of each context made here; weak, so contexts can be collected. */
+    private static final Map<SSLContext, Known> TRUST = new WeakHashMap<>();
     private static final ReentrantLock TRUST_LOCK = new ReentrantLock();
 
     private SslContexts() {}
@@ -76,10 +79,47 @@ public final class SslContexts {
      * @return its trust manager, or null if it is unknown
      */
     public static X509TrustManager trustManagerOf(SSLContext context) {
+        Known known = known(context);
+        return known == null ? null : known.trust();
+    }
+
+    /**
+     * Whether a connection made with {@code context} for one server name is what one for any other
+     * name would be, so that HTTP/2 connections made with it may be coalesced ({@link
+     * org.microproxy.Http2Options.Builder#coalesceConnections}): it is known how the context
+     * validates servers ({@link #trustManagerOf}), and it has no client certificate, which it could
+     * present for some names only. False for a context made elsewhere, whose managers may decide by
+     * the name.
+     *
+     * <p>True for a {@link BrowserProfile}'s, even with a trust manager of the caller's: its handshakes
+     * ask that for the certificates alone, and never tell it the server's name. (Were they to, such a
+     * context would not be alike any more.)
+     *
+     * <p>The JDK's default context has a client certificate if {@code javax.net.ssl.keyStore} is set
+     * when this class is loaded, or when it is first asked about that context. One that was set for the
+     * making of the context only, and cleared before both, is not seen.
+     *
+     * @param context the context, or null
+     * @return whether its connections do not depend on the server's name, but for the check of the
+     *     certificate's names
+     */
+    public static boolean alikeForEveryName(SSLContext context) {
+        Known known = known(context);
+        return known != null && !known.keys();
+    }
+
+    /** Whether the JVM was given a key store for its default context, as this class was loaded. */
+    private static final boolean KEY_STORE_AT_LOAD = keyStoreSet();
+
+    private static boolean keyStoreSet() {
+        return System.getProperty("javax.net.ssl.keyStore") != null;
+    }
+
+    private static Known known(SSLContext context) {
         if (context == null) return null;
         TRUST_LOCK.lock();
         try {
-            X509TrustManager known = TRUST.get(context);
+            Known known = TRUST.get(context);
             if (known != null) return known;
         } finally {
             TRUST_LOCK.unlock();
@@ -88,7 +128,7 @@ public final class SslContexts {
             // The JDK's own default is SSLContext.getInstance("Default"); one set with
             // SSLContext.setDefault has trust of its own, which cannot be read.
             if (context == SSLContext.getDefault() && "Default".equals(context.getProtocol())) {
-                return remember(context, defaultTrustManager());
+                return remember(context, defaultTrustManager(), KEY_STORE_AT_LOAD || keyStoreSet());
             }
         } catch (GeneralSecurityException e) {
             return null;
@@ -106,15 +146,26 @@ public final class SslContexts {
         return trustManager instanceof TrustingTrustManager;
     }
 
-    static X509TrustManager remember(SSLContext context, X509TrustManager trustManager) {
+    /** Remembers {@code context}, which has no certificate to present. */
+    static void remember(SSLContext context, X509TrustManager trustManager) {
+        remember(context, trustManager, false);
+    }
+
+    /** Remembers {@code context}, a server's, which has a certificate to present. */
+    static void rememberWithKeys(SSLContext context, X509TrustManager trustManager) {
+        remember(context, trustManager, true);
+    }
+
+    private static Known remember(SSLContext context, X509TrustManager trustManager, boolean keys) {
         if (trustManager == null) return null;
+        Known known = new Known(trustManager, keys);
         TRUST_LOCK.lock();
         try {
-            TRUST.put(context, trustManager);
+            TRUST.put(context, known);
         } finally {
             TRUST_LOCK.unlock();
         }
-        return trustManager;
+        return known;
     }
 
     private static X509TrustManager firstX509(TrustManager[] managers) {
@@ -233,7 +284,7 @@ public final class SslContexts {
     static SSLContext withKeys(KeyManager[] keys, TrustManager[] trustManagers) throws GeneralSecurityException {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(keys, trustManagers, null);
-        remember(context, trustManagers == null ? defaultTrustManager() : firstX509(trustManagers));
+        remember(context, trustManagers == null ? defaultTrustManager() : firstX509(trustManagers), keys != null);
         return context;
     }
 

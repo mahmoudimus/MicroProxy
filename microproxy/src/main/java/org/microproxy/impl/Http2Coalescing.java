@@ -21,6 +21,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
+import org.microproxy.tls.SslContexts;
 
 /**
  * Connection coalescing (RFC 9113 section 9.1.1, RFC 8336): which other server names an HTTP/2
@@ -36,10 +37,10 @@ import javax.net.ssl.SSLSocket;
  *       subject alternative names matches it as the JDK's HTTPS hostname verification matches
  *       them (a wildcard only as, or in, the left-most label), with no fallback to the subject's
  *       common name;
- *   <li>its TLS was set up as {@code b.example.com}'s would be: with the same {@link SSLContext}
- *       (trust, client certificate, versions and ciphers the context pins), with the server's
- *       name as SNI, and without a client certificate (an identity tied to the name it was
- *       presented to); and
+ *   <li>its TLS was set up as {@code b.example.com}'s would be: with the same {@link SSLContext},
+ *       one whose trust does not decide by the name and that has no client certificate ({@link
+ *       SslContexts#alikeForEveryName}: a trust manager might refuse {@code b.example.com}'s, and
+ *       a key manager present another certificate, or none), and with the server's name as SNI; and
  *   <li>{@code b.example.com} resolves, with the proxy's own resolver, to the address the
  *       connection went to (direct connections only: through a chained proxy the proxy does not
  *       resolve names), or the server named {@code https://b.example.com} in an ORIGIN frame. Once
@@ -275,13 +276,16 @@ final class Http2Coalescing {
 
         /**
          * The coalescing side of {@code carrier}, an HTTP/2 connection made for {@code
-         * hostAndPort}; null if it serves only that name: it is not TLS made with a known
-         * context, the proxy presented a client certificate on it, it did not send the name as
-         * SNI, or the server's certificate is not an X.509 one.
+         * hostAndPort}; null if it serves only that name: it is not TLS made with a context that
+         * treats every name alike, the proxy presented a client certificate on it, it did not send
+         * the name as SNI, or the server's certificate is not an X.509 one.
          */
         static Peer of(ServerConnection carrier, String hostAndPort) {
             String own = authority(hostAndPort);
-            if (own == null || carrier.tlsContext == null || !(carrier.socket instanceof SSLSocket tls)) return null;
+            if (own == null || !SslContexts.alikeForEveryName(carrier.tlsContext)
+                    || !(carrier.socket instanceof SSLSocket tls)) {
+                return null;
+            }
             SSLSession session = tls.getSession();
             if (session.getLocalCertificates() != null) return null;
             List<SNIServerName> sni = tls.getSSLParameters().getServerNames();
