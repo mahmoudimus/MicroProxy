@@ -203,4 +203,36 @@ class ExchangeEndedTest {
             origin.stop(0);
         }
     }
+
+    /** A filter that throws when it is asked for a time limit is told of the end like any other. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"streamIdleTimeout", "maxStreamDuration"})
+    void aFilterThatThrowsWhenAskedForALimitIsToldOfTheEnd(String hook) throws Exception {
+        java.util.List<Boolean> ends = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpProxyServer server = MicroProxy.bootstrap().withPort(0).withReverseProxy("http://127.0.0.1:9")
+                .withFiltersSource((request, flow) -> new HttpFiltersAdapter(request, flow) {
+                    @Override
+                    public java.time.Duration streamIdleTimeout() {
+                        if (hook.equals("streamIdleTimeout")) throw new IllegalStateException("of a test");
+                        return null;
+                    }
+
+                    @Override
+                    public java.time.Duration maxStreamDuration() {
+                        if (hook.equals("maxStreamDuration")) throw new IllegalStateException("of a test");
+                        return null;
+                    }
+
+                    @Override
+                    public void exchangeEnded(boolean completed) {
+                        ends.add(completed);
+                    }
+                }).start();
+        try {
+            TestSupport.rawExchange(server.getListenAddress(), "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
+            TestSupport.eventually("told once", () -> ends.equals(java.util.List.of(false)));
+        } finally {
+            server.abort();
+        }
+    }
 }

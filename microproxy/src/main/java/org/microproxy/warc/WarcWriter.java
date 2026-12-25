@@ -8,9 +8,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -50,6 +52,10 @@ public final class WarcWriter implements Closeable {
     private Path current;
     private CountingStream out;
     private String warcinfoId;
+    /** Run before each body is copied, for tests. */
+    static volatile Runnable copying;
+    /** Where the current file's own record ends. */
+    private long infoEnd;
     private boolean closed;
 
     /**
@@ -81,15 +87,22 @@ public final class WarcWriter implements Closeable {
         lock.lock();
         try {
             if (closed) throw new IOException("WARC writer is closed");
-            if (out == null) open();
-            for (Record r : records) {
-                Map<String, String> fields = new LinkedHashMap<>();
-                fields.put("WARC-Warcinfo-ID", warcinfoId);
-                fields.putAll(r.fields());
-                writeRecord(r.type(), r.id(), r.date(), fields, r.contentType(), r.head(), r.body());
+            long whole = 0;
+            try {
+                if (out == null) open();
+                whole = out.count;
+                for (Record r : records) {
+                    Map<String, String> fields = new LinkedHashMap<>();
+                    fields.put("WARC-Warcinfo-ID", warcinfoId);
+                    fields.putAll(r.fields());
+                    writeRecord(r.type(), r.id(), r.date(), fields, r.contentType(), r.head(), r.body());
+                }
+                out.flush();
+                if (out.count >= maxFileSize) finishFile();
+            } catch (IOException | RuntimeException | Error e) {
+                endBroken(whole, e);
+                throw e;
             }
-            out.flush();
-            if (out.count >= maxFileSize) finishFile();
         } finally {
             lock.unlock();
         }
@@ -98,6 +111,7 @@ public final class WarcWriter implements Closeable {
     private void open() throws IOException {
         String name = prefix + "-" + FILE_TIME.format(Instant.now()) + "-" + String.format(Locale.ROOT, "%05d", serial++)
                 + (gzip ? ".warc.gz" : ".warc");
+        infoEnd = Long.MAX_VALUE; // (until it is written)
         current = dir.resolve(name + ".open");
         out = new CountingStream(new BufferedOutputStream(Files.newOutputStream(current)));
         warcinfoId = newId();
@@ -108,6 +122,7 @@ public final class WarcWriter implements Closeable {
         fields.put("WARC-Filename", name);
         writeRecord("warcinfo", warcinfoId, Instant.now(), fields, "application/warc-fields",
                 info.getBytes(StandardCharsets.UTF_8), null);
+        infoEnd = out.count;
     }
 
     private void writeRecord(String type, String id, Instant date, Map<String, String> fields, String contentType,
@@ -138,6 +153,8 @@ public final class WarcWriter implements Closeable {
         member.write(h.toString().getBytes(StandardCharsets.UTF_8));
         member.write(head);
         if (body != null) {
+            Runnable hook = copying;
+            if (hook != null) hook.run();
             try (InputStream in = body.open()) {
                 in.transferTo(member);
             }
@@ -147,9 +164,51 @@ public final class WarcWriter implements Closeable {
         member.flush();
     }
 
+    /**
+     * Ends the current file after a write that failed on the way, as it does when the thread is interrupted, or the disk
+     * full: nothing may come behind half a record. The file is cut back to its first {@code whole} bytes, which are whole
+     * records, and finished; the next write begins another. One without a record but its own is deleted, and one that
+     * cannot be cut back keeps its {@code .open} name.
+     */
+    private void endBroken(long whole, Throwable why) {
+        if (current == null) return;
+        // (A thread that is interrupted could do nothing with a file.)
+        boolean interrupted = Thread.interrupted();
+        Path broken = current;
+        try {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (IOException e) {
+                    // (What could not be written is cut off below.)
+                    why.addSuppressed(e);
+                }
+            }
+            if (whole <= infoEnd) {
+                Files.deleteIfExists(broken);
+                return;
+            }
+            try (FileChannel file = FileChannel.open(broken, StandardOpenOption.WRITE)) {
+                if (file.size() < whole) throw new IOException(broken + " lacks records that were written before");
+                file.truncate(whole);
+            }
+            rename();
+        } catch (IOException | RuntimeException e) {
+            why.addSuppressed(e);
+        } finally {
+            out = null;
+            current = null;
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
     private void finishFile() throws IOException {
         out.close();
         out = null;
+        rename();
+    }
+
+    private void rename() throws IOException {
         String name = current.getFileName().toString();
         Files.move(current, current.resolveSibling(name.substring(0, name.length() - ".open".length())),
                 StandardCopyOption.ATOMIC_MOVE);

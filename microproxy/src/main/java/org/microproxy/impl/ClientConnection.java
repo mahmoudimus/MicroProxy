@@ -3295,12 +3295,13 @@ final class ClientConnection implements Runnable {
         // The filters read their per-route configs from now on: none is set after this.
         ex.flow.fixFilterConfigs();
         ex.filters = filters != null ? filters : NOOP;
-        java.time.Duration streamIdle = ex.filters.streamIdleTimeout();
-        if (streamIdle != null) streamIdleTimeout(channel, streamIdle);
-        java.time.Duration maxDuration = ex.filters.maxStreamDuration();
-        ex.ownMaxDuration = maxDuration != null;
         requestStarted(ex);
+        // (From here on the filters are told of the end, whatever ends it: also one of theirs that throws.)
         try {
+            java.time.Duration streamIdle = ex.filters.streamIdleTimeout();
+            if (streamIdle != null) streamIdleTimeout(channel, streamIdle);
+            java.time.Duration maxDuration = ex.filters.maxStreamDuration();
+            ex.ownMaxDuration = maxDuration != null;
             // Inside the try, whose finally disarms it: nothing that fails can leave it scheduled.
             armDuration(ex, maxDuration != null ? maxDuration : ex.policy.maxStreamDuration());
             return handleFilteredRequest(ex);

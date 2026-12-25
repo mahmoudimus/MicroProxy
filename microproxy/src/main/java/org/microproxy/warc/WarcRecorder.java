@@ -183,10 +183,11 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
         private final String scheme;
         private String targetUri;
         private HttpRequest request;
-        private Spool requestBody;
+        /** (Volatile: the exchange may be ended by another thread than the one that brings its bodies.) */
+        private volatile Spool requestBody;
         private Instant requestDate;
         private HttpResponse response;
-        private Spool responseBody;
+        private volatile Spool responseBody;
         private Instant responseDate;
         private String serverIp;
         private final FlowContext ctx;
@@ -217,9 +218,8 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
                     response = null;
                     written = false;
                 }
-                if (httpObject instanceof HttpContent c && requestBody != null) {
-                    requestBody.add(c.content());
-                }
+                Spool body = requestBody;
+                if (httpObject instanceof HttpContent c && body != null) body.add(c.content());
             } catch (UncheckedIOException e) {
                 abandon(e);
             }
@@ -243,9 +243,8 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
                     verified = ctx != null && ctx.isServerVerified(live);
                     responseBody = new Spool(tempDir, maxBodySize);
                 }
-                if (httpObject instanceof HttpContent c && responseBody != null) {
-                    responseBody.add(c.content());
-                }
+                Spool body = responseBody;
+                if (httpObject instanceof HttpContent c && body != null) body.add(c.content());
             } catch (UncheckedIOException e) {
                 abandon(e);
             }
@@ -267,7 +266,16 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
             }
         }
 
+        /** However it ended: one that was cut is not recorded, and its bodies would wait for the garbage collector. */
+        @Override
+        public void exchangeEnded(boolean completed) {
+            closeSpools();
+        }
+
         private void writeExchange() throws IOException {
+            Spool asked = requestBody;
+            Spool answered = responseBody;
+            if (asked == null || answered == null) throw new IOException("the exchange has ended");
             String responseId = WarcWriter.newId();
             String requestId = WarcWriter.newId();
 
@@ -275,28 +283,28 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
             responseFields.put("WARC-Target-URI", targetUri);
             responseFields.put("WARC-IP-Address", serverIp);
             server(responseFields);
-            responseFields.put("WARC-Payload-Digest", responseBody.digest());
-            if (responseBody.truncated()) responseFields.put("WARC-Truncated", "length");
+            responseFields.put("WARC-Payload-Digest", answered.digest());
+            if (answered.truncated()) responseFields.put("WARC-Truncated", "length");
             byte[] responseHead = WarcWriter.head(
                     response.protocolVersion().text() + " " + response.status().code() + " " + response.status().reasonPhrase(),
-                    framed(response.headers(), responseBody));
+                    framed(response.headers(), answered));
 
             Map<String, String> requestFields = new LinkedHashMap<>();
             requestFields.put("WARC-Target-URI", targetUri);
             requestFields.put("WARC-Concurrent-To", responseId);
             requestFields.put("WARC-IP-Address", serverIp);
             server(requestFields);
-            requestFields.put("WARC-Payload-Digest", requestBody.digest());
-            if (requestBody.truncated()) requestFields.put("WARC-Truncated", "length");
+            requestFields.put("WARC-Payload-Digest", asked.digest());
+            if (asked.truncated()) requestFields.put("WARC-Truncated", "length");
             byte[] requestHead = WarcWriter.head(
                     request.method().name() + " " + request.uri() + " " + request.protocolVersion().text(),
-                    framed(request.headers(), requestBody));
+                    framed(request.headers(), asked));
 
             writer.write(List.of(
                     new WarcWriter.Record("response", responseId, responseDate, responseFields,
-                            "application/http;msgtype=response", responseHead, responseBody),
+                            "application/http;msgtype=response", responseHead, answered),
                     new WarcWriter.Record("request", requestId, requestDate, requestFields,
-                            "application/http;msgtype=request", requestHead, requestBody)));
+                            "application/http;msgtype=request", requestHead, asked)));
         }
 
         /** The target URI has the Host that the client wrote; these say where the request went. */
@@ -313,8 +321,13 @@ public final class WarcRecorder implements HttpFiltersSource, Closeable {
         }
 
         private void closeSpools() {
-            if (requestBody != null) requestBody.close();
-            if (responseBody != null) responseBody.close();
+            Spool request = requestBody;
+            Spool response = responseBody;
+            // (What still comes of the bodies is not kept.)
+            requestBody = null;
+            responseBody = null;
+            if (request != null) request.close();
+            if (response != null) response.close();
         }
 
         private String absolute(HttpRequest r) {
