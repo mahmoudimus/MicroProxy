@@ -233,9 +233,8 @@ final class H2TestClient implements AutoCloseable {
                 writer.flush();
             }
             if (match.test(f)) return f;
-            if (!(f instanceof Frame.WindowUpdate) && !(f instanceof Frame.Settings) && !(f instanceof Frame.Ping)) {
-                pending.add(f);
-            }
+            // (Whatever it is: two frames of different threads may come either way round.)
+            pending.add(f);
         }
     }
 

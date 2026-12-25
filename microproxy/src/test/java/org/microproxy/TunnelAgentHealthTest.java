@@ -219,7 +219,7 @@ class TunnelAgentHealthTest {
         }
         assertEquals(0, healthProbes.get(), "no probes");
         assertFalse(org.microproxy.impl.TunnelHealthProbe.checksHealth(proxy), "no health checks");
-        assertFalse(h2.pending.stream().anyMatch(f -> f instanceof Frame.Settings), "no SETTINGS after the preface");
+        assertFalse(h2.pending.stream().anyMatch(f -> f instanceof Frame.Settings s && !s.ack()), "no SETTINGS after the preface");
     }
 
     @Test
