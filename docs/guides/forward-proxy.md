@@ -358,6 +358,18 @@ reach TLS servers only through tunnels.
 
 <a id="removing-tracing-headers"></a>
 
+## Header names with underscores
+
+A forward proxy passes headers such as `access_token` on, though a [reverse proxy](reverse-proxy.md) drops them. Some servers
+read `X_User` as `X-User`, so such a name can pass a rule on the other. But here:
+
+- The servers are other people's, and some APIs want these names. The client would get a `401` that nobody can explain.
+- A request signed over its headers breaks without one.
+- A proxy is to forward the headers it does not know (RFC 9110, section 5.1).
+
+If your filters set or check headers for servers of your own, use `--headers-with-underscores drop`
+([Security](../security.md#header-names-with-underscores)).
+
 ## Remove tracing headers
 
 Tracing headers can carry user ids to every server your clients talk to. To remove them:

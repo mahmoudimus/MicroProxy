@@ -17,6 +17,7 @@ import org.microproxy.thirdparty.starlark.eval.StarlarkFloat;
 import org.microproxy.thirdparty.starlark.eval.StarlarkInt;
 import org.microproxy.thirdparty.starlark.eval.StarlarkList;
 import org.microproxy.thirdparty.starlark.eval.Tuple;
+import org.microproxy.http.HttpRequest;
 
 /**
  * What a script's {@code filter_config(req, ctx)} chose for one exchange: a per-route config for
@@ -85,7 +86,7 @@ final class ScriptFilterConfig {
     }
 
     /**
-     * Whether a server may read the path of the request target {@code uri} as another path than
+     * Whether a server may read the path of {@code request} as another path than
      * its normalized one ({@link #normalizedTarget}): the path as sent, or as normalized, has an
      * escaped slash or backslash ({@code %2F}, {@code %5C}), a backslash, an empty segment ({@code
      * //}) or a {@code ;}, which servers read as a slash, merge or strip in ways normalizing cannot
@@ -95,38 +96,8 @@ final class ScriptFilterConfig {
      * while the server gets it as sent. (With the proxy's {@code normalize_path}, the path is
      * normalized before the filters see it, and the server gets it so: it has none left.)
      */
-    static boolean ambiguous(String uri) {
-        int[] at = pathPart(uri);
-        if (at == null) return false;
-        String path = uri.substring(at[0], at[1]);
-        return malformedEscape(path) || dotSegment(path) || ambiguousPath(path)
-                || ambiguousPath(org.microproxy.extras.FlowFilter.normalizedPath(path));
-    }
-
-    /** Whether a segment of {@code path} is {@code .} or {@code ..}, with dots plain or escaped ({@code %2E}). */
-    private static boolean dotSegment(String path) {
-        for (String segment : path.split("/", -1)) {
-            String dots = segment.replace("%2E", ".").replace("%2e", ".");
-            if (dots.equals(".") || dots.equals("..")) return true;
-        }
-        return false;
-    }
-
-    private static boolean ambiguousPath(String path) {
-        if (path.indexOf('\\') >= 0 || path.indexOf(';') >= 0 || path.contains("//")) return true;
-        String upper = path.toUpperCase(java.util.Locale.ROOT);
-        return upper.contains("%2F") || upper.contains("%5C");
-    }
-
-    /** Whether {@code path} has a {@code %} that two hex digits do not follow. */
-    private static boolean malformedEscape(String path) {
-        for (int i = path.indexOf('%'); i >= 0; i = path.indexOf('%', i + 1)) {
-            if (i + 2 >= path.length() || Character.digit(path.charAt(i + 1), 16) < 0
-                    || Character.digit(path.charAt(i + 2), 16) < 0) {
-                return true;
-            }
-        }
-        return false;
+    static boolean ambiguous(HttpRequest request) {
+        return org.microproxy.http.HttpUtil.normalizedPath(request).isEmpty();
     }
 
     /** Where the path of the request target {@code uri} starts and ends; null for a target without one. */

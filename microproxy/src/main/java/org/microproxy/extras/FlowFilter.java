@@ -249,10 +249,64 @@ public final class FlowFilter {
      * @return the exchange with its query decoded for URL rules, one flow per distinct form
      */
     public static List<Flow> queryDecoded(Flow flow) {
-        List<String> normalized = normalizedUrls(flow.url());
+        return forms(flow, normalizedUrls(flow.url()), new ArrayList<>(8));
+    }
+
+    /**
+     * {@code flow} in every other form a server may read its URL in: {@link #queryDecoded}, and the
+     * same with the path as a server reads it that takes escaped slashes and backslashes for
+     * slashes, drops {@code ;} parameters and merges runs of slashes, before or after it removes
+     * dot segments. What must not be passed by a spelling is refused if any form matches.
+     */
+    static List<Flow> readings(Flow flow) {
+        List<String> urls = new ArrayList<>(normalizedUrls(flow.url()));
         List<Flow> forms = new ArrayList<>(8);
-        List<String> seen = new ArrayList<>(5);
-        seen.addAll(normalized);
+        for (String lenient : lenientUrls(flow.url())) {
+            for (String url : normalizedUrls(lenient)) {
+                if (urls.contains(url)) continue;
+                urls.add(url);
+                forms.add(new QueryDecodedFlow(flow, url, true));
+            }
+        }
+        return forms(flow, urls, forms);
+    }
+
+    /** {@code url} with its path read leniently, in both orders of merging slashes and removing dot segments. */
+    private static List<String> lenientUrls(String url) {
+        int scheme = url.indexOf("://");
+        if (scheme <= 0) return List.of();
+        int start = scheme + 3;
+        while (start < url.length() && "/?#".indexOf(url.charAt(start)) < 0) start++;
+        int end = start;
+        while (end < url.length() && "?#".indexOf(url.charAt(end)) < 0) end++;
+        String path = decodeUnreserved(url.substring(start, end));
+        String slashes = path.replace("%2F", "/").replace("%2f", "/").replace("%5C", "/").replace("%5c", "/").replace('\\', '/');
+        if (slashes.indexOf(';') < 0 && !slashes.contains("//") && slashes.equals(path)) return List.of();
+        StringBuilder bare = new StringBuilder(slashes.length());
+        boolean parameter = false;
+        for (int i = 0; i < slashes.length(); i++) {
+            char c = slashes.charAt(i);
+            parameter = c == ';' || parameter && c != '/';
+            if (!parameter) bare.append(c);
+        }
+        String before = url.substring(0, start);
+        String after = url.substring(end);
+        return List.of(before + removeDotSegments(mergeSlashes(bare.toString())) + after,
+                before + mergeSlashes(removeDotSegments(bare.toString())) + after);
+    }
+
+    private static String mergeSlashes(String path) {
+        StringBuilder out = new StringBuilder(path.length());
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c != '/' || out.isEmpty() || out.charAt(out.length() - 1) != '/') out.append(c);
+        }
+        return out.toString();
+    }
+
+    /** Adds to {@code forms} those of {@code normalized} with their queries decoded ({@link #queryDecoded}). */
+    private static List<Flow> forms(Flow flow, List<String> normalized, List<Flow> forms) {
+        List<String> seen = new ArrayList<>(normalized);
         for (String url : normalized) {
             for (boolean keepDelimiters : new boolean[] {false, true}) {
                 for (boolean plusAsSpace : new boolean[] {false, true}) {

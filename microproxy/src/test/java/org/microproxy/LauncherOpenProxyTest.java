@@ -87,6 +87,7 @@ class LauncherOpenProxyTest {
         String message = assertThrows(IllegalStateException.class, () -> judge(settings)).getMessage();
         assertTrue(message.contains("--allow-open-proxy"), message);
         assertTrue(message.contains(settings.contains("agent:") ? "leave out --port" : "--proxy-auth-file"), message);
+        assertTrue(settings.contains("agent:") || message.contains("--listener-cert") && message.contains("loopback"), message);
     }
 
     @ParameterizedTest
@@ -187,8 +188,9 @@ class LauncherOpenProxyTest {
             IllegalStateException e = assertThrows(IllegalStateException.class,
                     () -> start("--server --port " + taken.getLocalPort()));
             assertEquals("anyone who can reach 0.0.0.0:" + taken.getLocalPort() + " could use this proxy without a"
-                    + " login: add --proxy-auth-file <file>, or --allow-open-proxy (allow_open_proxy=true) if that is"
-                    + " meant", e.getMessage());
+                    + " login: add --proxy-auth-file <file>, with --listener-cert and --listener-key so that no password"
+                    + " crosses the network in clear text, or leave out --server and --address to listen on loopback, or add"
+                    + " --allow-open-proxy (allow_open_proxy=true) if that is meant", e.getMessage());
         }
     }
 

@@ -497,12 +497,12 @@ class ScriptedFilterConfigTest {
         assertEquals(Map.of("api", "100/1000ms,burst=200,key=header:x-api-key,headers"),
                 limiter.perRouteConfigs().entrySet().stream().collect(java.util.stream.Collectors.toMap(
                         Map.Entry::getKey, e -> e.getValue().toString())));
-        // The limiter's own config elsewhere, /healthz included: one token. /health/../page, which
-        // the server would get as sent, is not given to the hook.
+        // The limiter's own config elsewhere, /healthz included: one token. /health/../page is /page,
+        // to the hook and the server, as a reverse proxy normalizes paths.
         assertEquals(200, plain.send(HttpRequest.newBuilder(URI.create(base + "/healthz")).build(),
                 HttpResponse.BodyHandlers.ofString()).statusCode());
-        assertEquals(400, plain.send(HttpRequest.newBuilder(URI.create(base + "/health/../page")).build(),
-                HttpResponse.BodyHandlers.ofString()).statusCode(), "/health/../page may be /page");
+        assertEquals(429, plain.send(HttpRequest.newBuilder(URI.create(base + "/health/../page")).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode(), "/health/../page is /page");
         assertEquals(429, plain.send(HttpRequest.newBuilder(URI.create(base + "/page")).build(),
                 HttpResponse.BodyHandlers.ofString()).statusCode());
     }
@@ -624,7 +624,9 @@ class ScriptedFilterConfigTest {
         HttpProxyServer plain = start(script(COUNTING_HOOK), fault);
         UpstreamCluster site = UpstreamCluster.parse("site=http://" + host);
         FaultInjection routedFault = FaultInjection.builder().build();
-        HttpProxyServer routed = start(TestBootstrap.bootstrap()
+        // (By default a reverse proxy normalizes such paths, or refuses them, before the hook.)
+        HttpProxyServer routed = start(TestBootstrap.bootstrap().withNormalizePath(false).withMergeSlashes(false)
+                .withPathWithEscapedSlashesAction(org.microproxy.PathWithEscapedSlashesAction.KEEP_UNCHANGED)
                 .withFiltersSource(HttpFiltersChain.of(script(COUNTING_HOOK), routedFault))
                 .withReverseRoutes(ReverseRoutes.of(ReverseRoutes.route().pathPrefix("/health").to(site),
                         ReverseRoutes.route().to(site))));

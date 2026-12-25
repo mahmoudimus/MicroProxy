@@ -51,6 +51,7 @@ import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.http.HttpUtil;
 import org.microproxy.impl.ProxyUtils;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsSource;
@@ -163,6 +164,9 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
     /** Whether the service is a gRPC one. */
     private final boolean grpc;
     private final Duration timeout;
+    /** The path to decide by, in a check: {@link HttpUtil#normalizedPath(HttpRequest)}, or not there if there is none. */
+    static final String NORMALIZED_PATH = "X-MicroProxy-Normalized-Path";
+
     private final boolean failureModeAllow;
     private final List<String> allowedRequestHeaders;
     private final List<String> allowedUpstreamHeaders;
@@ -554,13 +558,22 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
         }
     }
 
-    /** The cache key: the values of the key headers, null for an absent one; null without a cache. */
+    /**
+     * The cache key: the values of the key headers, null for an absent one; null without a cache.
+     * The path to decide by is the proxy's own word there too, not a client's; a request without one
+     * is not answered from the cache, since the answer would be that to another path.
+     */
     private List<String> cacheKey(HttpRequest request, FlowContext flow) {
         if (cache == null) return null;
         String[] values = new String[cacheKeyHeaders.size() + 1];
         // (What is added for one server is not for another.)
         values[cacheKeyHeaders.size()] = server(request, flow);
         for (int i = 0; i < cacheKeyHeaders.size(); i++) {
+            if (cacheKeyHeaders.get(i).equalsIgnoreCase(NORMALIZED_PATH)) {
+                values[i] = HttpUtil.normalizedPath(request).orElse(null);
+                if (values[i] == null) return null;
+                continue;
+            }
             List<String> all = request.headers().getAll(cacheKeyHeaders.get(i));
             values[i] = all.isEmpty() ? null : String.join("\n", all);
         }
@@ -642,6 +655,8 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
             List<String> values = request.headers().getAll(name);
             if (!values.isEmpty()) headers.put(name, String.join(name.equals("cookie") ? "; " : ",", values));
         }
+        headers.remove(NORMALIZED_PATH.toLowerCase(Locale.ROOT));
+        HttpUtil.normalizedPath(request).ifPresent(p -> headers.put(NORMALIZED_PATH.toLowerCase(Locale.ROOT), p));
         String id = flow.trace().requestId();
         String named = connect ? target : authority(target, request);
         String other = ServerCheck.other(request, flow);
@@ -742,8 +757,11 @@ public final class ExternalAuthorization implements HttpFiltersSource, StatsSour
                 .method(connect ? "GET" : method, java.net.http.HttpRequest.BodyPublishers.noBody());
         if ("http".equalsIgnoreCase(service.getScheme())) b.version(HttpClient.Version.HTTP_1_1);
         for (String name : allowedRequestHeaders) {
+            // (Its own word on the path, which the service would believe, is not sent.)
+            if (name.equalsIgnoreCase(NORMALIZED_PATH)) continue;
             for (String value : request.headers().getAll(name)) b.header(name, value);
         }
+        HttpUtil.normalizedPath(request).ifPresent(p -> b.setHeader(NORMALIZED_PATH, p));
         b.setHeader("X-Forwarded-Method", method);
         String host = connect ? target : authority(target, request);
         String other = ServerCheck.other(request, flow);

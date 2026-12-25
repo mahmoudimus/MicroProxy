@@ -33,7 +33,7 @@ A percentage may be a fraction, such as `0.5`. A flag changes what a `--config` 
 FaultInjection faults = FaultInjection.builder()
         .delay(10, Duration.ofMillis(500))     // 10% of requests wait 500 ms
         .abort(5, 503)                         // 5% are answered 503
-        .when((request, flow) -> request.uri().contains("/api/"))
+        .when((request, flow) -> HttpUtil.normalizedPath(request).map(p -> p.startsWith("/api/")).orElse(false))
         .maxActiveFaults(100)                  // default: no limit
         .build();
 MicroProxy.bootstrap().plusFiltersSource(faults).start();
@@ -98,7 +98,7 @@ PERCENT = float(FAULT_PERCENT)
 STATUS = int(FAULT_STATUS)
 
 def on_request(req, ctx):
-    if req.path.startswith("/api/") and random.random() * 100 < PERCENT:
+    if (req.normalized_path or "").startswith("/api/") and random.random() * 100 < PERCENT:
         ctx.add_response_flag("FI")
         return response(STATUS, "fault filter abort\n")
     return None

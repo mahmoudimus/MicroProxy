@@ -10,6 +10,7 @@
 # See: `200`, `200`, `429`: the third attempt is refused.
 
 def filter_config(req, ctx):
-    if req.path == "/login":
+    # (None: servers may read the path in more than one way, /login among them.)
+    if req.normalized_path in ("/login", None):
         return {"local_rate_limit": {"name": "login", "rate": "2/1m"}}
     return None  # the filters' own settings

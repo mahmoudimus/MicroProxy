@@ -48,7 +48,7 @@ class ProtocolPolicyTest {
         assertEquals(Optional.of(Duration.ZERO), defaults.maxStreamDuration());
         assertEquals(Optional.empty(), defaults.streamIdleTimeout(), "the connection's idle timeout");
         assertEquals(Optional.empty(), defaults.maxRequestHeadersKb(), "the protocols' own limits");
-        assertEquals(Optional.of(HeadersWithUnderscoresAction.ALLOW), defaults.headersWithUnderscoresAction());
+        assertEquals(Optional.empty(), defaults.headersWithUnderscoresAction(), "it depends on the mode");
 
         ProtocolPolicy littleProxy = ProtocolPolicy.littleProxy();
         assertEquals(Optional.of(true), littleProxy.resolveBeforeProxyToServerRequest());
@@ -68,7 +68,7 @@ class ProtocolPolicyTest {
         assertEquals(Optional.of(Duration.ZERO), littleProxy.maxStreamDuration());
         assertEquals(Optional.empty(), littleProxy.streamIdleTimeout());
         assertEquals(Optional.empty(), littleProxy.maxRequestHeadersKb());
-        assertEquals(Optional.of(HeadersWithUnderscoresAction.ALLOW), littleProxy.headersWithUnderscoresAction());
+        assertEquals(Optional.empty(), littleProxy.headersWithUnderscoresAction());
 
         assertEquals(littleProxy, ProtocolPolicy.preset("LittleProxy"));
         assertEquals(defaults, ProtocolPolicy.preset("microproxy"));
@@ -289,8 +289,8 @@ class ProtocolPolicyTest {
         HttpProxyServerBootstrap compat = TestBootstrap.bootstrap().withLittleProxyCompatibility();
         assertEquals(ProtocolPolicy.littleProxy().orElse(policy(compat, 1)), policy(compat, 1));
         assertEquals(Optional.of(true), policy(compat, 1).resolveBeforeProxyToServerRequest());
-        assertEquals(ProtocolPolicy.defaults(), policy(compat, 2));
-        assertEquals(ProtocolPolicy.defaults(), policy(compat, 3));
+        assertEquals(policy(TestBootstrap.bootstrap(), 2), policy(compat, 2));
+        assertEquals(policy(TestBootstrap.bootstrap(), 3), policy(compat, 3));
         assertEquals(Optional.of(false), policy(TestBootstrap.bootstrap(), 1).resolveBeforeProxyToServerRequest());
         assertEquals(Optional.of(false), policy(compat, 1).allowChunkedLength());
     }

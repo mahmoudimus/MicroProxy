@@ -183,9 +183,9 @@ final class AdminConfigDump {
         if (b.reverseRoutes != null) boot.put("reverse_routes", routes(b.reverseRoutes));
         boot.put("keep_host_header", b.keepHostHeader);
         Map<String, Object> pathNormalization = new LinkedHashMap<>();
-        pathNormalization.put("normalize_path", b.normalizePath);
-        pathNormalization.put("merge_slashes", b.mergeSlashes);
-        pathNormalization.put("path_with_escaped_slashes_action", b.pathWithEscapedSlashesAction.shortName());
+        pathNormalization.put("normalize_path", b.normalizesPath());
+        pathNormalization.put("merge_slashes", b.mergesSlashes());
+        pathNormalization.put("path_with_escaped_slashes_action", b.escapedSlashes().shortName());
         boot.put("path_normalization", pathNormalization);
         boot.put("allow_open_proxy", b.allowOpenProxy);
         boot.put("transparent", b.transparent);

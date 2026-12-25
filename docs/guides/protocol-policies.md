@@ -65,7 +65,7 @@ Each limit is also a flag, a property and a bootstrap method for every protocol:
 | [`max_stream_duration`](#max_stream_duration) | the whole exchange, response included; a `CONNECT` until its answer | none | `408`, or the response is cut |
 | [`max_headers_count`](#header-limits) | header fields of a request | 100 | `431` |
 | [`max_request_headers_kb`](#header-limits) | size of a request head, 1 to 8192 KiB | each protocol's own | `431` |
-| [`headers_with_underscores_action`](../security.md#header-names-with-underscores) | header names with `_`: `allow`, `drop_header`, `reject_request` | `allow` | `400` if refused |
+| [`headers_with_underscores_action`](../security.md#header-names-with-underscores) | header names with `_`: `allow`, `drop_header`, `reject_request` | `drop_header` for a reverse proxy and a relay, else `allow` | `400` if refused |
 
 `0` means no limit, except that `drain_timeout=0` does not wait at all. **Most limits are off**, so a slow client can hold a connection
 for a long time. Set those that fit your clients before you [let others in](../security.md#before-you-let-others-in).
@@ -87,7 +87,7 @@ Filters can choose two of them for one request, with `HttpFilters.maxStreamDurat
 | `maxStreamDuration` | `withMaxStreamDuration` | none | `downstream_rq_max_duration_reached` |
 | `maxHeadersCount` | `withMaxHeadersCount` | 100 | `downstream_rq_too_many_headers` |
 | `maxRequestHeadersKb` | `withMaxRequestHeadersKb` | 60 KiB | |
-| `headersWithUnderscoresAction` | `withHeadersWithUnderscoresAction` | `ALLOW` | `downstream_rq_headers_with_underscores_dropped`, `_rejected` |
+| `headersWithUnderscoresAction` | `withHeadersWithUnderscoresAction` | by mode | `downstream_rq_headers_with_underscores_dropped`, `_rejected` |
 
 - In Java the underscore actions are `ALLOW`, `DROP_HEADER` and `REJECT_REQUEST`.
 - `HttpFilters.maxStreamDuration()` and `streamIdleTimeout()` are also in `HttpFiltersBuilder`. `null` keeps the policy's

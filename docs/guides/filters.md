@@ -14,7 +14,7 @@ them? Start with [Your first filter](../getting-started/first-filter.md).
 
 ```java
 var filters = HttpFilters.builder()
-        .onRequest(req -> req.uri().contains("/admin") ? forbidden() : null)   // answer it here
+        .onRequest(req -> HttpUtil.normalizedPath(req).map(p -> p.startsWith("/admin")).orElse(true) ? forbidden() : null)   // answer it here
         .beforeSending(req -> { req.headers().set("X-Trace", traceId()); return null; })
         .onResponse(res -> { res.headers().remove("Server"); return res; })
         .build();
@@ -29,7 +29,7 @@ MicroProxy.bootstrap()
         .withFiltersSource((request, ctx) -> new HttpFilters() {
             @Override
             public HttpResponse clientToProxyRequest(HttpObject part) {
-                return request.uri().contains("/admin") ? forbidden() : null;   // answer it here
+                return HttpUtil.normalizedPath(request).map(p -> p.startsWith("/admin")).orElse(true) ? forbidden() : null;   // answer it here
             }
 
             @Override

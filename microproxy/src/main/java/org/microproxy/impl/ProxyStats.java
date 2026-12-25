@@ -398,6 +398,8 @@ final class ProxyStats {
         final Counter rqIdleTimeout;
         final Counter rqMaxDurationReached;
         final Counter rqHeadersWithUnderscoresDropped;
+        /** Tells of what that counts. */
+        final HeaderNameRules.Notice underscores = new HeaderNameRules.Notice(System::nanoTime);
         final Counter rqHeadersWithUnderscoresRejected;
         final Counter rqTooManyHeaders;
         final Counter rqFailedPathNormalization;

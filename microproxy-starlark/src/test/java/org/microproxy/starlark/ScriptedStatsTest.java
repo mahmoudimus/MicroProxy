@@ -89,7 +89,8 @@ class ScriptedStatsTest {
 
             def on_request(req, ctx):
                 stats.histogram("path_length").record(len(req.path))
-                if req.path.startswith("/admin"):
+                path = req.normalized_path                # None if servers may read it in different ways
+                if path == None or path.startswith("/admin"):
                     BLOCKED.inc()
                     return response(403)
             """;

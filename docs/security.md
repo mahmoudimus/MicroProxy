@@ -17,8 +17,8 @@ before you listen beyond your own machine.
    descriptors, and one client has a share. If many people come from one address, name it with `--shared-client-addresses`.
 6. **Say who is in front.** Behind a load balancer, name it with `--trusted-proxies` or
    `--proxy-protocol-trusted-sources`, so that [the client's address](#who-the-client-is) is right.
-7. **Normalize paths** if a filter, script or route allows or refuses by path. [Without it](#paths-that-hide-from-your-rules),
-   a client can get around the rule.
+7. **Decide by the normalized path** if your filters or scripts allow or refuse by path. On the path as sent,
+   [a client can get around the rule](#paths-that-hide-from-your-rules).
 8. **Guard the interception CA** if you use `--mitm`: set `--mitm-ca-password-file` and keep the key file private.
    [Every client that trusts it](#trust-settings) accepts what it signs.
 9. **Keep the admin API private.** It can stop the proxy. Leave it on loopback, or give it a token with
@@ -29,8 +29,7 @@ before you listen beyond your own machine.
 java -jar microproxy.jar --server --listener-keystore proxy.p12 \
     --proxy-auth-file users.txt \
     --global-downstream-max-connections 10000 --max-connections-per-client 200 \
-    --deny-destination auth.example.com --deny-destination '*.api.example.com' \
-    --normalize-path --merge-slashes --path-with-escaped-slashes reject
+    --deny-destination auth.example.com --deny-destination '*.api.example.com'
 ```
 
 The numbers are examples: choose yours by your file descriptor limit and your clients. If the key store has a password, put
@@ -70,6 +69,8 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | `TRACE` gets `405`. | `--allow-trace` | [`TRACE`](#loops-trace-and-max-forwards) |
 | A request that comes back to the proxy gets `508`. | `--proxy-alias` sets the name it looks for | [Loops](#loops-trace-and-max-forwards) |
 | Traffic whose filter or script fails is not passed on. | `--hook-failure-mode-allow` | [When a hook fails](guides/filters.md#when-a-hook-fails) |
+| A reverse proxy has one spelling for a path, and refuses `%2F` in it. | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` | [Paths](#paths-that-hide-from-your-rules) |
+| A reverse proxy drops headers with `_` in the name. | `--headers-with-underscores` | [Underscores](#header-names-with-underscores) |
 | Clients cannot strip protected headers with `Connection`. | `--protected-headers` adds more | [Protected headers](#connection-tokens-and-protected-headers) |
 
 ### What the proxy trusts and writes down
@@ -93,8 +94,6 @@ You have to turn these on:
 | Authentication | `--proxy-auth-file` | anyone on this machine can use the proxy; from Java, anyone who can connect |
 | Connection limits | `--global-downstream-max-connections`, `--max-connections-per-client` | a flood can exhaust memory or file descriptors |
 | Limit of running requests | [`--max-concurrent-per-client`](guides/concurrency-limiting.md) | one client can run any number of requests |
-| Path normalization | `--normalize-path`, `--merge-slashes`, `--path-with-escaped-slashes` | path rules can be passed |
-| Header names with `_` | `--headers-with-underscores drop` | some servers read `X_User` as `X-User` |
 | DNS validation | [`--dnssec`](guides/dnssec.md) | forged DNS answers are believed |
 
 ### Settings that weaken a protection
@@ -150,6 +149,8 @@ that others use.
 | `tls_protocols` with a version below 1.2 | `--tls-protocols` |
 | `request_head_timeout`, `tls_handshake_timeout`, `idle_connection_timeout` of 0 | `--request-head-timeout`, `--tls-handshake-timeout`, `--idle-timeout` |
 | `max_headers_count` of 0 | `--max-headers-count` |
+| `normalize_path` or `merge_slashes` of `false`, `path_with_escaped_slashes_action` of `keep_unchanged`, in a reverse proxy or a relay | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` |
+| `headers_with_underscores_action` of `allow`, in a reverse proxy or a relay | `--headers-with-underscores` |
 | `serve_plain_http_after_connect`, `filter_connect_answer` set to `false` | `--policy` |
 
 - Each is logged once at the start, at WARNING, by `org.microproxy.impl.SecurityWarnings`. A clone logs only what the first
@@ -179,7 +180,9 @@ to start a proxy that listens beyond this machine and asks nobody for a login:
 ```console
 $ java -jar microproxy.jar --server
 microproxy: anyone who can reach 0.0.0.0:8080 could use this proxy without a login: add
---proxy-auth-file <file>, or --allow-open-proxy (allow_open_proxy=true) if that is meant
+--proxy-auth-file <file>, with --listener-cert and --listener-key so that no password crosses
+the network in clear text, or leave out --server and --address to listen on loopback, or add
+--allow-open-proxy (allow_open_proxy=true) if that is meant
 ```
 
 - **A login is** `--proxy-auth-file`, [`--listener-client-ca`](guides/forward-proxy.md#client-certificates), a script's [`authenticate`](guides/scripting.md#authenticating-clients), or
@@ -626,16 +629,23 @@ properties](reference/properties.md) the settings, `max_chunk_size` (16384) incl
 
 ### Paths that hide from your rules
 
-**The proxy does not rewrite paths by default.** A rule that protects `/admin` can be passed with `/a/../admin`,
-`/a/..;/admin`, `/a/..\admin`, `//admin` or `/admin%2Fx`, if the server reads those as the same path. Turn on all three:
+A rule that protects `/admin` can be passed with `/a/../admin`, `/a/..;/admin`, `/a/..\admin`, `/%61dmin`, `//admin` or
+`/admin%2Fx`, if the server reads those as the same path.
 
-```bash
-java -jar microproxy.jar --normalize-path --merge-slashes \
-    --path-with-escaped-slashes reject
-```
+- **A reverse proxy and a relay** rewrite paths to one spelling before anything looks at them, and answer `400` to escaped
+  slashes ([Path normalization](guides/reverse-proxy.md#path-normalization)).
+- **A forward proxy** sends paths on as they came. It may not change them (RFC 9110, section 7.7): the server is somebody
+  else's, and there `//` and `%2F` can be part of a name, or signed. So decide by the normalized path, and forward the
+  original:
 
-They act before the health check, routes, authentication, filters and scripts
-([Path normalization](guides/reverse-proxy.md#path-normalization)).
+| In | Look at |
+|---|---|
+| `--block-list` | nothing to do: a rule refuses every spelling |
+| scripts | [`req.normalized_path`](reference/starlark-api.md#paths-to-decide-by), not `req.path` |
+| Java | `HttpUtil.normalizedPath(request)`, not `request.uri()` |
+| [external authorization](guides/external-authorization.md) | the header `X-MicroProxy-Normalized-Path`, not the path |
+
+Each has no value for a path that servers read in different ways. Refuse those where a rule forbids something.
 
 ### Header names with underscores
 
@@ -644,9 +654,13 @@ name never sees. `--headers-with-underscores` (`headers_with_underscores_action`
 
 | Value | What happens |
 |---|---|
-| `allow`, the default | they pass |
-| `drop` (`drop_header`) | they are removed before anything else sees the request |
+| `allow`, the default of a forward proxy | they pass |
+| `drop` (`drop_header`), the default of a [reverse proxy](guides/reverse-proxy.md) and a [relay](guides/reverse-tunnels.md) | they are removed before anything else sees the request |
 | `reject` (`reject_request`) | the request gets `400` |
+
+A reverse proxy's servers are yours, and so are its rules. A forward proxy's clients talk to other people's servers, some of
+which want such a header (`access_token`, `client_id`) or have it signed, so it passes. If your forward proxy sets or checks
+headers for servers of your own, use `drop` there too.
 
 <details markdown>
 <summary>Trailers, protocols and counters</summary>
@@ -658,6 +672,10 @@ name never sees. `--headers-with-underscores` (`headers_with_underscores_action`
 - An HTTP/1 connection closes after a refusal. HTTP/2 and HTTP/3 connections go on.
 - Trailers are treated the same, once the body has been read. A refusal then cuts the request off at the server, and the
   client gets `400`, or a reset if the response has begun.
+- The log names what was dropped: the first time as a warning, then at most every ten minutes, and always at debug level
+  (`org.microproxy.impl.HeaderNameRules`). Look there when a server answers `401` to a client that sent its token.
+- An agent does not drop them: its relay has.
+- Only underscores count. A server that takes a dot or another character for a hyphen (`X.User`) needs a rule of its own.
 - Counters: `http.<name>.downstream_rq_headers_with_underscores_dropped`, one per field, and
   `http.<name>.downstream_rq_headers_with_underscores_rejected`, one per request.
 - In Java it is `withHeadersWithUnderscoresAction`. It can differ by protocol, as in

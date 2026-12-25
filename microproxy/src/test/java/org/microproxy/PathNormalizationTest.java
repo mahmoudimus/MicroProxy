@@ -28,7 +28,7 @@ import org.microproxy.stats.Counter;
  * Path normalization ({@code normalize_path}, {@code merge_slashes}, {@code
  * path_with_escaped_slashes_action}) happens before routing, filters and scripts see a request, so
  * a rule on a path prefix cannot be passed with {@code ..}, {@code //} or escaped slashes, on
- * HTTP/1 and HTTP/2; off, which is the default, requests are forwarded as sent.
+ * HTTP/1 and HTTP/2. It is the default of a reverse proxy; off, requests are forwarded as sent.
  */
 class PathNormalizationTest {
 
@@ -71,6 +71,12 @@ class PathNormalizationTest {
         return TestBootstrap.bootstrap().withReverseProxy(upstream()).withMetrics(true);
     }
 
+    /** Paths left alone, whatever the mode. */
+    private static HttpProxyServerBootstrap raw(HttpProxyServerBootstrap b) {
+        return b.withNormalizePath(false).withMergeSlashes(false)
+                .withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.KEEP_UNCHANGED);
+    }
+
     /** A rule as a filter writes it: anything under {@code /admin} is refused. */
     private static HttpFiltersSource adminRule() {
         return HttpFilters.builder().onRequest(req -> req.uri().startsWith("/admin")
@@ -97,10 +103,48 @@ class PathNormalizationTest {
         return ((Counter) proxy.getStats().get("http.MicroProxy." + name)).value();
     }
 
+    /** Every spelling of {@code /admin/x} that a server may read so: a reverse proxy lets none past a rule by default. */
+    @Test
+    void aReverseProxyLetsNoSpellingPastARuleByDefault() throws Exception {
+        HttpProxyServer proxy = proxies.start(reverse().withHttp2Cleartext(true).withFiltersSource(adminRule()));
+        for (String path : List.of("/admin/x", "/a/../admin/x", "/a/%2e%2E/admin/x", "//admin/x", "/a/..//admin/x",
+                "/a/..;v=1/admin/x", "/;/admin/x", "/;v=1/admin/x", "/a/..\\admin/x", "/%61dmin/x", "/%61%64min/x", "/%%36%31dmin/x", "http://proxy.test/%61dmin/x")) {
+            assertEquals(403, status(get(proxy, path)), path);
+        }
+        for (String path : List.of("/admin%2Fx", "/a%2f..%2fadmin/x", "/a%5C..%5Cadmin/x", "/a/..%2%46admin/x")) {
+            assertEquals(400, status(get(proxy, path)), path);
+        }
+        assertEquals(List.of(), originSaw);
+        assertEquals("GET /a/b?p=//x/../%2F%61 HTTP/1.1", body(get(proxy, "/a//b?p=//x/../%2F%61")), "the query stays");
+        try (H2TestClient h2 = H2TestClient.cleartext(proxy.getListenAddress(), "proxy.test").handshake()) {
+            h2.get(1, "/a/../%61dmin/x");
+            assertEquals(403, h2.response(1).status());
+            h2.get(3, "/admin%2Fx");
+            assertEquals(400, h2.response(3).status());
+        }
+    }
+
+    /** Each of the three is still there to be set, on its own. */
+    @Test
+    void whatTheOperatorSaysWinsInAReverseProxy() throws Exception {
+        HttpProxyServer proxy = proxies.start(reverse()
+                .withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.KEEP_UNCHANGED));
+        assertEquals("GET /projects/group%2Fname HTTP/1.1", body(get(proxy, "/x/..//projects/group%2Fname")));
+    }
+
+    /** The server is not the operator's, and its paths are not to be changed (RFC 9110 section 7.7). */
+    @Test
+    void aForwardProxyForwardsPathsAsSentByDefault() throws Exception {
+        HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap());
+        for (String path : List.of("/a/../b", "//a///b%2Fc", "/%61;x=1", "/@scope%2fname")) {
+            assertEquals("GET " + path + " HTTP/1.1", body(get(proxy, upstream() + path)));
+        }
+    }
+
     @Test
     void offRequestsAreForwardedAsSent() throws Exception {
         ChainTestSupport.RequestLog trackers = new ChainTestSupport.RequestLog();
-        HttpProxyServer proxy = proxies.start(reverse().withFiltersSource(adminRule()).plusActivityTracker(trackers));
+        HttpProxyServer proxy = proxies.start(raw(reverse()).withFiltersSource(adminRule()).plusActivityTracker(trackers));
         assertEquals(403, status(get(proxy, "/admin/x")));
         // The rule's prefix check is passed, and the origin resolves the dot segments itself.
         String passed = get(proxy, "/a/../admin/x");
@@ -153,12 +197,15 @@ class PathNormalizationTest {
 
     @Test
     void aBlockListRuleCannotBePassedWithDoubledSlashes() throws Exception {
-        // URL rules remove dot segments themselves, but leave "//" as it is.
+        // A block list judges every reading itself, whatever is forwarded.
         BlockList admin = BlockList.of("|~u ^[a-z]+://[^/]+/admin|403");
-        HttpProxyServer off = proxies.start(reverse().withFiltersSource(admin));
-        assertEquals(403, status(get(off, "/a/../admin")));
-        assertEquals("GET //admin HTTP/1.1", body(get(off, "//admin")));
-        HttpProxyServer on = proxies.start(reverse().withFiltersSource(admin).withMergeSlashes(true));
+        HttpProxyServer off = proxies.start(raw(reverse()).withFiltersSource(admin));
+        for (String path : List.of("/a/../admin", "//admin", "/a%2F..%2Fadmin", "/a/..;x/admin", "/a//../admin", "/%61dmin",
+                "/admin;x=1", "/a\\..\\admin", "/x/..%2fadmin?y=/z")) {
+            assertEquals(403, status(get(off, path)), path);
+        }
+        assertEquals("GET //public%2Fx;y=1 HTTP/1.1", body(get(off, "//public%2Fx;y=1")));
+        HttpProxyServer on = proxies.start(raw(reverse()).withFiltersSource(admin).withMergeSlashes(true));
         assertEquals(403, status(get(on, "//admin")));
         assertEquals(403, status(get(on, "///admin//x")));
         assertEquals("GET /public/x HTTP/1.1", body(get(on, "//public//x")));
@@ -166,7 +213,7 @@ class PathNormalizationTest {
 
     @Test
     void http2PathsAreNormalizedToo() throws Exception {
-        HttpProxyServer off = proxies.start(reverse().withHttp2Cleartext(true).withFiltersSource(adminRule()));
+        HttpProxyServer off = proxies.start(raw(reverse()).withHttp2Cleartext(true).withFiltersSource(adminRule()));
         try (H2TestClient c = H2TestClient.cleartext(off.getListenAddress(), "proxy.test").handshake()) {
             c.get(1, "/a/../admin");
             H2TestClient.Response passed = c.response(1);
@@ -201,7 +248,7 @@ class PathNormalizationTest {
 
     @Test
     void escapedSlashesCanBeRefusedOrUnescaped() throws Exception {
-        HttpProxyServer reject = proxies.start(reverse()
+        HttpProxyServer reject = proxies.start(raw(reverse())
                 .withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.REJECT_REQUEST));
         String refused = get(reject, "/files/a%2fb");
         assertEquals(400, status(refused), refused);
@@ -212,7 +259,7 @@ class PathNormalizationTest {
         assertEquals("GET /files/../a?x=%2F HTTP/1.1", body(get(reject, "/files/../a?x=%2F")));
         assertEquals(2L, counter(reject, "downstream_rq_failed_path_normalization"));
 
-        HttpProxyServer unescape = proxies.start(reverse()
+        HttpProxyServer unescape = proxies.start(raw(reverse())
                 .withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.UNESCAPE_AND_FORWARD));
         assertEquals("GET /files/a/b\\c HTTP/1.1", body(get(unescape, "/files/a%2Fb%5cc")));
     }

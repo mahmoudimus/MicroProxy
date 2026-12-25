@@ -51,7 +51,8 @@ import org.microproxy.stats.StatsSource;
  *         .tokensPerFill(10)                         // default: maxTokens
  *         .fillInterval(Duration.ofSeconds(1))
  *         .key(LocalRateLimiter.byUser())             // default: the client's IP address
- *         .when((request, flow) -> request.uri().contains("/api/"))
+ *         .when((request, flow) -> HttpUtil.normalizedPath(request)
+ *                 .map(p -> p.startsWith("/api/")).orElse(true))
  *         .responseHeaders(true)                     // x-ratelimit-limit, -remaining, -reset
  *         .build();
  * MicroProxy.bootstrap().plusFiltersSource(limiter).start();

@@ -74,4 +74,23 @@ class ScriptedPathNormalizationTest {
         assertEquals(List.of("/a/../admin/users"), TestSupport.echoedHeader(body(passed), "x-script-saw"));
         assertEquals("/a/../admin/users", TestSupport.echoedUri(body(passed)));
     }
+
+    /** A forward proxy sends paths on as they came, and a script still has one path to decide by. */
+    @Test
+    void aForwardProxysScriptDecidesByTheNormalizedPath() throws Exception {
+        proxy = TestBootstrap.bootstrap().withPort(0).withFiltersSource(ScriptedProxy.builder("""
+                def on_request(req, ctx):
+                    path = req.normalized_path
+                    if path == None or path.startswith("/admin"):
+                        return response(403)
+                    req.headers["x-script-saw"] = path
+                """, "paths.star").build()).start();
+        String server = "http://127.0.0.1:" + origin.getAddress().getPort();
+        for (String path : List.of("/admin/users", "/%61dmin", "/a/../admin", "//admin", "/a%2F..%2Fadmin", "/a/..;/admin")) {
+            assertTrue(get(server + path).startsWith("HTTP/1.1 403"), path);
+        }
+        String forwarded = get(server + "/p%75blic?next=/../admin");
+        assertEquals(List.of("/public"), TestSupport.echoedHeader(body(forwarded), "x-script-saw"));
+        assertEquals("/p%75blic?next=/../admin", TestSupport.echoedUri(body(forwarded)));
+    }
 }

@@ -171,11 +171,70 @@ class HeadersWithUnderscoresTest {
     }
 
     @Test
-    void theDefaultIsAllow() {
+    void aForwardProxyForwardsThemByDefault() {
         proxy = bootstrap().start();
-        HttpResponse<String> r = http1("X_Forwarded_For", "1.2.3.4");
-        assertEquals(200, r.statusCode(), r.body());
-        assertEquals(List.of("1.2.3.4"), echoedHeader(r.body(), "x_forwarded_for"));
+        assertEquals(List.of("1"), echoedHeader(http1("X_A", "1").body(), "X_A"));
+        assertEquals(0, value(proxy.getStats(), DROPPED));
+    }
+
+    /** The servers behind it, and the rules on headers, are the operator's: a client must not name a header past them. */
+    @Test
+    void aReverseProxyDropsThemByDefaultOnEveryProtocol() throws Exception {
+        proxy = bootstrap().withReverseProxy("http://" + authority()).withHttp2Cleartext(true).start();
+        String head = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX_Forwarded_User: admin\r\nX-B: 2\r\n\r\n";
+        String answer = TestSupport.rawExchange(proxy.getListenAddress(), head);
+        assertTrue(answer.startsWith("HTTP/1.1 200"), answer);
+        assertEquals(List.of(), echoedHeader(TestSupport.echoedBody(answer.replace("\r\n", "\n")), "X_Forwarded_User"));
+        assertEquals(List.of("2"), echoedHeader(TestSupport.echoedBody(answer.replace("\r\n", "\n")), "X-B"));
+        try (H2TestClient c = h2()) {
+            c.get(1, "/", "x_forwarded_user", "admin", "x-b", "2");
+            String echoed = c.response(1).text();
+            assertEquals(List.of(), echoedHeader(echoed, "x_forwarded_user"));
+            assertEquals(List.of("2"), echoedHeader(echoed, "x-b"));
+        }
+        awaitValue(proxy.getStats(), DROPPED, 2);
+        filtersSaw.forEach(names -> assertFalse(names.contains("x_forwarded_user"), names.toString()));
+        proxy.abort();
+        proxy = bootstrap().withReverseProxy("http://" + authority()).withSslContextSource(tls).withHttp3(true).start();
+        try (H3TestClient c = h3()) {
+            assertEquals(List.of(), echoedHeader(h3Get(c, "/", "x_forwarded_user", "admin").text(), "x_forwarded_user"));
+        }
+        awaitValue(proxy.getStats(), DROPPED, 1);
+    }
+
+    @Test
+    void aReverseProxysTrailersLoseThemToo() throws Exception {
+        BlockingQueue<String> saw = new LinkedBlockingQueue<>();
+        try (TestSupport.RawServer raw = recordingOrigin(saw, new AtomicInteger())) {
+            proxy = bootstrap().withReverseProxy("http://127.0.0.1:" + raw.port()).start();
+            String response = TestSupport.rawExchange(proxy.getListenAddress(), "POST /t HTTP/1.1\r\nHost: x\r\n"
+                    + "Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nx_b: 1\r\nX-Keep: yes\r\n\r\n");
+            assertTrue(response.startsWith("HTTP/1.1 200"), response);
+            String seen = saw.poll(20, TimeUnit.SECONDS);
+            assertTrue(seen.contains("X-Keep: yes"), seen);
+            assertNoUnderscoredField(seen);
+        }
+    }
+
+    @Test
+    void whatTheOperatorSaysWinsInAReverseProxy() throws Exception {
+        proxy = bootstrap().withReverseProxy("http://" + authority())
+                .withHeadersWithUnderscoresAction(HeadersWithUnderscoresAction.ALLOW).start();
+        String answer = TestSupport.rawExchange(proxy.getListenAddress(),
+                "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX_A: 1\r\n\r\n");
+        assertEquals(List.of("1"), echoedHeader(TestSupport.echoedBody(answer.replace("\r\n", "\n")), "X_A"));
+    }
+
+    /** Asking for the default behaviour by its name does not take the protection away. */
+    @Test
+    void aPresetDoesNotAllowThemInAReverseProxy() throws Exception {
+        for (ProtocolPolicy preset : List.of(ProtocolPolicy.defaults(), ProtocolPolicy.littleProxy())) {
+            proxy = bootstrap().withReverseProxy("http://" + authority()).onAllProtocols(p -> p.preset(preset)).start();
+            String answer = TestSupport.rawExchange(proxy.getListenAddress(),
+                    "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX_A: 1\r\n\r\n");
+            assertEquals(List.of(), echoedHeader(TestSupport.echoedBody(answer.replace("\r\n", "\n")), "X_A"));
+            proxy.abort();
+        }
     }
 
     @Test

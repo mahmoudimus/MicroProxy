@@ -1,8 +1,10 @@
 package org.microproxy.http;
 
 import java.util.List;
+import java.util.Optional;
+import org.microproxy.extras.FlowFilter;
 
-/** Helpers for connection-management and framing headers. */
+/** Helpers for connection management, framing headers and paths. */
 public final class HttpUtil {
 
     private HttpUtil() {}
@@ -114,5 +116,81 @@ public final class HttpUtil {
     public static boolean is100ContinueExpected(HttpRequest request) {
         return request.protocolVersion().isKeepAliveDefault()
                 && request.headers().containsValue(HttpHeaderNames.EXPECT, "100-continue", true);
+    }
+
+    /**
+     * The path of a request, to decide by: every spelling of a path that servers agree on is one
+     * string here, and a path that they do not agree on is none. {@link HttpRequest#uri()} is what
+     * the client wrote, so a rule on {@code /admin} that looks at it is passed with {@code
+     * /a/../admin} or {@code /%61dmin}, in a forward proxy at least, which sends paths on as they
+     * came.
+     *
+     * <p>Refuse what is empty, as in {@code normalizedPath(r).map(p -> p.startsWith("/admin")).orElse(true)}
+     * for what a rule forbids, and {@code orElse(false)} for what one allows.
+     *
+     * @param request the request
+     * @return the path without the query, with escapes of unreserved characters decoded and others
+     *     in upper case; the empty string for a request without a path ({@code CONNECT}, {@code
+     *     OPTIONS *}, or {@code OPTIONS http://host}, which is the same); and empty when servers may read the path as different ones: it has a dot
+     *     segment, an empty segment ({@code //}), a {@code ;}, a backslash, an escaped slash or
+     *     backslash, or a {@code %} without two hex digits
+     */
+    public static Optional<String> normalizedPath(HttpRequest request) {
+        if (HttpMethod.CONNECT.equals(request.method())) return Optional.of("");
+        String target = request.uri();
+        // (A URL in a path's query is not the target's.)
+        int scheme = target.startsWith("/") ? -1 : target.indexOf("://");
+        boolean bare = scheme > 0 && target.indexOf('/', scheme + 3) < 0 && target.indexOf('?', scheme + 3) < 0;
+        return bare && HttpMethod.OPTIONS.equals(request.method()) ? Optional.of("") : normalizedPath(target);
+    }
+
+    /**
+     * {@link #normalizedPath(HttpRequest)} of a request target.
+     *
+     * @param target the target, not a {@code CONNECT}'s
+     * @return its path; the empty string for {@code *}; empty when servers may read the path as
+     *     different ones, or the target is neither a path nor a URL
+     */
+    public static Optional<String> normalizedPath(String target) {
+        int start = 0;
+        if (!target.startsWith("/")) {
+            int scheme = target.indexOf("://");
+            if (scheme <= 0) return target.equals("*") ? Optional.of("") : Optional.empty();
+            start = scheme + 3;
+            while (start < target.length() && "/?#".indexOf(target.charAt(start)) < 0) start++;
+            if (start == target.length() || target.charAt(start) != '/') return Optional.of("/");
+        }
+        int end = start;
+        while (end < target.length() && target.charAt(end) != '?' && target.charAt(end) != '#') end++;
+        String path = target.substring(start, end);
+        if (malformedEscape(path) || dotSegment(path) || ambiguous(path)) return Optional.empty();
+        String normalized = FlowFilter.normalizedPath(path);
+        return ambiguous(normalized) ? Optional.empty() : Optional.of(normalized);
+    }
+
+    /** Whether a segment of {@code path} is {@code .} or {@code ..}, with dots plain or escaped ({@code %2E}). */
+    private static boolean dotSegment(String path) {
+        if (path.indexOf('.') < 0 && path.indexOf('%') < 0) return false;
+        for (String segment : path.split("/", -1)) {
+            String dots = segment.replace("%2E", ".").replace("%2e", ".");
+            if (dots.equals(".") || dots.equals("..")) return true;
+        }
+        return false;
+    }
+
+    private static boolean ambiguous(String path) {
+        if (path.indexOf('\\') >= 0 || path.indexOf(';') >= 0 || path.contains("//")) return true;
+        return path.contains("%2F") || path.contains("%2f") || path.contains("%5C") || path.contains("%5c");
+    }
+
+    /** Whether {@code path} has a {@code %} that two hex digits do not follow. */
+    private static boolean malformedEscape(String path) {
+        for (int i = path.indexOf('%'); i >= 0; i = path.indexOf('%', i + 1)) {
+            if (i + 2 >= path.length() || Character.digit(path.charAt(i + 1), 16) < 0
+                    || Character.digit(path.charAt(i + 2), 16) < 0) {
+                return true;
+            }
+        }
+        return false;
     }
 }

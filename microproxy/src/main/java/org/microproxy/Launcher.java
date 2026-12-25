@@ -146,14 +146,20 @@ public final class Launcher {
                                            response_code:, strip_query:true; or
                                            direct_response:<status> body:<text>
               --keep-host-header           in reverse mode, keep the client's Host
-              --normalize-path             remove dot segments from request paths (/a/../b is /b)
-                                           before routing, filters and scripts see them
-              --merge-slashes              merge runs of slashes in request paths (//a//b is /a/b)
+              --normalize-path             remove dot segments and needless escapes from request
+                                           paths (/a/../%62 is /b) before routing, filters and
+                                           scripts see them; the default for a reverse proxy and a
+                                           relay, not for a forward proxy
+              --no-normalize-path          leave them, in a reverse proxy or a relay too
+              --merge-slashes              merge runs of slashes in request paths (//a//b is /a/b);
+                                           the default as for --normalize-path
+              --no-merge-slashes           leave them, in a reverse proxy or a relay too
               --hook-failure-mode-allow    pass on WebSocket, frame, TCP, UDP and QUIC traffic unjudged
                                            when the hook that is to judge it fails (unsafe: a client
                                            can make most hooks fail)
-              --path-with-escaped-slashes <action>  for paths with %2F or %5C: keep (default),
-                                           reject (400), redirect (307 to the unescaped path) or
+              --path-with-escaped-slashes <action>  for paths with %2F or %5C: keep (the default of
+                                           a forward proxy), reject (400; that of a reverse proxy
+                                           and a relay), redirect (307 to the unescaped path) or
                                            unescape (and forward)
               --tunnel-port <port>         with --mode relay (required unless
                                            --tunnel-same-listener), the port agents connect on
@@ -271,7 +277,9 @@ public final class Launcher {
                                            8192; 431 over (default: each protocol's own
                                            header size limit)
               --headers-with-underscores <action>  request headers whose names contain an
-                                           underscore: allow (default), drop or reject (400)
+                                           underscore: allow, drop or reject (400);
+                                           default drop for a reverse proxy and a relay, else
+                                           allow
               --global-downstream-max-connections <n>  most client connections at once, TCP and
                                            HTTP/3 together; more are closed as accepted,
                                            before any read (default: from the heap and the
@@ -1142,7 +1150,9 @@ public final class Launcher {
                 }
                 case "--keep-host-header" -> bootstrap.withKeepHostHeader(true);
                 case "--normalize-path" -> bootstrap.withNormalizePath(true);
+                case "--no-normalize-path" -> bootstrap.withNormalizePath(false);
                 case "--merge-slashes" -> bootstrap.withMergeSlashes(true);
+                case "--no-merge-slashes" -> bootstrap.withMergeSlashes(false);
                 case "--hook-failure-mode-allow" -> bootstrap.withHookFailureModeAllow(true);
                 case "--path-with-escaped-slashes" ->
                         bootstrap.withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.parse(value(queue, arg)));

@@ -442,11 +442,14 @@ public interface HttpProxyServerBootstrap {
      * Removes dot segments from request paths ({@code /a/../admin} becomes {@code /admin}), as
      * RFC 3986 section 5.2.4 and Envoy's {@code normalize_path} do, before the health check,
      * reverse-mode routing, authentication, filters and scripts see the request, so a rule on a
-     * path prefix cannot be passed with {@code ..}. Segments of {@code %2E} count as dots; the
+     * path prefix cannot be passed with {@code ..}. Escapes of characters that need none ({@code
+     * %61}) are decoded, those of dots too; the
      * query is left alone; a request target that is neither origin-form, absolute-form nor {@code
      * *} is answered {@code 400}. Applies to every request but {@code CONNECT}, on HTTP/1, HTTP/2
-     * and HTTP/3. Trackers' {@code requestReceivedFromClient} still sees the path as sent. Off by
-     * default, as in Envoy.
+     * and HTTP/3. Trackers' {@code requestReceivedFromClient} still sees the path as sent. On by
+     * default for a reverse proxy and a relay. Off for a forward proxy, which sends on the paths of
+     * others' servers as they came: decide by {@link
+     * org.microproxy.http.HttpUtil#normalizedPath(org.microproxy.http.HttpRequest)} there.
      *
      * @param normalize whether to normalize request paths
      * @return this bootstrap
@@ -458,8 +461,8 @@ public interface HttpProxyServerBootstrap {
 
     /**
      * Merges runs of slashes in request paths ({@code //a///b} becomes {@code /a/b}), as Envoy's
-     * {@code merge_slashes}, at the same point as {@link #withNormalizePath} and after it. Off by
-     * default, as in Envoy.
+     * {@code merge_slashes}, at the same point as {@link #withNormalizePath} and after it. On by
+     * default for a reverse proxy and a relay, off for a forward proxy.
      *
      * @param merge whether to merge slashes
      * @return this bootstrap
@@ -471,8 +474,8 @@ public interface HttpProxyServerBootstrap {
 
     /**
      * What to do with a request whose path holds {@code %2F} or {@code %5C} (Envoy's {@code
-     * path_with_escaped_slashes_action}), before {@link #withNormalizePath}: keep it (the default,
-     * as Envoy's), answer {@code 400}, answer {@code 307} with the unescaped path, or unescape it
+     * path_with_escaped_slashes_action}), before {@link #withNormalizePath}: keep it (the default
+     * of a forward proxy), answer {@code 400} (that of a reverse proxy and a relay), answer {@code 307} with the unescaped path, or unescape it
      * and forward the request.
      *
      * @param action the action
@@ -629,8 +632,8 @@ public interface HttpProxyServerBootstrap {
     /**
      * What the proxy does with request headers whose names contain an underscore, for every client
      * protocol (Envoy's {@code headers_with_underscores_action}): {@link
-     * HeadersWithUnderscoresAction#ALLOW}, the default, {@link
-     * HeadersWithUnderscoresAction#DROP_HEADER} or {@link
+     * HeadersWithUnderscoresAction#ALLOW}, {@link HeadersWithUnderscoresAction#DROP_HEADER} (the
+     * default of a reverse proxy and a relay; any other proxy allows them) or {@link
      * HeadersWithUnderscoresAction#REJECT_REQUEST}. A protocol policy may override it ({@link
      * ProtocolPolicy.Builder#headersWithUnderscoresAction}).
      *

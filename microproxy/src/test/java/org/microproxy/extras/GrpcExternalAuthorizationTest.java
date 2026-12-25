@@ -120,6 +120,12 @@ class GrpcExternalAuthorizationTest {
 
     // ---- the call ------------------------------------------------------------------------------------
 
+    /** The headers of a check, each as its key and value. */
+    private static List<?> headers(Map<Object, Object> check) {
+        Object fields = map(check, 1, 4, 2).get(3);
+        return fields instanceof List<?> many ? many : List.of(fields);
+    }
+
     @Test
     void theServiceIsToldOfTheRequest() {
         HttpServer origin = origin();
@@ -212,6 +218,20 @@ class GrpcExternalAuthorizationTest {
     }
 
     // ---- an allowance --------------------------------------------------------------------------------
+
+    /** A path that servers read in different ways has no header, whatever the client says it is. */
+    @Test
+    void theServiceGetsThePathToDecideByAndNeverTheClientsWordOnIt() throws Exception {
+        GrpcAuthzPeer service = service();
+        service.answer = (call, peer) -> peer.message(call, GrpcAuthzPeer.deny(Map.of()));
+        HttpProxyServer proxy = start(authz(service).allowedRequestHeaders("x-microproxy-normalized-path").build());
+        for (String path : List.of("/%61dmin", "/a/../admin")) {
+            TestSupport.rawExchange(proxy.getListenAddress(), "GET http://a.test" + path + " HTTP/1.1\r\nHost: a.test\r\n"
+                    + "X-MicroProxy-Normalized-Path: /public\r\nConnection: close\r\n\r\n");
+        }
+        assertEquals(List.of(Map.of(1, "x-microproxy-normalized-path", 2, "/admin")), headers(service.calls.get(0).request()));
+        assertEquals(null, map(service.calls.get(1).request(), 1, 4, 2).get(3));
+    }
 
     @Test
     void okSetsAppendsAndRemovesHeaders() {
@@ -888,7 +908,7 @@ class GrpcExternalAuthorizationTest {
         String value = "v".repeat(100_000);
         for (int i = 0; i < 2; i++) {
             assertEquals(403, get(proxy, "http://a.test/", "X-A", value).statusCode());
-            assertEquals(Map.of(1, "x-a", 2, value), map(service.calls.get(i).request(), 1, 4, 2).get(3));
+            assertTrue(headers(service.calls.get(i).request()).contains(Map.of(1, "x-a", 2, value)));
         }
         assertEquals(1, service.connections.get());
         assertEquals(0, service.overruns.get());
@@ -907,7 +927,7 @@ class GrpcExternalAuthorizationTest {
         HttpProxyServer proxy = start(TestBootstrap.bootstrap().withMaxHeaderSize(1 << 20), authz);
         for (String value : List.of("small", "v".repeat(20_000), "w".repeat(40_000))) {
             assertEquals(403, get(proxy, TestSupport.url(origin, "/"), "X-A", value).statusCode(), value.length() + " bytes");
-            assertEquals(Map.of(1, "x-a", 2, value), map(service.calls.getLast().request(), 1, 4, 2).get(3));
+            assertTrue(headers(service.calls.getLast().request()).contains(Map.of(1, "x-a", 2, value)));
         }
         assertEquals(1, service.connections.get());
         assertEquals(new ExternalAuthorization.Stats(0, 3, 0, 0, 0), authz.stats());

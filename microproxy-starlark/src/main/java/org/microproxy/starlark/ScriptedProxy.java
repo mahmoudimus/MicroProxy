@@ -716,7 +716,7 @@ public final class ScriptedProxy implements HttpFiltersSource, ChainedProxyManag
         void chooseFilterConfig() {
             if (!s.defines("filter_config") || flow == null || flow.reverseRouteRefused()) return;
             HttpRequest r = original != null ? original : new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
-            if (!allowAmbiguousPaths && ScriptFilterConfig.ambiguous(r.uri())) {
+            if (!allowAmbiguousPaths && ScriptFilterConfig.ambiguous(r)) {
                 filterConfigAmbiguous = true;
                 LOG.log(Level.DEBUG, () -> s.name() + ": a server may read the path of " + withoutSecrets(r.uri())
                         + " as another one; answering the request 400 without calling filter_config");

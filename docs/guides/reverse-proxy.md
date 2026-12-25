@@ -854,38 +854,43 @@ The proxy refuses its own listener or admin address as a server: at startup when
 ## Path normalization
 
 **A rule on a path can be passed by writing the path another way.** A filter that checks for `/admin` does not see it in
-`/a/../admin`, `//admin` or `/admin%2Fusers`, but your server may. If any filter, script or block list looks at paths,
-turn these on:
+`/a/../admin`, `/%61dmin`, `//admin` or `/admin%2Fusers`, but your server may. So a reverse proxy and a
+[relay](reverse-tunnels.md) rewrite paths to one spelling, and refuse escaped slashes. This runs before routing, passwords,
+filters and scripts, and the server gets the rewritten path.
 
-```bash
-java -jar microproxy.jar --reverse https://app.internal \
-    --normalize-path --merge-slashes --path-with-escaped-slashes reject
-```
-
-| Setting | Flag and property | Java |
+| What it does | Turn it off with | Java |
 |---|---|---|
-| `/a/../admin` becomes `/admin` | `--normalize-path`, `normalize_path` | `withNormalizePath(true)` |
-| `//a///b` becomes `/a/b` | `--merge-slashes`, `merge_slashes` | `withMergeSlashes(true)` |
-| what to do with `%2F` and `%5C` | `--path-with-escaped-slashes`, `path_with_escaped_slashes_action` | `withPathWithEscapedSlashesAction(...)` |
+| `/a/../%61dmin` becomes `/admin` | `--no-normalize-path`, `normalize_path=false` | `withNormalizePath(false)` |
+| `//a///b` becomes `/a/b` | `--no-merge-slashes`, `merge_slashes=false` | `withMergeSlashes(false)` |
+| `%2F` and `%5C` get `400` | `--path-with-escaped-slashes keep`, `path_with_escaped_slashes_action` | `withPathWithEscapedSlashesAction(...)` |
 
-All are off by default, as in Envoy. They work in every mode, not only here, and run before routing, passwords, filters
-and scripts. The server gets the rewritten path.
+**Merged slashes change a URL inside a path**, `/proxy/http://x.test/` to `/proxy/http:/x.test/`, and names in object stores
+that have `//` in them. If the path is signed, the signature fails. Use `--no-merge-slashes` for such a server.
+
+**If your server needs escaped slashes** (package names such as `@scope%2fname`, project paths such as `group%2Fproject`), use
+`keep`. Turning any of them off logs [a warning](../security.md#settings-that-weaken-a-protection).
+
+A forward proxy does none of this by default ([why](../security.md#paths-that-hide-from-your-rules)). `--normalize-path` and
+`--merge-slashes` turn it on there. In Envoy all are off by default.
 
 | Escaped slashes | Java: `PathWithEscapedSlashesAction` | The request |
 |---|---|---|
-| `keep`, the default | `KEEP_UNCHANGED` | goes on as it is |
-| `reject` | `REJECT_REQUEST` | gets `400` |
+| `keep`, the default of a forward proxy | `KEEP_UNCHANGED` | goes on as it is |
+| `reject`, the default of a reverse proxy | `REJECT_REQUEST` | gets `400` |
 | `redirect` | `UNESCAPE_AND_REDIRECT` | gets `307` to the path with real slashes |
 | `unescape` | `UNESCAPE_AND_FORWARD` | goes on with real slashes; do not use it when a later hop controls access by path |
 
-**Without these settings,** `FlowFilter` URL rules (`~u`) and `BlockList` still remove dot segments. They do not merge
-`//` or unescape `%2F`. Your own filters and scripts see the path as sent.
+**Without these settings,** `--block-list` still refuses every spelling, and other URL rules (`~u`) remove dot segments. Your
+own filters and scripts see the path as sent. Let them decide by `HttpUtil.normalizedPath(request)`, or
+[`req.normalized_path`](../reference/starlark-api.md#paths-to-decide-by).
 
 <details markdown>
 <summary>Exactly what is rewritten</summary>
 
 - Escaped slashes come first, then dot segments, then runs of slashes. The query, scheme and host never change.
-- `%2E` counts as a dot. Other escapes stay.
+- Escapes of letters, digits and `-._~` are decoded, `%2E` too. Other escapes stay, in upper case.
+- A segment of parameters alone goes, unless it is the last: `/;x/admin` is `/admin`, and `/app/;jsessionid=1` stays.
+- `;x=1` after a name stays. A server that drops it reads `/admin;x=1` as `/admin`, so let a rule cover `/admin;` too.
 - `/public/..;jsessionid=1/admin` becomes `/admin`: a dot segment goes with its parameters. `%2E%2E;x` counts too,
   unlike in Envoy.
 - With `normalize_path`, a backslash is a slash, so `/public/..\admin` is `/admin`. A path with `%00` gets `400`.
@@ -894,9 +899,19 @@ and scripts. The server gets the rewritten path.
   and `OPTIONS *` are left alone.
 - [Malformed targets](forward-proxy.md#request-targets), and any with a `#`, get `400` with or without these settings.
   Their details are `invalid_request_target`.
+- **Not made one:** double escapes (`%252F`), overlong UTF-8 (`%C0%AF`), upper and lower case (`/Admin`), and a dot or slash at
+  the end (`/admin.`, `/admin/`). If your server reads two of them as one, let your rules cover both.
+- A URL in a header is not rewritten: WebDAV's `Destination` names a path that your rules do not see. If your server takes
+  `COPY` or `MOVE`, let a rule look at that header too.
 - Trackers see the path as sent, in `requestReceivedFromClient` and the `FlowRecord`.
 - Refused requests count in `downstream_rq_failed_path_normalization`, redirected ones in
   `downstream_rq_redirected_with_normalized_path` ([Stats](../reference/stats.md)). Both have the details
   `path_normalization_failed`, and no filter sees them.
 
 </details>
+
+## Header names with underscores
+
+Some servers read `X_User` as `X-User`, so a client could pass your rules on `X-User` with the other name. A reverse proxy and
+a relay remove such headers from requests. If your server needs them, use `--headers-with-underscores allow`
+([Security](../security.md#header-names-with-underscores)). That logs a warning.
