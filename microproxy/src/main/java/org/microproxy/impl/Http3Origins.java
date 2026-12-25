@@ -80,7 +80,11 @@ final class Http3Origins {
     /** Signalled when a connection is made, or making one ended. */
     private final Condition changed = lock.newCondition();
     private final Map<String, Http3UpstreamConnection> open = new HashMap<>();
-    /** Connections that gave their place in {@link #open} to another, tired, and that are open for the streams they have. */
+    /**
+     * Connections that are no longer in {@link #open} and go on for the streams they have: tired or
+     * full ones that gave their place to another, and those a server's GOAWAY ended for new requests.
+     * (Not those one of the upstream limits retired: there are as many as the operator's limits make.)
+     */
     private final List<Http3UpstreamConnection> replaced = new ArrayList<>();
     /** Keys a connection is being made for, and by which thread. */
     private final Map<String, Thread> connecting = new HashMap<>();
@@ -247,7 +251,7 @@ final class Http3Origins {
      */
     Http3UpstreamStream stream(String key, String hostAndPort, X509TrustManager trust, ClientFlowContext flow, String log,
             boolean headRequest, boolean replaySafe, Resolver resolve) throws IOException {
-        return stream(key, hostAndPort, trust, flow, log, headRequest, replaySafe, resolve, null, () -> Long.MAX_VALUE);
+        return stream(key, hostAndPort, trust, flow, log, headRequest, replaySafe, resolve, null, Long.MAX_VALUE, () -> Long.MAX_VALUE);
     }
 
     /**
@@ -255,19 +259,27 @@ final class Http3Origins {
      * boolean, Resolver)}, for a request routed to the reverse proxy's cluster {@code routed}
      * (null for none): a connection it opens counts in that cluster's stats. It waits (for the
      * connection, made here or by another, for a stream on it) no longer than {@code left}, in
-     * nanoseconds ({@link Long#MAX_VALUE} for no limit), asked before each wait.
+     * nanoseconds ({@link Long#MAX_VALUE} for no limit), asked before each wait; and for a stream no
+     * longer than {@code waitNanos}. Then a server that has allowed streams is busy, and the request
+     * waits as long for one on another connection, which takes the place of the first for all; one
+     * that never allowed any is reached over TCP, as if the connection had failed.
+     *
+     * @throws Http3UpstreamConnection.NoStream if the exchange has waited so and goes over TCP: it is not to ask again
      */
     Http3UpstreamStream stream(String key, String hostAndPort, X509TrustManager trust, ClientFlowContext flow, String log,
-            boolean headRequest, boolean replaySafe, Resolver resolve, String routed, LongSupplier left) throws IOException {
+            boolean headRequest, boolean replaySafe, Resolver resolve, String routed, long waitNanos, LongSupplier left)
+            throws IOException {
         int port = http3Port(hostAndPort);
         if (port < 0) return null;
         String connectionKey = key + "|" + port;
+        Http3UpstreamConnection waitedOn = null;
+        Http3UpstreamConnection.NoStream waited = null;
         // A connection the upstream limits retired just now refuses the stream: once, another.
         for (int attempt = 0; ; attempt++) {
-            Http3UpstreamConnection c = find(connectionKey, left);
+            Http3UpstreamConnection c = find(connectionKey, waitedOn, left);
             boolean made = false;
             if (c == null) {
-                if (!claimed(connectionKey)) return tcpFallback(left);
+                if (!claimed(connectionKey)) return tcpFallback(left, waited);
                 // (One that takes a working one's place has its handshake done first: no 0-RTT data.)
                 LongSupplier limit = left.getAsLong() < Long.MAX_VALUE && toTheEnd(connectionKey) ? () -> Long.MAX_VALUE : left;
                 try (TimedLookups.Scope lookups = server.lookups.within(limit)) {
@@ -282,26 +294,63 @@ final class Http3Origins {
                 }
                 // (If it was to replace a tired one, that one goes on.)
                 if (c == null) c = usable(connectionKey);
-                if (c == null) return tcpFallback(left);
+                if (c == null || c == waitedOn) return tcpFallback(left, waited);
             }
             try {
-                Http3UpstreamStream stream = c.open(flow, log, headRequest, replaySafe, left);
+                Http3UpstreamStream stream = c.open(flow, log, headRequest, replaySafe, waitNanos, left);
                 stream.newConnection = made;
                 return stream;
+            } catch (Http3UpstreamConnection.NoStream e) {
+                waited = e;
+                if (e.busy && waitedOn == null) {
+                    LOG.log(Level.DEBUG, log + e.getMessage() + "; on another connection");
+                    waitedOn = c;
+                    continue;
+                }
+                if (e.never) {
+                    Runnable hook = foundNone;
+                    if (Tls.TEST_HOOKS && hook != null) hook.run();
+                    allowsNone(c, e);
+                }
+                LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
+                return tcpFallback(left, waited);
             } catch (Http3UpstreamConnection.Unprocessed e) {
                 if (attempt == 0 && c.retired()) {
                     LOG.log(Level.DEBUG, log + e.getMessage() + "; on a new connection");
                     continue;
                 }
                 LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
-                return tcpFallback(left);
+                return tcpFallback(left, waited);
             } catch (IOException e) {
                 LOG.log(Level.DEBUG, log + "no HTTP/3 stream to " + hostAndPort + ": " + e.getMessage() + "; going over TCP");
-                return tcpFallback(left);
+                return tcpFallback(left, waited);
             } finally {
                 if (made) c.startAge();
             }
         }
+    }
+
+    private Http3UpstreamStream tcpFallback(LongSupplier left, Http3UpstreamConnection.NoStream waited) throws IOException {
+        tcpFallback(left);
+        if (waited != null) throw waited;
+        return null;
+    }
+
+    /** The server of {@code c} never allowed a stream on it: a failure to connect, so TCP for a while. */
+    private void allowsNone(Http3UpstreamConnection c, IOException e) {
+        lock.lock();
+        try {
+            open.remove(c.key, c);
+            // (Unless another connection works. This one may have been nobody else's: with one request for each.)
+            Http3UpstreamConnection other = open.get(c.key);
+            if (other == null || !other.usable()) {
+                brokenUntil.put(c.key, clock.getAsLong() + options.upstreamFailureTimeout().toNanos());
+            }
+        } finally {
+            lock.unlock();
+        }
+        c.cluster.connectFailed(e);
+        c.shutdown("no stream was allowed on it");
     }
 
     /** {@code timeout} (null for none), or what {@code left} gives if that is sooner. */
@@ -322,9 +371,10 @@ final class Http3Origins {
      * another exchange is making; null when there is none, after claiming the making of one for
      * the calling thread unless the key is broken or another thread kept the claim. So too when
      * the one there is {@linkplain Http3UpstreamConnection#tired tired}, but one thread at a time
-     * and up to {@link Http2Origins#MAX_TIRED} connections: it serves the others.
+     * and up to {@link Http2Origins#MAX_TIRED} connections: it serves the others. And so for an
+     * exchange that found no stream on it ({@code waitedOn}), which is not given it again.
      */
-    private Http3UpstreamConnection find(String key, LongSupplier left) throws IOException {
+    private Http3UpstreamConnection find(String key, Http3UpstreamConnection waitedOn, LongSupplier left) throws IOException {
         long deadline = System.nanoTime() + within(options.upstreamHandshakeTimeout().plusMillis(100), left).toNanos();
         Thread waitedFor = null;
         lock.lock();
@@ -333,13 +383,16 @@ final class Http3Origins {
                 if (closed) throw new IOException("the proxy is stopping");
                 Http3UpstreamConnection c = open.get(key);
                 if (c != null && !c.usable()) {
-                    open.remove(key);
+                    left(c);
                     c = null;
                 }
-                if (c != null && !c.tired()) return c;
-                if (broken(key)) return c;
+                // (Null, without the claim to make another: over TCP.)
+                Http3UpstreamConnection other = c == waitedOn ? null : c;
+                if (other != null && !c.tired()) return c;
+                if (broken(key)) return other;
+                if (c == null && replaced(key) >= Http2Origins.MAX_TIRED) return null;
                 Thread maker = connecting.get(key);
-                if (c != null && (maker != null && maker.isAlive() || !mayReplace(key))) return c;
+                if (c != null && (maker != null && maker.isAlive() && other != null || !mayReplace(key))) return other;
                 if (maker == null || !maker.isAlive()) {
                     connecting.put(key, Thread.currentThread());
                     return null;
@@ -361,7 +414,17 @@ final class Http3Origins {
 
     /** Whether {@code key}'s tired connection may give its place to another: not when many have. Holds lock. */
     private boolean mayReplace(String key) {
-        return replaced.stream().filter(c -> c.key.equals(key)).count() < Http2Origins.MAX_TIRED - 1;
+        return replaced(key) < Http2Origins.MAX_TIRED - 1;
+    }
+
+    /** How many of {@code key}'s connections go on for the streams they have. Holds lock. */
+    private long replaced(String key) {
+        return replaced.stream().filter(c -> c.key.equals(key)).count();
+    }
+
+    /** Takes {@code c}, which takes no new streams, from {@link #open}. Holds lock. */
+    private void left(Http3UpstreamConnection c) {
+        if (open.remove(c.key, c) && !c.closed && c.leftByServer()) replaced.add(c);
     }
 
     /** The connection for {@code key}, if there is one that takes new streams; null if not. */
@@ -499,13 +562,18 @@ final class Http3Origins {
             lock.unlock();
         }
         // (It ends once its streams have.)
-        if (tired != null) tired.retire(UpstreamConnectionLimits.Reason.CANCELS);
+        if (tired != null) {
+            tired.retire(tired.full() ? UpstreamConnectionLimits.Reason.FULL : UpstreamConnectionLimits.Reason.CANCELS);
+        }
         if (late) c.shutdown("the proxy is stopping");
         return true;
     }
 
     /** Told of each connection that has started, before exchanges can find it, with {@link Tls#TEST_HOOKS}. */
     static volatile java.util.function.Consumer<Http3UpstreamConnection> made;
+
+    /** Run as a connection's server was found to allow no streams, before it is closed for that, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable foundNone;
 
     /** The QUIC client endpoint for {@code trust} and an address family, made on first use. */
     private QuicClient client(X509TrustManager trust, boolean ipv6) throws IOException {
@@ -575,7 +643,7 @@ final class Http3Origins {
     void remove(Http3UpstreamConnection c) {
         lock.lock();
         try {
-            open.remove(c.key, c);
+            left(c);
             if (c.closed) replaced.remove(c);
         } finally {
             lock.unlock();

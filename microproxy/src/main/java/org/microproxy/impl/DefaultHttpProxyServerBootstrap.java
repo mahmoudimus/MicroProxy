@@ -130,7 +130,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** Makes the sockets the TCP listeners accept on, by the listener's name, for tests; null for plain ones. */
     java.util.function.Function<String, java.net.ServerSocket> serverSocketsForTests;
     Duration idleConnectionTimeout = Duration.ofSeconds(70);
-    int connectTimeoutMs = 40_000;
+    /** The connect timeout by default. */
+    static final int CONNECT_TIMEOUT_MILLIS = 40_000;
+    int connectTimeoutMs = CONNECT_TIMEOUT_MILLIS;
     SocketBuffers socketBuffers = SocketBuffers.UNSET;
     Duration tlsHandshakeTimeout = Duration.ofSeconds(10);
     boolean littleProxyCompatibility;

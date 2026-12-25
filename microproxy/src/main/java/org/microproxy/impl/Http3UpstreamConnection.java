@@ -5,7 +5,6 @@ import io.github.mahmoudimus.http3.Http3StreamValidator;
 import io.github.mahmoudimus.quic.QuicConnection;
 import io.github.mahmoudimus.quic.QuicStream;
 import java.io.IOException;
-import java.io.InterruptedIOException;
 import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
 import java.util.ArrayDeque;
@@ -13,11 +12,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.microproxy.FullFlowContext;
 import org.microproxy.frames.FrameDirection;
@@ -47,8 +43,22 @@ final class Http3UpstreamConnection extends Http3Endpoint {
 
     private static final System.Logger LOG = System.getLogger(Http3UpstreamConnection.class.getName());
 
+    /** The server allowed a request no stream as long as it waits for one: nothing of it was sent. */
+    static final class NoStream extends Unprocessed {
+        /** Whether the connection had carried others: the server is busy. */
+        final boolean busy;
+        /** Whether the server never allowed one, as this request is the first to find. */
+        final boolean never;
+
+        NoStream(String message, boolean busy, boolean never) {
+            super(message);
+            this.busy = busy;
+            this.never = never;
+        }
+    }
+
     /** A request the server never processed (GOAWAY, H3_REQUEST_REJECTED): safe to send again. */
-    static final class Unprocessed extends IOException {
+    static class Unprocessed extends IOException {
         Unprocessed(String message) {
             super(message);
         }
@@ -90,6 +100,20 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     private int opening;
     /** Streams taken over the connection's life, against the upstream max_requests_per_connection. */
     private int streamsTaken;
+    /** Run as the server has allowed a request a stream, before the connection knows, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable granted;
+
+    /** A request has had a stream here: the server allows some, if not always at once. */
+    private boolean served;
+    /** For how long after a request has waited for a stream in vain others wait {@link #BRIEF_NANOS} only. */
+    private static final long FULL_NANOS = TimeUnit.SECONDS.toNanos(10);
+    /** Time for the server to say that a stream that has ended is free again. */
+    private static final long BRIEF_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+
+    /** When a request last waited for a stream in vain; null if none has since one was to be had. */
+    private Long vainAt;
+    /** The server was found to allow no streams ({@link Http3Origins}). */
+    private boolean none;
     /** Why the upstream limits retired the connection, or null while it takes new streams. */
     private UpstreamConnectionLimits.Reason retired;
     /** When the last {@link Http2UpstreamConnection#MANY_RESETS} streams were cancelled ({@link #countCancel}), oldest first. */
@@ -180,7 +204,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         if (closed) return false;
         stateLock.lock();
         try {
-            return peerGoAway < 0 && retired == null;
+            return peerGoAway < 0 && retired == null && !none;
         } finally {
             stateLock.unlock();
         }
@@ -208,6 +232,53 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         try {
             return cancels.size() == Http2UpstreamConnection.MANY_RESETS && cancels.peekFirst()
                     + Http2UpstreamConnection.RESETS_NANOS - Http2Connection.rateClock.getAsLong() > 0;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** A request has waited for a stream in vain, or, not having {@code waited} its time, found none free: it opens none any more. */
+    private NoStream noStream(boolean waited) {
+        stateLock.lock();
+        try {
+            opening--;
+            if (waited) vainAt = System.nanoTime();
+            // (Another that opens one may have been allowed it just now, and is about to say so: the
+            // last to give up knows.)
+            boolean first = !served && opening == 0 && vainAt != null && !none;
+            none |= first;
+            return new NoStream(hostAndPort + " allowed no further HTTP/3 stream in time", served, first);
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** Whether requests have had streams here, and one has waited for another in vain. */
+    boolean full() {
+        stateLock.lock();
+        try {
+            return served && vainAt != null;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** Whether a request has just waited for a stream in vain: the next need not each. */
+    private boolean vainLately() {
+        stateLock.lock();
+        try {
+            return vainAt != null && System.nanoTime() - vainAt < FULL_NANOS;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** Whether it left the others for a reason of the server's: not for one of the upstream limits. */
+    boolean leftByServer() {
+        stateLock.lock();
+        try {
+            return retired == null || retired == UpstreamConnectionLimits.Reason.CANCELS
+                    || retired == UpstreamConnectionLimits.Reason.FULL;
         } finally {
             stateLock.unlock();
         }
@@ -303,18 +374,18 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         for (Http3UpstreamStream s : cut) s.cut(cause);
     }
 
-    /** Closes a retired connection whose streams are all done; holds no lock. */
+    /** Closes a connection that is retired, or that a GOAWAY ended, once its streams are all done; holds no lock. */
     private void closeIfRetiredAndIdle() {
-        UpstreamConnectionLimits.Reason reason;
+        String why = null;
         stateLock.lock();
         try {
-            reason = streams.isEmpty() && opening == 0 ? retired : null;
+            if (streams.isEmpty() && opening == 0) {
+                why = retired != null ? "retired (" + retired + ")" : peerGoAway >= 0 ? "GOAWAY" : null;
+            }
         } finally {
             stateLock.unlock();
         }
-        if (reason != null && !closed && retiredClosing.compareAndSet(false, true)) {
-            shutdown("retired (" + reason + "), its streams done");
-        }
+        if (why != null && !closed && retiredClosing.compareAndSet(false, true)) shutdown(why + ", its streams done");
     }
 
     /**
@@ -322,23 +393,37 @@ final class Http3UpstreamConnection extends Http3Endpoint {
      * for a request not safe to replay, until the handshake has completed.
      *
      * @param replaySafe whether the request may go as 0-RTT data
+     * @param waitNanos how long to wait at most for the server to allow a stream
+     * @throws NoStream if it allowed none in that time
      * @throws Unprocessed if the server sent GOAWAY (before or while the stream was opened)
      * @throws IOException if the connection has ended
      */
     Http3UpstreamStream open(ClientFlowContext flow, String log, boolean headRequest, boolean replaySafe,
-            java.util.function.LongSupplier left) throws IOException {
+            long waitNanos, java.util.function.LongSupplier left) throws IOException {
         if (!usable()) throw new Unprocessed("the HTTP/3 connection to " + hostAndPort + " takes no new streams");
         if (!replaySafe && !quic.isHandshakeComplete()
                 && !quic.awaitHandshake(Http3Origins.within(server.http3Options.upstreamHandshakeTimeout(), left))) {
             throw new Unprocessed("the QUIC handshake with " + hostAndPort + " is not complete");
         }
         take();
-        // (Before the wait for a stream, which nothing else may end: a server need not grant any.)
-        startAge();
-        boolean opened = false;
+        boolean counted = true; // (in opening)
         try {
-            QuicStream s = openStream(left);
-            if (s == null) throw new Unprocessed(hostAndPort + " allowed no further HTTP/3 stream in time");
+            // (Before the wait for a stream, which its age ends too.)
+            startAge();
+            boolean briefly = vainLately();
+            if (briefly) waitNanos = Math.min(waitNanos, BRIEF_NANOS);
+            long own = left.getAsLong();
+            QuicStream s = quic.openBidirectionalStream(java.time.Duration.ofNanos(Math.min(waitNanos, own)));
+            if (s == null) {
+                // (Its own limit up, the request says nothing of the server.)
+                if (own <= waitNanos) throw new Unprocessed(hostAndPort + " allowed no further HTTP/3 stream in time");
+                NoStream e = noStream(!briefly);
+                counted = false;
+                closeIfRetiredAndIdle();
+                throw e;
+            }
+            Runnable hook = granted;
+            if (Tls.TEST_HOOKS && hook != null) hook.run();
             FullFlowContext context = new FullFlowContext(flow, hostAndPort, null, remote);
             Http3UpstreamStream stream = new Http3UpstreamStream(this, s, context, log, headRequest, left);
             stateLock.lock();
@@ -348,9 +433,11 @@ final class Http3UpstreamConnection extends Http3Endpoint {
                     throw new Unprocessed("GOAWAY from " + hostAndPort);
                 }
                 streams.put(s.id(), stream);
+                served = true;
+                vainAt = null;
                 earnFrames();
                 opening--;
-                opened = true;
+                counted = false;
             } finally {
                 stateLock.unlock();
             }
@@ -358,66 +445,19 @@ final class Http3UpstreamConnection extends Http3Endpoint {
             stream.startReading(server.name + "-h3-upstream-" + s.id());
             return stream;
         } finally {
-            if (!opened) {
-                stateLock.lock();
-                try {
-                    opening--;
-                } finally {
-                    stateLock.unlock();
-                }
-                closeIfRetiredAndIdle();
-            }
+            if (counted) openedNone();
         }
     }
 
-    /**
-     * Opens a stream, waiting while the server allows no further one, but no longer than {@code left}:
-     * null then. QUIC's own wait has no limit but ends when its thread is interrupted, so under a limit
-     * a thread of its own makes it.
-     */
-    private QuicStream openStream(java.util.function.LongSupplier left) throws IOException {
-        long nanos = left.getAsLong();
-        if (nanos == Long.MAX_VALUE) return quic.openBidirectionalStream();
-        CompletableFuture<QuicStream> opened = new CompletableFuture<>();
-        Thread opening = Thread.ofVirtual().name(server.name + "-h3-open-" + hostAndPort).start(() -> {
-            try {
-                QuicStream s = quic.openBidirectionalStream();
-                // (Too late: nobody has it. It carried nothing.)
-                if (!opened.complete(s)) cancel(s);
-            } catch (Throwable e) {
-                opened.completeExceptionally(e);
-            }
-        });
+    /** One that was about to open a stream ({@link #take}) does not. */
+    private void openedNone() {
+        stateLock.lock();
         try {
-            while (true) {
-                try {
-                    return opened.get(nanos, TimeUnit.NANOSECONDS);
-                } catch (TimeoutException e) {
-                    if (opened.cancel(false)) {
-                        opening.interrupt();
-                        return null;
-                    }
-                    // (Opened at that very moment: it is there now.)
-                }
-            }
-        } catch (InterruptedException e) {
-            if (opened.cancel(false)) opening.interrupt();
-            else if (!opened.isCompletedExceptionally()) cancel(opened.join());
-            Thread.currentThread().interrupt();
-            throw new InterruptedIOException("interrupted waiting for an HTTP/3 stream");
-        } catch (ExecutionException e) {
-            throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
+            opening--;
+        } finally {
+            stateLock.unlock();
         }
-    }
-
-    /** Gives {@code s} back to the server, whose limit it counts in, unused. */
-    private static void cancel(QuicStream s) {
-        try {
-            s.reset(Http3ErrorCode.H3_REQUEST_CANCELLED.code());
-            s.stopSending(Http3ErrorCode.H3_REQUEST_CANCELLED.code());
-        } catch (IOException | RuntimeException e) {
-            // gone already
-        }
+        closeIfRetiredAndIdle();
     }
 
     /**
@@ -433,7 +473,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         boolean refused = false;
         stateLock.lock();
         try {
-            if (retired != null) {
+            if (retired != null || none) {
                 refused = true;
             } else if (agedFrom != null && limits.expired(agedFrom, System.nanoTime())) {
                 retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
@@ -445,7 +485,13 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         } finally {
             stateLock.unlock();
         }
-        if (retiring != null) retired(retiring);
+        boolean told = false;
+        try {
+            if (retiring != null) retired(retiring);
+            told = true;
+        } finally {
+            if (!told && !refused) openedNone();
+        }
         if (refused) throw new Unprocessed("the HTTP/3 connection to " + hostAndPort + " is retired");
     }
 
@@ -478,6 +524,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
             stateLock.unlock();
         }
         for (Http3UpstreamStream s : unprocessed) s.unprocessed("GOAWAY " + id + " from " + hostAndPort);
+        closeIfRetiredAndIdle();
     }
 
     /** The QUIC client (a UDP socket) made for this connection alone, closed with it; or null. */

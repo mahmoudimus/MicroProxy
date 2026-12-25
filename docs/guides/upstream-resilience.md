@@ -414,6 +414,38 @@ Each is the chance, in percent, that a detection ejects. At `0` it is only count
 
 </details>
 
+## A server that gives no stream
+
+A server can accept a connection and then let no request onto it. Such a request has reached nobody, so it waits only
+as long as it may take to connect: `--connect-timeout`, 40 seconds by default.
+
+| Over | What the request waits for | Then |
+|---|---|---|
+| HTTP/2 | the server's first SETTINGS | it fails, as when connecting fails |
+| HTTP/3, on a connection that has carried others | a free stream | it waits as long again, on one more connection |
+| HTTP/3, on a new connection | a stream | it goes over TCP |
+
+<details markdown>
+<summary>Exactly how it waits</summary>
+
+- **HTTP/2:** if the server's streams are all in use, there is no wait. The request makes another connection.
+- **HTTP/3:** all that waited too long share the new connection. The old one finishes the requests it has, then
+  closes. There are at most three for one server, with those that its `GOAWAY` has ended for new requests. With three,
+  requests go over TCP. For 10 seconds after one has waited in vain, the next wait a tenth of a second for a stream on that
+  connection, not each the whole time.
+- A server that gave no stream at all is reached over TCP for `upstreamFailureTimeout` (5 minutes), as after a failed
+  handshake.
+- A server without TCP cannot take such a request. The client gets the TCP error, and the log at `DEBUG` has the first
+  reason.
+- **In all:** by default, a request can spend 172 seconds before the server has it. That is two waits for an HTTP/3 stream (40
+  each, and 1 for each handshake), then TCP (40), its TLS handshake (10) and the start of HTTP/2 (40). To allow less, set
+  [`max_stream_duration`](protocol-policies.md#max_stream_duration). (`request_timeout` is about the client: how long it may take to
+  send a request.)
+- With `--connect-timeout 0` this wait still ends after 40 seconds. The server decides how long it takes, so there is
+  always a limit.
+
+</details>
+
 ## See what they did
 
 | Look at | For |

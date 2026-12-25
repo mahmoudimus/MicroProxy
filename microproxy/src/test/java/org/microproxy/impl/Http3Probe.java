@@ -56,6 +56,21 @@ public final class Http3Probe {
         };
     }
 
+    /** How long a request waits for a stream when it may take {@code connectMillis} to connect, 0 for no limit. */
+    public static int streamWaitMillis(int connectMillis) {
+        return ClientConnection.streamWaitMillis(connectMillis);
+    }
+
+    /** Runs {@code hook} as a server was found to allow no streams, before its connection closes for that; null for no more. */
+    public static void onNoneFound(Runnable hook) {
+        Http3Origins.foundNone = hook;
+    }
+
+    /** Runs {@code hook} as a server has allowed a request a stream, before its connection knows; null for no more. */
+    public static void onStreamAllowed(Runnable hook) {
+        Http3UpstreamConnection.granted = hook;
+    }
+
     /** How many of the proxy's HTTP/3 connections to servers are open but for the requests they have. */
     public static int replacedConnections(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).http3Origins.replacedOpen();

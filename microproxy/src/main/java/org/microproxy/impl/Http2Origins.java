@@ -521,7 +521,7 @@ final class Http2Origins {
      */
     ServerConnection adopt(ServerConnection carrier, Key lookupKey, Key key, Object owner, ClientFlowContext flow,
             String hostAndPort, String log, boolean headRequest, long limitNanos) throws IOException {
-        return adopt(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest, limitNanos, () -> Long.MAX_VALUE);
+        return adopt(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest, limitNanos, false, () -> Long.MAX_VALUE);
     }
 
     /** The exchange's limit was up once its connection was made: it gets no stream, and others have the connection. */
@@ -536,15 +536,17 @@ final class Http2Origins {
      * for an exchange whose duration limit leaves it {@code left} nanoseconds, which bound the start only
      * as {@code limitNanos} says.
      *
+     * @param bounded whether {@code limitNanos} minds what is left: a start that fails then may have been cut short
      * @throws TooLate if none are left once HTTP/2 has started: the connection is kept
      */
     ServerConnection adopt(ServerConnection carrier, Key lookupKey, Key key, Object owner, ClientFlowContext flow,
-            String hostAndPort, String log, boolean headRequest, long limitNanos, LongSupplier left) throws IOException {
+            String hostAndPort, String log, boolean headRequest, long limitNanos, boolean bounded, LongSupplier left)
+            throws IOException {
         // (Before closed is looked at: a stopping proxy, which sets it first, waits for this thread, or
         // this starts nothing.)
         boolean added = closing.add(Thread.currentThread());
         try {
-            return adopting(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest, limitNanos, left);
+            return adopting(carrier, lookupKey, key, owner, flow, hostAndPort, log, headRequest, limitNanos, bounded, left);
         } finally {
             if (added) closing.remove(Thread.currentThread());
         }
@@ -561,7 +563,7 @@ final class Http2Origins {
 
     private ServerConnection adopting(ServerConnection carrier, Key lookupKey, Key key, Object owner,
             ClientFlowContext flow, String hostAndPort, String log, boolean headRequest, long limitNanos,
-            LongSupplier left) throws IOException {
+            boolean bounded, LongSupplier left) throws IOException {
         Http2UpstreamConnection c = null;
         try {
             if (isClosed()) throw new IOException("the proxy is stopping");
@@ -573,7 +575,7 @@ final class Http2Origins {
         } catch (IOException | RuntimeException | Error e) {
             // However it fails, an Error too: no exchange waits for the connection, and the carrier
             // (which start closes) is closed, so that what it holds is given back.
-            connectFailed(lookupKey, key.equals(lookupKey) ? limitNanos > 0 && left.getAsLong() <= 0 : null);
+            connectFailed(lookupKey, key.equals(lookupKey) ? bounded && left.getAsLong() <= 0 : null);
             if (c == null) carrier.close();
             throw e;
         }

@@ -18,7 +18,7 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--allow-open-proxy` | start without that login: anyone who can connect may use the proxy (logs a warning) | `allow_open_proxy` |
 | `--name <name>` | server name for logs and threads | `name` |
 | `--idle-timeout <seconds>` | idle connection timeout (default 70, 0 = none) | `idle_connection_timeout` |
-| `--connect-timeout <millis>` | outbound connect timeout (default 40000) | `connect_timeout` |
+| `--connect-timeout <millis>` | outbound connect timeout (default 40000). A request [waits for an HTTP/2 or HTTP/3 stream](../guides/upstream-resilience.md#a-server-that-gives-no-stream) as long, at most | `connect_timeout` |
 | `--socket-upstream-receive-buffer <bytes>` | `SO_RCVBUF` of the connections to servers and chained proxies, set before they connect (default unset: the system's autotuning; see [bounding the kernel's share](../project/performance.md#bounding-the-kernels-share-of-a-slow-readers-memory)) | `socket_upstream_receive_buffer` |
 | `--socket-upstream-send-buffer <bytes>` | `SO_SNDBUF` of those connections (default unset) | `socket_upstream_send_buffer` |
 | `--socket-client-send-buffer <bytes>` | `SO_SNDBUF` of accepted client connections (default unset) | `socket_client_send_buffer` |

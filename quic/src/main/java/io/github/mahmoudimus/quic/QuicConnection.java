@@ -179,7 +179,20 @@ public final class QuicConnection implements AutoCloseable {
      * @throws InterruptedIOException if interrupted while waiting
      */
     public QuicStream openBidirectionalStream() throws IOException {
-        return open(Dir.BI);
+        return open(Dir.BI, Long.MAX_VALUE);
+    }
+
+    /**
+     * Opens a bidirectional stream, waiting up to {@code timeout} while the peer's stream limit is
+     * reached. Nothing is sent until data is written.
+     *
+     * @param timeout how long to wait at most; zero not to wait
+     * @return the stream, or null if the peer allowed none in time
+     * @throws QuicConnectionException if the connection is gone
+     * @throws InterruptedIOException if interrupted while waiting
+     */
+    public QuicStream openBidirectionalStream(Duration timeout) throws IOException {
+        return open(Dir.BI, timeout.toNanos());
     }
 
     /**
@@ -190,20 +203,31 @@ public final class QuicConnection implements AutoCloseable {
      * @throws InterruptedIOException if interrupted while waiting
      */
     public QuicStream openUnidirectionalStream() throws IOException {
-        return open(Dir.UNI);
+        return open(Dir.UNI, Long.MAX_VALUE);
     }
 
-    private QuicStream open(Dir dir) throws IOException {
+    /** A stream, waited for {@code nanos} ({@link Long#MAX_VALUE} for no limit): null then. */
+    private QuicStream open(Dir dir, long nanos) throws IOException {
         driver.lock.lock();
         try {
+            long deadline = nanos == Long.MAX_VALUE ? 0 : System.nanoTime() + nanos;
             while (true) {
                 checkOpen();
                 StreamId id = conn.openStream(dir);
                 if (id != null) {
                     return new QuicStream(this, id, true);
                 }
-                await();
+                if (nanos == Long.MAX_VALUE) {
+                    await();
+                } else {
+                    long left = deadline - System.nanoTime();
+                    // (Looked at again before the next try: one allowed after the end is not taken.)
+                    if (left <= 0 || driver.changed.awaitNanos(left) <= 0) return null;
+                }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted");
         } finally {
             driver.lock.unlock();
         }

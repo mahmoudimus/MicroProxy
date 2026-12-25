@@ -161,7 +161,7 @@ class Http2UpstreamStartTest {
             try {
                 made.complete(origins.adopt(new ServerConnection("k", "server.test:443", null, false, socket, null, null,
                         new InetSocketAddress("127.0.0.1", 443), null, impl.trackers), key, key, null, flow,
-                        "server.test:443", "", false, 0, left::get));
+                        "server.test:443", "", false, 0, false, left::get));
             } catch (Throwable e) {
                 made.complete(e);
             }
