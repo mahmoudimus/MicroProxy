@@ -866,6 +866,7 @@ Every input has a limit. A client that exceeds one loses its stream or connectio
 | Names to look up | 10 seconds each. 256 at once, and 32 for one client. Then they wait, or get `503`. | [Name lookups](#name-lookups) |
 | WebSocket messages | 16 MiB, joined or decompressed. Then the connection closes with 1009. | [WebSockets](guides/websockets.md) |
 | Bodies that filters read | 64 MiB decoded. A buffered request over the filter's limit gets `413`; a response passes unread, or gets `502` if a filter or script [insists](reference/starlark-api.md#large-bodies). | [Bodies](guides/rewriting-bodies.md) |
+| Interim responses of a server | 100 for a request, and the bytes of one head for all of them, then `502` | details `proxy_failure:too_many_interim_responses` |
 | All bodies held whole together | a quarter of the heap, `--max-held-body-bytes` | [Bodies held whole](#bodies-held-whole) |
 | QUIC and CONNECT-UDP flows | clients, flows per address and queues. Datagrams over it are dropped. | [QUIC](guides/transparent-mode.md#transparent-quic), [CONNECT-UDP](guides/masque.md) |
 | QUIC messages | `--quic-max-message-size`, then the stream is reset | [Framing](guides/quic-hooks.md#quic-message-framing) |

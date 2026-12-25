@@ -103,6 +103,12 @@ final class H3TestOrigin implements AutoCloseable {
     /** Whether connections made from now on get no control stream, so no SETTINGS. */
     volatile boolean noSettings;
     static final long SETTINGS_MARKER = 0x21;
+    /** How many {@code 103} responses go before each. */
+    volatile int hints;
+    /** A field that each of them has; null for none. */
+    volatile HeaderField hint;
+    /** How many times the proxy stopped a response among its {@link #hints}. */
+    final AtomicInteger hintsStopped = new AtomicInteger();
     /** How many empty DATA frames follow each response's body. */
     volatile int emptyData;
     final AtomicInteger resumed = new AtomicInteger();
@@ -584,6 +590,15 @@ final class H3TestOrigin implements AutoCloseable {
             respond(s, status, body, trailers, List.of());
         }
 
+        private void hint(Http3FrameWriter w, byte[] fields) throws IOException {
+            try {
+                w.writeHeaders(fields);
+            } catch (IOException e) {
+                hintsStopped.incrementAndGet();
+                throw e;
+            }
+        }
+
         /** Answers with {@code extra} fields after the usual ones. */
         void respond(QuicStream s, String status, byte[] body, List<HeaderField> trailers, List<HeaderField> extra)
                 throws IOException {
@@ -594,6 +609,8 @@ final class H3TestOrigin implements AutoCloseable {
             head.addAll(extra);
             try (OutputStream out = s.getOutputStream()) {
                 Http3FrameWriter w = new Http3FrameWriter(out);
+                for (int i = hints; i > 0; i--) hint(w, encoder.encode(s.id(), hint == null ? List.of(new HeaderField(":status", "103"))
+                        : List.of(new HeaderField(":status", "103"), hint)));
                 w.writeHeaders(encoder.encode(s.id(), head));
                 for (int off = 0; off < body.length; off += 64 * 1024) {
                     w.writeData(body, off, Math.min(64 * 1024, body.length - off));

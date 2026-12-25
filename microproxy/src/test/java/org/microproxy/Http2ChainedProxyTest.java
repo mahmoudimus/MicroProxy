@@ -1634,10 +1634,13 @@ class Http2ChainedProxyTest {
             long start = System.nanoTime();
             assertEquals(502, status(connect(socket, "server.test:443")));
             long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-            assertTrue(millis >= 2_000 && millis < 12_000, millis + " ms");
+            // (A hundred are taken: one that sends them as fast as it can is given up before its time is over.)
+            boolean slow = everyMillis > 0;
+            assertTrue((!slow || millis >= 2_000) && millis < 12_000, millis + " ms");
             assertTrue(reset.get(10, TimeUnit.SECONDS), "the stream is given up");
             FlowRecord tunnel = flows.await(FlowRecord.Kind.TUNNEL);
-            assertTrue(causedBy(tunnel, java.net.SocketTimeoutException.class), tunnel.toString());
+            assertEquals(slow, causedBy(tunnel, java.net.SocketTimeoutException.class), tunnel.toString());
+            if (!slow) assertTrue(sent.get() >= 100, sent + " interim answers");
             // (Each is a frame of 10 bytes or more. They were read, not left waiting.)
             assertTrue(sent.get() >= 5, sent + " interim answers");
             TestSupport.eventually("the interim answers read",

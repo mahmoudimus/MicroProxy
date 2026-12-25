@@ -1005,6 +1005,8 @@ final class ClientConnection implements Runnable {
         RouteFraming framing;
         /** The retry policy's state for this exchange ({@link Retries#forRequest}); null when no policy applies to it. */
         Retries retries;
+        /** The interim responses that came from servers. */
+        final InterimResponses interims = new InterimResponses();
         /** An interim ({@code 1xx}) response has been relayed to the client: no retry may follow it. */
         boolean interimRelayed;
         /** One of them was not a {@code 100}, which says nothing of the answer: see {@link #resendable}. */
@@ -7258,6 +7260,16 @@ final class ClientConnection implements Runnable {
         close();
     }
 
+    /**
+     * The server sent more interim ({@code 1xx}) responses than {@link InterimResponses} allows, as RFC 9110
+     * section 15.2 lets it send any number: each is work and bytes that no other limit holds.
+     */
+    private static ServerFailure tooManyInterims(Exchange ex, ServerConnection conn) {
+        String message = "more than " + InterimResponses.MOST + " interim responses, or than one head's bytes of them";
+        LOG.log(Level.DEBUG, ex.log + "refusing the response from " + conn.hostAndPort + ": " + message);
+        return new ServerFailure(message, new InvertingProxyExchange.RefusedAnswer("proxy_failure:too_many_interim_responses", message));
+    }
+
     /** {@link #readResponseHead}, whether or not the client leaves meanwhile. */
     private HttpResponse awaitResponseHead(
             Exchange ex, ServerConnection conn, boolean stopAtContinue, boolean retryAllowed,
@@ -7305,6 +7317,10 @@ final class ClientConnection implements Runnable {
             int code = response.status().code();
             if (code == 421 && conn.misdirected() && misdirectedRetry) {
                 throw new StaleConnection(new Misdirected(conn.hostAndPort));
+            }
+            if (code >= 100 && code < 200 && code != 101
+                    && !ex.interims.add(response.headers(), conn.maxHeadBytes(server.limits))) {
+                throw tooManyInterims(ex, conn);
             }
             if (code == 100 && stopAtContinue) {
                 return response;

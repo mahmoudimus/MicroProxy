@@ -141,6 +141,7 @@ final class Http3StreamReader {
     private final Http3StreamValidator rules;
     private final Http3Frames.State[] state = {Http3Frames.State.HEADERS};
     private boolean finalHead;
+    private final InterimResponses interims = new InterimResponses();
     /** Whom the memory of frames that are read whole is charged to. */
     interface Charges {
         /**
@@ -395,7 +396,14 @@ final class Http3StreamReader {
                     queue(new Head(null, takeCharged()), 0);
                     return;
                 }
-                if (response && !finalHead && interim(fields)) rules.interimResponse();
+                if (response && !finalHead && interim(fields)) {
+                    rules.interimResponse();
+                    // (Counted as they come, as over HTTP/2: Http2UpstreamConnection.)
+                    if (interims.over()) {
+                        throw Http3Exception.streamError(id, Http3ErrorCode.H3_EXCESSIVE_LOAD, "too many interim responses");
+                    }
+                    interims.add(fields, HeaderField::name, HeaderField::value, endpoint.maxFieldSectionSize);
+                }
                 if (endpoint.frames == null) {
                     onHeaders(fields);
                 } else {
@@ -440,6 +448,11 @@ final class Http3StreamReader {
                 }
             }
         }
+    }
+
+    /** The most bytes of fields a head may have. */
+    long maxHeadBytes() {
+        return endpoint.maxFieldSectionSize;
     }
 
     private static boolean interim(List<HeaderField> fields) {

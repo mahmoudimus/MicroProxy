@@ -122,6 +122,11 @@ final class Http3UpstreamStream extends ServerConnection {
         return true;
     }
 
+    @Override
+    long maxHeadBytes(HttpCodec.Limits limits) {
+        return reader.maxHeadBytes();
+    }
+
     /** Whether the server allows extended CONNECT, as its SETTINGS (waited for briefly) say. */
     @Override
     boolean supportsWebSockets() {
