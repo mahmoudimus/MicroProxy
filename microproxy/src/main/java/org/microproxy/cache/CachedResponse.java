@@ -144,6 +144,9 @@ public final class CachedResponse {
     /** {@return roughly how much memory or disk the entry takes} */
     public long weight() {
         long w = body.length + key.length() + 64;
+        for (Map.Entry<String, String> e : vary.entrySet()) {
+            w += e.getKey().length() + (e.getValue() == null ? 0 : e.getValue().length()) + 4;
+        }
         for (Map.Entry<String, String> e : headers.entries()) w += e.getKey().length() + e.getValue().length() + 4;
         return w;
     }
