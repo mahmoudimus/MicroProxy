@@ -241,7 +241,8 @@ public final class TestSupport {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            acceptor = Thread.ofVirtual().start(() -> {
+            // (No virtual thread: when one waits in accept, the JDK may leave the closed port open for good.)
+            acceptor = Thread.ofPlatform().daemon().name("raw-server").start(() -> {
                 while (!serverSocket.isClosed()) {
                     try {
                         Socket s = serverSocket.accept();
