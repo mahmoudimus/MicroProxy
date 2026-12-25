@@ -1509,7 +1509,7 @@ class LauncherTest {
         HttpServer origin = origin(exchange -> {
             held.incrementAndGet();
             try {
-                release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                TestSupport.await(release, 20, java.util.concurrent.TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

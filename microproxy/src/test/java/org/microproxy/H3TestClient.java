@@ -119,6 +119,8 @@ public final class H3TestClient implements AutoCloseable {
     private Http3Settings serverSettings;
     private long goAway = -1;
     private final List<Throwable> errors = new ArrayList<>();
+    /** Frames that the client has no use for: those of extensions. */
+    final List<Http3Frame> passedOver = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final String authority;
     private final boolean obeyFieldSectionSize;
 
@@ -304,6 +306,7 @@ public final class H3TestClient implements AutoCloseable {
     }
 
     private void record(Throwable t) {
+        UnseenAssertions.helperFailed("HTTP/3 client", t);
         stateLock.lock();
         try {
             errors.add(t);
@@ -518,7 +521,8 @@ public final class H3TestClient implements AutoCloseable {
                     }
                 }
                 case Http3Frame.Data d -> body.write(d.data());
-                default -> {}
+                case Http3Frame.Unknown u -> passedOver.add(u);
+                default -> throw new IOException("unexpected frame " + f);
             }
         }
         if (head == null) throw new IOException("no response on stream " + s.id());
@@ -595,8 +599,10 @@ public final class H3TestClient implements AutoCloseable {
                         if (f instanceof Http3Frame.Data d) {
                             pending = d.data();
                             pendingAt = 0;
-                        } else if (f instanceof Http3Frame.Headers) {
-                            throw new IOException("HEADERS in a tunnel");
+                        } else if (f instanceof Http3Frame.Unknown u) {
+                            passedOver.add(u);
+                        } else {
+                            throw new IOException("unexpected frame in a tunnel: " + f);
                         }
                     }
                     int n = Math.min(len, pending.length - pendingAt);
@@ -625,6 +631,8 @@ public final class H3TestClient implements AutoCloseable {
                     fields = all.subList(1, all.size());
                     return true;
                 }
+                if (!(f instanceof Http3Frame.Unknown u)) throw new IOException("unexpected frame before the response's head: " + f);
+                passedOver.add(u);
             }
             return false;
         }

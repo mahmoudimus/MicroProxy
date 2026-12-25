@@ -70,7 +70,7 @@ class TunnelAgentHealthTest {
             } else if (path.equals("/slow")) {
                 slowEntered.countDown();
                 try {
-                    release.await(20, TimeUnit.SECONDS);
+                    TestSupport.await(release, 20, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -273,6 +273,7 @@ class TunnelAgentHealthTest {
     @Test
     void withoutHttp2ToServersTheProbeOfAnHttp2OnlyTargetFailsAsTheAgentsRequestsDo() throws Exception {
         H2TestOrigin origin = h2OnlyOrigin();
+        origin.mayFail = true; // (for want of HTTP/2)
         HttpProxyServer proxy = reverseProxyTo(origin, false);
         assertTrue(statusThrough(proxy) >= 500, "the proxy's own request cannot reach an HTTP/2-only target");
         ReverseProxyMode target = ReverseProxyMode.parse("https://localhost:" + origin.port());

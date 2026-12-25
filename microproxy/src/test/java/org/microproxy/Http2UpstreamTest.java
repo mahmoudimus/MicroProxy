@@ -624,7 +624,7 @@ class Http2UpstreamTest {
             opened.add(s.id);
             if (s.header(":path").equals("/slow")) {
                 s.respond(200, false);
-                until.await(30, TimeUnit.SECONDS);
+                TestSupport.await(until, 30, TimeUnit.SECONDS);
                 s.data("the end".getBytes(StandardCharsets.UTF_8), true);
             } else {
                 s.respond(200, true);

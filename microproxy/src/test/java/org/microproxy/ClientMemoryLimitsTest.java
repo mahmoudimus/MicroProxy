@@ -65,7 +65,7 @@ class ClientMemoryLimitsTest {
             if (exchange.getRequestURI().getPath().equals("/slow")) {
                 arrived.incrementAndGet();
                 try {
-                    release.await(40, TimeUnit.SECONDS);
+                    TestSupport.await(release, 40, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -408,7 +408,7 @@ class ClientMemoryLimitsTest {
         CountDownLatch takes = new CountDownLatch(1);
         org.microproxy.impl.StreamReadProbe.headTaken(() -> {
             try {
-                takes.await(20, TimeUnit.SECONDS);
+                TestSupport.await(takes, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -436,7 +436,7 @@ class ClientMemoryLimitsTest {
         TestSupport.RawServer server = TestSupport.rawServer(socket -> {
             TestSupport.readUntil(socket.getInputStream(), "\r\n\r\n");
             arrived.incrementAndGet();
-            release.await(40, TimeUnit.SECONDS);
+            TestSupport.await(release, 40, TimeUnit.SECONDS);
             TestSupport.write(socket.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
             socket.getInputStream().readAllBytes();
         });
@@ -768,7 +768,7 @@ class ClientMemoryLimitsTest {
                         .authenticator(hello -> {
                             asked.countDown();
                             try {
-                                decided.await(40, TimeUnit.SECONDS);
+                                TestSupport.await(decided, 40, TimeUnit.SECONDS);
                             } catch (InterruptedException e) {
                                 return null;
                             }

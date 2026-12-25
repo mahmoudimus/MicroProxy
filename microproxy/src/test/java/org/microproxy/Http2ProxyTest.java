@@ -119,7 +119,7 @@ class Http2ProxyTest {
             case "/slow" -> {
                 slowArrived.countDown();
                 try {
-                    release.await(20, TimeUnit.SECONDS);
+                    TestSupport.await(release, 20, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

@@ -115,6 +115,9 @@ final class H3TestOrigin implements AutoCloseable {
     private final List<String> earlyRequestLines = new ArrayList<>();
     private final ReentrantLock lock = new ReentrantLock();
     private final List<Throwable> errors = new ArrayList<>();
+    private volatile boolean closed;
+    /** Frames on request streams that the origin has no use for: those of extensions. */
+    final List<Http3Frame> passedOver = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final List<String> requestLines = new ArrayList<>();
     /** The trailers of the requests that had some. */
     final List<List<HeaderField>> requestTrailers = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -232,7 +235,18 @@ final class H3TestOrigin implements AutoCloseable {
         }
     }
 
+    /** Set by a test whose handler, or whose client's streams, have it fail. */
+    volatile boolean mayFail;
+
+    /** {@code e} ended what was done with {@code quic}: the test's failure too, unless the peer, or the test, ended that. */
+    private void failed(QuicConnection quic, IOException e) {
+        // (A stream's exception is always the peer's reset, or its STOP_SENDING.)
+        if (e instanceof io.github.mahmoudimus.quic.QuicStreamException || quic.closeReason() != null) return;
+        fail(e);
+    }
+
     private void fail(Throwable t) {
+        if (!mayFail && !closed) UnseenAssertions.helperFailed("HTTP/3 origin", t);
         lock.lock();
         try {
             errors.add(t);
@@ -342,14 +356,14 @@ final class H3TestOrigin implements AutoCloseable {
                                 readUni(s);
                             }
                         } catch (IOException e) {
-                            // the peer went away, or reset the stream
+                            failed(quic, e);
                         } catch (Throwable t) {
                             fail(t);
                         }
                     });
                 }
             } catch (IOException e) {
-                // closed
+                failed(quic, e);
             } catch (Throwable t) {
                 fail(t);
             }
@@ -451,7 +465,8 @@ final class H3TestOrigin implements AutoCloseable {
                         }
                     }
                     case Http3Frame.Data d -> body.write(d.data());
-                    default -> {}
+                    case Http3Frame.Unknown u -> passedOver.add(u);
+                    default -> throw new IOException("unexpected frame " + frame);
                 }
             }
             if (request == null) throw new IOException("no request on stream " + id);
@@ -627,6 +642,7 @@ final class H3TestOrigin implements AutoCloseable {
 
     @Override
     public void close() {
+        closed = true;
         server.close();
     }
 }

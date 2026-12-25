@@ -77,6 +77,11 @@ class GrpcHealthTest {
     private final java.util.concurrent.atomic.AtomicReference<FrameReader> serverIn =
             new java.util.concurrent.atomic.AtomicReference<>();
 
+    /** Thrown by an {@link Answer} to have its server close the connection. */
+    private static final class Closing extends IOException {
+        private static final long serialVersionUID = 1L;
+    }
+
     /** An h2c server that reads one call on stream 1, then answers it so, then waits. */
     private TestSupport.RawServer server(Answer answer) {
         TestSupport.RawServer s = TestSupport.rawServer(socket -> {
@@ -101,7 +106,11 @@ class GrpcHealthTest {
             }
             calls.add(new Call(fields, body.toByteArray()));
             serverIn.set(in);
-            answer.answer(out, new HpackEncoder());
+            try {
+                answer.answer(out, new HpackEncoder());
+            } catch (Closing e) {
+                return;
+            }
             out.flush();
             done.await();
         });
@@ -396,7 +405,7 @@ class GrpcHealthTest {
                 case "closed" -> {
                     out.writeHeaders(1, head, false);
                     out.flush();
-                    throw new IOException("closing");
+                    throw new Closing();
                 }
                 default -> throw new AssertionError(how);
             }

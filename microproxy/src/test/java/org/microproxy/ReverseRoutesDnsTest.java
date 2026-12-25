@@ -357,7 +357,7 @@ class ReverseRoutesDnsTest {
                         if (!held || sending.getCount() == 0) return;
                         sending.countDown();
                         try {
-                            release.await(30, TimeUnit.SECONDS);
+                            TestSupport.await(release, 30, TimeUnit.SECONDS);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         }
@@ -401,7 +401,7 @@ class ReverseRoutesDnsTest {
                         if (!held || sending.getCount() == 0) return;
                         sending.countDown();
                         try {
-                            release.await(30, TimeUnit.SECONDS);
+                            TestSupport.await(release, 30, TimeUnit.SECONDS);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         }
@@ -489,7 +489,7 @@ class ReverseRoutesDnsTest {
                         if (held) {
                             resolving.countDown();
                             try {
-                                release.await(30, TimeUnit.SECONDS);
+                                TestSupport.await(release, 30, TimeUnit.SECONDS);
                             } catch (InterruptedException e) {
                                 Thread.currentThread().interrupt();
                             }
@@ -671,7 +671,7 @@ class ReverseRoutesDnsTest {
                 out.write(body);
                 out.flush();
                 if (first) {
-                    closeFirst.await(30, TimeUnit.SECONDS);
+                    TestSupport.await(closeFirst, 30, TimeUnit.SECONDS);
                     socket.close();
                     firstClosed.countDown();
                     return;
@@ -698,7 +698,7 @@ class ReverseRoutesDnsTest {
                         ClusterDnsProbe.refresh(proxy[0], "web");
                         closeFirst.countDown();
                         try {
-                            firstClosed.await(30, TimeUnit.SECONDS);
+                            TestSupport.await(firstClosed, 30, TimeUnit.SECONDS);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         }
@@ -822,7 +822,7 @@ class ReverseRoutesDnsTest {
                         if (held) {
                             resolving.countDown();
                             try {
-                                release.await(30, TimeUnit.SECONDS);
+                                TestSupport.await(release, 30, TimeUnit.SECONDS);
                             } catch (InterruptedException e) {
                                 Thread.currentThread().interrupt();
                             }

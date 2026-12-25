@@ -314,7 +314,7 @@ class OverloadManagerTest {
         o.onTimeoutsScaled(() -> {
             inCallback.countDown();
             try {
-                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                TestSupport.await(release, 10, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 throw new AssertionError(e);
             }
@@ -565,7 +565,7 @@ class OverloadManagerTest {
             if (exchange.getRequestURI().getPath().equals("/slow")) {
                 arrived.countDown();
                 try {
-                    release.await(20, TimeUnit.SECONDS);
+                    TestSupport.await(release, 20, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

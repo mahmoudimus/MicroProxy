@@ -521,7 +521,7 @@ class Http3MasqueTest {
                         if (!holding.compareAndSet(false, true)) return;
                         started.countDown();
                         try {
-                            proceed.await(60, TimeUnit.SECONDS);
+                            TestSupport.await(proceed, 60, TimeUnit.SECONDS);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         }

@@ -107,6 +107,11 @@ final class H2TestOrigin implements AutoCloseable {
     final AtomicInteger prefaces = new AtomicInteger();
     private final SSLContext context;
     final List<Conn> connections = new CopyOnWriteArrayList<>();
+    /** Set by a test whose handler, or whose client's frames, have it fail. */
+    volatile boolean mayFail;
+    private volatile boolean closed;
+    /** Frames that the origin has no use for: PRIORITY, and those of extensions. */
+    final List<Frame> passedOver = new CopyOnWriteArrayList<>();
     /** The GOAWAYs received. */
     final AtomicInteger goAways = new AtomicInteger();
 
@@ -157,7 +162,7 @@ final class H2TestOrigin implements AutoCloseable {
             try {
                 c.serve();
             } catch (IOException e) {
-                // test origin: the connection ends
+                failed(socket, e);
             } finally {
                 try {
                     socket.close();
@@ -248,7 +253,7 @@ final class H2TestOrigin implements AutoCloseable {
                     connections.add(c);
                     c.serve();
                 } catch (IOException e) {
-                    // test origin: the connection ends
+                    failed(s, e);
                 } finally {
                     try {
                         s.close();
@@ -260,8 +265,16 @@ final class H2TestOrigin implements AutoCloseable {
         }
     }
 
+    /** Serving {@code s} failed: the test's failure too, unless the connection was over. */
+    private void failed(Socket s, Exception e) {
+        // (An HTTP/1 handler's, wrapped above.)
+        Throwable own = e.getCause() instanceof Exception cause && e.getClass() == IOException.class ? cause : e;
+        if (!closed && !mayFail && !TestSupport.peersDoing(s, own)) UnseenAssertions.helperFailed("HTTP/2 origin", own);
+    }
+
     @Override
     public void close() throws IOException {
+        closed = true;
         if (serverSocket != null) serverSocket.close();
         for (Conn c : connections) c.transport.close();
     }
@@ -302,6 +315,21 @@ final class H2TestOrigin implements AutoCloseable {
             this.transport = plain;
             reader = new FrameReader(new BufferedInputStream(plain.getInputStream()));
             writer = new FrameWriter(new BufferedOutputStream(plain.getOutputStream()));
+        }
+
+        /**
+         * Whether the connection is over, after {@code e} on one of its streams. A write may fail before the reading thread has
+         * seen the end that the peer made: that has two seconds to.
+         */
+        private boolean overAfter(IOException e) {
+            if (transport.isClosed()) return true;
+            if (e instanceof java.net.SocketTimeoutException) return false;
+            try {
+                return over.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
         }
 
         /** Whether stream {@code id} is open. */
@@ -437,9 +465,10 @@ final class H2TestOrigin implements AutoCloseable {
                         goAways.incrementAndGet();
                         if (options.closeOnGoAway) return;
                     }
-                    default -> {
-                        // ignored
-                    }
+                    case Frame.Priority p -> passedOver.add(p);
+                    case Frame.Unknown u -> passedOver.add(u);
+                    // (The reader joins a CONTINUATION to its HEADERS, and a client pushes nothing.)
+                    default -> throw new IOException("unexpected frame " + f);
                 }
             }
         }
@@ -482,6 +511,11 @@ final class H2TestOrigin implements AutoCloseable {
                     try {
                         handler.handle(started);
                     } catch (Exception e) {
+                        // (Over for the peer: it reset the stream, or the connection ended.)
+                        if (!closed && !mayFail && !(e instanceof IOException io && (started.reset || started.conn.overAfter(io)))
+                                && !closed) {
+                            UnseenAssertions.helperFailed("HTTP/2 origin", e);
+                        }
                         if (!started.localClosed) {
                             try {
                                 started.reset(ErrorCode.INTERNAL_ERROR);

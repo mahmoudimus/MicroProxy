@@ -64,6 +64,8 @@ public final class H2StreamClient implements AutoCloseable {
     private long connectionSendWindow = Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE;
     private long initialSendWindow = Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE;
     private int nextStreamId = 1;
+    /** Frames that the client has no use for: those of extensions. */
+    final List<Frame> passedOver = new java.util.concurrent.CopyOnWriteArrayList<>();
     /** DATA received on the connection and not credited back: never more than its window. */
     private long connectionWindowUsed;
     private Frame.GoAway goAway;
@@ -747,6 +749,13 @@ public final class H2StreamClient implements AutoCloseable {
         }
     }
 
+    /** The proxy sent what it never may: the test fails, also one that does not look. */
+    private static IOException unexpected(String what) {
+        IOException e = new IOException("unexpected " + what);
+        UnseenAssertions.helperFailed("HTTP/2 client", e);
+        return e;
+    }
+
     private void onFrame(Frame f) throws IOException {
         switch (f) {
             case Frame.Settings s -> {
@@ -789,10 +798,9 @@ public final class H2StreamClient implements AutoCloseable {
                 lock.lock();
                 try {
                     Stream st = streams.get(h.streamId());
-                    if (st != null) {
-                        st.headerBlocks.add(fields);
-                        if (h.endStream()) st.ended();
-                    }
+                    if (st == null) throw unexpected("HEADERS on stream " + h.streamId() + ", which was not opened");
+                    st.headerBlocks.add(fields);
+                    if (h.endStream()) st.ended();
                     changed.signalAll();
                 } finally {
                     lock.unlock();
@@ -839,9 +847,9 @@ public final class H2StreamClient implements AutoCloseable {
                     lock.unlock();
                 }
             }
-            default -> {
-                // ignored
-            }
+            case Frame.Unknown u -> passedOver.add(u);
+            // (The reader joins a CONTINUATION to its HEADERS. A proxy sends no PRIORITY, and pushes nothing.)
+            default -> throw unexpected("frame " + f);
         }
     }
 

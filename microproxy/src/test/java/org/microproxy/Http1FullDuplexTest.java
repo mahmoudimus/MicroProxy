@@ -768,7 +768,7 @@ class Http1FullDuplexTest {
                 // read whole upload, then hang without answering
             }
             try {
-                releaseOrigin.await(10, TimeUnit.SECONDS);
+                TestSupport.await(releaseOrigin, 10, TimeUnit.SECONDS);
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
@@ -1279,7 +1279,7 @@ class Http1FullDuplexTest {
                 out.flush();
                 // Deliberately stop reading without closing yet: proxy's conn.close() must break
                 // any blocked SSLSocketOutputRecord.deliver() without deadlocking on recordLock.
-                releaseOrigin.await(15, TimeUnit.SECONDS);
+                TestSupport.await(releaseOrigin, 15, TimeUnit.SECONDS);
             } catch (Exception ignored) {
                 // closed when test tears down or proxy aborts the TCP socket
             }

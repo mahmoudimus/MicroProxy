@@ -86,7 +86,7 @@ class Http2ForwardedResetsTest {
         }
         if (path.startsWith("/hold")) {
             held.incrementAndGet();
-            release.await(50, TimeUnit.SECONDS);
+            TestSupport.await(release, 50, TimeUnit.SECONDS);
         }
         s.respond(200, false, "content-length", "1");
         s.data(Integer.toString(origin.connections.indexOf(s.conn)).getBytes(StandardCharsets.US_ASCII), true);

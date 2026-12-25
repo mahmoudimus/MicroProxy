@@ -783,7 +783,7 @@ class MaxStreamDurationTest {
                                     } else {
                                         // The body is read on only once the timer runs.
                                         try {
-                                            expiring.await(10, TimeUnit.SECONDS);
+                                            TestSupport.await(expiring, 10, TimeUnit.SECONDS);
                                         } catch (InterruptedException e) {
                                             Thread.currentThread().interrupt();
                                         }

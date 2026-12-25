@@ -66,7 +66,7 @@ class ConnectionLifetimeTest {
             if (exchange.getRequestURI().getPath().equals("/slow")) {
                 slowArrived.countDown();
                 try {
-                    release.await(30, TimeUnit.SECONDS);
+                    TestSupport.await(release, 30, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -196,7 +196,7 @@ class ConnectionLifetimeTest {
                     public HttpResponse clientToProxyRequest(HttpObject o) {
                         filtering.countDown();
                         try {
-                            release.await(30, TimeUnit.SECONDS);
+                            TestSupport.await(release, 30, TimeUnit.SECONDS);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         }

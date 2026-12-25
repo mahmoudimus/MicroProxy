@@ -100,7 +100,7 @@ class SharedConnectionPoolTest {
                 if (head.startsWith("GET /held ")) {
                     headSent.countDown();
                     try {
-                        finish.await(30, TimeUnit.SECONDS);
+                        TestSupport.await(finish, 30, TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }

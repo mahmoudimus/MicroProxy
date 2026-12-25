@@ -176,7 +176,7 @@ class LauncherAdminTest {
         origin = TestSupport.origin(exchange -> {
             arrived.countDown();
             try {
-                release.await(20, TimeUnit.SECONDS);
+                TestSupport.await(release, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -218,7 +218,7 @@ class LauncherAdminTest {
         origin = TestSupport.origin(exchange -> {
             arrived.countDown();
             try {
-                release.await(20, TimeUnit.SECONDS);
+                TestSupport.await(release, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

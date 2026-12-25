@@ -18,6 +18,8 @@ final class SocksServer implements AutoCloseable {
     final List<String> targets = new CopyOnWriteArrayList<>();
     /** SOCKS5 authentication methods offered by clients, in order (0 = none, 2 = user/password). */
     final List<Integer> offeredMethods = new CopyOnWriteArrayList<>();
+    /** Set by a test that has it fail, for a target it cannot reach say. */
+    volatile boolean mayFail;
     private final ServerSocket serverSocket;
     private final String user;
     private final String password;
@@ -43,7 +45,7 @@ final class SocksServer implements AutoCloseable {
     }
 
     private void handle(Socket client) {
-        try (client) {
+        try {
             DataInputStream in = new DataInputStream(client.getInputStream());
             OutputStream out = client.getOutputStream();
             int version = in.readUnsignedByte();
@@ -101,8 +103,10 @@ final class SocksServer implements AutoCloseable {
                 pipe(upstream.getInputStream(), out, client);
                 t.join();
             }
-        } catch (Exception ignored) {
-            // test server
+        } catch (Exception e) {
+            if (!serverSocket.isClosed() && !mayFail && !TestSupport.peersDoing(client, e)) UnseenAssertions.helperFailed("SOCKS server", e);
+        } finally {
+            H2TestOrigin.closeQuietly(client);
         }
     }
 

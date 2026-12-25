@@ -222,7 +222,7 @@ public final class ClientWatchProbe {
         java.util.concurrent.CountDownLatch late = new java.util.concurrent.CountDownLatch(1);
         ClientWatch.threads = (name, task) -> threads.accept(name, !name.equals("MicroProxy-client-gone") ? task : () -> {
             try {
-                late.await(20, TimeUnit.SECONDS);
+                org.microproxy.TestSupport.await(late, 20, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
