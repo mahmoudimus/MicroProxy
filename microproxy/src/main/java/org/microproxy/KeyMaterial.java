@@ -35,6 +35,14 @@ public record KeyMaterial(List<X509Certificate> chain, PrivateKey privateKey) {
         if (chain.isEmpty()) throw new IllegalArgumentException("empty certificate chain");
     }
 
+    /** {@return the subject and serial number of the certificate; nothing of the key} */
+    @Override
+    public String toString() {
+        X509Certificate c = chain.getFirst();
+        return "KeyMaterial[" + c.getSubjectX500Principal().getName() + ", serial " + c.getSerialNumber().toString(16)
+                + ", " + privateKey.getAlgorithm() + " key]";
+    }
+
     /**
      * The key entry {@code alias} of a key store, or its first key entry when {@code alias} is
      * null.

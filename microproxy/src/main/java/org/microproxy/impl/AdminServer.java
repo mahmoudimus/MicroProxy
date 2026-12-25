@@ -50,6 +50,7 @@ import org.microproxy.stats.Metric;
 import org.microproxy.stats.StatsFormatter;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.TagExtractor;
+import org.microproxy.tls.CertificateFiles;
 
 /**
  * The admin listener: Envoy's admin API, reimplemented on the JDK's {@code com.sun.net.httpserver}
@@ -169,6 +170,10 @@ final class AdminServer {
                         + "active streams and requests; ?format=json", GET, (p, m) -> tunnels(p)),
                 new Endpoint("/config_dump", "the configuration in effect, secrets redacted (JSON)", GET,
                         (p, m) -> Reply.json(AdminConfigDump.dump(server, address()))),
+                new Endpoint("/certs", "the TLS listener's certificates, their names and expiry, and how their last reload "
+                        + "went (JSON)", GET, (p, m) -> Reply.json(ListenerCertificates.describe(server.sslContextSource))),
+                new Endpoint("/reload_certs", "POST: read the TLS listener's certificate files again now", POST,
+                        (p, m) -> reloadCerts()),
                 new Endpoint("/logging", "the loggers and their levels; POST ?level=<level> sets them all, "
                         + "POST ?<logger>=<level> one", GET_POST, this::logging),
                 new Endpoint("/healthcheck/fail", "POST: fail the health check (/ready and the health-check path "
@@ -534,6 +539,17 @@ final class AdminServer {
         if (state == ServerState.STOPPED) return Reply.text(503, "STOPPED\n");
         if (state == ServerState.LIVE && !server.accepting()) return Reply.text(503, "NOT_ACCEPTING\n");
         return Reply.text(200, "ALIVE\n");
+    }
+
+    private Reply reloadCerts() {
+        if (!(server.sslContextSource instanceof CertificateFiles files)) {
+            return Reply.text(400, "the listener has no certificates from files\n");
+        }
+        try {
+            return Reply.text(200, files.reload() ? "OK\n" : "OK: the certificates are the same\n");
+        } catch (IOException e) {
+            return Reply.text(500, "what could be read is in use, and what the rest held before stays: " + e.getMessage() + "\n");
+        }
     }
 
     private Reply healthCheck(boolean fail) {

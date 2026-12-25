@@ -226,6 +226,23 @@ class MasqueQuicTest {
         }
     }
 
+    /** The requests inside a flow are those of the client that opened it, with its certificate. */
+    @Test
+    void requestsInsideAFlowHaveTheClientsCertificate() throws Exception {
+        H3TestOrigin origin = new H3TestOrigin(originCa);
+        closeables.add(origin);
+        List<String> seen = new CopyOnWriteArrayList<>();
+        proxy = forwardProxy().withAuthenticateSslClients(true).withFiltersSource((request, flow) -> {
+            seen.add(request.method() + " " + TLS.getCertificate().equals(flow.getClientCertificate()));
+            return new HttpFiltersAdapter(request, flow);
+        }).start();
+        try (H3TestClient inner = H3TestClient.connect(flowTo(HOST, origin.port()).address(), HOST, proxyCa.getCertificate())) {
+            assertEquals("hello over h3", inner.get("/hello").text());
+        }
+        assertTrue(seen.contains("GET true"), seen.toString());
+        assertTrue(seen.stream().allMatch(s -> s.endsWith(" true")), seen.toString());
+    }
+
     /** A flow to an IP address reaches it by the SNI's name: the server's certificate names that. */
     @Test
     void http3ToAnIpAddressGoesThereByItsSni() throws Exception {

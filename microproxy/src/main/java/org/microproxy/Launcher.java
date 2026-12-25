@@ -49,6 +49,7 @@ import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
 import org.microproxy.impl.KeyFiles;
+import org.microproxy.impl.ListenerCertificates;
 import org.microproxy.impl.ProxyUtils;
 import org.microproxy.impl.RouteSettings;
 import org.microproxy.impl.TunnelSettings;
@@ -57,7 +58,6 @@ import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsdSink;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
-import org.microproxy.tls.KeyStoreSslContextSource;
 import org.microproxy.tls.SslContexts;
 import org.microproxy.warc.WarcRecorder;
 
@@ -73,7 +73,8 @@ public final class Launcher {
               --port <port>                listen port (default 8080)
               --address <host:port>        listen address
               --server                     listen on all interfaces, not just loopback; needs a login
-                                           (--proxy-auth-file, or --ext-authz that fails closed)
+                                           (--proxy-auth-file, --listener-client-ca, or
+                                           --ext-authz that fails closed)
               --allow-open-proxy           start without one: anyone who can connect may use the
                                            proxy (logs a warning)
               --name <name>                server name for logs and threads
@@ -630,9 +631,19 @@ public final class Launcher {
                                            to clients and to servers, into <dir> (for debugging)
               --qlog-max-files <n>         qlog files the directory keeps, the oldest deleted past
                                            it (default 1000)
+              --listener-cert <file>       serve TLS on the listener with this PEM certificate chain
+                                           (HTTPS, HTTP/2, and the certificate --http3 presents);
+                                           read again when it changes; repeatable, each with its
+                                           --listener-key: the client's SNI chooses, else the first
+              --listener-key <file>        the PEM private key of the --listener-cert at the same place
+                                           (not encrypted)
+              --listener-require-sni-match  refuse clients that ask for a name no certificate has, or
+                                           for none, instead of presenting the first certificate
+              --listener-client-ca <file>  require a client certificate from one of these CAs (PEM or
+                                           DER), over HTTP/3 too
               --listener-keystore <file>   serve TLS on the listener with this PKCS#12 or JKS key
                                            store's first key entry (HTTPS, HTTP/2, and the
-                                           certificate --http3 presents)
+                                           certificate --http3 presents); read again when it changes
               --listener-keystore-password <pw>  the key store's password (default empty)
               --listener-keystore-password-file <file>  the same, the file's first line as it is
 
@@ -874,8 +885,7 @@ public final class Launcher {
         Path qlogDir = null;
         int qlogMaxFiles = 0;
         List<String> http3UpstreamHosts = new ArrayList<>();
-        Path listenerKeystore = null;
-        String listenerKeystorePassword = "";
+        ListenerCertificates listener = new ListenerCertificates(true);
         List<AutoCloseable> resources = new ArrayList<>();
         List<String> ignoreHosts = new ArrayList<>();
         List<String> allowHosts = new ArrayList<>();
@@ -1288,10 +1298,14 @@ public final class Launcher {
                 case "--quic-congestion" -> quicCongestion = Http3Options.QuicCongestionControl.parse(value(queue, arg));
                 case "--qlog-dir" -> qlogDir = Path.of(value(queue, arg));
                 case "--qlog-max-files" -> qlogMaxFiles = intValue(queue, arg);
-                case "--listener-keystore" -> listenerKeystore = Path.of(value(queue, arg));
-                case "--listener-keystore-password" -> listenerKeystorePassword = value(queue, arg);
+                case "--listener-cert" -> listener.certificates.add(Path.of(value(queue, arg)));
+                case "--listener-key" -> listener.keys.add(Path.of(value(queue, arg)));
+                case "--listener-client-ca" -> listener.clientCa = Path.of(value(queue, arg));
+                case "--listener-require-sni-match" -> listener.requireSniMatch = true;
+                case "--listener-keystore" -> listener.keyStore = Path.of(value(queue, arg));
+                case "--listener-keystore-password" -> listener.keyStorePassword = value(queue, arg);
                 case "--listener-keystore-password-file" ->
-                        listenerKeystorePassword = password(Path.of(value(queue, arg)), arg);
+                        listener.keyStorePassword = password(Path.of(value(queue, arg)), arg);
                 default -> {
                     if (extensions.stream().noneMatch(e -> e.parseOption(arg, queue))) {
                         // (Not a value, which may be a secret: what follows a "=", or an argument that is no option.)
@@ -1409,9 +1423,7 @@ public final class Launcher {
             bootstrap.withHttp3Options(h3.build());
         }
         if (!http3UpstreamHosts.isEmpty()) bootstrap.withHttp3UpstreamHosts(http3UpstreamHosts.toArray(String[]::new));
-        if (listenerKeystore != null) {
-            bootstrap.withSslContextSource(new KeyStoreSslContextSource(listenerKeystore, listenerKeystorePassword.toCharArray()));
-        }
+        listener.apply(bootstrap);
         if (maxConcurrentPerClient > 0) {
             // In place of a limiter from the properties file, else before the other filters, so
             // they do no work for refused requests; recorders and loggers added below still see those.

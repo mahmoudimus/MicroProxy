@@ -100,14 +100,52 @@ public final class KeyFiles {
     public static void warnIfFolderOpen(Path file) {
         Path folder = file.toAbsolutePath().getParent();
         try {
-            if (Files.getFileAttributeView(folder, PosixFileAttributeView.class) == null) return;
-            boolean sticky = Files.getAttribute(folder, "unix:mode") instanceof Integer mode && (mode & 01000) != 0;
-            if (Files.getPosixFilePermissions(folder).contains(PosixFilePermission.OTHERS_WRITE) && !sticky) {
+            if (openToAll(folder)) {
                 LOG.log(System.Logger.Level.WARNING, "every user of this machine can replace the files in " + folder
                         + ", which has a private key: chmod o-w it, or keep the key elsewhere");
             }
         } catch (IOException | UnsupportedOperationException | IllegalArgumentException e) {
             LOG.log(System.Logger.Level.WARNING, "cannot tell who can change the files in " + folder + ": " + e.getMessage());
+        }
+    }
+
+    /** Whether every user can replace the files of a folder. */
+    private static boolean openToAll(Path folder) throws IOException {
+        if (Files.getFileAttributeView(folder, PosixFileAttributeView.class) == null) return false;
+        boolean sticky = Files.getAttribute(folder, "unix:mode") instanceof Integer mode && (mode & 01000) != 0;
+        return Files.getPosixFilePermissions(folder).contains(PosixFilePermission.OTHERS_WRITE) && !sticky;
+    }
+
+    /**
+     * Whether every user of this machine can change a file, or put another in its place, with what to do about it; or
+     * null. For files that are read again while the proxy runs: who changes one changes the proxy, without a restart. The
+     * file a link leads to is judged, and both folders.
+     */
+    public static String changeableByAll(Path file) throws IOException {
+        if (Files.getFileAttributeView(file, PosixFileAttributeView.class) == null) return null;
+        if (Files.getPosixFilePermissions(file).contains(PosixFilePermission.OTHERS_WRITE)) {
+            return "every user of this machine can change " + file.toAbsolutePath() + ": chmod o-w it";
+        }
+        for (Path at : List.of(file.toAbsolutePath(), file.toRealPath())) {
+            Path folder = at.getParent();
+            if (folder != null && openToAll(folder)) {
+                return "every user of this machine can replace " + file.toAbsolutePath() + ": chmod o-w " + folder;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Logs a warning about a file that decides whom the proxy lets in, when others than the user it runs as and root can
+     * change it.
+     */
+    public static void warnIfOthersDecide(Path file) {
+        try {
+            if (ours(file) && !writableByOthers(file)) return;
+            LOG.log(System.Logger.Level.WARNING, "others than the user the proxy runs as can change " + file.toAbsolutePath()
+                    + ", and with it who is let in: use a file of that user's or of root's, and chmod go-w it");
+        } catch (IOException e) {
+            LOG.log(System.Logger.Level.WARNING, "cannot tell who can change " + file.toAbsolutePath() + ": " + e.getMessage());
         }
     }
 

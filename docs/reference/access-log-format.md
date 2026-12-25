@@ -44,7 +44,8 @@ Nested objects, numbers and booleans in the dictionary are written as they are.
 | `%DOWNSTREAM_REMOTE_ADDRESS%` (`_WITHOUT_PORT`), `%DOWNSTREAM_REMOTE_PORT%` | the client: the right-most untrusted address of a trusted hop's `X-Forwarded-For` or `Forwarded` ([`--trusted-proxies`](../security.md#who-the-client-is)), else the PROXY protocol's source when one was accepted, else the TCP peer |
 | `%DOWNSTREAM_DIRECT_REMOTE_ADDRESS%` (`_WITHOUT_PORT`) | the peer of the client's TCP connection: the load balancer when a PROXY protocol header was accepted, else the client |
 | `%DOWNSTREAM_LOCAL_ADDRESS%` (`_WITHOUT_PORT`), `%DOWNSTREAM_LOCAL_PORT%` | the proxy's end of the client connection |
-| `%DOWNSTREAM_TLS_VERSION%`, `%DOWNSTREAM_TLS_CIPHER%`, `%DOWNSTREAM_PEER_SUBJECT%`, `%DOWNSTREAM_PEER_ISSUER%`, `%DOWNSTREAM_PEER_FINGERPRINT_256%` | the TLS session with the client (listener or interception) and its certificate |
+| `%DOWNSTREAM_TLS_VERSION%`, `%DOWNSTREAM_TLS_CIPHER%` | the TLS session with the client (listener or interception) |
+| `%DOWNSTREAM_PEER_SUBJECT%`, `%DOWNSTREAM_PEER_ISSUER%`, `%DOWNSTREAM_PEER_FINGERPRINT_256%`, `%DOWNSTREAM_PEER_DNS_SAN%`, `%DOWNSTREAM_PEER_URI_SAN%` | the [certificate the client presented](../guides/forward-proxy.md#client-certificates), over HTTP/3 and inside an intercepted session too; the last two are its names, separated by commas. In a name, commas, quotes, spaces, `%` and what is not ASCII are percent-encoded. The subject and issuer may have spaces: put them in quotes |
 | `%REQUESTED_SERVER_NAME%` | the SNI the client sent |
 | `%CONNECTION_ID%`, `%STREAM_ID%` | the client connection (as in `[conn <id>]` log lines) and the HTTP/2 or HTTP/3 stream |
 | `%UNIQUE_ID%` | a random UUID per exchange, made only when a format asks for it; with [OpenTelemetry](../observability/opentelemetry.md), the exchange's `X-Request-Id` |

@@ -76,7 +76,8 @@ Requests reach the upstream in whichever version it speaks. WebSockets [work too
 **Certificates**
 
 - QUIC needs the key itself, so the `SslContextSource` must give it as `KeyMaterial` (`getKeyMaterial`).
-  `KeyStoreSslContextSource` (`--listener-keystore`) and `SelfSignedSslContextSource` do.
+  `CertificateFiles` (`--listener-cert`, `--listener-keystore`), `KeyStoreSslContextSource` and
+  `SelfSignedSslContextSource` do.
 - Without a TLS listener, a `CertificateAuthorityMitmManager` (`--mitm`) issues a certificate for the name the client
   asks for.
 - For a client that asks for none, the name is the upstream's host. With [routes](reverse-proxy.md), it is the first
@@ -315,6 +316,7 @@ A returning client resumes its session, which saves the certificate exchange. Th
 - After the handshake, a client gets two session tickets, sealed with a key that changes every six hours. It also gets
   two NEW_TOKEN tokens, which let it skip the Retry round trip of `--http3-retry`.
 - Tickets work across all QUIC servers of one proxy process, but not in another process.
+- When the listener's certificates [change](forward-proxy.md#renewed-certificates), the tickets of before stop working.
 - That covers `--http3`, HTTP/3 intercepted from [transparent QUIC](transparent-mode.md#transparent-quic), and HTTP/3
   inside CONNECT-UDP with `--masque-intercept-quic`.
 - QUIC that goes through the [stream hooks](quic-hooks.md) gets no tickets, so no resumption and no 0-RTT. The proxy

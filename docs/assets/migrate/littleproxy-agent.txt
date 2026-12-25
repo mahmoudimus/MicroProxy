@@ -211,7 +211,7 @@ LittleProxy is started with `./run.bash` or the class `org.littleshoot.proxy.Lau
 | `--nic a` | no flag: `nic = a` in the properties file |
 | `--log_config f` | `-Djava.util.logging.config.file=f`, in that format, before `-jar` |
 | `--client_to_proxy_worker_threads`, `--proxy_to_server_worker_threads`, `--acceptor_threads` | delete |
-| `--authenticate_ssl_clients`, `--ssl_clients_...` | `--listener-keystore file --listener-keystore-password pw` for the TLS listener. Client certificates need Java. Ask |
+| `--authenticate_ssl_clients`, `--ssl_clients_...` | `--listener-keystore file --listener-keystore-password pw` for the TLS listener. Client certificates: `--listener-client-ca clients-ca.pem` (PEM, not a key store). Ask |
 | a switch with `false` | delete |
 
 `--config` reads the same properties file, with the same keys, except:
@@ -219,7 +219,7 @@ LittleProxy is started with `./run.bash` or the class `org.littleshoot.proxy.Lau
 | Key | Do |
 |---|---|
 | `client_to_proxy_worker_threads`, `proxy_to_server_worker_threads`, `acceptor_threads` | delete, they are not read |
-| `authenticate_ssl_clients`, `ssl_clients_...` | not read: `listener_keystore`, `listener_keystore_password`. Ask |
+| `authenticate_ssl_clients`, `ssl_clients_...` | not read: `listener_keystore`, `listener_keystore_password`, `listener_client_ca` (PEM). Ask |
 | `port`, `address`, in a file that LittleProxy's launcher read | that launcher ignored both, and took `--port` or 8080 on loopback, unless `--address` was given. MicroProxy obeys them. Ask which is meant |
 
 **Logging.** MicroProxy logs to `System.Logger`, which writes to `java.util.logging`. If the project uses SLF4J, add

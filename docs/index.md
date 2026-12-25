@@ -123,6 +123,7 @@ A Java 21 proxy for HTTP/1, HTTP/2, HTTP/3 and SOCKS that can look inside TLS. I
 | [Safe by default](security.md) | Internal addresses are out of reach, and ambiguous requests are refused. | always on |
 | [Passwords and tokens](guides/authentication.md) | Basic, bearer tokens or your own scheme. | `--proxy-auth-file <file>` |
 | [External authorization](guides/external-authorization.md) | Ask your own HTTP or gRPC service about each request. | see the guide |
+| [Listener certificates](guides/forward-proxy.md#tls-listener) | PEM files chosen by server name, renewed without a restart, and client certificates. | `--listener-cert`, `--listener-client-ca` |
 | [DNSSEC](guides/dnssec.md) | Check that DNS answers are genuine. | `--dnssec` |
 | [Verified cryptography](formal-security.md) | HKDF, SHAKE and ML-KEM generated from proofs of what they compute. The page says what is not proven. | with the `quic` jar |
 

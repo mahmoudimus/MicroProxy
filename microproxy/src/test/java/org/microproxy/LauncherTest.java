@@ -167,7 +167,8 @@ class LauncherTest {
                 "--qlog-dir", "--qlog-max-files", "--masque", "--masque-udp-template", "--masque-udp-idle-timeout",
                 "--masque-max-udp-flows", "--masque-max-udp-flows-per-connection", "--masque-release-wait",
                 "--masque-intercept-quic", "--masque-quic-ports", "--quic-hosts", "--quic-framing", "--quic-max-message-size",
-                "--quic-message-error-code", "--listener-keystore", "--listener-keystore-password", "--listener-keystore-password-file", "--ignore-hosts", "--allow-hosts", "--tcp-hosts", "--transparent-tls-port",
+                "--quic-message-error-code", "--listener-keystore", "--listener-keystore-password", "--listener-keystore-password-file",
+                "--listener-cert", "--listener-key", "--listener-client-ca", "--listener-require-sni-match", "--ignore-hosts", "--allow-hosts", "--tcp-hosts", "--transparent-tls-port",
                 "--transparent-quic-port", "--transparent-quic-relay-idle-timeout", "--mode", "--socks",
                 "--reverse", "--reverse-cluster", "--reverse-route",
                 "--keep-host-header", "--allow-requests-to-origin-server", "--no-originate-tls", "--originate-tls",
@@ -544,7 +545,7 @@ class LauncherTest {
         HttpProxyServerBootstrap b = parse("--listener-keystore", store.toString(), "--listener-keystore-password", "pw")
                 .bootstrap();
         SslContextSource source = BootstrapView.sslContextSource(b);
-        assertTrue(source instanceof org.microproxy.tls.KeyStoreSslContextSource, String.valueOf(source));
+        assertTrue(source instanceof org.microproxy.tls.CertificateFiles, String.valueOf(source));
         assertEquals(ca.getCertificate(), source.getKeyMaterial("anything").chain().getFirst());
         assertThrows(java.io.IOException.class,
                 () -> parse("--listener-keystore", dir.resolve("missing.p12").toString()));

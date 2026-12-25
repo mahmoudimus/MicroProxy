@@ -1527,11 +1527,12 @@ final class ClientConnection implements Runnable {
     /**
      * Gives this connection, which runs inside {@code parent}'s (an intercepted stream, a
      * CONNECT-UDP flow), the addresses of {@code parent}'s: its TCP peer, its local address and its
-     * PROXY header's destination.
+     * PROXY header's destination; and its client's certificate.
      */
     private void copyAddresses(ClientConnection parent) {
         flowContext.directClientAddress(parent.flowContext.directClientAddressOrNull());
         flowContext.localAddress(parent.flowContext.localAddress());
+        flowContext.clientCertificate(parent.flowContext.listenerClientCertificate());
         flowContext.proxyProtocolDestination(parent.flowContext.getProxyProtocolDestinationAddress());
     }
 
@@ -2087,6 +2088,7 @@ final class ClientConnection implements Runnable {
                             server.sslContextSource.configure(s, false);
                             if (server.http2) offerHttp2(s);
                         }, null, flowContext);
+                flowContext.clientCertificate(flowContext.getClientCertificate());
                 preCxDone();
                 if (server.http2 && "h2".equals(tls.getApplicationProtocol())) {
                     serveHttp2(tls, new byte[0], null);
@@ -2841,6 +2843,7 @@ final class ClientConnection implements Runnable {
                 }
             }
         }
+        if (server.reverseProxy != null && !agentTunnel && mitmHostAndPort == null) removeClientCertificateFields(request);
         TunnelTcp tcp = agentTcp;
         if (tcp != null && ProxyUtils.isCONNECT(request)) {
             // The relay names the backend: the agent's filters see the host the port is opened on.
@@ -2999,6 +3002,23 @@ final class ClientConnection implements Runnable {
      * Answers a request that path normalization refused ({@code 400}) or redirects ({@code 307}
      * to its unescaped path), before authentication and the filters, as Envoy does.
      */
+    /**
+     * Removes the fields in which a hop names its client's certificate to the servers behind it
+     * ({@link ProtectedHeaders#CLIENT_CERTIFICATE}), unless the peer is a trusted proxy: a client's own
+     * word for who it is does not pass. (On an agent's tunnel the relay has judged them.)
+     */
+    private void removeClientCertificateFields(HttpRequest request) {
+        List<String> named = null;
+        for (Map.Entry<String, String> field : request.headers()) {
+            if (!ProtectedHeaders.namesClientCertificate(field.getKey())) continue;
+            if (named == null) named = new ArrayList<>();
+            named.add(field.getKey());
+        }
+        if (named == null) return;
+        if (!server.trustedProxies.all() && server.trustedProxies.trusts(flowContext.connectionClientAddress())) return;
+        named.forEach(request.headers()::remove);
+    }
+
     /** What the proxy answers to {@code OPTIONS} and refuses {@code TRACE} with: the methods it forwards. */
     private static final String ALLOWED_METHODS = "GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS";
 
@@ -9325,6 +9345,7 @@ final class ClientConnection implements Runnable {
             if (connected) {
                 cxOpened(null);
                 cxCarries(4);
+                if (server.http3ClientTrust != null) flowContext.clientCertificate(quic.peerCertificates().getFirst());
                 server.trackers.fire(t -> t.clientConnected(flowContext));
             }
             if (server.mitmManager != null) mitmManager();

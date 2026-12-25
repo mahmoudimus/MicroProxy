@@ -48,6 +48,8 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 |---|---|---|
 | Nobody can use a forward proxy from another machine without a login: it does not start. | `--allow-open-proxy` | [Who can use the proxy](#exposure-who-can-use-the-proxy) |
 | Only this machine can connect. | `--server` (`allow_local_only=false`) | [Who can use the proxy](#exposure-who-can-use-the-proxy) |
+| Clients are asked for no TLS certificate. | `--listener-client-ca <file>` | [Client certificates](guides/forward-proxy.md#client-certificates) |
+| Certificate files that every user of the machine may write are refused. | cannot be turned off | [Renewed certificates](guides/forward-proxy.md#renewed-certificates) |
 | Loopback, private networks and instance metadata are off limits. | `--allow-internal <cidr or host>` | [Reachable servers](#which-servers-clients-can-reach-ssrf) |
 | `CONNECT` reaches port 443 only. | `--connect-port`, `--connect-any-port` | [`CONNECT`](#which-connects-are-accepted) |
 | `CONNECT` to an IP address is refused. | `--connect-ip-literals` | [`CONNECT`](#which-connects-are-accepted) |
@@ -113,10 +115,12 @@ microproxy: anyone who can reach 0.0.0.0:8080 could use this proxy without a log
 --proxy-auth-file <file>, or --allow-open-proxy (allow_open_proxy=true) if that is meant
 ```
 
-- **A login is** `--proxy-auth-file`, a script's [`authenticate`](guides/scripting.md#authenticating-clients), or
+- **A login is** `--proxy-auth-file`, [`--listener-client-ca`](guides/forward-proxy.md#client-certificates), a script's [`authenticate`](guides/scripting.md#authenticating-clients), or
   [`--ext-authz`](guides/external-authorization.md) without `--ext-authz-failure-mode-allow`. A script's `filter_config`
   can [turn `--ext-authz` off](guides/scripting.md#per-route-filter-config) for a request, which then needs no login: the proxy logs a warning when both
   are there.
+- **A public CA is none.** Anybody can get a certificate from a CA that the JDK trusts, or from one that it certified. So
+  `--listener-client-ca` with such a CA does not count, and logs a warning.
 - **`--allow-open-proxy`** (`allow_open_proxy=true`) is for a network that only your clients can reach. It logs a warning.
 - **Reverse proxies and relays** start: they reach the servers of their configuration only. A relay names its backends that
   have no [access rule](guides/reverse-tunnels.md#per-backend-user-access) in a warning.

@@ -264,6 +264,15 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
 
     DefaultHttpProxyServerBootstrap() {}
 
+    /**
+     * Whether the TLS listener requires client certificates: as {@link #withAuthenticateSslClients}
+     * says, or as the CA for them in its files does.
+     */
+    boolean requiresClientCertificates() {
+        return sslContextSource != null && (authenticateSslClients
+                || sslContextSource instanceof org.microproxy.tls.CertificateFiles files && files.requiresClientCertificate());
+    }
+
     DefaultHttpProxyServerBootstrap copy() {
         DefaultHttpProxyServerBootstrap c = new DefaultHttpProxyServerBootstrap();
         c.name = name;
@@ -721,14 +730,17 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             }
             withHttp3Options(h3.build());
         }
-        if (p.containsKey("listener_keystore")) {
-            String password = p.getProperty("listener_keystore_password", "");
-            try {
-                withSslContextSource(new org.microproxy.tls.KeyStoreSslContextSource(
-                        Path.of(p.getProperty("listener_keystore").strip()), password.toCharArray()));
-            } catch (IOException e) {
-                throw new java.io.UncheckedIOException(e);
-            }
+        ListenerCertificates listener = new ListenerCertificates(false);
+        if (p.containsKey("listener_keystore")) listener.keyStore = Path.of(p.getProperty("listener_keystore").strip());
+        listener.keyStorePassword = p.getProperty("listener_keystore_password", "");
+        paths(p, "listener_cert", listener.certificates);
+        paths(p, "listener_key", listener.keys);
+        if (p.containsKey("listener_client_ca")) listener.clientCa = Path.of(p.getProperty("listener_client_ca").strip());
+        listener.requireSniMatch = bool(p, "listener_require_sni_match");
+        try {
+            listener.apply(this);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
         }
         if (p.containsKey("dnssec")) withUseDnsSec(bool(p, "dnssec"));
         if (p.containsKey("allow_all_destinations") || p.containsKey("allow_internal") || p.containsKey("deny_destination")
@@ -970,6 +982,13 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         return overloadManager == null ? org.microproxy.OverloadManager.builder() : overloadManager.toBuilder();
     }
 
+    /** Adds the files that {@code key} lists, separated by commas. */
+    private static void paths(Properties p, String key, List<Path> files) {
+        for (String file : p.getProperty(key, "").split(",")) {
+            if (!file.isBlank()) files.add(Path.of(file.strip()));
+        }
+    }
+
     private static boolean bool(Properties p, String key) {
         String v = p.getProperty(key, "").strip();
         return v.equalsIgnoreCase("true") || v.equalsIgnoreCase("on") || v.equals("1");
@@ -1015,6 +1034,11 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** Whether every client has to show who it is, before anything is sent for it. The checks that count are here. */
     private boolean clientsLogIn() {
         if (proxyAuthenticator != null) return true; // a script's too, which refuses once a reload takes the hook away
+        // (A listener whose TLS needs a certificate serves nothing without: no SOCKS, no plain HTTP, no transparent QUIC.)
+        if (sslContextSource instanceof org.microproxy.tls.CertificateFiles files && files.requiresClientCertificate()
+                && !files.clientCaIsPublic()) {
+            return true;
+        }
         var authorization = org.microproxy.extras.ExternalAuthorization.find(filtersSource);
         return authorization != null && !authorization.failureModeAllow();
     }
@@ -1039,7 +1063,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             throw new IllegalStateException(agent != null
                     ? who + " could use this agent's backend without the relay's login: leave out --port and --address,"
                             + " or --server, or add --allow-open-proxy (allow_open_proxy=true) if that is meant"
-                    : who + " could use this proxy without a login: add --proxy-auth-file <file>, or --allow-open-proxy"
+                    : who + " could use this proxy without a login" + (requiresClientCertificates()
+                            ? " (a certificate from the public CA of --listener-client-ca can be had by anybody)" : "")
+                            + ": add --proxy-auth-file <file>, or --allow-open-proxy"
                             + " (allow_open_proxy=true) if that is meant");
         }
         List<String> warnings = new ArrayList<>();

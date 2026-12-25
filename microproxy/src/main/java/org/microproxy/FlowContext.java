@@ -3,6 +3,8 @@ package org.microproxy;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.net.InetSocketAddress;
+import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.Map;
@@ -11,6 +13,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import org.microproxy.http.HttpVersion;
 
@@ -274,6 +277,26 @@ public class FlowContext {
      */
     public SSLSession getClientSslSession() {
         return clientSslSession.get();
+    }
+
+    /**
+     * The certificate the client presented, verified in the TLS handshake: to the proxy's own
+     * listener ({@link HttpProxyServerBootstrap#withAuthenticateSslClients}), over HTTP/3 too and
+     * inside a CONNECT being man-in-the-middled, or in that intercepted session if it was asked for
+     * one there. Its names are in {@link X509Certificate#getSubjectX500Principal()} and {@link
+     * X509Certificate#getSubjectAlternativeNames()}.
+     *
+     * @return the client's own certificate, without its issuers, or {@code null} if it presented none
+     */
+    public X509Certificate getClientCertificate() {
+        SSLSession session = getClientSslSession();
+        if (session == null) return null;
+        try {
+            Certificate[] chain = session.getPeerCertificates();
+            return chain.length > 0 && chain[0] instanceof X509Certificate x509 ? x509 : null;
+        } catch (SSLPeerUnverifiedException e) {
+            return null;
+        }
     }
 
     /**

@@ -224,13 +224,17 @@ public final class SslContexts {
      */
     public static SSLContext withKey(PrivateKey key, X509Certificate[] chain, TrustManager[] trustManagers) {
         try {
-            SSLContext context = SSLContext.getInstance("TLS");
-            context.init(keyManagers(key, chain), trustManagers, null);
-            remember(context, trustManagers == null ? defaultTrustManager() : firstX509(trustManagers));
-            return context;
+            return withKeys(keyManagers(key, chain), trustManagers);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    static SSLContext withKeys(KeyManager[] keys, TrustManager[] trustManagers) throws GeneralSecurityException {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keys, trustManagers, null);
+        remember(context, trustManagers == null ? defaultTrustManager() : firstX509(trustManagers));
+        return context;
     }
 
     static KeyManager[] keyManagers(PrivateKey key, X509Certificate[] chain) throws GeneralSecurityException {

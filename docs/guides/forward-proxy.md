@@ -82,7 +82,15 @@ Give the proxy a certificate, and clients connect to it over TLS (an "HTTPS prox
 
 ```bash
 java -jar microproxy.jar --port 8443 \
-    --listener-keystore proxy.p12 --listener-keystore-password secret
+    --listener-cert fullchain.pem --listener-key privkey.pem
+```
+
+**Properties file**
+
+```properties
+port=8443
+listener_cert=fullchain.pem
+listener_key=privkey.pem
 ```
 
 **Java**
@@ -90,18 +98,108 @@ java -jar microproxy.jar --port 8443 \
 ```java
 MicroProxy.bootstrap()
         .withPort(8443)
-        .withSslContextSource(new KeyStoreSslContextSource(Path.of("proxy.p12"), password))
+        .withSslContextSource(CertificateFiles.builder()
+                .pem(Path.of("fullchain.pem"), Path.of("privkey.pem"))
+                .build())
         .start();
 ```
 
 </div>
 
-- The file is a PKCS#12 or JKS key store. Its first key is used. The properties are `listener_keystore` and
-  `listener_keystore_password`.
-- `withAuthenticateSslClients(true)` requires a certificate from clients, over HTTP/3 too. It is checked as the
+- The files are PEM, as ACME clients write them: the certificate with its issuers, and the key without a password.
+- For a PKCS#12 or JKS key store, use `--listener-keystore proxy.p12` and `--listener-keystore-password-file`. Its first
+  key is used.
+- `--no-http2` turns HTTP/2 off. `--http3` adds [HTTP/3](http3.md#an-http3-forward-proxy-listener), with the same
+  certificates.
+
+### Several certificates
+
+Repeat the pair of flags, or list the files with commas in a properties file. The client's server name (SNI) chooses:
+
+```bash
+java -jar microproxy.jar --port 443 --server --mode reverse:https://backend.example \
+    --listener-cert example.pem --listener-key example.key \
+    --listener-cert shop.pem --listener-key shop.key
+```
+
+1. a certificate with exactly that name in its subject alternative names
+2. a certificate with a wildcard for its first label: `*.example.com` serves `a.example.com`, not `a.b.example.com`
+3. the first certificate, also for a client that sends no name
+
+With `--listener-require-sni-match`, the proxy refuses the handshake instead of step 3.
+
+The name chooses the certificate only. The proxy does not compare it with the request's `Host`, so certificates do not
+keep sites apart: a client that connects as `example.com` may ask for `shop.example`.
+
+You may give an RSA and an EC certificate for one name. Each client gets the first one it can use, over HTTP/3 too.
+
+### Renewed certificates
+
+The proxy reads the files again when they change. You do not restart it, and open connections go on.
+
+- It looks at most once a second, when a client connects. A new modification time, size or file counts as a change.
+  Links are followed, so certbot's `live` directory and mounted Kubernetes secrets work.
+- `POST /reload_certs` on the [admin listener](../observability/admin.md) reads the files at once.
+- If a file cannot be used, all the old certificates stay in use, and the proxy tries again. It logs a warning and counts
+  `listener.<address>.ssl.certificate_reload_failure`, once for each reason. This holds for a key that does not fit its
+  certificate, and for a chain whose certificates did not issue one another.
+- The file of `--listener-client-ca` goes by itself: a new one counts although a certificate is broken. But while **it**
+  cannot be used, the old CA goes on letting clients in. So watch the counter when you withdraw a CA.
+- `GET /certs` shows the certificates in use, when they were read, and why the last reload failed.
+- Watch `server.days_until_first_cert_expiring`.
+- The log names the certificates that came and went, and warns when the CAs for clients changed.
+
+A client cannot resume a session from before the change, over TCP or HTTP/3. This matters when you replace a certificate
+because its key was lost. Connections that are open at that moment stay open: to end them, restart the proxy.
+
+`KeyStoreSslContextSource`, for Java, reads its file once.
+
+**Who may write these files decides whom the listener trusts**, and needs no restart for it. So the proxy refuses:
+
+- a file that every user of the machine may write, or replace because its folder is open to them
+- anything that is not a regular file, and files over 1 MiB
+
+For a private key it logs a warning when others can read it, by the [rules for the interception CA](mitm.md#turn-it-on).
+For the file of `--listener-client-ca`, it warns when others than root and the proxy's own user can write it. The folders
+above are not checked.
+
+<a id="client-certificates"></a>
+
+### Client certificates
+
+`--listener-client-ca` lets in only clients with a certificate from your own CA, over TCP and HTTP/3:
+
+```bash
+java -jar microproxy.jar --port 8443 --http3 \
+    --listener-cert fullchain.pem --listener-key privkey.pem \
+    --listener-client-ca clients-ca.pem
+```
+
+This counts as a [login](../security.md#exposure-who-can-use-the-proxy): with `--server`, the proxy needs no other. Use a CA
+of your own. A public one gives anybody a certificate, so it does not count, and is refused when it comes with a reload.
+
+The property is `listener_client_ca`. In Java, it is `CertificateFiles.Builder.clientCa`. The file is read again when it
+changes, as the certificates are.
+
+| To see who the client is | Use |
+|---|---|
+| in a filter | `flow.getClientCertificate()` |
+| in a script | [`ctx.client_cert`](../reference/starlark-api.md#ctx) |
+| in the access log | `%DOWNSTREAM_PEER_SUBJECT%`, `%DOWNSTREAM_PEER_DNS_SAN%`, `%DOWNSTREAM_PEER_URI_SAN%` |
+
+- **A client of a withdrawn CA stays connected.** The new CA counts from the next handshake on. To end open connections,
+  restart the proxy.
+- The proxy does not tell the server who the client is. A filter or a script may, in a header.
+- In reverse mode, the proxy removes the headers that name a client's certificate from what clients send, before the
+  filters run: `X-Forwarded-Client-Cert`, `Client-Cert`, `Client-Cert-Chain`, `X-Client-Cert...`, `X-ARR-ClientCert`,
+  `SSL-Client-...` and `X-SSL-...`. It does so without `--listener-client-ca` too. A hop in front that writes them
+  must be one of [`--trusted-proxies`](../security.md#who-the-client-is).
+- Whoever has a certificate made may choose its names. Compare the DNS names and URIs that your CA checks, not parts of
+  the subject: a common name may contain `CN=admin`.
+- Revocation lists and OCSP are not checked.
+- In Java, `withAuthenticateSslClients(true)` requires a certificate with any `SslContextSource`. It is checked as the
   `SSLContext` checks its peers. `KeyStoreSslContextSource` uses the JDK's trust store, so a certificate from any
-  public CA passes. For your own CA, make the context with `SslContexts.withKey`.
-- `--no-http2` turns HTTP/2 off. `--http3` adds [HTTP/3](http3.md#an-http3-forward-proxy-listener).
+  public CA passes.
 
 <a id="proxy-protocol"></a>
 

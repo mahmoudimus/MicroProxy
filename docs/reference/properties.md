@@ -198,7 +198,10 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `http3_upstream_0rtt` | send requests safe to replay (`GET`, `HEAD`, `OPTIONS` without a body) to HTTP/3 servers as 0-RTT data when resuming | `true` |
 | `quic_congestion` | congestion control of the proxy's QUIC connections, to clients and to servers: `cubic`, `newreno` or `bbr` (experimental; see [Congestion control](../guides/http3.md#http3-congestion-control)) | `cubic` |
 | `qlog_dir` / `qlog_max_files` | write a qlog file per QUIC connection into this directory (see [qlog](../observability/qlog.md#qlog-files)) / how many it keeps | off / `1000` |
-| `listener_keystore` / `listener_keystore_password` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2 unless `http2=false`, and the certificate `http3` presents) | none / empty |
+| `listener_cert` / `listener_key` | serve TLS on the listener with these PEM certificate chains and their keys, comma-separated, in the same order (see [Several certificates](../guides/forward-proxy.md#several-certificates)); read again when they change | none |
+| `listener_require_sni_match` | refuse clients that ask for a name no certificate has, or for none | `false` |
+| `listener_client_ca` | require a [client certificate](../guides/forward-proxy.md#client-certificates) from one of these CAs (PEM or DER), over HTTP/3 too | none |
+| `listener_keystore` / `listener_keystore_password` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2 unless `http2=false`, and the certificate `http3` presents); read again when it changes; not with `listener_cert` | none / empty |
 | `allow_internal` | addresses, CIDR blocks and host names the proxy may connect to although they are [denied by default](../security.md#which-servers-clients-can-reach-ssrf) (comma-separated: `10.0.0.0/8,api.internal`) | none |
 | `allow_all_destinations` | judge no destination by its address, as `--allow-all-destinations` | `false` |
 | `deny_destination` | addresses, CIDR blocks, host names and suffixes (`*.api.example.com`, `.api.example.com`) the proxy never connects to, whatever else is allowed (comma-separated) | none |

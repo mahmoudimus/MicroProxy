@@ -13,11 +13,13 @@ import java.io.IOException;
 import java.lang.System.Logger.Level;
 import java.net.InetSocketAddress;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import javax.net.ssl.X509TrustManager;
 import org.microproxy.Http3Options;
 import org.microproxy.KeyMaterial;
+import org.microproxy.tls.CertificateFiles;
 
 /**
  * The proxy's HTTP/3 listener: a {@link QuicServer} on the UDP port with the TCP listener's
@@ -78,7 +80,8 @@ final class Http3Listener implements AutoCloseable {
             throws IOException {
         // A forward proxy's clients may send UDP payloads in QUIC DATAGRAM frames (RFC 9297).
         QuicServer quic = QuicServer.bind(address,
-                serverConfig(server, keys, server.reverseProxy == null, server.http3ClientTrust));
+                serverConfig(server, keys, server.reverseProxy == null, server.http3ClientTrust,
+                        server.sslContextSource instanceof CertificateFiles files ? files : null));
         QuicStats.of(server, QuicStats.DOWNSTREAM).observe(quic);
         return new Http3Listener(server, quic);
     }
@@ -101,7 +104,7 @@ final class Http3Listener implements AutoCloseable {
      * congestion controller, the proxy's idle timeout, and Retry if the options ask for it.
      */
     static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys) {
-        return serverConfig(server, keys, false, null);
+        return serverConfig(server, keys, false, null, null);
     }
 
     /**
@@ -111,14 +114,18 @@ final class Http3Listener implements AutoCloseable {
      *
      * @param clientTrust what clients' certificates are verified with, each connection then needing
      *     one: tickets are neither given nor taken; null to ask for none
+     * @param files the certificates to choose from by what the client can check, in place of {@code
+     *     keys}; null for none
      */
     private static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys,
-            boolean datagrams, X509TrustManager clientTrust) {
+            boolean datagrams, X509TrustManager clientTrust, CertificateFiles files) {
         Http3Options options = server.http3Options;
         TlsConfig.Builder tls = TlsConfig.builder()
                 .alpnProtocols("h3")
                 .certificateSelector(hello -> {
-                    KeyMaterial key = keys.apply(hello.serverName());
+                    KeyMaterial key = files == null ? keys.apply(hello.serverName())
+                            : files.getKeyMaterial(hello.serverName(), its -> hello.signatureSchemes().stream()
+                                    .anyMatch(scheme -> scheme.compatibleWith(its)));
                     return key == null ? null : new CertifiedKey(key.chain(), key.privateKey());
                 })
                 .sessionTickets(ticketer(server))
@@ -144,7 +151,13 @@ final class Http3Listener implements AutoCloseable {
     private static Ticketer ticketer(DefaultHttpProxyServer server) {
         TICKETER_LOCK.lock();
         try {
-            if (server.quicTicketer == null) server.quicTicketer = Ticketer.create();
+            if (server.quicTicketer == null) {
+                // Tickets of before a change of the listener's certificates are no good after it, as over
+                // TCP: seen from this clock, two lifetimes have passed, and their key is gone.
+                server.quicTicketer = Ticketer.create(Ticketer.DEFAULT_LIFETIME, () -> Instant.now().plus(
+                        server.sslContextSource instanceof CertificateFiles files
+                                ? Ticketer.DEFAULT_LIFETIME.multipliedBy(3 * files.changes()) : Duration.ZERO));
+            }
             return (Ticketer) server.quicTicketer;
         } finally {
             TICKETER_LOCK.unlock();

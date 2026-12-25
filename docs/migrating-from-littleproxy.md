@@ -219,7 +219,7 @@ MicroProxy.bootstrap()
 | `--activity_log_format` | `--activity-log-format`, or [`--access-log <path>`](observability/access-logs.md) to write a file |
 | `--log_config` | `-Djava.util.logging.config.file=<file>`, or your SLF4J or Log4j configuration through its bridge |
 | `--nic` | the property `nic` |
-| `--authenticate_ssl_clients`, `--ssl_clients_keystore_path`, `--ssl_clients_keystore_password` | `--listener-keystore`, `--listener-keystore-password` for the listener. To ask clients for certificates: `withAuthenticateSslClients(true)` |
+| `--authenticate_ssl_clients`, `--ssl_clients_keystore_path`, `--ssl_clients_keystore_password` | `--listener-keystore`, `--listener-keystore-password` for the listener. To ask clients for certificates: `--listener-client-ca` with a PEM file of the CAs |
 | `--ssl_clients_send_certs`, `--ssl_clients_trust_all_servers`, `--ssl_clients_keystore_alias` | none. In Java: [`SslContexts.withKey(...)`](guides/mitm.md#interception-per-client-connection) |
 | `--client_to_proxy_worker_threads`, `--proxy_to_server_worker_threads`, `--acceptor_threads` | none, there are no thread pools |
 
@@ -239,7 +239,7 @@ MicroProxy.bootstrap()
 | `allow_proxy_protocol` | the same, and also `optional`, `required` or `off` |
 | `max_total_connections`, `max_connections_per_host`, `pool_shared_mitm_connections`, `pool_per_request_in_mitm` | the same |
 | `server_connection_pool_name` | not read. `server_connection_pool_type` has one value, `CONCURRENT_MAP` |
-| `authenticate_ssl_clients`, `ssl_clients_keystore_path` and the other `ssl_clients_` keys | not read. Use `listener_keystore` and `listener_keystore_password` |
+| `authenticate_ssl_clients`, `ssl_clients_keystore_path` and the other `ssl_clients_` keys | not read. Use `listener_keystore` and `listener_keystore_password`, and `listener_client_ca` for client certificates |
 | `client_to_proxy_worker_threads`, `proxy_to_server_worker_threads`, `acceptor_threads` | not read |
 
 <a id="embedding"></a>
