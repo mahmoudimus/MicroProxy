@@ -480,7 +480,8 @@ clients). A connection whose handshake picks `h2` is marked
 other exchanges. `proxyRequest` first asks `Http2Origins.stream` for a stream; `handleConnect` asks
 `Http2Origins.session` whether the session's requests will have a connection, and then makes none.
 
-- **Keys.** `http2Key`: mode, target, route (`routeKey`), MITM manager (`mitmPoolKey`), and the
+- **Keys.** `http2Key`: mode, target, route (`routeKey`), MITM manager (`mitmPoolKey`), the address
+  the filters chose on a direct route (`chosenKey`), and the
   client connection (`"|conn" + id`) unless `http2Owner` says the connection may serve every
   client: the shared pool's own rule (`usesPool`: no PROXY header, no MITM manager that sets up
   server TLS per client). Private connections close with their client (`closeOwnedBy`).
@@ -963,9 +964,10 @@ connection of its own, as without HTTP/2's RFC 8441.
   as does a reset with H3_REQUEST_REJECTED: the exchange logic sends those again. The QUIC idle
   timeout is a `SocketTimeoutException` (`504`); other resets and connection errors are
   `IOException`s (`502`, or a reset client stream once the response has started).
-- **Resumption and 0-RTT.** All `QuicClient`s of an `Http3Origins` share one `SessionCache`
-  (`sessions`), so a new connection to a server resumes with the last ticket it sent (and skips
-  its Retry with a NEW_TOKEN token). `proxyRequest` passes `replaySafe` (`Http3Connection.replaySafe`:
+- **Resumption and 0-RTT.** The `QuicClient`s of an `Http3Origins` that check servers with one trust
+  manager share a `SessionCache` (`Trust.sessions`), so a new connection to a server resumes with
+  the last ticket it sent (and skips its Retry with a NEW_TOKEN token). Each trust manager has its
+  own: a resumed session's certificate is not checked again. `proxyRequest` passes `replaySafe` (`Http3Connection.replaySafe`:
   `GET`, `HEAD`, `OPTIONS` without a body); with `upstreamZeroRtt`, a connection made for such a
   request comes from `connectEarly` and may still be handshaking, sending 0-RTT data.
   `Http3UpstreamConnection.open` lets only replay-safe requests take a stream before the

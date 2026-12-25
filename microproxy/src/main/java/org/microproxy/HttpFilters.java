@@ -27,9 +27,10 @@ import org.microproxy.http.WebSocketMessage;
  *   <li>{@link #clientToProxyRequest}
  *   <li>{@link #proxyToServerRequest}, so a filter can answer or redirect before any DNS lookup
  *       or connection
- *   <li>when a new server connection is needed: {@link #proxyToServerResolutionStarted}, {@link
- *       #proxyToServerResolutionSucceeded} / {@link #proxyToServerResolutionFailed} (direct
- *       connections only), then {@link #proxyToServerConnectionStarted}, {@link
+ *   <li>{@link #proxyToServerResolutionStarted}, unless the request goes through a chained proxy
+ *   <li>when a new server connection is needed: {@link #proxyToServerResolutionSucceeded} /
+ *       {@link #proxyToServerResolutionFailed} (direct connections only), then {@link
+ *       #proxyToServerConnectionStarted}, {@link
  *       #proxyToServerConnectionSSLHandshakeStarted}, {@link #proxyToServerConnectionSucceeded} /
  *       {@link #proxyToServerConnectionFailed}
  *   <li>{@link #proxyToServerRequestSending}, {@link #proxyToServerRequestSent}
@@ -237,8 +238,28 @@ public interface HttpFilters {
     default void exchangeEnded(boolean completed) {}
 
     /**
-     * Called before the server's host name is resolved. Return an address to skip resolution and
-     * connect there instead.
+     * Asks where the request goes. Return an address to go there, and not where the server's host
+     * name resolves to; an unresolved one is resolved first.
+     *
+     * <p>It is asked once for each request that goes straight to its server, on an open connection
+     * too: that is used only if it goes to the same answer. Requests with other answers get
+     * connections of their own, so return the same address for as long as it will do. To look names
+     * up in another way, use {@link HttpProxyServerBootstrap#withServerResolver}, which is asked for
+     * new connections only. A request that is retried is asked about again.
+     *
+     * <p>{@code null} for a request in the session of a {@code CONNECT} is that {@code CONNECT}'s
+     * answer. It is asked after {@link #proxyToServerRequest}, or before it with {@link
+     * ProtocolPolicy#resolveBeforeProxyToServerRequest()}. A request goes to a chosen address over TCP:
+     * what a name's server says of HTTP/3 is not said of another. An exception fails the request.
+     *
+     * <p>{@link #proxyToServerResolutionSucceeded} or {@link #proxyToServerResolutionFailed} follows
+     * only if the request makes a connection. An unresolved answer is told from others by its name and
+     * port, not by what it resolves to. For a request that a client sends through a proxy of its own
+     * inside a session, it is asked where that proxy is; the address of the server behind it is the
+     * proxy's to find.
+     *
+     * <p>As it runs for each request, a hook that counts connections belongs in {@link
+     * #proxyToServerConnectionStarted}, and slow work here delays every request.
      *
      * @param resolvingServerHostAndPort the destination host and port being resolved
      * @return the address to connect to, or {@code null} to resolve normally

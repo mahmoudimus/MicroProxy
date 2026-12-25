@@ -3,6 +3,7 @@ package org.microproxy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.mahmoudimus.http3.HeaderField;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -20,6 +21,8 @@ import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
+import org.microproxy.tls.SelfSignedSslContextSource;
+import org.microproxy.tls.SslContexts;
 
 /**
  * A response that a filter had come from somewhere of the exchange's own is not kept for others who ask
@@ -95,9 +98,8 @@ class CacheOwnUpstreamTest {
         };
         assertEquals(expected, get(url, "Mine: 1"));
         assertEquals(0, cache.stats().stores());
-        // (Another client may get the connection to that address from the pool: that is not kept either.)
         TestSupport.eventually("the connection is idle", () -> proxy.getServerConnectionPoolMetrics().idleConnections() == 1);
-        get(url);
+        assertEquals("public /page shop.test:" + open, get(url), "another client got the server the filter chose");
         String kept = cache.store().get(url).isEmpty() ? null : new String(cache.store().get(url).getFirst().body());
         assertTrue(kept == null || kept.equals("public /page shop.test:" + open), "kept: " + kept);
     }
@@ -126,9 +128,9 @@ class CacheOwnUpstreamTest {
         assertEquals(1, cache.stats().stores());
     }
 
-    /** HTTP/2 and HTTP/3 share a connection between clients: what it answers comes from the address a filter chose. */
+    /** What comes from the address a filter chose is not kept, and no other client gets on the connection there. */
     @Test
-    void aSharedConnectionToAChosenAddressKeepsNothing() throws Exception {
+    void aConnectionToAChosenAddressIsNotSharedAndKeepsNothing() throws Exception {
         H2TestOrigin origin = new H2TestOrigin(ORIGIN_CA.serverContext("shop.test"), stream ->
                 stream.respond(200, true, "cache-control", "public, max-age=600"));
         closing.add(origin);
@@ -144,9 +146,165 @@ class CacheOwnUpstreamTest {
                 }).start();
         String url = "https://shop.test:" + origin.port() + "/page";
         assertEquals(200, exchange(url, "Mine: 1").status());
-        assertEquals(200, exchange(url).status());
-        assertEquals(1, origin.accepts.get(), "one connection");
         assertEquals(0, cache.stats().stores());
+        assertEquals(200, exchange(url).status());
+        assertEquals(2, origin.accepts.get(), "a connection of its own for the address the filter chose");
+        assertEquals(1, cache.stats().stores());
+    }
+
+    /** What opens a session whose requests go to the address chosen for it. */
+    private enum Session { HTTP1_CONNECT, HTTP2_CONNECT, HTTP3_CONNECT, SOCKS, HTTP2_CONNECT_UDP, HTTP3_CONNECT_UDP, TRANSPARENT_QUIC }
+
+    /**
+     * A filter chooses the address for what opens a session, and says nothing of the requests inside.
+     * They go there, and what they bring is not kept for others: another client gets the public server's
+     * page, and on a connection there. (No filter is asked for where transparent QUIC goes, but for its requests.)
+     */
+    @ParameterizedTest
+    @EnumSource(Session.class)
+    void aSessionsPagesFromAChosenAddressAreNotKept(Session session) throws Exception {
+        int port = httpsPair();
+        InetSocketAddress own = new InetSocketAddress(TestSupport.LOOPBACK, port);
+        SelfSignedSslContextSource listener = new SelfSignedSslContextSource();
+        java.util.concurrent.atomic.AtomicBoolean mine = new java.util.concurrent.atomic.AtomicBoolean(true);
+        boolean quic = session == Session.TRANSPARENT_QUIC;
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withHttpCache(cache)
+                .withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true).withPoolPerRequestInMitm(true)
+                .withServerResolver((host, p) -> new InetSocketAddress("::1", p))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(PROXY_CA, ORIGIN_CA.clientContext()))
+                .withFiltersSource((request, flow) -> !mine.get() || !quic && !request.method().name().equals("CONNECT")
+                        && !request.uri().contains("/masque/") ? null : HttpFilters.builder().resolveWith(host -> own).build());
+        switch (session) {
+            case HTTP2_CONNECT -> b.withHttp2Cleartext(true);
+            case HTTP3_CONNECT -> b.withSslContextSource(listener).withHttp3(true);
+            case SOCKS -> b.withSocksDetection(true);
+            case HTTP2_CONNECT_UDP -> b.withHttp2Cleartext(true).withConnectUdp(true).withHttp3Options(Http3Options.builder()
+                    .connectUdpInterceptQuic(true).connectUdpQuicPorts().build());
+            case HTTP3_CONNECT_UDP -> b.withSslContextSource(listener).withHttp3(true).withHttp3Options(Http3Options.builder()
+                    .connectUdpInterceptQuic(true).connectUdpQuicPorts().build());
+            case TRANSPARENT_QUIC -> b.withTransparent(true).withTransparentTlsPort(port).withTransparentQuicPort(0);
+            default -> { }
+        }
+        proxy = b.start();
+        InetSocketAddress at = proxy.getListenAddress();
+        String target = "shop.test:" + port;
+        String masque = "/.well-known/masque/udp/shop.test/" + port + "/";
+        String page = switch (session) {
+            case HTTP1_CONNECT -> {
+                Socket s = closing(RawProxyClient.open(at));
+                assertEquals(200, RawProxyClient.connect(s, target).status());
+                yield page(s, port);
+            }
+            case HTTP2_CONNECT -> {
+                H2StreamClient h2 = closing(H2StreamClient.cleartext(at, "unused:1"));
+                H2StreamClient.Stream stream = h2.open(H2StreamClient.connect(target), false);
+                assertEquals(200, stream.status());
+                yield page(stream.asSocket(), port);
+            }
+            case HTTP3_CONNECT -> {
+                H3TestClient h3 = closing(H3TestClient.connect(new InetSocketAddress(TestSupport.LOOPBACK, at.getPort()),
+                        "localhost", listener.getCertificate()));
+                H3TestClient.Tunnel tunnel = h3.open(H3TestClient.connect(target));
+                assertEquals(200, tunnel.status);
+                yield page(tunnel.asSocket(), port);
+            }
+            case SOCKS -> {
+                SocksClient socks = closing(new SocksClient(proxy));
+                socks.greet(SocksClient.NO_AUTHENTICATION);
+                assertEquals(0, socks.connect("shop.test", port));
+                yield page(socks.socket, port);
+            }
+            case HTTP2_CONNECT_UDP -> {
+                H2StreamClient h2 = closing(H2StreamClient.cleartext(at, "localhost:" + at.getPort()));
+                H2StreamClient.Stream flow = h2.open(h2.connectUdp(masque), false);
+                assertEquals(200, flow.status());
+                yield overHttp3(closing(new H2MasqueBridge(flow)).address(), target);
+            }
+            case HTTP3_CONNECT_UDP -> {
+                H3TestClient h3 = closing(H3TestClient.connect(new InetSocketAddress(TestSupport.LOOPBACK, at.getPort()),
+                        "localhost", listener.getCertificate()));
+                H3TestClient.Tunnel flow = h3.open(H3TestClient.extendedConnect("connect-udp", "https", "localhost:" + at.getPort(),
+                        masque, new HeaderField("capsule-protocol", "?1")));
+                assertEquals(200, flow.status);
+                yield overHttp3(closing(new MasqueBridge(h3, flow)).address(), target);
+            }
+            case TRANSPARENT_QUIC -> overHttp3(new InetSocketAddress(TestSupport.LOOPBACK, proxy.getTransparentQuicAddress().getPort()), target);
+        };
+        assertEquals("own", page);
+        assertEquals(0, cache.stats().stores());
+        mine.set(false);
+        if (quic) {
+            assertEquals("public", overHttp3(new InetSocketAddress(TestSupport.LOOPBACK, proxy.getTransparentQuicAddress().getPort()), target));
+        } else {
+            Socket s = closing(RawProxyClient.open(at));
+            if (session.name().startsWith("HTTP3")) {
+                s = closing(RawProxyClient.tls(s, SslContexts.trusting(listener.getCertificate()), "localhost", at.getPort()));
+            }
+            assertEquals("public", RawProxyClient.exchange(s, "GET https://" + target + "/page HTTP/1.1\r\nHost: " + target
+                    + "\r\n\r\n").body());
+        }
+    }
+
+    /** The page that {@code tunnel} brings, for shop.test over TLS. */
+    private static String page(Socket tunnel, int port) throws IOException {
+        Socket tls = RawProxyClient.tls(tunnel, PROXY_CA.clientContext(), "shop.test", port);
+        return RawProxyClient.exchange(tls, "GET /page HTTP/1.1\r\nHost: shop.test:" + port + "\r\n\r\n").body();
+    }
+
+    /** The page over HTTP/3 to {@code at}, asked for by the name and port of its server: else no cache would keep it. */
+    private String overHttp3(InetSocketAddress at, String authority) throws IOException {
+        H3TestClient.Options options = new H3TestClient.Options();
+        options.authority = authority;
+        return closing(H3TestClient.connect(at, "shop.test", PROXY_CA.getCertificate(), options)).get("/page").text();
+    }
+
+    private <T extends AutoCloseable> T closing(T c) {
+        closing.addFirst(c);
+        return c;
+    }
+
+    /** Two HTTPS servers for shop.test on one port, which is returned: {@code own} at 127.0.0.1, {@code public} at ::1. */
+    private int httpsPair() throws Exception {
+        for (int attempt = 0; ; attempt++) {
+            java.net.ServerSocket own = new java.net.ServerSocket(0, 50, TestSupport.LOOPBACK);
+            java.net.ServerSocket open;
+            try {
+                open = new java.net.ServerSocket(own.getLocalPort(), 50, java.net.InetAddress.getByName("::1"));
+            } catch (java.net.BindException e) {
+                own.close();
+                if (attempt == 20) throw e;
+                continue;
+            }
+            serve(closing(own), "own");
+            serve(closing(open), "public");
+            return own.getLocalPort();
+        }
+    }
+
+    private static void serve(java.net.ServerSocket server, String name) {
+        javax.net.ssl.SSLContext context = ORIGIN_CA.serverContext("shop.test");
+        Thread.ofVirtual().start(() -> {
+            while (!server.isClosed()) {
+                try {
+                    Socket s = server.accept();
+                    Thread.ofVirtual().start(() -> {
+                        try (s) {
+                            javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket) context.getSocketFactory()
+                                    .createSocket(s, null, s.getPort(), true);
+                            tls.setUseClientMode(false);
+                            while (TestSupport.readUntil(tls.getInputStream(), "\r\n\r\n").endsWith("\r\n\r\n")) {
+                                TestSupport.write(tls.getOutputStream(), "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n"
+                                        + "Content-Length: " + name.length() + "\r\n\r\n" + name);
+                            }
+                        } catch (IOException e) {
+                            // over
+                        }
+                    });
+                } catch (IOException e) {
+                    return;
+                }
+            }
+        });
     }
 
     /**

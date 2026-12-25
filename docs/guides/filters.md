@@ -66,6 +66,12 @@ MicroProxy.bootstrap()
 **What to return.** The two request hooks return a response to answer with, or `null` to go on. The two response hooks
 return the message, changed or not, or `null` to hang up on the client.
 
+**The address is asked for each request.** `resolveWith` and `proxyToServerResolutionStarted` choose where a request goes,
+on an open server connection too. That is used only if it goes to the same answer, so groups with servers of their own
+under one name get their own. Each other answer costs a connection, so return the same address for as long as it will do.
+In the session of a `CONNECT`, `null` means the address chosen for the `CONNECT`. To look names up in another way, use
+`withServerResolver`: it is asked for new connections only.
+
 **Bodies come in pieces.** A hook runs for the head, then for each piece. If no filter looks at bodies, they skip the hooks
 and stay fast.
 

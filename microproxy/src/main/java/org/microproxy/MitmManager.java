@@ -65,6 +65,12 @@ public interface MitmManager {
      * the server on TCP, where the context applies. Server names are checked as HTTPS does,
      * unless the trust manager trusts every server ({@link org.microproxy.tls.SslContexts#trustAll()}).
      *
+     * <p>One trust manager object is one policy. HTTP/3 connections, and sessions that are resumed, are
+     * shared by all requests that get the same object, whoever sent them, and by no others: the server's
+     * certificate was checked once, for the first. So do not decide by client or by thread inside {@code
+     * checkServerTrusted}: return another object. And return the same one for the same policy each time:
+     * another for each call makes a connection for each request, and the proxy remembers 64.
+     *
      * @param peerHost the real server host name
      * @param peerPort the real server port
      * @param flow a {@link FullFlowContext} naming the server

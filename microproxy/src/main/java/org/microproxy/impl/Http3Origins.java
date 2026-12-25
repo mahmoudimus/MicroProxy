@@ -2,7 +2,9 @@ package org.microproxy.impl;
 
 import io.github.mahmoudimus.quic.QuicClient;
 import io.github.mahmoudimus.quic.QuicConnection;
+import io.github.mahmoudimus.quic.QuicConnectionException;
 import io.github.mahmoudimus.quic.connection.ClientConfig;
+import io.github.mahmoudimus.quic.connection.ConnectionError;
 import io.github.mahmoudimus.quic.connection.EndpointConfig;
 import io.github.mahmoudimus.quic.connection.SessionCache;
 import io.github.mahmoudimus.quic.connection.TransportConfig;
@@ -48,8 +50,10 @@ import org.microproxy.tls.SslContexts;
  * takes longer than {@link Http3Options#upstreamHandshakeTimeout()}, sends the waiting exchanges
  * over TCP, and keeps the server on TCP for {@link Http3Options#upstreamFailureTimeout()}.
  *
- * <p>Session tickets and NEW_TOKEN tokens the servers send are kept in one {@link SessionCache}
- * for all of them, so a new connection to a server resumes the last session (and skips its Retry).
+ * <p>Session tickets and NEW_TOKEN tokens the servers send are kept in a {@link SessionCache}, so a
+ * new connection to a server resumes the last session (and skips its Retry). There is one for each
+ * trust manager: a session that resumes shows no certificate, so it takes the check of its first
+ * connection for its own ({@link Trust}).
  * With {@link Http3Options#upstreamZeroRtt()}, an exchange that makes a connection for a request
  * that is safe to replay sends it as 0-RTT data when the ticket allows; other exchanges wait on the
  * connection's handshake before using it ({@link Http3UpstreamConnection#open}).
@@ -73,6 +77,9 @@ final class Http3Origins {
         InetSocketAddress resolve() throws IOException;
     }
 
+    /** In a connection's key, between its server and the number of its {@link Trust}. */
+    private static final String TRUST = "|trust";
+
     private final DefaultHttpProxyServer server;
     private final Http3Options options;
     private final List<Pattern> forced;
@@ -88,17 +95,56 @@ final class Http3Origins {
     private final List<Http3UpstreamConnection> replaced = new ArrayList<>();
     /** Keys a connection is being made for, and by which thread. */
     private final Map<String, Thread> connecting = new HashMap<>();
-    /** Keys whose QUIC handshake failed, until when they stay on TCP. */
+    /**
+     * Keys whose QUIC handshake failed, until when they stay on TCP. What does not depend on the check
+     * of the server's certificate (no answer in time, no stream allowed) is under the key without the
+     * trust: a manager that makes another trust manager for each call would wait for it each time.
+     */
     private final Map<String, Long> brokenUntil = lru();
     /** Keys whose QUIC handshake a duration limit interrupted, and when: the next is made to the end, as in {@link Http2Origins}. */
     private final Map<String, Long> cutShort = lru();
     /** Origins ({@code host:port}) that advertised HTTP/3. */
     private final Map<String, Alternative> alternatives = lru();
-    /** A QUIC client endpoint per trust and address family. */
-    private final Map<String, QuicClient> clients = new HashMap<>();
-    /** The servers' session tickets and tokens, for every client endpoint. */
-    final SessionCache sessions = SessionCache.memory();
+    /** What was made for each trust manager, by the object, not its {@code equals}. */
+    private final Map<X509TrustManager, Trust> trusts = new java.util.IdentityHashMap<>();
+    /** Those of {@link #trusts}, the one used longest ago first. */
+    private final java.util.LinkedHashSet<Trust> byUse = new java.util.LinkedHashSet<>();
+    /** Trusts that are forgotten but for connections that have streams, or are being made. */
+    private final java.util.Set<Trust> leaving = new java.util.HashSet<>();
+    private long lastTrust;
     private boolean closed;
+
+    /**
+     * The most trust managers remembered: a MITM manager may make another for each call. One used
+     * longest ago gives its place to a new one, and its connections end once their streams have.
+     */
+    static final int MAX_TRUSTS = 64;
+
+    /** What goes with one way to check servers' certificates, and never with another. */
+    static final class Trust {
+        /** Its trust manager; null for the JDK's default. */
+        final X509TrustManager manager;
+        final long id;
+        /** The session tickets and tokens of servers that it checked. */
+        final SessionCache sessions = SessionCache.memory();
+        // Guarded by the lock:
+        QuicClient ipv4;
+        QuicClient ipv6;
+        /** Its connections, on those endpoints or on ones of their own. */
+        final List<Http3UpstreamConnection> connections = new ArrayList<>();
+        /** Connections being made with it. */
+        int connecting;
+
+        Trust(X509TrustManager manager, long id) {
+            this.manager = manager;
+            this.id = id;
+        }
+
+        void close() {
+            if (ipv4 != null) ipv4.close();
+            if (ipv6 != null) ipv6.close();
+        }
+    }
 
     /** The clock for expiry; replaceable by tests. */
     volatile LongSupplier clock = System::nanoTime;
@@ -271,19 +317,22 @@ final class Http3Origins {
             throws IOException {
         int port = http3Port(hostAndPort);
         if (port < 0) return null;
-        String connectionKey = key + "|" + port;
+        String serverKey = key + "|" + port;
         Http3UpstreamConnection waitedOn = null;
         Http3UpstreamConnection.NoStream waited = null;
         // A connection the upstream limits retired just now refuses the stream: once, another.
         for (int attempt = 0; ; attempt++) {
-            Http3UpstreamConnection c = find(connectionKey, waitedOn, left);
+            // (A connection serves the exchanges whose own trust checked its server. While this one waited
+            // for a stream, its trust may have been forgotten, and nobody else looks under that key.)
+            String connectionKey = serverKey + TRUST + trust(trust, false).id;
+            Http3UpstreamConnection c = find(serverKey, connectionKey, waitedOn, left);
             boolean made = false;
             if (c == null) {
                 if (!claimed(connectionKey)) return tcpFallback(left, waited);
                 // (One that takes a working one's place has its handshake done first: no 0-RTT data.)
                 LongSupplier limit = left.getAsLong() < Long.MAX_VALUE && toTheEnd(connectionKey) ? () -> Long.MAX_VALUE : left;
                 try (TimedLookups.Scope lookups = server.lookups.within(limit)) {
-                    c = connect(connectionKey, hostAndPort, port, trust, resolve, log,
+                    c = connect(serverKey, connectionKey, hostAndPort, port, trust, resolve, log,
                             replaySafe && usable(connectionKey) == null, routed, limit);
                 }
                 made = c != null;
@@ -310,7 +359,7 @@ final class Http3Origins {
                 if (e.never) {
                     Runnable hook = foundNone;
                     if (Tls.TEST_HOOKS && hook != null) hook.run();
-                    allowsNone(c, e);
+                    allowsNone(serverKey, c, e);
                 }
                 LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
                 return tcpFallback(left, waited);
@@ -337,14 +386,13 @@ final class Http3Origins {
     }
 
     /** The server of {@code c} never allowed a stream on it: a failure to connect, so TCP for a while. */
-    private void allowsNone(Http3UpstreamConnection c, IOException e) {
+    private void allowsNone(String serverKey, Http3UpstreamConnection c, IOException e) {
         lock.lock();
         try {
             open.remove(c.key, c);
             // (Unless another connection works. This one may have been nobody else's: with one request for each.)
-            Http3UpstreamConnection other = open.get(c.key);
-            if (other == null || !other.usable()) {
-                brokenUntil.put(c.key, clock.getAsLong() + options.upstreamFailureTimeout().toNanos());
+            if (open.values().stream().noneMatch(other -> other.key.startsWith(serverKey + TRUST) && other.usable())) {
+                brokenUntil.put(serverKey, clock.getAsLong() + options.upstreamFailureTimeout().toNanos());
             }
         } finally {
             lock.unlock();
@@ -367,14 +415,15 @@ final class Http3Origins {
     }
 
     /**
-     * The usable connection for {@code key}, waiting (once, up to the handshake timeout) for one
-     * another exchange is making; null when there is none, after claiming the making of one for
+     * The usable connection for {@code key}, one of {@code serverKey}'s, waiting (once, up to the
+     * handshake timeout) for one another exchange is making; null when there is none, after claiming the making of one for
      * the calling thread unless the key is broken or another thread kept the claim. So too when
      * the one there is {@linkplain Http3UpstreamConnection#tired tired}, but one thread at a time
      * and up to {@link Http2Origins#MAX_TIRED} connections: it serves the others. And so for an
      * exchange that found no stream on it ({@code waitedOn}), which is not given it again.
      */
-    private Http3UpstreamConnection find(String key, Http3UpstreamConnection waitedOn, LongSupplier left) throws IOException {
+    private Http3UpstreamConnection find(String serverKey, String key, Http3UpstreamConnection waitedOn, LongSupplier left)
+            throws IOException {
         long deadline = System.nanoTime() + within(options.upstreamHandshakeTimeout().plusMillis(100), left).toNanos();
         Thread waitedFor = null;
         lock.lock();
@@ -389,7 +438,7 @@ final class Http3Origins {
                 // (Null, without the claim to make another: over TCP.)
                 Http3UpstreamConnection other = c == waitedOn ? null : c;
                 if (other != null && !c.tired()) return c;
-                if (broken(key)) return other;
+                if (broken(key) || broken(serverKey)) return other;
                 if (c == null && replaced(key) >= Http2Origins.MAX_TIRED) return null;
                 Thread maker = connecting.get(key);
                 if (c != null && (maker != null && maker.isAlive() && other != null || !mayReplace(key))) return other;
@@ -465,11 +514,13 @@ final class Http3Origins {
      * For a request safe to replay, it returns as soon as the connection can send 0-RTT data, when
      * the server's ticket allows that.
      */
-    private Http3UpstreamConnection connect(String key, String hostAndPort, int port, X509TrustManager trust, Resolver resolve,
-            String log, boolean replaySafe, String routed, LongSupplier left) throws TimedLookups.TooManyLookups {
+    private Http3UpstreamConnection connect(String serverKey, String key, String hostAndPort, int port,
+            X509TrustManager trust, Resolver resolve, String log, boolean replaySafe, String routed, LongSupplier left)
+            throws TimedLookups.TooManyLookups {
         Http3UpstreamConnection c = null;
         QuicClient own = null;
         boolean begun = false;
+        Trust trusted = null;
         try {
             InetSocketAddress tcp = resolve.resolve();
             begun = left.getAsLong() > 0;
@@ -479,16 +530,25 @@ final class Http3Origins {
             String host = HostAndPort.parse(hostAndPort, 443).host();
             org.microproxy.tls.BrowserProfile browser = options.upstreamProfile();
             // a browser's empty source connection IDs need a UDP socket per connection
-            if (browser != null) own = ownClient(trust, remote.getAddress() instanceof Inet6Address, browser);
-            QuicClient client = own != null ? own : client(trust, remote.getAddress() instanceof Inet6Address);
+            trusted = trust(trust, true);
+            if (browser != null) own = ownClient(trusted, remote.getAddress() instanceof Inet6Address, browser);
+            QuicClient client = own != null ? own : client(trusted, remote.getAddress() instanceof Inet6Address);
             long started = ClientFlowContext.now();
             Duration timeout = within(options.upstreamHandshakeTimeout(), left);
             long by = System.nanoTime() + timeout.toNanos();
             QuicConnection quic = replaySafe && options.upstreamZeroRtt()
-                    ? client.connectEarly(remote, host, timeout, sessions)
-                    : client.connect(remote, host, timeout, sessions);
+                    ? client.connectEarly(remote, host, timeout, trusted.sessions)
+                    : client.connect(remote, host, timeout, trusted.sessions);
             c = new Http3UpstreamConnection(server, this, quic, key, hostAndPort, routed);
             c.ownedClient = own;
+            c.trust = trusted;
+            lock.lock();
+            try {
+                // (One that ended already was removed.)
+                if (!c.closed) trusted.connections.add(c);
+            } finally {
+                lock.unlock();
+            }
             if (c.cluster.enabled) {
                 c.countedAt = ClientFlowContext.now();
                 c.cluster.connected(c.countedAt - started);
@@ -525,7 +585,9 @@ final class Http3Origins {
                     return null;
                 }
                 cutShort.remove(key);
-                brokenUntil.put(key, clock.getAsLong() + options.upstreamFailureTimeout().toNanos());
+                boolean unanswered = e instanceof QuicConnectionException q && q.error() != null
+                        && q.error().kind() == ConnectionError.Kind.TIMED_OUT;
+                brokenUntil.put(unanswered ? serverKey : key, clock.getAsLong() + options.upstreamFailureTimeout().toNanos());
             } finally {
                 lock.unlock();
             }
@@ -538,6 +600,7 @@ final class Http3Origins {
             } finally {
                 lock.unlock();
             }
+            if (trusted != null) made(trusted);
         }
     }
 
@@ -575,13 +638,73 @@ final class Http3Origins {
     /** Run as a connection's server was found to allow no streams, before it is closed for that, with {@link Tls#TEST_HOOKS}. */
     static volatile Runnable foundNone;
 
-    /** The QUIC client endpoint for {@code trust} and an address family, made on first use. */
-    private QuicClient client(X509TrustManager trust, boolean ipv6) throws IOException {
-        String key = (trust == null ? "default" : Integer.toHexString(System.identityHashCode(trust))) + (ipv6 ? "|6" : "|4");
+    /**
+     * What goes with {@code manager}, which is used last from now on. A new one takes the place of the
+     * one used longest ago, if there are {@link #MAX_TRUSTS}.
+     *
+     * @param making whether a connection is about to be made with it: it stays until {@link #made}
+     */
+    Trust trust(X509TrustManager manager, boolean making) throws IOException {
+        Trust forgotten = null;
+        List<Http3UpstreamConnection> retiring = List.of();
+        try {
+            lock.lock();
+            try {
+                if (closed) throw new IOException("the proxy is stopping");
+                Trust trust = trusts.get(manager);
+                if (trust == null) {
+                    if (trusts.size() >= MAX_TRUSTS) {
+                        forgotten = byUse.removeFirst();
+                        trusts.remove(forgotten.manager);
+                        retiring = List.copyOf(forgotten.connections);
+                        leaving.add(forgotten);
+                    }
+                    trust = new Trust(manager, ++lastTrust);
+                    trusts.put(manager, trust);
+                } else {
+                    byUse.remove(trust);
+                }
+                byUse.add(trust);
+                if (making) trust.connecting++;
+                return trust;
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            for (Http3UpstreamConnection c : retiring) c.retire(UpstreamConnectionLimits.Reason.FORGOTTEN);
+            if (forgotten != null) closeIfLeft(forgotten);
+        }
+    }
+
+    /** The connection being made with {@code trust} was made, or not. */
+    private void made(Trust trust) {
+        lock.lock();
+        try {
+            trust.connecting--;
+        } finally {
+            lock.unlock();
+        }
+        closeIfLeft(trust);
+    }
+
+    /** Closes the endpoints of {@code trust} if it is forgotten and has no connection any more. */
+    private void closeIfLeft(Trust trust) {
+        lock.lock();
+        try {
+            if (trust.connecting > 0 || !trust.connections.isEmpty() || !leaving.remove(trust)) return;
+        } finally {
+            lock.unlock();
+        }
+        trust.close();
+    }
+
+    /** The QUIC client endpoint for {@code trusted} and an address family, made on first use. */
+    private QuicClient client(Trust trusted, boolean ipv6) throws IOException {
+        X509TrustManager trust = trusted.manager;
         lock.lock();
         try {
             if (closed) throw new IOException("the proxy is stopping");
-            QuicClient existing = clients.get(key);
+            QuicClient existing = ipv6 ? trusted.ipv6 : trusted.ipv4;
             if (existing != null) return existing;
             TlsConfig.Builder tls = TlsConfig.builder().alpnProtocols("h3").earlyData(options.upstreamZeroRtt());
             if (trust != null && SslContexts.trustsAll(trust)) {
@@ -607,7 +730,8 @@ final class Http3Origins {
                     : new InetSocketAddress(InetAddress.getByName(ipv6 ? "::" : "0.0.0.0"), 0);
             QuicClient client = QuicClient.create(config, bind, EndpointConfig.defaults());
             QuicStats.of(server, QuicStats.UPSTREAM).observe(client);
-            clients.put(key, client);
+            if (ipv6) trusted.ipv6 = client;
+            else trusted.ipv4 = client;
             return client;
         } finally {
             lock.unlock();
@@ -615,8 +739,9 @@ final class Http3Origins {
     }
 
     /** A QUIC client of its own for one connection presenting {@code browser}'s fingerprint. */
-    private QuicClient ownClient(X509TrustManager trust, boolean ipv6, org.microproxy.tls.BrowserProfile browser)
+    private QuicClient ownClient(Trust trusted, boolean ipv6, org.microproxy.tls.BrowserProfile browser)
             throws IOException {
+        X509TrustManager trust = trusted.manager;
         io.github.mahmoudimus.quic.QuicClientProfile quic = browser.quicProfile();
         TlsConfig.Builder tls = TlsConfig.builder().alpnProtocols("h3").earlyData(options.upstreamZeroRtt());
         if (trust != null && SslContexts.trustsAll(trust)) {
@@ -629,7 +754,7 @@ final class Http3Origins {
                         .congestionControl(Http3Listener.congestionControl(options))
                         .qlog(QlogWriter.sink(server, false)), ipv6)
                 .build();
-        ClientConfig config = quic.applyTo(ClientConfig.builder(tls.build()).transport(transport).sessionCache(sessions)).build();
+        ClientConfig config = quic.applyTo(ClientConfig.builder(tls.build()).transport(transport).sessionCache(trusted.sessions)).build();
         InetSocketAddress local = server.localAddress;
         InetSocketAddress bind = local != null && (local.getAddress() instanceof Inet6Address) == ipv6
                 ? new InetSocketAddress(local.getAddress(), 0)
@@ -644,30 +769,56 @@ final class Http3Origins {
         lock.lock();
         try {
             left(c);
-            if (c.closed) replaced.remove(c);
+            if (!c.closed) return;
+            replaced.remove(c);
+            if (c.trust != null) c.trust.connections.remove(c);
         } finally {
             lock.unlock();
         }
+        if (c.trust != null) closeIfLeft(c.trust);
     }
 
     /** The proxy is stopping: every connection and client endpoint is closed. */
     void closeAll() {
         List<Http3UpstreamConnection> all;
-        List<QuicClient> endpoints;
+        List<Trust> endpoints;
         lock.lock();
         try {
             closed = true;
             all = new ArrayList<>(open.values());
             all.addAll(replaced);
             open.clear();
-            endpoints = new ArrayList<>(clients.values());
-            clients.clear();
+            endpoints = new ArrayList<>(byUse);
+            endpoints.addAll(leaving);
+            trusts.clear();
+            byUse.clear();
+            leaving.clear();
             changed.signalAll();
         } finally {
             lock.unlock();
         }
         all.forEach(c -> c.shutdown("the proxy is stopping"));
-        endpoints.forEach(QuicClient::close);
+        endpoints.forEach(Trust::close);
+    }
+
+    /** The trust managers there is anything for, those forgotten that still have connections included (for tests). */
+    int trusts() {
+        lock.lock();
+        try {
+            return trusts.size() + leaving.size();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The session caches, one for each trust manager known (for tests). */
+    List<SessionCache> sessions() {
+        lock.lock();
+        try {
+            return byUse.stream().map(t -> t.sessions).toList();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** How many connections that gave their place to another are still open (for tests). */
