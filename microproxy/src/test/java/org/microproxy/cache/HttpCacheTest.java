@@ -169,6 +169,55 @@ class HttpCacheTest {
         exchange.close();
     }
 
+    /** Whichever way a stored page is given out, the store is told. */
+    @org.junit.jupiter.api.Test
+    void aStalePageThatIsSentIsUsed() {
+        AtomicInteger used = new AtomicInteger();
+        MemoryCacheStore kept = new MemoryCacheStore(1 << 20);
+        start(HttpCache.builder().clock(clock).store(new CacheStore() {
+            @Override
+            public java.util.List<CachedResponse> get(String key) {
+                return kept.get(key);
+            }
+
+            @Override
+            public void put(CachedResponse response) {
+                kept.put(response);
+            }
+
+            @Override
+            public void remove(String key) {
+                kept.remove(key);
+            }
+
+            @Override
+            public long size() {
+                return kept.size();
+            }
+
+            @Override
+            public int count() {
+                return kept.count();
+            }
+
+            @Override
+            public void used(CachedResponse response) {
+                used.incrementAndGet();
+            }
+        }));
+        assertEquals(200, fetch("/error").statusCode());
+        assertEquals(0, used.get());
+        assertEquals(200, fetch("/error").statusCode());
+        assertEquals(1, used.get(), "a hit");
+        clock.advance(Duration.ofSeconds(60));
+        assertEquals(200, fetch("/error").statusCode(), "in place of a 500");
+        assertEquals(2, used.get());
+        origin.stop(0);
+        clock.advance(Duration.ofSeconds(60));
+        assertEquals(200, fetch("/error").statusCode(), "in place of a server that cannot be reached");
+        assertEquals(3, used.get());
+    }
+
     private HttpResponse<String> fetch(String path, String... headers) {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url(origin, path))).timeout(Duration.ofSeconds(20));
         if (headers.length > 0) b.headers(headers);

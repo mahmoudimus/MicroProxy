@@ -31,6 +31,7 @@ import org.microproxy.thirdparty.jaybrotli.config.DecoderOptions;
 import org.microproxy.thirdparty.jaybrotli.config.EncoderOptions;
 import org.microproxy.thirdparty.jaybrotli.config.Limits;
 import org.microproxy.thirdparty.jaybrotli.config.TrailingData;
+import org.microproxy.impl.HeldBytes;
 
 /**
  * Reads and rewrites the bodies of buffered messages ({@link FullHttpMessage}) in filters,
@@ -77,6 +78,9 @@ public final class HttpBodies {
      * alternative strategies trade too much speed for what they save.
      */
     public static final int BROTLI_QUALITY = 5;
+
+    /** A decoded body is held up to three times: as it is decoded, as decoded, and as edited. */
+    private static final int DECODED_COPIES = 3;
 
     private HttpBodies() {}
 
@@ -453,6 +457,8 @@ public final class HttpBodies {
                 decoder.close();
             } catch (LimitExceededException e) {
                 throw new IOException("decoded body exceeds " + max + " bytes", e);
+            } catch (HeldBytes.ExhaustedException e) {
+                throw e;
             } catch (BrotliException | RuntimeException e) {
                 throw new IOException("corrupt brotli data", e);
             } finally {
@@ -472,6 +478,7 @@ public final class HttpBodies {
 
             void append(ByteBuffer b) {
                 int n = b.remaining();
+                HeldBytes.take((long) DECODED_COPIES * n);
                 if (n > bytes.length - size) {
                     bytes = Arrays.copyOf(bytes, (int) Math.min(Integer.MAX_VALUE - 8, Math.max(2L * bytes.length, (long) size + n)));
                 }
@@ -590,6 +597,7 @@ public final class HttpBodies {
                 if (out.size() + n > max) {
                     throw new IOException("decoded body exceeds " + max + " bytes");
                 }
+                HeldBytes.take((long) DECODED_COPIES * n);
                 out.write(buf, 0, n);
             }
             return out.toByteArray();

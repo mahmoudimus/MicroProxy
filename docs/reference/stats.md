@@ -119,6 +119,7 @@ tunnel's backend, bounded as clusters are (`--stats-max-clusters`; past it, `oth
 | `server.state` | gauge | Envoy's numbers: 0 live, 1 draining, 2 pre-initializing, 3 initializing (4 stopped) |
 | `server.days_until_first_cert_expiring` | gauge | whole days until the first certificate of the TLS listener expires, its issuers in the file included; 0 once one has. Only with certificates from files or a key store. Not counted: `--listener-client-ca` and the certificates of `--mitm` |
 | `http.<name>.downstream_cx_drain_close` | counter | client connections told to go away while draining or with a failed health check (`Connection: close`, GOAWAY) |
+| `http.<name>.held_body_bytes` / `held_body_overflow` | gauge / counter | MicroProxy's: bytes of [bodies held whole](../security.md#bodies-held-whole) now / bodies that found no room |
 | `http.<name>.downstream_rq_memory_overflow` | counter | MicroProxy's: HTTP/2 and HTTP/3 requests refused unprocessed because the [memory for client connections](../security.md#client-connection-limits), or their client's share, was in use |
 | `http.<name>.downstream_rq_overload_close` | counter | requests the [overload manager](../guides/overload-manager.md#actions-in-the-data-path)'s `stop_accepting_requests` answered `503` (`OM`, details `overload`) |
 | `http.<name>.downstream_cx_overload_disable_keepalive` | counter | client connections the overload manager's `disable_http_keepalive` closed after a request (`Connection: close`, GOAWAY); a connection counts once, under what first told it to go away |

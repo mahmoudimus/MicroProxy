@@ -63,6 +63,7 @@ import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpUtil;
+import org.microproxy.impl.StoredResponse;
 
 /**
  * Records exchanges as an HTTP Archive (HAR 1.2), as mitmproxy's {@code hardump} / {@code
@@ -329,7 +330,7 @@ public final class HarRecorder implements HttpFiltersSource, Closeable {
                 responseBody = new Capture();
             }
             if (httpObject instanceof FullHttpMessage full && responseBody != null) {
-                responseBody.add(full.content());
+                responseBody.add(StoredResponse.body(full));
             } else if (httpObject instanceof HttpContent piece && responseBody != null) {
                 responseBody.add(piece.content());
             }

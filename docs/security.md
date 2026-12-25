@@ -121,6 +121,7 @@ that others use.
 | `trusted_proxies` with half of the Internet or more | `--trusted-proxies` |
 | `global_downstream_max_connections`, `max_connections_per_client` of 0 | the flags of those names |
 | `shared_client_addresses` with half of the Internet or more | `--shared-client-addresses` |
+| `max_held_body_bytes` of 0, or of the whole heap or more | `--max-held-body-bytes` |
 | `hook_failure_mode_allow` | `--hook-failure-mode-allow` |
 | `cache_single_user` | `--cache-single-user` |
 | `listener_client_ca` with a public CA; `withAuthenticateSslClients` with an `SSLContext` that trusts every certificate | `--listener-client-ca` |
@@ -865,6 +866,7 @@ Every input has a limit. A client that exceeds one loses its stream or connectio
 | Names to look up | 10 seconds each. 256 at once, and 32 for one client. Then they wait, or get `503`. | [Name lookups](#name-lookups) |
 | WebSocket messages | 16 MiB, joined or decompressed. Then the connection closes with 1009. | [WebSockets](guides/websockets.md) |
 | Bodies that filters read | 64 MiB decoded. A buffered request over the filter's limit gets `413`; a response passes unread, or gets `502` if a filter or script [insists](reference/starlark-api.md#large-bodies). | [Bodies](guides/rewriting-bodies.md) |
+| All bodies held whole together | a quarter of the heap, `--max-held-body-bytes` | [Bodies held whole](#bodies-held-whole) |
 | QUIC and CONNECT-UDP flows | clients, flows per address and queues. Datagrams over it are dropped. | [QUIC](guides/transparent-mode.md#transparent-quic), [CONNECT-UDP](guides/masque.md) |
 | QUIC messages | `--quic-max-message-size`, then the stream is reset | [Framing](guides/quic-hooks.md#quic-message-framing) |
 | Scripts | steps, time and memory for each call. No files, network or processes. | [Budgets](reference/starlark-api.md#script-budgets) |
@@ -881,6 +883,37 @@ Every input has a limit. A client that exceeds one loses its stream or connectio
 - A Brotli body with bytes after its end, or a command past its meta-block, is refused.
 
 </details>
+
+### Bodies held whole
+
+Filters, scripts, body rules, retries and the cache need some bodies whole. Each has a limit of its own, and all of them
+together have one more: a quarter of the heap. Set it with `--max-held-body-bytes`, `max_held_body_bytes` or
+`withMaxHeldBodyBytes(long)`. `0` turns it off, with a [warning](#settings-that-weaken-a-protection).
+
+Bytes count as they arrive, for as often as they are copied: twice as they come, three times what they come to decompressed.
+One client has the share it has of the [connections](#client-connection-limits): a quarter, and without a login no more than
+a third of what is free. One server that clients choose may have a quarter, or half while others leave it free. So neither a
+server with enormous bodies nor clients that ask for them can use it up. Copies for a request mirror are in it too. A length that a client claims
+counts for nothing: what has come does. The first 16 KB of each client connection always fit, so small bodies pass however
+full it is.
+
+A slow upload that a filter wants whole keeps what has come for as long as its timeouts allow. By default only the idle
+timeout, 70 seconds, ends it, so a byte a minute is enough. Where strangers may send such bodies, set `request_timeout` or `max_stream_duration`.
+
+What finds no room is refused at once, not kept waiting:
+
+| Body | Without room |
+|---|---|
+| a request's, for a filter or to be decompressed | `413`, details `held_bodies_full` |
+| a response's, the cache's or the proxy's own too | `502`, details `proxy_failure:held_bodies_full`. It does not pass a filter unread. |
+| a response's, for the cache or for compression only | passed on, not cached or compressed |
+| a request's, kept for a retry | sent on, not retried |
+| a WebSocket message's or frame's, for a filter | the connection closes with 1009, also for a filter that takes [large frames](guides/websockets.md) unseen. A frame that is only watched goes on |
+| a message's in a QUIC stream, for a filter | the stream is reset |
+| the cache's, read from disk | the server is asked |
+| a request's, for a mirror | the copy is dropped, the request goes on |
+
+`http.<name>.held_body_bytes` shows what is held now, `held_body_overflow` counts what found no room.
 
 ### Client connection limits
 
@@ -974,7 +1007,7 @@ What these rules cannot do:
   4 KB for each request. The more a client acknowledges, the more it is sent at a time, up to 10 MB. That counts for the
   client. One connection has at most an eighth of what is free beside it, so each has less the more there are. Downloads over long
   distances are slower then. What clients upload to HTTP/3 servers has an eighth of the memory besides, shared alike.
-- **Bodies that filters, scripts or retries hold whole** are not in this memory.
+- **Bodies held whole** are not in this memory. They have [their own](#bodies-held-whole).
 - **Behind a PROXY header**, a peer may hold half of all places with connections whose header has not come.
 - **A limit set by hand** raises the memory to what that many HTTP/1 connections count as.
 - **A relay's ports for agents** have places of their own, a quarter of the default limit, taken off the clients'. A limit you set

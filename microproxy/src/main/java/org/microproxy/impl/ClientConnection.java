@@ -371,7 +371,8 @@ final class ClientConnection implements Runnable {
         };
         return new WebSocketRelay(frames, messages ? filters::filterWebSocketMessages : null,
                 server.maxWebSocketFrameBufferSize, server.maxWebSocketMessageSize, clientHop, serverHop, server.stats,
-                change, change && !takesTruncated(filters) && !server.hookFailures.allow, server.hookFailures, ex.flow);
+                change, change && !takesTruncated(filters) && !server.hookFailures.allow, server.hookFailures, ex.flow,
+                HeldBytes.current());
     }
 
     /**
@@ -411,6 +412,15 @@ final class ClientConnection implements Runnable {
         hooks.end(start);
         hooks.outcome(response, result);
         return result;
+    }
+
+    /** {@link #responseHook}, where a filter's decoding of the body finds no room: the response is refused. */
+    private HttpObject heldHook(Exchange ex, HttpFilters filters, HttpObject response, boolean toClient) throws ServerFailure {
+        try {
+            return responseHook(filters, response, toClient);
+        } catch (HeldBytes.ExhaustedException e) {
+            throw responseWithoutRoom(ex);
+        }
     }
 
     /**
@@ -695,6 +705,8 @@ final class ClientConnection implements Runnable {
         HttpFilters filters = NOOP;
         /** Volatile for the {@code max_stream_duration} timer's thread ({@code durationExpired}). */
         volatile boolean responseStarted;
+        /** The bytes taken for the pieces of the response's body that were read ahead and have not gone out yet. */
+        long heldAhead;
         /** The request body will never be read (server answered before 100-continue or mid-upload). */
         boolean bodyAbandoned;
         /** Whose turn it is as the current attempt relays the body; null while it does not, or did not have to wait for any. */
@@ -2865,6 +2877,9 @@ final class ClientConnection implements Runnable {
     // Exchanges: the same for every transport, which they reach through a ClientChannel
     // ---------------------------------------------------------------------------------------
 
+    /** The bodies that this connection's exchanges may hold at all times. */
+    private final HeldBytes.Floor bodyFloor = new HeldBytes.Floor();
+
     /**
      * Handles one request that arrived on {@code channel}: everything from here on is the same for
      * any transport. Returns whether the client connection stays open.
@@ -2873,7 +2888,9 @@ final class ClientConnection implements Runnable {
         ClientFlowContext flow = channel.flowContext();
         deriveClientAddress(flow, request);
         // The request this thread serves, for the log of policy decisions and the credential's binding.
-        try (DecisionLog.Scope serving = server.decisions.enter(flow)) {
+        InetSocketAddress client = flow.getClientAddress();
+        try (DecisionLog.Scope serving = server.decisions.enter(flow);
+                HeldBytes.Share held = server.bodiesOf(client == null ? null : client.getAddress(), bodyFloor).enter()) {
             return serveRequest(channel, request);
         } finally {
             // (Whatever ended it, even unexpectedly while it was no one's: the connection is its user's again.)
@@ -3228,6 +3245,9 @@ final class ClientConnection implements Runnable {
             return requestTimedOut(ex, e);
         } catch (RequestDecodeException e) {
             return bodyNotDecoded(ex, e);
+        } catch (HeldBytes.ExhaustedException e) {
+            // (A filter's decoding of the request's body.)
+            return requestWithoutRoom(ex, server.heldBytes.limit());
         } catch (SocketTimeoutException e) {
             if (ex.durationUp() && !ex.durationHandled) return durationReached(ex, null);
             ex.flow.addResponseFlag(ResponseFlag.STREAM_IDLE_TIMEOUT);
@@ -3595,6 +3615,7 @@ final class ClientConnection implements Runnable {
      */
     private boolean bodyNotDecoded(Exchange ex, RequestDecodeException e) {
         LOG.log(Level.DEBUG, ex.log + "not relaying a compressed request body", e);
+        if (e.withoutRoom()) ex.flow.setResponseCodeDetails("held_bodies_full");
         ProxyFailure failure = e.tooLarge() ? new ProxyFailure.RequestTooLarge((int) Math.min(e.limit(), Integer.MAX_VALUE))
                 : new ProxyFailure.BadRequest(e.getMessage());
         if (ex.responseStarted || ex.completed) {
@@ -6197,9 +6218,13 @@ final class ClientConnection implements Runnable {
             if (content == null) break;
             read.add(content);
             size += content.contentLength();
-            if (size > maxBytes) {
-                LOG.log(Level.DEBUG, ex.log + "request body over " + maxBytes + " bytes: streamed, never retried");
-                ex.body = Retries.readAhead(read, ex.body);
+            if (size > maxBytes || !HeldBytes.offer((long) HeldBytes.COPIES * content.contentLength())) {
+                LOG.log(Level.DEBUG, ex.log + "request body over " + maxBytes
+                        + " bytes, or without room to be held: streamed, never retried");
+                // (Held once from here on, by the pieces read, and less with each that goes out.)
+                long held = size - content.contentLength();
+                HeldBytes.give((HeldBytes.COPIES - 1) * held);
+                ex.body = Retries.readAhead(read, ex.body, HeldBytes.current(), held);
                 return true;
             }
             if (content instanceof LastHttpContent last) {
@@ -6762,6 +6787,8 @@ final class ClientConnection implements Runnable {
         private volatile boolean done;
         /** When the exchange's limit is up ({@link #limitAt}), taken before a response can start. */
         private final long limitNanos;
+        /** What the exchange holds of bodies, for this thread to take from too. */
+        private final HeldBytes.Share held;
 
         RequestPump(Exchange ex, ServerConnection conn) {
             this.ex = ex;
@@ -6769,13 +6796,14 @@ final class ClientConnection implements Runnable {
             this.limitNanos = limitAt(ex);
             this.turns = new UploadTurns(ex.headSent, System.nanoTime());
             ex.turns = turns;
+            this.held = HeldBytes.current();
             this.thread = Thread.ofVirtual().name(server.name + "-request-body-" + id).start(this::run);
         }
 
         private void run() {
             Runnable hook = pumpStarted;
             if (Tls.TEST_HOOKS && hook != null) hook.run();
-            try (RateLimiter.Bound bound = boundUntil(limitNanos)) {
+            try (RateLimiter.Bound bound = boundUntil(limitNanos); HeldBytes.Serving serving = HeldBytes.serve(held)) {
                 if (relayRequestBody(ex, conn, this)) {
                     sent = true;
                     ex.flow.mark(ClientFlowContext.REQUEST_SENT);
@@ -7367,8 +7395,10 @@ final class ClientConnection implements Runnable {
         HttpObject head = response;
         ArrayDeque<HttpContent> prefetched = new ArrayDeque<>();
         int maxBuffer = server.filtersSource.getMaximumResponseBufferSizeInBytes();
+        // What is held of the response counts for its server too, where the client chose it.
+        if (server.reverseProxy == null && server.routes == null) HeldBytes.party(conn.hostAndPort);
         if (maxBuffer > 0 && !switching) {
-            head = aggregateResponse(response, framing, body, maxBuffer, request.method(), null);
+            head = aggregateResponse(ex, response, framing, body, maxBuffer, request.method(), null, false);
             body = null;
         } else if (!switching) {
             int filterBuffer = filters.responseBufferSizeInBytes(response);
@@ -7378,8 +7408,8 @@ final class ClientConnection implements Runnable {
                     throw responseTooLarge(ex, conn, filterBuffer);
                 }
                 // Buffer on the filter's request; if the body is larger, stream it after all.
-                FullHttpResponse full = aggregateResponse(response, framing, body, filterBuffer, request.method(),
-                        prefetched);
+                FullHttpResponse full = aggregateResponse(ex, response, framing, body, filterBuffer, request.method(),
+                        prefetched, !refuse && filters.streamsResponseWithoutRoom(response));
                 if (full == null && refuse) throw responseTooLarge(ex, conn, filterBuffer);
                 if (full != null) {
                     head = full;
@@ -7389,7 +7419,7 @@ final class ClientConnection implements Runnable {
         }
 
         ex.flow.hookSource(head instanceof HttpCache.Answer ? ResponseSource.CACHE : ResponseSource.SERVER);
-        HttpObject filtered = responseHook(filters, head, false);
+        HttpObject filtered = heldHook(ex, filters, head, false);
         if (!(filtered instanceof HttpResponse res)) {
             return abort(ex, conn);
         }
@@ -7428,7 +7458,7 @@ final class ClientConnection implements Runnable {
             ex.channel.setKeepAlive(res, !closeClient);
         }
 
-        HttpObject toClient = responseHook(filters, res, true);
+        HttpObject toClient = heldHook(ex, filters, res, true);
         if (!(toClient instanceof HttpResponse hooked)) {
             return abort(ex, conn);
         }
@@ -7504,6 +7534,7 @@ final class ClientConnection implements Runnable {
                 if (content == null) {
                     break;
                 }
+                int read = content.contentLength();
                 HttpObject o = filters.serverToProxyResponse(content);
                 if (o != null) {
                     o = filters.proxyToClientResponse(o);
@@ -7523,6 +7554,7 @@ final class ClientConnection implements Runnable {
                         ex.sentTrailers = last.trailingHeaders();
                     }
                 }
+                if (ex.heldAhead > 0) wentOut(ex, read);
             }
             if (!lastWritten) {
                 writeToClient(ex.channel, () -> ex.channel.writeContent(LastHttpContent.empty()));
@@ -7711,7 +7743,7 @@ final class ClientConnection implements Runnable {
 
     /** Counts the body of a complete response written to the client. */
     private static void countFull(Exchange ex, HttpResponse response, boolean bodyAllowed) {
-        if (bodyAllowed && response instanceof FullHttpMessage full) ex.flow.addBytesSent(full.content().length);
+        if (bodyAllowed && response instanceof FullHttpMessage full) ex.flow.addBytesSent(StoredResponse.body(full).length);
     }
 
     /** Copies a request body straight from the client to the server. */
@@ -10396,9 +10428,11 @@ final class ClientConnection implements Runnable {
         try {
             server.trackers.fire(t -> t.serverConnected(serverFlow, serverFlow.getRemoteAddress()));
             HostAndPort target = HostAndPort.parse(serverFlow.getServerHostAndPort(), 443);
+            InetSocketAddress client = flowContext.getClientAddress();
             QuicSession session = new QuicSession(server.quicInterceptor, server.quicFraming, quic,
                     upstream.connection(), flowContext, target, serverFlow.getRemoteAddress(), masque, logPrefix,
-                    server.stats, server.hookFailures);
+                    server.stats, server.hookFailures,
+                    () -> server.bodiesOf(client == null ? null : client.getAddress(), bodyFloor));
             quicSession = session;
             // (Both ways: the client chose the server.)
             Http3Listener.growSendWindow(quic, permit());
@@ -13763,6 +13797,10 @@ final class ClientConnection implements Runnable {
                 respondFailure(ex, new ProxyFailure.RequestTooLarge(maxBytes), false);
                 return null;
             }
+            if (!HeldBytes.offer((long) HeldBytes.COPIES * content.contentLength())) {
+                requestWithoutRoom(ex, maxBytes);
+                return null;
+            }
             buffer.write(content.content());
             if (content instanceof LastHttpContent last) {
                 trailers = last.trailingHeaders();
@@ -13772,6 +13810,21 @@ final class ClientConnection implements Runnable {
                 request.uri(), request.headers(), buffer.toByteArray());
         if (ex.body.hasBody() || trailers != null && !trailers.isEmpty()) frame(full, trailers);
         return full;
+    }
+
+    /** Answers a request whose body there is no room to hold as one that is too large; its details tell the two apart. */
+    private boolean requestWithoutRoom(Exchange ex, long maxBytes) throws IOException {
+        LOG.log(Level.DEBUG, ex.log + "refusing the request: no room for its body (max_held_body_bytes)");
+        ex.flow.setResponseCodeDetails("held_bodies_full");
+        respondFailure(ex, new ProxyFailure.RequestTooLarge((int) Math.min(maxBytes, Integer.MAX_VALUE)), false);
+        return false;
+    }
+
+    /** Refuses a response there is no room to hold for the filters that must see it whole. */
+    private static ServerFailure responseWithoutRoom(Exchange ex) {
+        String message = "no room for the response's body among those held whole (max_held_body_bytes)";
+        LOG.log(Level.DEBUG, ex.log + "refusing the response: " + message);
+        return new ServerFailure(message, new InvertingProxyExchange.RefusedAnswer("proxy_failure:held_bodies_full", message));
     }
 
     /** Refuses a response with a body larger than the {@code limit} up to which filters must see it whole. */
@@ -13785,10 +13838,11 @@ final class ClientConnection implements Runnable {
     /**
      * Reads the whole response body into a {@link FullHttpResponse}. When the body exceeds {@code
      * maxBytes}: fails with 502 if {@code overflow} is null, otherwise returns null after putting
-     * the pieces read so far into {@code overflow} so the response can still be streamed.
+     * the pieces read so far into {@code overflow} so the response can still be streamed. So it does
+     * without room for the body, if the filters stream that one ({@code streamed}).
      */
-    private FullHttpResponse aggregateResponse(HttpResponse response, Framing framing, MessageBody body,
-            int maxBytes, HttpMethod requestMethod, Deque<HttpContent> overflow) throws IOException {
+    private FullHttpResponse aggregateResponse(Exchange ex, HttpResponse response, Framing framing, MessageBody body,
+            int maxBytes, HttpMethod requestMethod, Deque<HttpContent> overflow, boolean streamed) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         List<HttpContent> pieces = overflow == null ? null : new ArrayList<>();
         HttpHeaders trailers = null;
@@ -13811,10 +13865,15 @@ final class ClientConnection implements Runnable {
             }
             if (buffer.size() + content.contentLength() > maxBytes) {
                 if (overflow != null) {
-                    overflow.addAll(pieces);
+                    streamAfterAll(ex, pieces, overflow, buffer.size());
                     return null;
                 }
                 throw new ServerFailure("response larger than " + maxBytes + " bytes", null);
+            }
+            if (!HeldBytes.offer((long) HeldBytes.COPIES * content.contentLength())) {
+                if (!streamed) throw responseWithoutRoom(ex);
+                streamAfterAll(ex, pieces, overflow, buffer.size());
+                return null;
             }
             buffer.write(content.content());
             if (content instanceof LastHttpContent last) {
@@ -13831,6 +13890,20 @@ final class ClientConnection implements Runnable {
             HttpUtil.setContentLength(full, full.content().length);
         }
         return full;
+    }
+
+    /** The {@code pieces} of a response's body go on one by one: {@code held} of their bytes were taken, for two copies. */
+    private static void streamAfterAll(Exchange ex, List<HttpContent> pieces, Deque<HttpContent> overflow, long held) {
+        overflow.addAll(pieces);
+        HeldBytes.give((HeldBytes.COPIES - 1) * held);
+        ex.heldAhead = held;
+    }
+
+    /** A piece that was read ahead ({@link #streamAfterAll}) has gone out, or been dropped. */
+    private static void wentOut(Exchange ex, int n) {
+        long back = Math.min(n, ex.heldAhead);
+        ex.heldAhead -= back;
+        HeldBytes.give(back);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -13867,7 +13940,12 @@ final class ClientConnection implements Runnable {
         GeneratedResponses filtering = ex.policy.generatedResponses();
         HttpResponse res = response;
         if (filtering != GeneratedResponses.SKIP) {
-            HttpObject filtered = ex.filters.proxyToClientResponse(response);
+            HttpObject filtered;
+            try {
+                filtered = ex.filters.proxyToClientResponse(response);
+            } catch (HeldBytes.ExhaustedException e) {
+                return withoutRoomForOwn(ex, status);
+            }
             if (filtered == null || (filtering == GeneratedResponses.REPLACEABLE
                     && !(filtered instanceof HttpResponse))) {
                 abortClient(ex);
@@ -13910,6 +13988,24 @@ final class ClientConnection implements Runnable {
             closeClientAfterResponse(ex);
         }
         return keepAlive;
+    }
+
+    /**
+     * A filter had no room for the body of a response that no server sent: the cache's, a filter's or the
+     * proxy's own. It is not sent past the filter, but a {@code 502} without a body in its place.
+     */
+    private boolean withoutRoomForOwn(Exchange ex, int status) throws IOException {
+        LOG.log(Level.DEBUG, ex.log + "answering 502 instead of " + status + ": no room for the body (max_held_body_bytes)");
+        ex.flow.setResponseCodeDetails("proxy_failure:held_bodies_full");
+        HttpResponse bare = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY);
+        HttpUtil.setContentLength(bare, 0);
+        ex.channel.setKeepAlive(bare, false);
+        if (ProxyUtils.isCONNECT(ex.request) && !ex.answerConnect() || !ex.startResponse()) return durationReached(ex, null);
+        writeToClient(ex.channel, () -> ex.channel.writeComplete(bare, Framing.responseMayHaveBody(bare, ex.request.method())));
+        sent(ex, bare, ResponseSource.PROXY);
+        completed(ex, bare, ResponseSource.PROXY);
+        closeClientAfterResponse(ex);
+        return false;
     }
 
     /**

@@ -317,6 +317,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * by; one for a server and its clones, as Envoy's limit counts all of a process's listeners.
      */
     final DownstreamConnectionLimits downstreamLimits;
+    /** The budget of the bodies held whole. */
+    final HeldBytes heldBytes;
     /** The limits on a relay's ports for agents, whose places are not the clients'. */
     final DownstreamConnectionLimits agentLimits;
     private final long requestHeadBytes;
@@ -606,6 +608,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;
         this.socketBuffers = b.socketBuffers;
+        this.heldBytes = new HeldBytes(HeldBytes.limit(b.maxHeldBodyBytes, Runtime.getRuntime().maxMemory()),
+                () -> stats.http.heldBodyOverflow.inc());
+        if (stats.enabled) {
+            stats.registry.gauge("http." + name + ".held_body_bytes",
+                    "Bytes of the bodies held whole now, as max_held_body_bytes counts them", heldBytes::held);
+        }
         this.limitLog = new LimitLog(name, b.globalDownstreamMaxConnections < 0);
         this.requestHeadBytes = requestHeadBytes(b);
         DownstreamConnectionLimits.Limits figures = DownstreamConnectionLimits.Limits.of(b.globalDownstreamMaxConnections,
@@ -1546,6 +1554,17 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         overflowed(permit, client);
         permit.release();
         return null;
+    }
+
+    /** What tells one client from another: its address, or its IPv6 {@code /64}; null for one that stands for many. */
+    InetAddress clientKey(InetAddress client) {
+        return client == null || agentAddresses.crowd().test(client) ? null : TunnelListener.key(client);
+    }
+
+    /** {@return what an exchange of {@code client}'s (null for an unknown one) on a connection with {@code floor} holds of bodies; never null} */
+    HeldBytes.Share bodiesOf(InetAddress client, HeldBytes.Floor floor) {
+        return clientKey(client) == null ? heldBytes.share(List.of(), () -> false, floor)
+                : heldBytes.share(downstreamLimits.bodies(client), () -> downstreamLimits.knows(client), floor);
     }
 
     private static boolean among(ProxyProtocol.TrustedSources sources, InetAddress address) {

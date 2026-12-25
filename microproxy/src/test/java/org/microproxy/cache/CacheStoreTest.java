@@ -199,6 +199,20 @@ class CacheStoreTest {
         assertEquals(0, store.count());
     }
 
+    /** A variant that was only looked at, and not given out, is not the one used last. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aVariantThatWasFoundIsNotUsedYet(boolean used, @TempDir Path dir) throws IOException {
+        DiskCacheStore store = new DiskCacheStore(dir, 1 << 20);
+        for (int i = 0; i < CacheStore.MAX_VARIANTS; i++) store.put(response("http://x/1", "v" + i, "y", i));
+        CachedResponse first = store.find("http://x/1", vary -> "v0".equals(vary.get("accept-language"))).response();
+        assertEquals("v0", first.vary().get("accept-language"));
+        if (used) store.used(first);
+        store.put(response("http://x/1", "new", "y", 100));
+        assertEquals(used, store.find("http://x/1", vary -> "v0".equals(vary.get("accept-language"))).response() != null);
+        assertEquals(!used, store.find("http://x/1", vary -> "v1".equals(vary.get("accept-language"))).response() != null);
+    }
+
     /** Large variants of a URL, fewer than the bound, stay within the limit too. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

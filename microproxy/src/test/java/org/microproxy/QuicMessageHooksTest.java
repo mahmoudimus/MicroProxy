@@ -66,6 +66,7 @@ class QuicMessageHooksTest {
     private final List<String> seen = new CopyOnWriteArrayList<>();
     private final AtomicInteger chunks = new AtomicInteger();
     private HttpProxyServer proxy;
+    private long budget = 1 << 24;
     private DoqOrigin origin;
 
     @BeforeAll
@@ -103,6 +104,7 @@ class QuicMessageHooksTest {
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
                 .withQuicInterceptor(hooks)
                 .withQuicFraming(framing)
+                .withMaxHeldBodyBytes(budget)
                 .withMetrics(metrics);
         if (tracker != null) bootstrap.plusActivityTracker(tracker);
         proxy = bootstrap.start();
@@ -156,6 +158,37 @@ class QuicMessageHooksTest {
                 return List.of(message.withDns(dns.withAnswers(answers)));
             }
         };
+    }
+
+    /** What has come of a message counts among the bodies held whole, until the message goes on. */
+    @ParameterizedTest
+    @ValueSource(longs = {1 << 20, 0})
+    void aMessageIsCountedAsItComes(long budget) throws Exception {
+        this.budget = budget;
+        start(new Recording() {
+            @Override
+            public List<QuicMessage> streamMessage(QuicMessage message, QuicStreamContext stream) {
+                return List.of(message);
+            }
+        }, QuicFraming.defaults().withRule(ECHO, MessageFramer.u16()));
+        QuicStream s = connect(ECHO).openBidirectionalStream();
+        byte[] message = new byte[2 + 40_000];
+        message[0] = (byte) (40_000 >> 8);
+        message[1] = (byte) 40_000;
+        s.getOutputStream().write(message, 0, 30_000);
+        s.getOutputStream().flush();
+        eventually("what has come, in an array of up to twice its size", () -> {
+            long held = org.microproxy.impl.HeldBytesProbe.held(proxy);
+            return budget == 0 ? held == 0
+                    : held >= 30_000 && held <= 2 * 30_002;
+        });
+        s.getOutputStream().write(message, 30_000, message.length - 30_000);
+        s.getOutputStream().flush();
+        assertEquals(message.length, s.getInputStream().readNBytes(message.length).length);
+        // (A small array is kept for the next.)
+        eventually("the rest is given back", () -> org.microproxy.impl.HeldBytesProbe.held(proxy) <= 16 << 10);
+        s.getOutputStream().close();
+        eventually("all is given back", () -> org.microproxy.impl.HeldBytesProbe.held(proxy) == 0);
     }
 
     @Test

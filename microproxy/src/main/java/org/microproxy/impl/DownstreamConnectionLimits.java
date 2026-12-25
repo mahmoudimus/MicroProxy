@@ -425,6 +425,23 @@ final class DownstreamConnectionLimits {
         return null;
     }
 
+    /** {@return {@code address}, a client's, and the networks around it, with what divides their part of the bodies held whole} */
+    List<HeldBytes.Client> bodies(InetAddress address) {
+        List<HeldBytes.Client> all = new ArrayList<>(3);
+        for (Client c : Client.at(address, limits.shared())) all.add(new HeldBytes.Client(c, c.divisor()));
+        return all;
+    }
+
+    /** Whether {@code address} has connections now that have logged in, within their user's share. */
+    boolean knows(InetAddress address) {
+        lock.lock();
+        try {
+            return !stranger(Client.at(address, false)[0]);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /**
      * Whether {@code client} has no more than a stranger's share: no login of it, or only of users whose
      * addresses hold a quarter each already. Holds lock.

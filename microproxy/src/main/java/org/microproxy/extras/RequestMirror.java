@@ -45,6 +45,7 @@ import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.LastHttpContent;
+import org.microproxy.impl.HeldBytes;
 import org.microproxy.impl.ProxyUtils;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsSource;
@@ -592,6 +593,11 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
         private final LinkedBlockingQueue<Object> pieces = new LinkedBlockingQueue<>();
         /** Bytes queued and not yet written to the mirror. */
         private final AtomicLong buffered = new AtomicLong();
+        /**
+         * What the copy holds of the bodies that the proxy may hold: its own, as it outlives the exchange;
+         * null for no limit but {@link #bufferBytes}.
+         */
+        final HeldBytes.Share held = HeldBytes.apart();
         /** Whether the outcome has been counted; a copy has exactly one. */
         final AtomicBoolean settled = new AtomicBoolean();
         private volatile Socket socket;
@@ -616,6 +622,10 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             if (settled.get() || content.length == 0) return;
             if (buffered.addAndGet(content.length) > bufferBytes) {
                 abandon("its buffer of " + bufferBytes + " bytes filled");
+                return;
+            }
+            if (held != null && !held.offer(content.length)) {
+                abandon("no room for it among the bodies held (max_held_body_bytes)");
                 return;
             }
             // The array is the proxy's, and may be reused once the piece has been forwarded.
@@ -720,6 +730,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
             } finally {
                 active.decrementAndGet();
                 close();
+                if (held != null) held.close();
             }
         }
 
@@ -766,6 +777,7 @@ public final class RequestMirror implements HttpFiltersSource, StatsSource {
                 out.write(bytes);
                 if (chunked) out.write(CRLF);
                 buffered.addAndGet(-bytes.length);
+                if (held != null) held.give(bytes.length);
             }
             InputStream in = s.getInputStream();
             int status;

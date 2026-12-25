@@ -196,7 +196,7 @@ final class PerMessageDeflate {
             while (true) {
                 int n = inflater.inflate(chunk);
                 if (n > 0) {
-                    if (out.size() + (long) n > limit) throw new TooBigException();
+                    if (out.size() + (long) n > limit || !out.take(n)) throw new TooBigException();
                     out.append(chunk, 0, n);
                 } else if (inflater.finished() || inflater.needsInput()) {
                     return;
@@ -273,6 +273,17 @@ final class PerMessageDeflate {
             return size;
         }
 
+        /** Asked whether there is room for the bytes to come; null for no question. */
+        private java.util.function.LongPredicate taker;
+
+        void taker(java.util.function.LongPredicate taker) {
+            this.taker = taker;
+        }
+
+        private boolean take(int n) {
+            return taker == null || taker.test(n);
+        }
+
         void append(byte[] b, int off, int len) {
             if (size + len > bytes.length) {
                 long wanted = Math.max((long) size + len, (long) bytes.length * 2);
@@ -304,7 +315,7 @@ final class PerMessageDeflate {
         /** Empties the buffer, letting go of a large array. */
         void clear(int keep) {
             size = 0;
-            if (bytes.length > keep) bytes = new byte[Math.max(16, keep)];
+            if (bytes.length > keep) bytes = new byte[16];
         }
     }
 }

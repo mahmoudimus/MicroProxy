@@ -101,6 +101,26 @@ class MessageAssemblerTest {
         }
     }
 
+    /** What is left of a large message's array goes with it, however little of the next has come. */
+    @Test
+    void aLargeArrayIsNotKeptForALittle() {
+        MessageAssembler a = new MessageAssembler(MessageFramer.u32(), 1 << 20);
+        byte[] large = MessageFramer.u32().frame(new byte[600_000]);
+        long holds = 0;
+        for (int i = 0; i < large.length; i += 10_000) {
+            int n = Math.min(10_000, large.length - i);
+            long needs = a.needs(n);
+            holds = a.holds();
+            boolean last = i + n == large.length;
+            byte[] piece = java.util.Arrays.copyOfRange(large, i, i + n + (last ? 1 : 0));
+            if (last) needs = a.needs(n + 1);
+            assertEquals(last ? 1 : 0, a.add(piece, 0, piece.length).size());
+            assertTrue(a.holds() <= holds + needs, "what it holds was taken before");
+        }
+        assertEquals(1, a.kept());
+        assertTrue(a.holds() <= 16 << 10, a.holds() + " held for one byte");
+    }
+
     @Test
     void tooLarge() {
         MessageFramer u16 = MessageFramer.u16();

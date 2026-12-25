@@ -160,6 +160,7 @@ class SecurityWarningsTest {
         warnsOf("hook_failure_mode_allow", b -> b.withHookFailureModeAllow(true));
         warnsOf("global_downstream_max_connections", b -> b.withGlobalDownstreamMaxConnections(0));
         warnsOf("max_connections_per_client", b -> b.withMaxConnectionsPerClient(0));
+        warnsOf("max_held_body_bytes", b -> b.withMaxHeldBodyBytes(0));
         for (String[] crowd : new String[][] {{"0.0.0.0/0"}, {"0.0.0.0/1", "128.0.0.0/1"}, {"2000::/3"}}) {
             warnsOf("shared_client_addresses", b -> b.withSharedClientAddresses(crowd));
         }
@@ -242,6 +243,7 @@ class SecurityWarningsTest {
         warnsOf("stream_idle_timeout", b -> tls(b).withStreamIdleTimeout(Duration.ZERO));
         warnsOf("stream_idle_timeout", b -> http3(b, h -> { }).onHttp3(p -> p.streamIdleTimeout(Duration.ZERO)));
         warnsOf("connect_timeout", b -> b.withConnectTimeout(0));
+        warnsOf("max_held_body_bytes", b -> b.withMaxHeldBodyBytes(Runtime.getRuntime().maxMemory()));
         warnsOf("max_request_headers_kb", b -> b.withMaxRequestHeadersKb(8192));
         warnsOf("max_request_headers_kb", b -> b.withMaxHeaderSize(1 << 30));
         warnsOf("max_request_headers_kb", b -> b.withMaxInitialLineLength(Integer.MAX_VALUE));
@@ -264,7 +266,7 @@ class SecurityWarningsTest {
                 org.microproxy.RequestDecompression.builder().maxDecompressedBytes(1L << 40).build()));
         start(tls(plain()).withMaxRequestHeadersKb(512).withStreamIdleTimeout(Duration.ofMinutes(5))
                 .withHttp2Options(org.microproxy.Http2Options.builder().maxConcurrentStreams(1000).maxPings(1000).build())
-                .withMaxWebSocketMessageSize(64 << 20));
+                .withMaxWebSocketMessageSize(64 << 20).withMaxHeldBodyBytes(Runtime.getRuntime().maxMemory() / 2));
         assertEquals(List.of(), warned(), "more than the defaults, and still limits");
     }
 
@@ -426,9 +428,10 @@ class SecurityWarningsTest {
                         .transparentMaxBufferedBytes(1L << 40).connectUdpMaxFlows(10_000_000, 10_000_000).zeroRtt(true).build())
                 .withDestinationPolicy(DestinationPolicy.builder().connectAnyPort(true).connectUdpAnyPort(true).connectIpLiterals(true).build())
                 .withIgnoreHosts("bank\\.test").withTcpHosts("bank\\.test").withQuicHosts("bank\\.test")
-                .withMaxWebSocketMessageSize(Integer.MAX_VALUE);
+                .withMaxWebSocketMessageSize(Integer.MAX_VALUE).withMaxHeldBodyBytes(0);
     }
 
+    /** Checks what is said of a {@code kind} of proxy; that it holds bodies without a limit is said of every one. */
     private void judges(String kind, Consumer<HttpProxyServerBootstrap> listener, String... expected) {
         DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) weakEverywhere();
         listener.accept(b);
@@ -438,7 +441,7 @@ class SecurityWarningsTest {
             String names = w.allows().contains("(no limit: ") ? w.allows().replaceAll(".*\\(no limit: (.*)\\)", "$1") : "";
             said.add(w.setting() + (protocols + names).replace("HTTP/", "=").replace(", ", ""));
         }
-        assertEquals(java.util.Set.of(expected), new java.util.TreeSet<>(said), kind);
+        assertEquals(java.util.Set.of(all(expected, "max_held_body_bytes")), new java.util.TreeSet<>(said), kind);
     }
 
     /** A setting is judged where it counts: a limit of a protocol that nobody can speak to the proxy is no weakness. */

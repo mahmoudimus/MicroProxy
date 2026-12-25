@@ -44,13 +44,22 @@ final class WebSocketRelay {
 
     private static final System.Logger LOG = System.getLogger(WebSocketRelay.class.getName());
     private static final SecureRandom MASKS = new SecureRandom();
+    /** The most bytes a control frame may have (RFC 6455 section 5.5). */
+    private static final int MAX_CONTROL = 125;
+    /** A payload's array begins with these: a frame's header may claim any length, and nothing more come. */
+    private static final int FIRST = 16 * 1024;
+    private static final byte[] NONE = new byte[0];
+    /** What a fragment's entry in a message's list may take, besides its payload. */
+    private static final int FRAGMENT = 32;
+    /** An inflated payload is there three times: as it was inflated, as the hook's frame and in the message. */
+    private static final int INFLATED_COPIES = 3;
     private static final int RSV1 = 0x4;
     /** Close codes (RFC 6455 section 7.4.1). */
     static final int CLOSE_PROTOCOL_ERROR = 1002;
     static final int CLOSE_MESSAGE_TOO_BIG = 1009;
     static final int CLOSE_INTERNAL_ERROR = 1011;
     /** A message buffer keeps at most this much capacity between messages. */
-    private static final int KEEP = 64 * 1024;
+    private static final int KEEP = 16 * 1024;
 
     /** Sees each frame and returns the frame to forward, or null to drop it. */
     @FunctionalInterface
@@ -77,8 +86,13 @@ final class WebSocketRelay {
     /** Whether a hook may change or drop what it sees, so that nothing may pass it unseen. */
     private final boolean judged;
     private final boolean wholeFrames;
+    /** Whether the frame hook is to judge every frame that is not too large for {@link #maxFrameBuffer}, or the connection ends. */
+    private final boolean judgesFrames;
     private final HookFailures failures;
     private final org.microproxy.FlowContext flow;
+
+    /** What the messages held whole are taken from; null for no limit but their own. */
+    private final HeldBytes.Share held;
 
     private Output toServer;
     private Output toClient;
@@ -100,10 +114,13 @@ final class WebSocketRelay {
      *     frame hook is to judge no frame without its payload
      * @param failures what becomes of what a hook fails on
      * @param flow the exchange that opened the connection
+     * @param held what the messages held whole are taken from, or null
      */
     WebSocketRelay(FrameHandler frames, MessageHandler messages, int maxFrameBuffer, int maxMessageSize,
             PerMessageDeflate.Params clientHop, PerMessageDeflate.Params serverHop, ProxyStats stats,
-            boolean judgesFrames, boolean wholeFrames, HookFailures failures, org.microproxy.FlowContext flow) {
+            boolean judgesFrames, boolean wholeFrames, HookFailures failures, org.microproxy.FlowContext flow,
+            HeldBytes.Share held) {
+        this.held = held;
         this.stats = stats.webSocket;
         this.frameHooks = stats.hooks.webSocketFrame;
         this.messageHooks = stats.hooks.webSocketMessage;
@@ -115,6 +132,7 @@ final class WebSocketRelay {
         this.serverHop = serverHop;
         this.judged = judgesFrames || messages != null;
         this.wholeFrames = wholeFrames;
+        this.judgesFrames = judgesFrames && !failures.allow;
         this.failures = failures;
         this.flow = flow;
     }
@@ -216,20 +234,32 @@ final class WebSocketRelay {
             boolean join = data && in.active && messages != null;
 
             boolean buffered;
+            int copies = 1;
             byte[] payload = null;
+            // What was read of a payload that found no room, which goes on in pieces.
+            byte[] begun = NONE;
             if (compressed || join) {
                 // Compressed frames are inflated and joined frames kept, whatever their size.
                 if (length > maxMessageSize || join && !compressed && in.message.size() + length > maxMessageSize) {
                     throw fail(d, CLOSE_MESSAGE_TOO_BIG, "message too big");
                 }
                 buffered = true;
+                copies = HeldBytes.COPIES;
             } else {
                 buffered = length <= maxFrameBuffer;
                 if (!buffered && wholeFrames) throw unreadable(d, CLOSE_MESSAGE_TOO_BIG, "frame too big");
             }
             if (buffered) {
-                payload = new byte[(int) length];
-                d.readFully(payload, 0, payload.length, false);
+                // (A control frame is small and goes on at once. Any other counts, however small: many make a message.)
+                payload = in.read(d, (int) length, data || length > MAX_CONTROL ? copies : 0);
+                if (payload.length < length) {
+                    if (compressed || join) throw fail(d, CLOSE_MESSAGE_TOO_BIG, "no room for the message");
+                    // (Another connection can bring this about: a hook that takes large frames unseen did not mean these.)
+                    if (judgesFrames) throw unreadable(d, CLOSE_MESSAGE_TOO_BIG, "no room for the frame");
+                    begun = payload;
+                    payload = null;
+                    buffered = false;
+                }
             }
             stats.framesRx.inc();
             if (opcode == WebSocketFrame.OPCODE_CLOSE) closeCode(header, payload, length);
@@ -238,6 +268,7 @@ final class WebSocketRelay {
             if (compressed) {
                 PerMessageDeflate.Buffer plain = new PerMessageDeflate.Buffer((int) Math.min(length * 4, KEEP));
                 try {
+                    plain.taker(n -> in.hold(INFLATED_COPIES * n));
                     in.inflate.inflate(wire.payload(), fin, plain, maxMessageSize - in.inflated);
                 } catch (PerMessageDeflate.TooBigException e) {
                     throw fail(d, CLOSE_MESSAGE_TOO_BIG, "message too big");
@@ -254,7 +285,9 @@ final class WebSocketRelay {
                 collect(d, in, out, seen, result);
                 if (fin) finishMessage(d, in);
             } else {
-                forward(d, in, out, header, wire, result, buffered, length);
+                forward(d, in, out, header, wire, result, seen, begun, length);
+                // (Nothing waits for the rest of a message that is not joined.)
+                if (messages == null) in.release();
                 if (data && fin) in.end();
             }
         }
@@ -330,18 +363,25 @@ final class WebSocketRelay {
 
     /** Sends one frame on, as it came or as the frame hook made it. */
     private void forward(Tunnel.Direction d, Inbound in, Output out, byte[] header, WebSocketFrame wire,
-            WebSocketFrame result, boolean buffered, long length) throws IOException {
+            WebSocketFrame result, WebSocketFrame seen, byte[] begun, long length) throws IOException {
+        boolean buffered = !wire.isTruncated();
         if (result == null) {
-            if (!buffered) d.skip(length);
+            if (!buffered) d.skip(length - begun.length);
             return;
         }
         if (result == wire) {
             // Untouched and never inflated: the bytes as they came.
-            out.raw(d, header, buffered ? wire : null, length);
+            out.raw(d, header, buffered ? wire : null, begun, length);
             return;
         }
-        if (!buffered) d.skip(length);
+        if (!buffered) d.skip(length - begun.length);
+        grown(d, in, result.payloadLength() - (seen.isTruncated() ? 0 : seen.payloadLength()));
         out.frame(result, in.compressed);
+    }
+
+    /** A filter made something {@code n} bytes larger of what was held; fewer give nothing back until the message's end. */
+    private void grown(Tunnel.Direction d, Inbound in, long n) throws IOException {
+        if (n > 0 && !in.hold(HeldBytes.COPIES * n)) throw fail(d, CLOSE_MESSAGE_TOO_BIG, "no room for the message");
     }
 
     /** Adds the frame hook's verdict on a data frame to the message being joined. */
@@ -361,9 +401,12 @@ final class WebSocketRelay {
         if (in.message.size() + (long) piece.length > maxMessageSize) {
             throw fail(d, CLOSE_MESSAGE_TOO_BIG, "message too big");
         }
+        grown(d, in, piece.length - seen.payloadLength());
         if (in.fragments.isEmpty() && result.opcode() != WebSocketFrame.OPCODE_CONTINUATION) {
             in.type = result.opcode();
         }
+        // (An empty one costs its sender a header, and has an entry here too.)
+        if (!in.hold(FRAGMENT)) throw fail(d, CLOSE_MESSAGE_TOO_BIG, "no room for the message");
         in.message.append(piece, 0, piece.length);
         in.fragments.add(piece.length);
     }
@@ -390,6 +433,9 @@ final class WebSocketRelay {
             results = List.of(message);
         }
         if (results != null) {
+            long made = 0;
+            for (WebSocketMessage m : results) if (m != null && m != message) made += m.length();
+            grown(d, in, made - in.message.size());
             for (WebSocketMessage m : results) {
                 if (m == null) continue;
                 stats.messagesTx.inc();
@@ -454,7 +500,43 @@ final class WebSocketRelay {
     }
 
     /** What one peer has sent of the current message. Used only by the thread reading that peer. */
-    private static final class Inbound {
+    private final class Inbound {
+        /** What is held of the current message. */
+        private long holds;
+
+        /** Takes {@code n} bytes for the message; false without room for them. */
+        boolean hold(long n) {
+            if (held == null) return true;
+            if (!held.offer(n)) return false;
+            holds += n;
+            return true;
+        }
+
+        /**
+         * Reads a frame's payload of {@code length} bytes into an array that grows as they come, each
+         * counted {@code copies} times (0: not at all); only the first of them if there is no room for more.
+         */
+        byte[] read(Tunnel.Direction d, int length, int copies) throws IOException {
+            byte[] b = new byte[Math.min(length, FIRST)];
+            if (!hold((long) copies * b.length)) return NONE;
+            for (int n = 0; n < length; ) {
+                if (n == b.length) {
+                    int more = Math.min(length - n, n);
+                    if (!hold((long) copies * more)) return b;
+                    b = Arrays.copyOf(b, n + more);
+                }
+                d.readFully(b, n, b.length - n, false);
+                n = b.length;
+            }
+            return b;
+        }
+
+        /** Gives back what was taken: nothing of the message is held any more. */
+        void release() {
+            if (held != null) held.give(holds);
+            holds = 0;
+        }
+
         final PerMessageDeflate.Decompressor inflate;
         /** Whether a message has started and not ended. */
         boolean active;
@@ -486,6 +568,7 @@ final class WebSocketRelay {
             compressed = false;
             inflated = 0;
             modified = false;
+            release();
             message.clear(KEEP);
             fragments.clear();
         }
@@ -523,9 +606,9 @@ final class WebSocketRelay {
          * Forwards a frame as it arrived: its bytes, or its header and then its payload streamed
          * from {@code from} when it was too large to buffer.
          *
-         * @param wire the buffered frame, or null to stream {@code length} bytes
+         * @param wire the buffered frame, or null to stream {@code length} bytes, of which {@code begun} were read
          */
-        void raw(Tunnel.Direction from, byte[] header, WebSocketFrame wire, long length) throws IOException {
+        void raw(Tunnel.Direction from, byte[] header, WebSocketFrame wire, byte[] begun, long length) throws IOException {
             lock.lock();
             try {
                 check();
@@ -539,7 +622,8 @@ final class WebSocketRelay {
                     byte[] bytes = wire.rawBytes();
                     d.write(bytes, header.length, bytes.length - header.length);
                 } else {
-                    from.copy(length);
+                    d.write(begun, 0, begun.length);
+                    from.copy(length - begun.length);
                 }
                 d.flush();
             } finally {

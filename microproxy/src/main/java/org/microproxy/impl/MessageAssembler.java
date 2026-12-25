@@ -12,8 +12,8 @@ import org.microproxy.quic.MessageFramer;
  */
 final class MessageAssembler {
 
-    /** Above this, an empty buffer is let go rather than kept for the next message. */
-    private static final int KEEP = 64 * 1024;
+    /** Above this, a buffer is not kept larger than what it holds needs. */
+    private static final int KEEP = 16 * 1024;
 
     private final MessageFramer framer;
     private final int maxMessageSize;
@@ -43,10 +43,8 @@ final class MessageAssembler {
      */
     List<byte[]> add(byte[] data, int offset, int length) {
         if (failure != null || length == 0) return List.of();
-        if (kept.length - keptLength < length) {
-            long grown = Math.min(2L * kept.length, (long) maxMessageSize + length);
-            kept = Arrays.copyOf(kept, (int) Math.max((long) keptLength + length, grown));
-        }
+        int room = sizeFor(length);
+        if (room > kept.length) kept = Arrays.copyOf(kept, room);
         System.arraycopy(data, offset, kept, keptLength, length);
         keptLength += length;
         List<byte[]> messages = new ArrayList<>(1);
@@ -80,8 +78,9 @@ final class MessageAssembler {
             start += (int) size;
         }
         int rest = keptLength - start;
-        if (rest == 0 && kept.length > KEEP) {
-            kept = new byte[0];
+        if (kept.length > KEEP && rest < kept.length / 4) {
+            // (A large message is over, and the next has hardly begun.)
+            kept = Arrays.copyOfRange(kept, start, start + rest);
         } else if (start > 0 && rest > 0) {
             System.arraycopy(kept, start, kept, 0, rest);
         }
@@ -92,6 +91,23 @@ final class MessageAssembler {
     /** {@return why the bytes could not be cut into messages, or null while they can} */
     String failure() {
         return failure;
+    }
+
+    /** The size of the array once {@code length} more bytes are in it. */
+    private int sizeFor(int length) {
+        if (kept.length - keptLength >= length) return kept.length;
+        long grown = Math.min(2L * kept.length, (long) maxMessageSize + length);
+        return (int) Math.max((long) keptLength + length, grown);
+    }
+
+    /** {@return what adding {@code length} bytes takes at most: the array's growth, and messages made of all that is kept} */
+    long needs(int length) {
+        return (long) sizeFor(length) - kept.length + keptLength + length;
+    }
+
+    /** {@return the bytes the assembler holds: its array's, used or not} */
+    int holds() {
+        return kept.length;
     }
 
     /** {@return how many bytes are kept, not yet a whole message} */

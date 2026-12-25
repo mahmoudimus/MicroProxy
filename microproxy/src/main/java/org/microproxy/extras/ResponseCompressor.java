@@ -35,6 +35,7 @@ import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.LastHttpContent;
+import org.microproxy.impl.StoredResponse;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.stats.StatsSource;
 import org.microproxy.thirdparty.jaybrotli.BrotliException;
@@ -560,6 +561,11 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
         }
 
         @Override
+        public boolean streamsResponseWithoutRoom(HttpResponse response) {
+            return true;
+        }
+
+        @Override
         public boolean sees(Body stream) {
             return stream == Body.RESPONSE && encoder != null;
         }
@@ -584,7 +590,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
             Settings st = settings();
             if (st == null) return response;
             boolean full = response instanceof FullHttpMessage;
-            long length = full ? ((FullHttpMessage) response).content().length : declaredLength(response);
+            long length = full ? StoredResponse.body((FullHttpMessage) response).length : declaredLength(response);
             // Held whole: the origin declared no length, so no minimum applies to what arrived.
             boolean heldWhole = full && held;
             held = false;
@@ -618,7 +624,7 @@ public final class ResponseCompressor implements HttpFiltersSource, StatsSource 
             BodyEncoder created = encoder(coding, length);
             if (full) {
                 FullHttpMessage message = (FullHttpMessage) response;
-                byte[] plain = message.content();
+                byte[] plain = StoredResponse.body(message);
                 byte[] packed;
                 try {
                     packed = created.encode(plain, true);

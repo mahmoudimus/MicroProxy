@@ -295,7 +295,7 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
     }
 
     private void writeFull(HttpResponse response, FullHttpMessage full, boolean bodyAllowed) throws IOException {
-        byte[] content = full.content();
+        byte[] content = StoredResponse.body(full);
         HttpHeaders trailing = full.trailingHeaders();
         if (bodyAllowed) {
             response.headers().remove(HttpHeaderNames.TRANSFER_ENCODING);
