@@ -253,7 +253,7 @@ final class Http2Connection extends Http2Endpoint {
         this.connectionFlow = connectionFlow;
         this.target = target;
         this.maxHeaderListSize = options.maxHeaderListSize() > 0 ? options.maxHeaderListSize()
-                : (int) server.requestFieldSectionSize(2);
+                : clamped(server.requestFieldSectionSize(2));
         this.limits = new int[] {options.maxPings(), options.maxSettings(), options.maxResets(),
             options.maxWindowUpdates(), options.maxEmptyFrames(), options.maxRapidResets(), options.maxResets()};
         this.rateWindowNanos = options.rateWindow().toNanos();
@@ -445,13 +445,13 @@ final class Http2Connection extends Http2Endpoint {
         reader = new FrameReader(in);
         // Extension frames are skipped unread unless an interceptor is to see them.
         reader.setDeliverUnknownFrames(frames != null);
-        int maxBlock = Math.max(FrameReader.DEFAULT_MAX_HEADER_BLOCK_SIZE, maxHeaderListSize + 4096);
+        int maxBlock = maxHeaderBlock(maxHeaderListSize);
         reader.setMaxHeaderBlockSize(maxBlock);
         decoder = new HpackDecoder();
         decoder.setMaxHeaderListSize(maxHeaderListSize);
         // Any string a block can carry (Huffman expands at most 8/5): an oversized field is then
         // caught by the header list limit, a stream error, rather than ending the connection.
-        decoder.setMaxStringLength(maxBlock * 2);
+        decoder.setMaxStringLength(clamped(2L * maxBlock));
         startWriting(buffered);
         long tick = tickMillis();
         ScheduledFuture<?> ticking = TIMERS.scheduleWithFixedDelay(this::tick, tick, tick, TimeUnit.MILLISECONDS);

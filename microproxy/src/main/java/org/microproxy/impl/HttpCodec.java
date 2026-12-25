@@ -43,6 +43,11 @@ final class HttpCodec {
         Limits(int maxInitialLineLength, int maxHeaderSize, int maxChunkSize) {
             this(maxInitialLineLength, maxHeaderSize, maxChunkSize, 0);
         }
+
+        /** The room a whole head has, start line and fields: more than an {@code int} holds for the largest limits. */
+        long maxHeadSize() {
+            return (long) maxHeaderSize + maxInitialLineLength;
+        }
     }
 
     /** The access log's details for a request head with too many fields, by HTTP major version. */
@@ -177,14 +182,14 @@ final class HttpCodec {
                 lenient ? HttpResponseStatus.BAD_GATEWAY : HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE;
         HttpResponseStatus malformed = lenient ? HttpResponseStatus.BAD_GATEWAY : HttpResponseStatus.BAD_REQUEST;
         String tooLargeDetails = lenient ? null : headersTooLargeDetails(1);
-        int total = 0;
+        long total = 0;
         int count = 0;
         String pendingName = null;
         String pendingValue = null;
         while (true) {
             String line;
             try {
-                line = in.readLine(Math.max(0, maxSize - total), tooLarge);
+                line = in.readLine((int) Math.max(0, maxSize - total), tooLarge);
             } catch (HttpParseException e) {
                 if (tooLargeDetails == null || e.status() != tooLarge) throw e;
                 throw new HttpParseException(tooLarge, e.getMessage(), tooLargeDetails);
@@ -193,7 +198,7 @@ final class HttpCodec {
                 throw new EOFException("connection closed in headers");
             }
             total += line.length() + 2;
-            if (total > maxSize + 2) {
+            if (total > maxSize + 2L) {
                 throw new HttpParseException(tooLarge, "headers too large", tooLargeDetails);
             }
             if (line.isEmpty()) {
