@@ -68,7 +68,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../ResetStreamAtFrameTest.java` | absent | `f6d87ce8…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../ResetStreamAtParameterTest.java` | absent | `81ed47d0…` | RESET_STREAM_AT (#116 F5) |
 | `quic/src/test/.../TestTickets.java` | absent | `90bd8b17…` | RESET_STREAM_AT (#116 F5) |
-| `quic/.../quic/EndpointDriver.java` | `744e2fbb…` | `40107a50…` | compatible version negotiation (#116 F1); FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
+| `quic/.../quic/EndpointDriver.java` | `744e2fbb…` | `6f5e52ca…` | compatible version negotiation (#116 F1); FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258); the receive loop goes on after an error |
 | `quic/.../quic/QuicClient.java` | `5185846f…` | `79847aff…` | compatible version negotiation (#116 F1); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/.../connection/ClientConfig.java` | `7f0d08b3…` | `c126b3e8…` | compatible version negotiation (#116 F1); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
 | `quic/.../connection/Endpoint.java` | `15012012…` | `c2495ca0…` | compatible version negotiation (#116 F1); server compatible version negotiation (#116 F2); tickets and tokens per QUIC version (#116 F2 review); FFM UDP ECN socket and QUIC ECN recovery (#257); RFC 9369 version_information defaults and 0-RTT connectEarly coalescing (#258) |
@@ -130,6 +130,7 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/src/test/.../FingerprintSslContextTest.java` | `e81ba0f4…` | `c1584b4b…` | a browser profile's TLS holds locks, not monitors, while it waits for the server |
 | `quic/src/test/.../tls/EchInteropTest.java` | `87f261bc…` | `9b382d7b…` | the ECH test stops its Go server in every case |
 | `quic/src/test/resources/ech-server/main.go` | `d5989891…` | `4f2661c4…` | the ECH test stops its Go server in every case |
+| `quic/src/test/.../quic/ReceiveLoopTest.java` | absent | `98fa3515…` | the receive loop goes on after an error |
 
 The NativeShake traces are ghost-only: `dafny-shake-source-traces` requires a fresh translation to
 equal the committed `verifiedcrypto` Java byte for byte, so no delivered class changes.
