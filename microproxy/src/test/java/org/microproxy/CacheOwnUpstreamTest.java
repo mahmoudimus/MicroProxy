@@ -358,4 +358,28 @@ class CacheOwnUpstreamTest {
         assertTrue(asked.getLast().contains("If-None-Match: \"mine\""), "the client's own stays: " + asked.getLast());
         assertEquals("page", get(url), "and the stored page is as it was");
     }
+
+    /** What a fault or a filter answered is no page of the server's, wherever the cache stands among the filters. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void anAnswerNoServerGaveIsNotKept(boolean cacheFirst) throws Exception {
+        int server = server("server");
+        HttpFiltersSource made = HttpFiltersChain.of(org.microproxy.extras.FaultInjection.builder().headerControl(true).build(),
+                (request, flow) -> HttpFilters.builder().onRequest(r -> {
+                    if (!r.headers().contains("Mine")) return null;
+                    org.microproxy.http.HttpResponse own = new org.microproxy.http.DefaultFullHttpResponse(r.protocolVersion(),
+                            org.microproxy.http.HttpResponseStatus.OK, "mine".getBytes());
+                    own.headers().set("Cache-Control", "public, max-age=600").set("Content-Length", 4);
+                    return own;
+                }).build());
+        proxy = MicroProxy.bootstrap().withPort(0).withReverseProxy("http://127.0.0.1:" + server)
+                .withFiltersSource(cacheFirst ? HttpFiltersChain.of(cache, made) : HttpFiltersChain.of(made, cache)).start();
+        String url = "http://127.0.0.1:" + server;
+        assertEquals(404, exchange(url + "/fault", "x-envoy-fault-abort-request: 404").status());
+        assertTrue(get(url + "/fault").startsWith("server /fault"));
+        assertEquals("mine", get(url + "/mine", "Mine: 1"));
+        assertTrue(get(url + "/mine").startsWith("server /mine"));
+        // (Which the cache keeps, as it does.)
+        assertEquals(2, cache.stats().stores());
+    }
 }

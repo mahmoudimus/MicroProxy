@@ -264,4 +264,32 @@ class ExchangeUserTest {
         assertEquals(0, asked.stream().filter(head -> head.contains("odd-")
                 && head.toLowerCase(java.util.Locale.ROOT).contains("microproxy-user")).count(), asked.toString());
     }
+
+    /** So is a SOCKS session, whose CONNECT the proxy makes up: limits by user go by the name a filter gave there. */
+    @Test
+    void aSocksSessionIsItsConnectsUsers() throws Exception {
+        int[] connects = {0};
+        HttpFiltersSource byConnect = (request, flow) -> HttpFilters.builder().onRequest(r -> {
+            seen.add(r.method() + " " + flow.getClientDetails().getUserName());
+            if (r.method().name().equals("CONNECT")) flow.getClientDetails().setUserName(connects[0]++ == 0 ? "alice" : "bob");
+            return null;
+        }).build();
+        proxy = TestBootstrap.bootstrap().withPort(0).withSocksServer(true)
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(PROXY_CA, ORIGIN_CA.clientContext()))
+                .withFiltersSource(HttpFiltersChain.of(byConnect,
+                        org.microproxy.extras.LocalRateLimiter.parse("2/1h,key=user").build())).start();
+        List<Integer> statuses = new java.util.ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            SocksClient client = new SocksClient(proxy);
+            try (Socket s = client.socket) {
+                assertEquals(0, client.open("127.0.0.1", origin.port()));
+                for (int j = 0; j < 2; j++) {
+                    statuses.add(RawProxyClient.exchange(s, "GET / HTTP/1.1\r\nHost: 127.0.0.1:" + origin.port() + "\r\n\r\n").status());
+                }
+            }
+        }
+        assertEquals(List.of("CONNECT null", "GET alice", "GET alice", "CONNECT null", "GET bob", "GET bob"), seen);
+        // (The CONNECT takes one of each user's two.)
+        assertEquals(List.of(200, 429, 200, 429), statuses);
+    }
 }

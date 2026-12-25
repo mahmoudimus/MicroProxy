@@ -723,4 +723,128 @@ class Http3UpstreamTest {
         }
         assertEquals(1, h3.connections.get(), "one QUIC connection for every exchange");
     }
+
+    /** A server whose UDP is dropped on the way, as behind a firewall, and a proxy that waits 300 ms for it. */
+    private final class SilentUdp implements AutoCloseable {
+        final CertificateAuthority ca = CertificateAuthority.generate("Silent UDP CA");
+        final java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
+        final TestSupport.SamePort<java.net.DatagramSocket> both;
+        final org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
+        final HttpProxyServer silent;
+        final int port;
+        final String name;
+
+        SilentUdp(com.sun.net.httpserver.HttpHandler tcp) throws Exception {
+            both = TestSupport.onSamePort(() -> TestSupport.httpsOrigin(ca.serverContext("bank.test"), tcp),
+                    p -> new java.net.DatagramSocket(new InetSocketAddress(TestSupport.LOOPBACK, p)));
+            port = both.tcp().getAddress().getPort();
+            name = "bank.test:" + port;
+            Thread.ofVirtual().start(() -> {
+                try {
+                    both.udp().receive(new java.net.DatagramPacket(new byte[2048], 2048));
+                    asked.countDown();
+                } catch (java.io.IOException e) {
+                    // (closed)
+                }
+            });
+            silent = TestBootstrap.bootstrap().withPort(0).withHttp3Upstream(true).withStats(stats)
+                    .withHttp3Options(Http3Options.builder().upstreamHandshakeTimeout(Duration.ofMillis(300)).build())
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(ca, ca.clientContext()))
+                    .withServerResolver((host, p) -> new InetSocketAddress(TestSupport.LOOPBACK, p)).start();
+        }
+
+        void get() throws Exception {
+            String answer = TestSupport.rawExchange(silent.getListenAddress(), "GET https://" + name + "/ HTTP/1.1\r\nHost: " + name
+                    + "\r\nConnection: close\r\n\r\n");
+            assertTrue(answer.endsWith("over tcp"), answer);
+        }
+
+        /** How often a request went over TCP though the server counted as speaking HTTP/3: once or twice each. */
+        long fallbacks() {
+            return ((org.microproxy.stats.Counter) stats.get("http3.upstream.tcp_fallback")).value();
+        }
+
+        int known() {
+            return org.microproxy.impl.Http3TrustProbe.http3Port(silent, name);
+        }
+
+        @Override
+        public void close() {
+            silent.abort();
+            both.udp().close();
+            both.tcp().stop(0);
+        }
+    }
+
+    /**
+     * A server that a client went to with HTTP/3: one request waits for it, and none again, for as long as no client
+     * completes another handshake for it. What the server itself said stays.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void aServerThatNeverSaidSoIsNotTriedAgainAfterAFailure(boolean advertises) throws Exception {
+        java.util.concurrent.atomic.AtomicInteger answers = new java.util.concurrent.atomic.AtomicInteger();
+        try (SilentUdp server = new SilentUdp(exchange -> {
+            // (Once: else each response over TCP would teach it again.)
+            if (advertises && answers.getAndIncrement() == 0) {
+                exchange.getResponseHeaders().add("Alt-Svc", "h3=\":" + exchange.getLocalAddress().getPort() + "\"");
+            }
+            TestSupport.fixed(200, "over tcp").handle(exchange);
+        })) {
+            if (advertises) server.get();
+            else org.microproxy.impl.Http3TrustProbe.spoke(server.silent, server.name);
+            assertEquals(server.port, server.known());
+            assertEquals(0, server.fallbacks());
+            server.get();
+            assertTrue(server.fallbacks() > 0, "it was tried");
+            assertEquals(advertises ? server.port : -1, server.known());
+            // (Past the time a server that failed stays on TCP.)
+            org.microproxy.impl.Http3TrustProbe.later(server.silent, Duration.ofMinutes(6));
+            long before = server.fallbacks();
+            server.get();
+            assertEquals(advertises, server.fallbacks() > before, "whether it was tried again");
+        }
+    }
+
+    /** An attempt says nothing of what was learned after it began. */
+    @Test
+    void aFailureForgetsOnlyWhatItWasTriedBy() throws Exception {
+        try (SilentUdp server = new SilentUdp(TestSupport.fixed(200, "over tcp"))) {
+            org.microproxy.impl.Http3TrustProbe.spoke(server.silent, server.name);
+            java.util.concurrent.FutureTask<Void> request = new java.util.concurrent.FutureTask<>(() -> {
+                server.get();
+                return null;
+            });
+            Thread.ofVirtual().start(request);
+            assertTrue(server.asked.await(20, java.util.concurrent.TimeUnit.SECONDS));
+            // (The first mark is over; another client marks it anew, while the attempt still waits.)
+            org.microproxy.impl.Http3TrustProbe.later(server.silent, Duration.ofHours(25));
+            org.microproxy.impl.Http3TrustProbe.spoke(server.silent, server.name);
+            request.get();
+            assertTrue(server.fallbacks() > 0);
+            assertEquals(server.port, server.known());
+        }
+    }
+
+    /** One client's trust refuses the certificate: others' may take it, and the server does speak HTTP/3. */
+    @Test
+    void aRefusedCertificateForgetsNothingOfTheServer() throws Exception {
+        CertificateAuthority other = CertificateAuthority.generate("Another CA");
+        try (H3TestOrigin origin = new H3TestOrigin(CertificateAuthority.generate("Untrusted CA"))) {
+            HttpProxyServer refusing = TestBootstrap.bootstrap().withPort(0).withHttp3Upstream(true)
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(other, other.clientContext()))
+                    .withServerResolver((host, p) -> new InetSocketAddress(TestSupport.LOOPBACK, p)).start();
+            try {
+                String name = "origin.test:" + origin.port();
+                org.microproxy.impl.Http3TrustProbe.spoke(refusing, name);
+                // (Nothing answers there over TCP.)
+                String answer = TestSupport.rawExchange(refusing.getListenAddress(), "GET https://" + name + "/ HTTP/1.1\r\nHost: "
+                        + name + "\r\nConnection: close\r\n\r\n");
+                assertTrue(answer.startsWith("HTTP/1.1 502 "), answer);
+                assertEquals(origin.port(), org.microproxy.impl.Http3TrustProbe.http3Port(refusing, name));
+            } finally {
+                refusing.abort();
+            }
+        }
+    }
 }

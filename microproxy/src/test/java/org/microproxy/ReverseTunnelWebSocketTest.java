@@ -136,4 +136,22 @@ class ReverseTunnelWebSocketTest {
         }
         assertEquals(List.of("websocket /h2chat"), connects);
     }
+
+    /** A relay's cookie is as a route's ({@link ReverseRoutesHashTest}). */
+    @Test
+    void aRelaysCookieIsSecureIfTheClientUsesHttpsToATrustedHop() throws Exception {
+        com.sun.net.httpserver.HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "ok"));
+        try (ReverseTunnelHarness h = ReverseTunnelHarness.builder("http://127.0.0.1:" + origin.getAddress().getPort())
+                .origin(() -> origin.stop(0)).relay(b -> b.withTrustedProxies("127.0.0.1"))
+                .relayOptions(o -> o.backend(ReverseTunnelHarness.BACKEND).hashPolicies(
+                        List.of(HashPolicy.cookie("sid", java.time.Duration.ofSeconds(60), null)))).start()) {
+            for (String scheme : List.of("https", "http")) {
+                String response = TestSupport.rawExchange(h.userAddress(), "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n"
+                        + "X-Forwarded-For: 203.0.113.1\r\nX-Forwarded-Proto: " + scheme + "\r\n\r\n");
+                String cookie = response.lines().filter(l -> l.toLowerCase(java.util.Locale.ROOT).startsWith("set-cookie: sid=")).findFirst().orElse(response);
+                assertEquals(scheme.equals("https"), cookie.endsWith("; Secure"), cookie);
+                assertTrue(cookie.contains("; HttpOnly"), cookie);
+            }
+        }
+    }
 }

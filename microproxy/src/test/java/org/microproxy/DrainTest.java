@@ -340,4 +340,36 @@ class DrainTest {
             socket.close();
         }
     }
+
+    /** A retry is of the exchange in progress, which a drain lets finish. */
+    @Test
+    void aRequestIsRetriedDuringADrain() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+        try (TestSupport.RawServer server = TestSupport.rawServer(s -> {
+            while (TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").endsWith("\r\n\r\n")) {
+                boolean first = requests.incrementAndGet() == 1;
+                if (first) {
+                    slowArrived.countDown();
+                    eventually("draining", () -> proxy.state() == ServerState.DRAINING);
+                }
+                TestSupport.write(s.getOutputStream(), first ? "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+                        : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        })) {
+            proxy = TestBootstrap.bootstrap().withPort(0)
+                    .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX).build()).start();
+            Thread drain = Thread.ofVirtual().start(() -> {
+                try {
+                    if (slowArrived.await(20, TimeUnit.SECONDS)) proxy.drain(Duration.ofSeconds(20));
+                } catch (InterruptedException e) {
+                    // (The test is over.)
+                }
+            });
+            String url = "http://127.0.0.1:" + server.port() + "/";
+            String answer = TestSupport.rawExchange(proxy.getListenAddress(), "GET " + url + " HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\nConnection: close\r\n\r\n");
+            assertTrue(answer.startsWith("HTTP/1.1 200 ") && answer.endsWith("ok"), answer);
+            assertEquals(2, requests.get());
+            drain.interrupt();
+        }
+    }
 }

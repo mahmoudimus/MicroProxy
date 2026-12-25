@@ -39,4 +39,20 @@ public final class Http3TrustProbe {
     public static void look(HttpProxyServer proxy, X509TrustManager trust) throws IOException {
         origins(proxy).trust(trust, false);
     }
+
+    /** On which UDP port others' requests go to {@code server} over HTTP/3; -1 for none. */
+    public static int http3Port(HttpProxyServer proxy, String server) {
+        return origins(proxy).http3Port(server);
+    }
+
+    /** As if a client had completed a handshake for {@code server}. */
+    public static void spoke(HttpProxyServer proxy, String server) {
+        origins(proxy).spoke(server);
+    }
+
+    /** Lets time pass for what is known of servers. */
+    public static void later(HttpProxyServer proxy, java.time.Duration by) {
+        java.util.function.LongSupplier before = origins(proxy).clock;
+        origins(proxy).clock = () -> before.getAsLong() + by.toNanos();
+    }
 }

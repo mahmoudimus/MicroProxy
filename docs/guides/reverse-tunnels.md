@@ -494,7 +494,7 @@ go.
 - An instance name has 1 to 64 letters, digits or ``!#$%&'*+-.^_`|~``. With it, all of an agent's tunnels are one member, also
   after a restart. Without it, each tunnel is a member, and its users move when it reconnects.
 - Agents with different credentials never share a member, whatever they name themselves.
-- The cookie is `HttpOnly`, and `Secure` over TLS. The relay leaves it out if the response sets that cookie itself.
+- The cookie is `HttpOnly`, and `Secure` if the client uses https, to the relay or to a trusted hop before it. The relay leaves it out if the response sets that cookie itself.
 - A `CONNECT`, or a WebSocket over HTTP/2 or HTTP/3, follows the hash but never gets a cookie.
 - A request without a value to hash goes to the tunnel with the fewest open requests.
 

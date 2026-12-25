@@ -497,7 +497,7 @@ ReverseRoutes.route().to(web)
 
 - With a time to live, a request without the cookie, or with an empty one, gets a new one: 128 random bits.
 - It is sent as `Set-Cookie: <name>=<value>; Max-Age=<seconds>; Path=<path>; HttpOnly`, and `; Secure` when the client
-  uses TLS. The path is `/` unless you give one.
+  uses https, to the proxy or, as a [trusted hop](../security.md#who-the-client-is) says, to that hop. The path is `/` unless you give one.
 - The time is in whole seconds, 1 to 2147483647.
 - If the server sets a cookie of that name itself, the client gets only the server's.
 - The cookie is added after all filters, so neither they nor the [cache](caching.md) see it. Error answers from the

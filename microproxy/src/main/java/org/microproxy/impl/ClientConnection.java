@@ -943,6 +943,8 @@ final class ClientConnection implements Runnable {
         org.microproxy.ReverseRoutes.JwtRule jwtRule;
         /** The scheme a reverse proxy's client used ({@link ClientConnection#clientScheme}), for its routes; null without routes. */
         String clientScheme;
+        /** Whether that scheme is {@code https}, with routes or without: a cookie for the client is {@code Secure} then. */
+        boolean clientHttps;
         /** The route that sent the request to its cluster, while it is there, for what it changes in the response. */
         org.microproxy.ReverseRoutes.Route routed;
         /** Whether the request keeps the {@code Host} it has, the client's or the route's, whichever endpoint it goes to. */
@@ -3098,6 +3100,7 @@ final class ClientConnection implements Runnable {
             if (badHost != null) return refuseTarget(ex, badHost);
             reverseProxyTarget(request);
             if (server.routes != null) ex.clientScheme = usedScheme;
+            ex.clientHttps = "https".equals(usedScheme);
             ex.originalUri = request.uri();
             ex.filtersHost = request.headers().get(HttpHeaderNames.HOST);
             // (As the filters' URL has it: RewriteRules makes it.)
@@ -4665,9 +4668,7 @@ final class ClientConnection implements Runnable {
         }
         // A cluster that balances by hash picks by the request's (its route's policies'); others ignore them.
         RequestHash hash = cluster.cluster().loadBalancing().hashes()
-                ? RequestHash.of(hashPolicies, ex.request, ex.flow.getClientAddress(),
-                        // (HTTP/3 is always TLS, without an SSLSession.)
-                        ex.flow.getClientSslSession() != null || ex.channel instanceof Http3StreamChannel)
+                ? RequestHash.of(hashPolicies, ex.request, ex.flow.getClientAddress(), ex.clientHttps)
                 : RequestHash.NONE;
         ex.hashCookie = hash.setCookie();
         // Closed however the exchange ends: the endpoint's count of requests in progress is right on every path.
@@ -5875,9 +5876,7 @@ final class ClientConnection implements Runnable {
 
     /** {@return {@code ex}'s hash by {@code backend}'s policies ({@link org.microproxy.RelayOptions#hashPolicies})} */
     private RequestHash tunnelHash(Exchange ex, String backend) {
-        return RequestHash.of(server.relay.hashPolicies(backend), ex.request, ex.flow.getClientAddress(),
-                // (HTTP/3 is always TLS, without an SSLSession.)
-                ex.flow.getClientSslSession() != null || ex.channel instanceof Http3StreamChannel);
+        return RequestHash.of(server.relay.hashPolicies(backend), ex.request, ex.flow.getClientAddress(), ex.clientHttps);
     }
 
     /**
@@ -10514,7 +10513,6 @@ final class ClientConnection implements Runnable {
             HostAndPort target = HostAndPort.parse(hostAndPort, 443);
             mitmHostAndPort = masque && Tls.isIpLiteral(target.host())
                     ? new HostAndPort(hello.sni(), target.port()).toString() : hostAndPort;
-            if (server.http3Origins != null) server.http3Origins.spoke(mitmHostAndPort);
         }
         QuicDecision decided = decision;
         quicVerdict = decided.verdict();
@@ -10676,6 +10674,9 @@ final class ClientConnection implements Runnable {
             server.unregister(this);
             return;
         }
+        // (Others' requests try HTTP/3 to that server, too. A single datagram, with any name in it and any source address,
+        // proves no client: one that comes with 0-RTT data has completed a handshake before, which counted then.)
+        if (server.http3Origins != null && quic.isHandshakeComplete()) server.http3Origins.spoke(mitmHostAndPort);
         serveHttp3(quic, false);
     }
 

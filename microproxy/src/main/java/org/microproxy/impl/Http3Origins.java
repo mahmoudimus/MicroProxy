@@ -68,8 +68,11 @@ final class Http3Origins {
     /** Servers remembered, as speaking HTTP/3 or as failing to, at most. */
     private static final int MAX_ENTRIES = 4096;
 
-    /** An HTTP/3 alternative learned for an origin: its UDP port, until when ({@link #clock}). */
-    private record Alternative(int port, long expiresNanos) {}
+    /**
+     * An HTTP/3 alternative learned for an origin: its UDP port, until when ({@link #clock}), and whether the server
+     * itself said so, or only a client went there ({@link #spoke}).
+     */
+    private record Alternative(int port, long expiresNanos, boolean advertised) {}
 
     /** How to make a connection's address: resolving the server's name, as filters see it. */
     @FunctionalInterface
@@ -214,7 +217,7 @@ final class Http3Origins {
                 alternatives.remove(key);
             } else {
                 long ttl = TimeUnit.SECONDS.toNanos(Math.min(h3.maxAgeSeconds(), TimeUnit.DAYS.toSeconds(365)));
-                Alternative previous = alternatives.put(key, new Alternative(h3.port(), clock.getAsLong() + ttl));
+                Alternative previous = alternatives.put(key, new Alternative(h3.port(), clock.getAsLong() + ttl, true));
                 if (previous == null) LOG.log(Level.DEBUG, hostAndPort + " advertises HTTP/3 on UDP port " + h3.port());
             }
         } finally {
@@ -225,8 +228,8 @@ final class Http3Origins {
     /**
      * Learns that a client just spoke HTTP/3 to {@code hostAndPort}, on its own port: the
      * transparent QUIC listener intercepted the client's QUIC to it. Remembered for a day unless
-     * the server's own advertisement says otherwise; a server whose QUIC handshake fails still
-     * goes over TCP, as for any advertisement.
+     * the server's own advertisement says otherwise, and forgotten once a connection to it fails:
+     * no server said so, and each further attempt would cost another client its handshake timeout.
      */
     void spoke(String hostAndPort) {
         int port;
@@ -240,9 +243,41 @@ final class Http3Origins {
         try {
             Alternative known = alternatives.get(key);
             if (known == null || known.expiresNanos() - clock.getAsLong() <= 0) {
-                alternatives.put(key, new Alternative(port, clock.getAsLong() + TimeUnit.DAYS.toNanos(1)));
+                alternatives.put(key, new Alternative(port, clock.getAsLong() + TimeUnit.DAYS.toNanos(1), false));
                 LOG.log(Level.DEBUG, "a client spoke HTTP/3 to " + hostAndPort);
             }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * HTTP/3 to {@code hostAndPort} failed, which was tried by what was known then, {@code by}: forgets that, unless the
+     * server said so itself. What was learned since stays. Holds lock.
+     */
+    private void failed(String hostAndPort, Alternative by) {
+        String key = origin(hostAndPort);
+        // (The very one: another may say the same.)
+        if (by != null && !by.advertised() && alternatives.get(key) == by) alternatives.remove(key);
+    }
+
+    /**
+     * Whether a failed connection says of the server that it does not speak HTTP/3 here. Not so if its certificate was
+     * refused, which another client's trust may take, nor if nothing was sent to it, as its name or address was refused.
+     */
+    private static boolean isServers(Exception e, boolean connected) {
+        if (connected) return true;
+        if (!(e instanceof QuicConnectionException q) || q.error() == null) return false;
+        long alert = q.error().code() - 0x100; // (RFC 9001 section 4.8: a TLS alert as an error code.)
+        boolean certificate = alert >= 42 && alert <= 48 && alert != 47; // bad_certificate to unknown_ca, not illegal_parameter
+        return q.error().kind() != ConnectionError.Kind.TRANSPORT_ERROR || !certificate;
+    }
+
+    /** What is known of {@code hostAndPort}, but for configured patterns; null for nothing. */
+    private Alternative known(String hostAndPort) {
+        lock.lock();
+        try {
+            return alternatives.get(origin(hostAndPort));
         } finally {
             lock.unlock();
         }
@@ -326,6 +361,7 @@ final class Http3Origins {
             java.util.function.Consumer<Http3UpstreamConnection> approve) throws IOException {
         int port = http3Port(hostAndPort);
         if (port < 0) return null;
+        Alternative triedBy = known(hostAndPort);
         String serverKey = key + "|" + port;
         Http3UpstreamConnection waitedOn = null;
         Http3UpstreamConnection.NoStream waited = null;
@@ -347,7 +383,7 @@ final class Http3Origins {
                 // (One that takes a working one's place has its handshake done first: no 0-RTT data.)
                 LongSupplier limit = left.getAsLong() < Long.MAX_VALUE && toTheEnd(connectionKey) ? () -> Long.MAX_VALUE : left;
                 try (TimedLookups.Scope lookups = server.lookups.within(limit)) {
-                    c = connect(serverKey, connectionKey, hostAndPort, port, trust, resolve, log,
+                    c = connect(serverKey, connectionKey, hostAndPort, port, triedBy, trust, resolve, log,
                             replaySafe && usable(connectionKey) == null, routed, limit, approve, flow.place());
                 }
                 made = c != null;
@@ -415,6 +451,7 @@ final class Http3Origins {
             // (Unless another connection works. This one may have been nobody else's: with one request for each.)
             if (open.values().stream().noneMatch(other -> other.key.startsWith(serverKey + TRUST) && other.usable())) {
                 brokenUntil.put(serverKey, clock.getAsLong() + options.upstreamFailureTimeout().toNanos());
+                failed(c.hostAndPort, (Alternative) c.madeBy);
             }
         } finally {
             lock.unlock();
@@ -614,7 +651,7 @@ final class Http3Origins {
      * the server's ticket allows that.
      */
     private Http3UpstreamConnection connect(String serverKey, String key, String hostAndPort, int port,
-            X509TrustManager trust, Resolver resolve, String log, boolean replaySafe, String routed, LongSupplier left,
+            Alternative triedBy, X509TrustManager trust, Resolver resolve, String log, boolean replaySafe, String routed, LongSupplier left,
             java.util.function.Consumer<Http3UpstreamConnection> approve,
             DownstreamConnectionLimits.Permit place) throws TimedLookups.TooManyLookups {
         Http3UpstreamConnection c = null;
@@ -648,6 +685,7 @@ final class Http3Origins {
             c = new Http3UpstreamConnection(server, this, quic, key, hostAndPort, routed);
             c.ownedClient = own;
             c.file(file);
+            c.madeBy = triedBy;
             c.trust = trusted;
             lock.lock();
             try {
@@ -698,6 +736,7 @@ final class Http3Origins {
             boolean cut = left.getAsLong() <= 0;
             LOG.log(Level.DEBUG, log + "HTTP/3 to " + hostAndPort + " failed (" + e.getMessage() + ")"
                     + (cut ? "" : "; TCP for " + options.upstreamFailureTimeout().toSeconds() + " s"));
+            boolean servers = isServers(e, c != null);
             if (c == null) server.stats.cluster(null, hostAndPort, routed).connectFailed(e);
             if (c != null) c.shutdown("starting HTTP/3 failed");
             else if (own != null) own.close();
@@ -712,6 +751,7 @@ final class Http3Origins {
                 boolean unanswered = e instanceof QuicConnectionException q && q.error() != null
                         && q.error().kind() == ConnectionError.Kind.TIMED_OUT;
                 brokenUntil.put(unanswered ? serverKey : key, clock.getAsLong() + options.upstreamFailureTimeout().toNanos());
+                if (servers) failed(hostAndPort, triedBy);
             } finally {
                 lock.unlock();
             }
