@@ -514,4 +514,93 @@ class DestinationGuardTest {
         }
         return b.toString();
     }
+
+    /** A name of this host whose lookup says what a test has it say. */
+    private static final class Name implements java.util.concurrent.Callable<java.util.Set<InetAddress>> {
+        final AtomicInteger lookups = new AtomicInteger();
+        final List<Boolean> virtual = new java.util.concurrent.CopyOnWriteArrayList<>();
+        volatile java.util.concurrent.CountDownLatch answers = new java.util.concurrent.CountDownLatch(1);
+        volatile Exception fails;
+        volatile List<InetAddress> addresses = List.of(ip("10.9.9.9"));
+
+        @Override
+        public java.util.Set<InetAddress> call() throws Exception {
+            lookups.incrementAndGet();
+            virtual.add(Thread.currentThread().isVirtual());
+            answers.await();
+            if (fails != null) throw fails;
+            return java.util.Set.copyOf(addresses);
+        }
+    }
+
+    private static final InetSocketAddress MINE = new InetSocketAddress(ip("10.9.9.9"), 8080);
+
+    private static DestinationGuard listening(OwnName name) {
+        DestinationGuard guard = guard(DestinationPolicy.builder().allow("10.0.0.0/8").build());
+        guard.listensOn(() -> List.of(new InetSocketAddress(ip("0.0.0.0"), 8080)));
+        guard.ownName = name;
+        return guard;
+    }
+
+    private static void assertMine(DestinationGuard guard) {
+        assertThrows(DestinationDeniedException.class, () -> guard.verifyConnect(MINE, "mine.test"));
+    }
+
+    /** No request waits for the lookup of this host's own name, and each sees what was found as soon as it is. */
+    @Test
+    void theHostsOwnNameIsLookedUpInTheBackground() throws Exception {
+        Name name = new Name();
+        OwnName own = new OwnName(name, Long.MAX_VALUE);
+        DestinationGuard guard = listening(own);
+        java.util.concurrent.CompletableFuture<Void> learned = own.learn();
+        for (int i = 0; i < 3; i++) assertEquals(MINE, guard.verifyConnect(MINE, "mine.test"));
+        name.answers.countDown();
+        learned.join();
+        assertEquals(1, name.lookups.get());
+        assertEquals(List.of(false), name.virtual);
+        assertMine(guard);
+    }
+
+    /** A DNS server that is away says nothing of the addresses this host has: the proxy stays unreachable through itself. */
+    @Test
+    void aFailedLookupKeepsWhatWasFound() throws Exception {
+        Name name = new Name();
+        name.answers.countDown();
+        OwnName own = new OwnName(name, 0);
+        DestinationGuard guard = listening(own);
+        own.learn().join();
+        assertMine(guard);
+        for (Exception e : List.of(new UnknownHostException("mine"), new IllegalStateException("boom"))) {
+            name.fails = e;
+            own.learn().join();
+            assertMine(guard);
+        }
+        // One that succeeds is believed.
+        name.fails = null;
+        name.addresses = List.of(ip("10.9.9.8"));
+        own.learn().join();
+        // (One begun before that may be the one waited for.)
+        own.learn().join();
+        assertEquals(MINE, guard.verifyConnect(MINE, "mine.test"));
+    }
+
+    /** One lookup for all, which a caller that gives up on it does not end for the others. */
+    @Test
+    void aLookupThatDoesNotEndIsTheOnlyOne() throws Exception {
+        Name name = new Name();
+        OwnName own = new OwnName(name, 0);
+        own.learn(1, java.util.concurrent.TimeUnit.MILLISECONDS);
+        // An interrupt ends the wait, and is kept.
+        Thread.currentThread().interrupt();
+        own.learn(1, java.util.concurrent.TimeUnit.DAYS);
+        assertTrue(Thread.interrupted());
+        // (Nor may one that joins it.)
+        own.learn().complete(null);
+        java.util.concurrent.CompletableFuture<Void> other = own.learn();
+        for (int i = 0; i < 20; i++) listening(own).verifyConnect(MINE, "mine.test");
+        assertFalse(other.isDone());
+        name.answers.countDown();
+        other.join();
+        assertEquals(1, name.lookups.get());
+    }
 }
