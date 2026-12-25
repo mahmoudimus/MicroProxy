@@ -170,6 +170,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /** The server connection the HTTP/2 connection runs over: its socket, pool slot and trackers. */
     final ServerConnection carrier;
+    /** What its socket counts as ({@link ServerConnection#file}); null for none. */
+    private final DownstreamConnectionLimits.Server file;
     /** The key {@link Http2Origins} keeps the connection under: the authority it was made for, and its isolation. */
     final Http2Origins.Key key;
     /** The client connection the connection is private to, or null if it is shared. */
@@ -256,6 +258,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     final class StreamState extends Http2Endpoint.Stream {
         /** Signalled when a response head, data, trailers or a reset arrive. */
         final Condition changed = stateLock.newCondition();
+        /** Whose request it is ({@link DownstreamConnectionLimits.Server#begin}); null for nobody's. */
+        DownstreamConnectionLimits.Permit user;
         final boolean headRequest;
         final String logPrefix;
         /** The exchange's server side, for the bytes trackers count. */
@@ -384,6 +388,23 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         // (Last, once nothing here can fail: its carrier is told disconnected once the connection's last
         // bytes are reported, by start or the reading thread; see closeTracked.)
         carrier.disconnectsLater = true;
+        this.file = carrier.file();
+        if (file != null) file.closeable(this::closeIfIdle);
+    }
+
+    /** Has the connection closed if it has no stream: another needs its file descriptor. */
+    private boolean closeIfIdle(long nanos) {
+        if (!ServerConnection.lock(stateLock, nanos)) return false;
+        try {
+            if (tunnel || reserved != 0 || closed || goingAway) return false;
+            goingAway = true; // (no stream from now on)
+        } finally {
+            stateLock.unlock();
+        }
+        LOG.log(Level.DEBUG, logPrefix + "closing the idle HTTP/2 connection to the server: its file descriptor goes to another");
+        origins.remove(this);
+        Thread.ofVirtual().start(() -> shutdown("idle"));
+        return true;
     }
 
     @Override
@@ -1218,6 +1239,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 reserved++;
                 lastActiveNanos = System.nanoTime();
                 s = new StreamState(headRequest, logPrefix, flowContext);
+                if (file != null && flowContext.getClientContext() instanceof ClientFlowContext of) file.begin(s.user = of.place());
                 if (limits.exhausted(++streamsTaken) && !tunnel) {
                     retiring = retired = UpstreamConnectionLimits.Reason.MAX_REQUESTS;
                 }
@@ -1693,6 +1715,10 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         if (s.holdsSlot) {
             s.holdsSlot = false;
             reserved--;
+            if (file != null) {
+                file.end(s.user);
+                if (reserved == 0) file.idle();
+            }
             lastActiveNanos = System.nanoTime();
         }
     }

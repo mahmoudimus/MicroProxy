@@ -136,18 +136,29 @@ class HappyEyeballsProxyTest {
         return RawProxyClient.exchange(client(), get(url)).status();
     }
 
-    /** Listens on {@code port} of {@code address}, or any port for 0, where connections hang: its backlog is full. */
     private ServerSocket blackHole(String address, int port) throws IOException {
+        return silent(this::closing, address, port);
+    }
+
+    /** Where connections hang; {@code closing} has what it takes closed after the test. */
+    static InetSocketAddress blackHole(java.util.function.Consumer<AutoCloseable> closing, String address, int port) throws IOException {
+        return (InetSocketAddress) silent(closing, address, port).getLocalSocketAddress();
+    }
+
+    /** Listens on {@code port} of {@code address}, or any port for 0, where connections hang: its backlog is full. */
+    private static ServerSocket silent(java.util.function.Consumer<AutoCloseable> closing, String address, int port) throws IOException {
         ServerSocket full;
         try {
-            full = closing(new ServerSocket(port, 1, InetAddress.getByName(address)));
+            full = new ServerSocket(port, 1, InetAddress.getByName(address));
         } catch (IOException e) {
             assumeTrue(false, "cannot listen on " + address + ": " + e);
             return null;
         }
+        closing.accept(full);
         boolean saturated = false;
         for (int i = 0; i < 16 && !saturated; i++) {
-            Socket s = closing(new Socket());
+            Socket s = new Socket();
+            closing.accept(s);
             try {
                 s.connect(full.getLocalSocketAddress(), 200);
             } catch (SocketTimeoutException e) {

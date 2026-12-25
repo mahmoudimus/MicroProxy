@@ -9,10 +9,12 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
@@ -85,10 +87,14 @@ final class DownstreamConnectionLimits {
         /** The connections' memory is used up ({@code downstream_cx_overflow}). */
         MEMORY,
         /** The client's share of it is ({@code downstream_cx_overflow_per_client}). */
-        PER_CLIENT_MEMORY;
+        PER_CLIENT_MEMORY,
+        /** The file descriptors for clients are used up, by their connections and those to servers for them. */
+        FILES,
+        /** The client's share of them is. */
+        PER_CLIENT_FILES;
 
         boolean perClient() {
-            return this == PER_CLIENT || this == PER_CLIENT_MEMORY;
+            return this == PER_CLIENT || this == PER_CLIENT_MEMORY || this == PER_CLIENT_FILES;
         }
     }
 
@@ -113,9 +119,15 @@ final class DownstreamConnectionLimits {
      * @param multiplexedBytes what it is charged besides once it speaks HTTP/2 or HTTP/3
      * @param shared whether a client's limits are worked out, and so depend on what is free; false for
      *     limits set by hand, which stand
+     * @param files the file descriptors for clients: one for each of their connections, and one for each connection to a
+     *     server for them ({@link DownstreamConnectionLimits#files})
      */
     record Limits(int global, int perClient, long bytes, long clientBytes, long connectionBytes, long multiplexedBytes,
-            boolean shared) {
+            boolean shared, long files) {
+
+        Limits(int global, int perClient, long bytes, long clientBytes, long connectionBytes, long multiplexedBytes, boolean shared) {
+            this(global, perClient, bytes, clientBytes, connectionBytes, multiplexedBytes, shared, 0);
+        }
 
         /** The most connections the proxy allows by itself, whatever the machine has. */
         static final int MOST = 50_000;
@@ -159,7 +171,10 @@ final class DownstreamConnectionLimits {
             int client = perClient >= 0 ? perClient : all == 0 ? 0 : Math.max(1, all / 4);
             long clientBytes = client == 0 || bytes == 0 ? 0
                     : Math.min(bytes, Math.max(bytes / 4, perClient > 0 ? times(perClient, connection) : 0));
-            return new Limits(all, client, bytes, clientBytes, connection, multiplexed, perClient < 0);
+            // (A limit set by hand stands, with a server for each connection.)
+            long files = all == 0 || descriptors <= 0 ? 0
+                    : Math.max(descriptors - reserve(descriptors), global > 0 ? 2L * global : 0);
+            return new Limits(all, client, bytes, clientBytes, connection, multiplexed, perClient < 0, files);
         }
 
         private static long times(long n, long bytes) {
@@ -173,7 +188,7 @@ final class DownstreamConnectionLimits {
 
         /** These, but for the connections of a port of its own, which gets a quarter of them. */
         Limits lessAgents() {
-            return new Limits(Math.max(1, global - global / 4), perClient, bytes, clientBytes, connectionBytes, multiplexedBytes, shared);
+            return new Limits(Math.max(1, global - global / 4), perClient, bytes, clientBytes, connectionBytes, multiplexedBytes, shared, files);
         }
 
         /** What one connection is charged at least, whatever it speaks: a client that holds no more gets it if it is there. */
@@ -186,13 +201,18 @@ final class DownstreamConnectionLimits {
     private static final class Held {
         int connections;
         long bytes;
+        /** The connections to servers that count for the client ({@link Server}), by when they were found busy last. */
+        final Servers servers = new Servers();
         /** The users whose logins succeeded on connections of the client's, {@link #USERS} at most; none for a stranger. */
         List<Object> users = List.of();
     }
 
     /** What the addresses hold that a user logged in from. */
     private static final class User {
+        /** How many addresses have it among theirs. */
+        int addresses;
         int connections;
+        int servers;
         long bytes;
     }
 
@@ -248,7 +268,7 @@ final class DownstreamConnectionLimits {
         return c != 0 ? c : Long.compare(a.number, b.number);
     });
     private long numbers;
-    /** The users of {@link Held#users}; one leaves at zero. */
+    /** The users of {@link Held#users}; one leaves with the last. */
     private final Map<Object, User> users = new HashMap<>();
     /** Clients without a connection that had logged in. */
     private final Map<Client, Known> known = new LinkedHashMap<>() {
@@ -260,6 +280,10 @@ final class DownstreamConnectionLimits {
     /** Written under {@link #lock}. */
     private volatile int current;
     private volatile long bytes;
+    /** The connections to servers that are open for clients, by when they were found busy last. Guarded by {@link #lock}. */
+    private final Servers servers = new Servers();
+    /** The client, or network, whose share refused last ({@link Refusal#perClient}). Guarded by {@link #lock}. */
+    private Client refused;
     /** The clock; for tests to change. */
     volatile LongSupplier clock = System::nanoTime;
 
@@ -377,10 +401,12 @@ final class DownstreamConnectionLimits {
     private Permit admit(Client[] client, Listener listener, boolean evict) {
         Client[] counted = limits.perClient() > 0 ? client : NOBODY;
         Evicted evicted = new Evicted();
+        Servers full = null;
         lock.lock();
         try {
             Refusal refusal = evict ? admissible(counted, 1, limits.connectionBytes(), evicted)
                     : refusal(counted, 1, limits.connectionBytes(), current, bytes);
+            if (refusal == Refusal.FILES) full = servers;
             if (refusal != null) return new Permit(this, listener, NOBODY, refusal, 0);
             // (Made before it is counted: were there no memory for it, nobody would give it back.)
             Permit permit = new Permit(this, listener, counted, null, limits.connectionBytes());
@@ -391,6 +417,11 @@ final class DownstreamConnectionLimits {
         } finally {
             lock.unlock();
             evicted.close();
+            // (For the next: who accepts connections does not wait for one to be closed.)
+            if (full != null && !full.knownBusy(clock.getAsLong())) {
+                Servers of = full;
+                Thread.ofVirtual().name("microproxy-close").start(() -> closeIdle(of, System.nanoTime() + CLOSING_NANOS));
+            }
         }
     }
 
@@ -402,6 +433,12 @@ final class DownstreamConnectionLimits {
         Refusal refusal = refusal(client, n, more, current, bytes);
         if (client.length > 0 && client[0].awaitsHeader()) return refusal;
         while (refusal != null && !refusal.perClient()) {
+            if (refusal == Refusal.FILES) {
+                // (With those who make room, an idle connection to a server of theirs or anybody's may go.)
+                if (filesOwn(client, n) != null || !evict(evicted)) return refusal;
+                refusal = refusal(client, n, more, current, bytes);
+                continue;
+            }
             int places = refusal == Refusal.GLOBAL ? Math.min(current, limits.global() - n) : current;
             long room = limits.bytes() == 0 ? bytes : Math.min(bytes, limits.bytes() - more);
             Refusal own = room < 0 ? refusal : refusal(client, n, more, places, room);
@@ -412,24 +449,402 @@ final class DownstreamConnectionLimits {
         return refusal;
     }
 
+    /**
+     * The file descriptors that so many connections of clients take, and so many to servers for them. A place among the
+     * connections covers one to a server, open or not.
+     */
+    private static long files(long connections, long servers) {
+        return connections + Math.max(connections, servers);
+    }
+
+    /** {@return the connections to servers that count for {@code client}} */
+    int servers(InetAddress client) {
+        lock.lock();
+        try {
+            Held held = clients.get(new Client(TunnelListener.key(client), 64, false));
+            return held == null ? 0 : held.servers.size();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** {@return whether a connection to a server was looked for in vain, for {@code client}, and none became idle since} For tests. */
+    boolean knownBusy(InetAddress client) {
+        lock.lock();
+        try {
+            Held held = clients.get(new Client(TunnelListener.key(client), 64, false));
+            return held != null && held.servers.knownBusy(clock.getAsLong());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** {@return whether nothing is held, and nobody remembered to hold anything} */
+    boolean holdNothing() {
+        lock.lock();
+        try {
+            return current == 0 && bytes == 0 && clients.isEmpty() && users.isEmpty() && servers.isEmpty() && idle.isEmpty();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** {@return the connections to servers that are open for clients} */
+    int servers() {
+        lock.lock();
+        try {
+            return servers.size();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * The limit that {@code n} connections more, or {@code s} to servers, would break with {@code used} and {@code toServers}
+     * in use; null for none. With {@code must} an eighth more than the client's share is in order, and a sixteenth more than all,
+     * 256 at most: of what the proxy keeps for itself. Holds lock.
+     */
+    private Refusal filesRefusal(Client[] client, int n, int s, int used, int toServers, boolean must) {
+        if (limits.files() == 0) return null;
+        long inUse = files(used, toServers);
+        long then = files(used + n, toServers + s);
+        if (then > inUse && then > limits.files() + (must ? Math.min(limits.files() / 16, 256) : 0)) return Refusal.FILES;
+        if (!limits.shared()) return null;
+        boolean stranger = client.length > 0 && stranger(client[0]);
+        for (Client c : client) {
+            Held held = clients.get(c);
+            // (Whoever holds nothing gets one, with a server.)
+            if (c.awaitsHeader() || held == null || n > 0 && held.connections == 0) continue;
+            long mine = files(held.connections, held.servers.size());
+            long more = files(held.connections + n, held.servers.size() + s);
+            long most = most(c, limits.files(), inUse, 0, stranger);
+            if (more > mine && more > most + (must ? Math.max(1, most / 8) : 0)) {
+                refused = c;
+                return Refusal.PER_CLIENT_FILES;
+            }
+        }
+        return null;
+    }
+
+    /** What a connection to a server over TLS holds besides, measured: its session, and the records it reads and writes. */
+    static final long TLS_SERVER_BYTES = 24 * 1024;
+    /** How many are looked at for an idle one, for one that is opened. */
+    private static final int SERVER_STEPS = 256;
+
+    /** For how long nobody looks for an idle one after that was in vain, unless one becomes idle. */
+    private static final long BUSY_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+    /** How long one that gives way has to close as it should: its last words may stand in a write that its server does not read. */
+    private static final long CUT_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+    /** For how long whoever needs the place of idle connections to servers waits for them to be closed, in all. */
+    private static final long CLOSING_NANOS = TimeUnit.SECONDS.toNanos(1);
+
+    /**
+     * A connection to a server that is open for a client: from before its socket is connected until that is closed, whatever
+     * becomes of the client's own connection. It counts for the address it was opened for. One that several clients share
+     * counts for one that has a request on it, if any has: the one it counts for already, or else another.
+     */
+    static final class Server {
+        private final DownstreamConnectionLimits limits;
+        private final long bytes;
+        /** Whose limits it counts against. Written under the limits' lock. */
+        private volatile Client[] client;
+        /** The {@link Held#servers} of {@link #client}. Written under the limits' lock. */
+        private volatile List<Servers> countedIn = List.of();
+        /** Whether it is idle, and has itself closed then. It waits for no more than its lock, for so many nanoseconds at most. */
+        private volatile LongPredicate closeIfIdle = CLOSED;
+        /** Its socket, which is closed if closing the connection takes too long; null for none. */
+        private volatile CountedSocket socket;
+        private final java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
+        /** Guarded by the limits' lock. */
+        private boolean released;
+        private static final LongPredicate CLOSED = nanos -> false;
+        /** Who has requests on it, and how many. Guarded by itself, taken before the limits' lock. */
+        private final Map<Client, Using> using = new HashMap<>(4);
+
+        private static final class Using {
+            final Client[] client;
+            int requests;
+
+            Using(Client[] client) {
+                this.client = client;
+            }
+        }
+
+        private Server(DownstreamConnectionLimits limits, Client[] client, long bytes) {
+            this.limits = limits;
+            this.client = client;
+            this.bytes = bytes;
+        }
+
+        private static Client first(Client[] client) {
+            return client.length == 0 ? null : client[0];
+        }
+
+        void socket(CountedSocket socket) {
+            this.socket = socket;
+        }
+
+        /** It is idle now: whoever found all busy looks again, at this one first. Costs a request that ends two reads or so. */
+        void idle() {
+            limits.servers.idle(this);
+            for (Servers s : countedIn) s.idle(this);
+        }
+
+        /** From now on it may be closed while it is idle, for another. */
+        void closeable(LongPredicate closeIfIdle) {
+            limits.lock.lock();
+            try {
+                if (!released) this.closeIfIdle = closeIfIdle;
+            } finally {
+                limits.lock.unlock();
+            }
+        }
+
+        /** The connection is {@code place}'s alone from now on, until it is another's. */
+        void usedBy(Permit place) {
+            if (place != null) countFor(place.client);
+        }
+
+        /** A request of {@code place}'s (null for nobody's) has a stream on it, until {@link #end}. */
+        void begin(Permit place) {
+            if (place == null) return;
+            Client[] of = place.client;
+            synchronized (using) {
+                using.computeIfAbsent(first(of), c -> new Using(of)).requests++;
+                if (!using.containsKey(first(client))) countFor(of);
+            }
+        }
+
+        void end(Permit place) {
+            if (place == null) return;
+            synchronized (using) {
+                Client of = first(place.client);
+                Using u = using.get(of);
+                if (u == null || --u.requests > 0) return;
+                using.remove(of);
+                if (!using.isEmpty() && !using.containsKey(first(client))) countFor(using.values().iterator().next().client);
+            }
+        }
+
+        private void countFor(Client[] of) {
+            if (Objects.equals(first(of), first(client))) return;
+            limits.lock.lock();
+            try {
+                // (Whoever has left meanwhile has nothing counted any more.)
+                if (released || of.length > 0 && !limits.clients.containsKey(of[0])) return;
+                uncount();
+                count(of);
+            } finally {
+                limits.lock.unlock();
+            }
+        }
+
+        /** Holds the limits' lock. */
+        private void count(Client[] of) {
+            client = of;
+            List<Servers> in = new ArrayList<>(of.length);
+            for (Client c : of) in.add(limits.clients.get(c).servers);
+            for (Servers s : in) s.add(this);
+            countedIn = List.copyOf(in);
+            if (of.length > 0) for (Object user : limits.clients.get(of[0]).users) limits.users.get(user).servers++;
+            limits.charge(of, 0, bytes);
+        }
+
+        /** Holds the limits' lock. */
+        private void uncount() {
+            countedIn = List.of();
+            if (client.length > 0) for (Object user : limits.clients.get(client[0]).users) limits.users.get(user).servers--;
+            for (Client c : client) limits.clients.get(c).servers.remove(this);
+            limits.charge(client, 0, -bytes);
+        }
+
+        /** The connection is closed, or was never made; once. */
+        void release() {
+            limits.lock.lock();
+            try {
+                if (released) return;
+                released = true;
+                closeIfIdle = CLOSED; // (Whoever has the closed socket keeps nothing of its connection, nor of a client.)
+                limits.servers.remove(this);
+                uncount();
+                closed.countDown();
+            } finally {
+                limits.lock.unlock();
+            }
+        }
+
+        /** Waits for the connection, which is being closed; false if that takes longer than {@code left}. */
+        private boolean awaitClosed(long left) {
+            try {
+                return closed.await(left, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+
+        /** The connection may take no longer to close. */
+        private void cut() {
+            CountedSocket s = socket;
+            if (closed.getCount() > 0 && s != null) Tls.closeQuietly(s);
+        }
+    }
+
+    /**
+     * The connections to servers that count together, by when they were found busy last. Guarded by the limits' lock, but for
+     * what is remembered of a search in vain: a client that asks on and on, with all of its busy, costs others nothing much.
+     */
+    private static final class Servers {
+        final java.util.LinkedHashSet<Server> all = new java.util.LinkedHashSet<>();
+        /** Nobody looks for an idle one until {@link #again}, or until one says that it is idle. */
+        private volatile boolean busy;
+        /** The one that said so. */
+        private volatile Server idle;
+        private volatile long again;
+
+        int size() {
+            return all.size();
+        }
+
+        boolean isEmpty() {
+            return all.isEmpty();
+        }
+
+        boolean add(Server s) {
+            return all.add(s);
+        }
+
+        boolean remove(Server s) {
+            if (idle == s) idle = null;
+            return all.remove(s);
+        }
+
+        /** Whether a search was in vain just now, and none has said since that it is idle. */
+        boolean knownBusy(long now) {
+            return busy && now - again < 0;
+        }
+
+        void idle(Server s) {
+            if (!busy) return;
+            idle = s;
+            busy = false;
+        }
+    }
+
+    /** {@link Permit#server}, for {@code client}. */
+    private Server server(Client[] client, long more, boolean must, Refusal[] why) {
+        long by = System.nanoTime() + CLOSING_NANOS;
+        for (int closed = 0; ; closed++) {
+            Servers full;
+            lock.lock();
+            try {
+                Client[] counted = client.length > 0 && clients.containsKey(client[0]) ? client : NOBODY;
+                Refusal refusal = filesRefusal(counted, 0, 1, current, servers.size(), must);
+                if (refusal == null && more > 0) refusal = refusal(counted, 0, more, current, bytes, must);
+                if (refusal == null) {
+                    Server server = new Server(this, counted, more);
+                    servers.add(server);
+                    server.count(counted);
+                    return server;
+                }
+                why[0] = refusal;
+                if (closed >= VICTIMS) return null;
+                full = refusal.perClient() ? clients.get(refused).servers : servers;
+            } finally {
+                lock.unlock();
+            }
+            Server one = closeIdle(full, by);
+            if (one == null) return null;
+            // (It counts until its socket is closed.)
+            if (!one.awaitClosed(by - System.nanoTime())) return null;
+        }
+    }
+
+    /**
+     * Has an idle one of {@code of} closed; null for none. Holds no lock while it asks: each has its own to say whether it is
+     * idle, and closing gives it back. That lock is waited for, until {@code by}: whoever has it may be about to say that it is idle.
+     */
+    private Server closeIdle(Servers of, long by) {
+        long now = clock.getAsLong();
+        if (of.knownBusy(now)) return null;
+        Server said = of.idle;
+        of.idle = null;
+        // (Before anybody is asked: one that is idle after it was asked says so.)
+        of.again = now + BUSY_NANOS;
+        of.busy = true;
+        Server idle = said != null && said.closeIfIdle.test(by - System.nanoTime()) ? said : null;
+        if (idle == null) {
+            List<Server> looked = new ArrayList<>();
+            lock.lock();
+            try {
+                for (Server s : of.all) {
+                    if (looked.size() == SERVER_STEPS) break;
+                    looked.add(s);
+                }
+            } finally {
+                lock.unlock();
+            }
+            for (Server s : looked) {
+                if (s.closeIfIdle.test(by - System.nanoTime())) {
+                    idle = s;
+                    break;
+                }
+            }
+            if (idle == null && looked.size() == SERVER_STEPS) busy(looked);
+        }
+        if (idle == null) return null;
+        // (What said so meanwhile was used last: the next search begins with those that were not for longest.)
+        of.idle = null;
+        of.busy = false;
+        Server closing = idle;
+        UpstreamConnectionLimits.schedule(closing::cut, CUT_NANOS);
+        return idle;
+    }
+
+    /** {@code looked} were busy, all of them: others are looked at first the next time. */
+    private void busy(List<Server> looked) {
+        lock.lock();
+        try {
+            for (Server s : looked) {
+                if (servers.all.remove(s)) servers.all.add(s);
+                for (Servers in : s.countedIn) if (in.all.remove(s)) in.all.add(s);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** The limit that {@code n} connections and {@code more} bytes would break with {@code used} and {@code taken} in use; null for none. Holds lock. */
     private Refusal refusal(Client[] client, int n, long more, int used, long taken) {
+        return refusal(client, n, more, used, taken, false);
+    }
+
+    /** With {@code must} a sixteenth more than all the memory is in order, and an eighth more than the client's share. Holds lock. */
+    private Refusal refusal(Client[] client, int n, long more, int used, long taken, boolean must) {
         // (One whose PROXY header is to come may be one too many: who makes room for whom shows with it.)
         boolean unnamed = client.length > 0 && client[0].awaitsHeader();
+        if (n > 0) {
+            Refusal files = filesRefusal(client, n, 0, used, servers.size(), false);
+            if (files != null) return files;
+        }
         long places = limits.global() + (unnamed ? (limits.global() + 15L) / 16 : 0);
         if (n > 0 && limits.global() > 0 && used >= places) return Refusal.GLOBAL;
-        if (more > 0 && limits.bytes() > 0 && taken + more > limits.bytes() + (unnamed ? limits.bytes() / 16 : 0)) return Refusal.MEMORY;
+        if (more > 0 && limits.bytes() > 0 && taken + more > limits.bytes() + (unnamed || must ? limits.bytes() / 16 : 0)) return Refusal.MEMORY;
         boolean stranger = client.length > 0 && stranger(client[0]);
         for (Client c : client) {
             Held held = clients.get(c);
             long connections = held == null ? 0 : held.connections;
             long mine = held == null ? 0 : held.bytes;
             if (n > 0 && connections > 0 && connections + n > most(c, limits.global(), used, limits.perClient(), stranger)) {
+                refused = c;
                 return Refusal.PER_CLIENT;
             }
-            if (more > 0 && limits.bytes() > 0 && (!limits.shared() || mine + more > limits.one())
-                    && mine + more > most(c, limits.bytes(), taken + more - 1, limits.clientBytes(), stranger)) {
-                return Refusal.PER_CLIENT_MEMORY;
+            if (more > 0 && limits.bytes() > 0 && (!limits.shared() || mine + more > limits.one())) {
+                long most = most(c, limits.bytes(), taken + more - 1, limits.clientBytes(), stranger);
+                if (mine + more > (must ? most + most / 8 : most)) {
+                    refused = c;
+                    return Refusal.PER_CLIENT_MEMORY;
+                }
             }
         }
         return null;
@@ -452,6 +867,12 @@ final class DownstreamConnectionLimits {
         }
     }
 
+    /** Whether the client's own share would refuse {@code n} connections though there were files. Holds lock. */
+    private Refusal filesOwn(Client[] client, int n) {
+        Refusal own = filesRefusal(client, n, 0, 0, 0, false);
+        return own == Refusal.FILES ? null : own;
+    }
+
     /**
      * Whether {@code client} has no more than a stranger's share: no login of it, or only of users whose
      * addresses hold a quarter each already. Holds lock.
@@ -461,7 +882,8 @@ final class DownstreamConnectionLimits {
         for (Object user : held != null ? held.users : lately(client)) {
             User all = users.get(user);
             if (all == null || all.connections < Math.max(1, limits.global() / 4)
-                    && (limits.bytes() == 0 || all.bytes < limits.bytes() / 4)) return false;
+                    && (limits.bytes() == 0 || all.bytes < limits.bytes() / 4)
+                    && (limits.files() == 0 || files(all.connections, all.servers) < limits.files() / 4)) return false;
         }
         return true;
     }
@@ -490,7 +912,7 @@ final class DownstreamConnectionLimits {
             Held held = new Held();
             if (c == client[0]) {
                 held.users = lately(c);
-                for (Object user : held.users) users.computeIfAbsent(user, u -> new User());
+                for (Object user : held.users) users.computeIfAbsent(user, u -> new User()).addresses++;
             }
             clients.put(c, held);
         }
@@ -501,8 +923,9 @@ final class DownstreamConnectionLimits {
             held.connections += n;
             held.bytes += more;
             for (Object user : held.users) count(user, n, more);
-            if (held.connections <= 0) {
+            if (held.connections <= 0 && held.servers.isEmpty()) {
                 clients.remove(c);
+                for (Object user : held.users) if (--users.get(user).addresses == 0) users.remove(user);
                 if (!held.users.isEmpty()) known.put(c, new Known(held.users, clock.getAsLong()));
             }
         }
@@ -512,7 +935,6 @@ final class DownstreamConnectionLimits {
         User all = users.get(user);
         all.connections += n;
         all.bytes += more;
-        if (all.connections <= 0) users.remove(user);
     }
 
     /**
@@ -606,7 +1028,7 @@ final class DownstreamConnectionLimits {
         private final DownstreamConnectionLimits limits;
         private final Listener listener;
         /** Whose limits it counts against; none for the global ones alone. Guarded by the limits' lock, as what follows. */
-        private Client[] client;
+        private volatile Client[] client;
         private Refusal refusal;
         private long held;
         private boolean released;
@@ -732,9 +1154,11 @@ final class DownstreamConnectionLimits {
                 List<Object> more = new ArrayList<>(of.users);
                 more.add(who);
                 User all = limits.users.computeIfAbsent(who, u -> new User());
+                all.addresses++;
                 of.users = List.copyOf(more);
                 all.connections += of.connections;
                 all.bytes += of.bytes;
+                all.servers += of.servers.size();
             } finally {
                 limits.lock.unlock();
             }
@@ -910,6 +1334,47 @@ final class DownstreamConnectionLimits {
             } finally {
                 limits.lock.unlock();
             }
+        }
+
+        /** Whether the client may have one more connection to a server, with no other closed for it. */
+        boolean roomForServer(boolean tls) {
+            limits.lock.lock();
+            try {
+                Client[] counted = client.length > 0 && limits.clients.containsKey(client[0]) ? client : NOBODY;
+                return limits.filesRefusal(counted, 0, 1, limits.current, limits.servers.size(), false) == null
+                        && (!tls || limits.limits.bytes() == 0
+                        || limits.refusal(counted, 0, TLS_SERVER_BYTES, limits.current, limits.bytes) == null);
+            } finally {
+                limits.lock.unlock();
+            }
+        }
+
+        /**
+         * Counts a connection to a server for the client, which an idle one gives way to if need be.
+         *
+         * @param tls whether it speaks TLS
+         * @param must whether it is for a request that had one, as for a retry: a little more than the room there is, then
+         * @return null without room, which {@link #refusal} says more of
+         */
+        Server server(boolean tls, boolean must) {
+            Client[] of;
+            limits.lock.lock();
+            try {
+                of = client;
+            } finally {
+                limits.lock.unlock();
+            }
+            Refusal[] why = new Refusal[1];
+            Server server = limits.server(of, tls && limits.limits.bytes() > 0 ? TLS_SERVER_BYTES : 0, must, why);
+            if (server == null) {
+                limits.lock.lock();
+                try {
+                    refusal = why[0];
+                } finally {
+                    limits.lock.unlock();
+                }
+            }
+            return server;
         }
 
         /** Admits a tunnel in a stream of the connection, as a connection of the same client. */

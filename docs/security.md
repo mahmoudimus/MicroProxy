@@ -940,6 +940,17 @@ With the JVM's default heap and the default limit on a request head, that comes 
 | 8 GB | 2 GB | 23,831 | 5,957 | 4,443 |
 | 32 GB | 8 GB | 50,000 | 12,500 | 17,772 |
 
+What one client may have in progress at once follows from its memory, with 100 requests on each HTTP/2 connection:
+
+| Memory of the machine or container | `GET` requests | uploads | `GET` requests to servers over TLS |
+|---|---|---|---|
+| 256 MB | 1,100 | 720 | 420 |
+| 2 GB | 4,600 | 2,900 | 1,700 |
+| 8 GB | 18,500 | 11,800 | 6,900 |
+| 32 GB | 73,900 | 47,300 | 27,500 |
+
+**A load balancer that is not named is one client.** If yours sends more than that, [name it](#client-connection-limits).
+
 A process that may open 65,536 files stops at 32,256 connections, one that may open 1,024 at 384. The proxy logs its figures
 when it starts, and `/config_dump` has them under `limits`.
 
@@ -957,6 +968,19 @@ line in ten seconds while clients are refused, with the option that raises the l
 - **A tunnel in a stream counts as a connection:** `CONNECT` and its extended forms over HTTP/2 and HTTP/3. Without a place it
   gets `503`. So does a connection that the transparent QUIC listener intercepts. Flows it relays have
   [limits of their own](guides/transparent-mode.md#transparent-quic).
+- **Connections to servers count, too:** each takes one of the process's file descriptors. A client's connection covers one. More
+  of them, for HTTP/2 and HTTP/3 requests at once to HTTP/1 servers, count for the client until they are closed. One that clients
+  share counts for one that has a request on it. One client, or one user at several addresses, has a quarter of the descriptors:
+  192 of 1,024, and 16,128 of 65,536. At its limit its idle connections to servers are closed first, within a tenth of a second,
+  and with all in use anybody's: they are opened again when they are needed. A request that finds none gets `503` (`UO`,
+  `client_server_connections`), and `http.<name>.downstream_rq_server_connection_overflow` counts it. Requests to an HTTP/2 or
+  HTTP/3 server share a connection, and those to HTTP/3 servers one descriptor unless they present a browser's fingerprint. A
+  connection over TLS counts as 24 KB of the client's memory besides.
+- The proxy keeps a quarter of the descriptors, 1,024 at most, for itself: name lookups, health checks, mirrors, external
+  authorization and files. Requests that had a connection, as for a retry, may take 256 of them at most, and an eighth beyond the
+  client's share. A limit on connections that you set yourself may take all of them: raise the limit on open files with it.
+- One server address takes some 28,000 connections at once on Linux, as many as there are local ports
+  (`net.ipv4.ip_local_port_range`). Nothing here counts them.
 - **`--global-downstream-max-connections 0` turns all of it off**, the memory limit and the default per client too. The proxy
   warns when it starts. Clients can then use up its memory.
 

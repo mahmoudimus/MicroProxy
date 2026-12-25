@@ -185,8 +185,8 @@ class DownstreamConnectionLimitsTest {
     void theFiguresFollowTheHeapAndTheDescriptors() {
         long mb = 1 << 20;
         int head = 16 * 1024;
-        assertEquals(new Limits(1024, 256, 32 * mb, 8 * mb, 32 * 1024, 160 * 1024, true), Limits.of(-1, -1, 64 * mb, 1 << 20, head));
-        assertEquals(new Limits(4096, 1024, 128 * mb, 32 * mb, 32 * 1024, 160 * 1024, true), Limits.of(-1, -1, 256 * mb, 65_536, head));
+        assertEquals(new Limits(1024, 256, 32 * mb, 8 * mb, 32 * 1024, 160 * 1024, true, (1 << 20) - 1024), Limits.of(-1, -1, 64 * mb, 1 << 20, head));
+        assertEquals(new Limits(4096, 1024, 128 * mb, 32 * mb, 32 * 1024, 160 * 1024, true, 65_536 - 1024), Limits.of(-1, -1, 256 * mb, 65_536, head));
         assertEquals(50_000, Limits.of(-1, -1, 8192 * mb, 1 << 20, head).global());
         assertEquals((1024 - 256) / 2, Limits.of(-1, -1, 8192 * mb, 1024, head).global(), "the descriptors, less a quarter");
         assertEquals((65_536 - 1024) / 2, Limits.of(-1, -1, 8192 * mb, 65_536, head).global());

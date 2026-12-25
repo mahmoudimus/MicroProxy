@@ -43,7 +43,7 @@ final class PlaceSocket extends Socket {
 
     /** {@return whether {@code socket} is a TCP connection itself, with nothing of the proxy or of TLS around it} */
     static boolean tcp(Socket socket) {
-        return socket.getClass() == Socket.class || socket instanceof PlaceSocket;
+        return socket.getClass() == Socket.class || socket instanceof PlaceSocket || socket instanceof CountedSocket;
     }
 
     /** {@code socket} has {@code place} from now on; false if it cannot keep one. */

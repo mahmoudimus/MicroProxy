@@ -662,6 +662,7 @@ class ServerConnection {
             close();
             return;
         }
+        saysIdle();
         if (!multiplexed() && !http2 && in != null) IdleSweeper.watch(this);
         if (expiry != null || limits.maxDurationNanos() == 0 || multiplexed() || http2) return;
         expiry = UpstreamConnectionLimits.schedule(() -> expire(limits),
@@ -801,6 +802,12 @@ class ServerConnection {
      * ({@code owner} null: a stream's, a forwarded {@code CONNECT}'s) is the exchange's alone.
      */
     Finish finish(Object owner, UpstreamConnectionLimits limits, boolean counted) {
+        Finish how = finished(owner, limits, counted);
+        if (how == Finish.KEPT) saysIdle();
+        return how;
+    }
+
+    private Finish finished(Object owner, UpstreamConnectionLimits limits, boolean counted) {
         idleLock.lock();
         try {
             if (closeWhenFinished) return Finish.CLOSE;
@@ -1039,6 +1046,54 @@ class ServerConnection {
     final void releaseCircuitBreakerSlot() {
         UpstreamCircuitBreakers.Slot slot = breakerSlot.getAndSet(null);
         if (slot != null) slot.release();
+    }
+
+    /** What its socket counts as among the file descriptors for clients; null for none, as on another connection's stream. */
+    private volatile DownstreamConnectionLimits.Server file;
+
+    DownstreamConnectionLimits.Server file() {
+        return file;
+    }
+
+    /** Takes {@code lock} within {@code nanos}; false if it is not to be had. */
+    static boolean lock(ReentrantLock lock, long nanos) {
+        try {
+            return lock.tryLock(nanos, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /** The connection runs over {@code transport}, and while it is idle it may be closed for another. */
+    void over(Socket transport) {
+        if (!(transport instanceof CountedSocket counted)) return;
+        counted.file.closeable(this::closeIfIdle);
+        file = counted.file;
+    }
+
+    /** Whoever needs the place of an idle connection may have this one's. Not under {@link #idleLock}, which that takes. */
+    private void saysIdle() {
+        DownstreamConnectionLimits.Server f = file;
+        if (f != null) f.idle();
+    }
+
+    /**
+     * Has the connection closed if no exchange has it: another needs its file descriptor. Whoever kept it, a client or the
+     * pool, cannot take it any more.
+     */
+    private boolean closeIfIdle(long nanos) {
+        if (!lock(idleLock, nanos)) return false;
+        try {
+            if (!idle || inExchange || closed.get()) return false;
+            idle = false;
+            retired.set(true);
+            owner = GIVEN_UP;
+        } finally {
+            idleLock.unlock();
+        }
+        closeAside();
+        return true;
     }
 
     /**
