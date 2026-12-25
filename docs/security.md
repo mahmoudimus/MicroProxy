@@ -157,6 +157,7 @@ that others use.
 - What a [preset](guides/protocol-policies.md) turns off is named setting by setting. A field that you set to its safe value yourself is not.
 - A trust manager or a `MitmManager` of your own is not looked into.
 - The list has the certificates and trust that the proxy saw as it started. Reading it asks nothing and reloads nothing.
+- A setting is named where it counts: a limit of HTTP/2 or HTTP/3 only if clients can speak it to the proxy.
 - `--allow-hosts` is not warned of: it says which sites to open, and all others stay closed, as without `--mitm`.
 
 </details>

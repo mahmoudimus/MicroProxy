@@ -463,8 +463,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " whose clients' QUIC goes to --transparent-quic-port");
         }
         checkTunnels(b);
-        checkClientCertificates(b);
-        this.seen = SecurityWarnings.Seen.of(b);
+        this.seen = SecurityWarnings.Seen.of(b, checkClientCertificates(b));
         this.http3Keys = b.http3 ? http3Keys(b) : null;
         this.http3ClientTrust = b.http3 && b.requiresClientCertificates()
                 ? http3ClientTrust(b.sslContextSource) : null;
@@ -1095,11 +1094,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /**
      * Refuses QUIC next to a TLS listener whose source requires client certificates by itself
      * ({@link SslContextSource#configure}), which only its TCP clients would then need, or may do so.
+     *
+     * @return the listener's TLS context as it was looked at, null without one
      */
-    private static void checkClientCertificates(DefaultHttpProxyServerBootstrap b) {
-        if (b.sslContextSource == null) return;
+    private static SSLContext checkClientCertificates(DefaultHttpProxyServerBootstrap b) {
+        if (b.sslContextSource == null) return null;
         SSLContext context = b.sslContextSource.getSslContext();
-        if (!b.http3 && b.transparentQuicPort < 0 || b.requiresClientCertificates()) return;
+        if (!b.http3 && b.transparentQuicPort < 0 || b.requiresClientCertificates()) return context;
         String configure = b.sslContextSource.getClass().getName() + ".configure";
         String instead = ": clients over QUIC (HTTP/3: withHttp3, --http3, http3; transparent QUIC:"
                 + " withTransparentQuicPort, --transparent-quic-port, transparent_quic_port) would be served without one."
@@ -1116,6 +1117,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (required) {
             throw new IllegalStateException(configure + " requires client certificates of TCP clients only" + instead);
         }
+        return context;
     }
 
     /**
@@ -1556,11 +1558,17 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** The largest request head a client may send, in whichever protocol. */
     static long requestHeadBytes(DefaultHttpProxyServerBootstrap b) {
         // (Limits sums and multiplies no figure so large that it could overflow.)
-        long most = (long) b.maxHeaderSize + b.maxInitialLineLength;
-        for (int version = 1; version <= 3; version++) {
-            most = Math.max(most, b.effectivePolicy(version).maxRequestHeadersKb().orElse(0) * 1024L);
-        }
-        return Math.max(most, Math.max(b.http2Options.maxHeaderListSize(), b.http3Options.maxFieldSectionSize()));
+        long most = 0;
+        for (int version = 1; version <= 3; version++) most = Math.max(most, requestHeadBytes(b, version));
+        return most;
+    }
+
+    /** The largest request head a client of HTTP major version {@code version} may send. */
+    static long requestHeadBytes(DefaultHttpProxyServerBootstrap b, int version) {
+        long most = Math.max((long) b.maxHeaderSize + b.maxInitialLineLength,
+                b.effectivePolicy(version).maxRequestHeadersKb().orElse(0) * 1024L);
+        return version == 1 ? most : Math.max(most, version == 2 ? b.http2Options.maxHeaderListSize()
+                : b.http3Options.maxFieldSectionSize());
     }
 
     /**

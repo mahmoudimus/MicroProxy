@@ -1420,7 +1420,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
 
     @Override
     public HttpProxyServerBootstrap withIdleConnectionTimeout(Duration idleConnectionTimeout) {
-        this.idleConnectionTimeout = idleConnectionTimeout == null ? Duration.ZERO : idleConnectionTimeout;
+        this.idleConnectionTimeout = idleConnectionTimeout == null ? Duration.ZERO : Durations.capped(idleConnectionTimeout);
         return this;
     }
 
@@ -1483,7 +1483,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withTlsHandshakeTimeout(Duration timeout) {
         if (timeout.isNegative()) throw new IllegalArgumentException("negative TLS handshake timeout");
-        this.tlsHandshakeTimeout = timeout;
+        this.tlsHandshakeTimeout = Durations.capped(timeout);
         return this;
     }
 
@@ -2214,7 +2214,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
 
     @Override
     public HttpProxyServerBootstrap withPoolIdleTimeout(Duration idleTimeout) {
-        this.poolIdleTimeout = idleTimeout;
+        this.poolIdleTimeout = Durations.capped(idleTimeout);
         return this;
     }
 
@@ -2240,7 +2240,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     private static Duration nonNegative(Duration d, String what) {
         Objects.requireNonNull(d, what);
         if (d.isNegative()) throw new IllegalArgumentException(what + " must not be negative: " + d);
-        return d;
+        return Durations.capped(d);
     }
 
     @Override
@@ -2266,7 +2266,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (Objects.requireNonNull(drainTime, "drainTime").isNegative()) {
             throw new IllegalArgumentException("the drain time must not be negative: " + drainTime);
         }
-        this.drainTime = drainTime;
+        this.drainTime = Durations.capped(drainTime);
         return this;
     }
 

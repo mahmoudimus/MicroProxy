@@ -130,8 +130,8 @@ class SecurityWarningsTest {
             warnsOf("allow_internal", b -> b.withDestinationPolicy(DestinationPolicy.builder().allow(blocks).build()));
         }
         warnsOf("connect_any_port", b -> b.withDestinationPolicy(DestinationPolicy.builder().connectPorts("1-65535").build()));
-        warnsOf("connect_udp_any_port",
-                b -> b.withDestinationPolicy(DestinationPolicy.builder().connectUdpPorts("1024-65535").build()));
+        warnsOf("connect_udp_any_port", b -> b.withConnectUdp(true)
+                .withDestinationPolicy(DestinationPolicy.builder().connectUdpPorts("1024-65535").build()));
         for (String[] hops : new String[][] {{"0.0.0.0/0"}, {"0.0.0.0/1", "128.0.0.0/1"}, {"::/0"}, {"2000::/3"},
                 {"0.0.0.0/1"}, {"128.0.0.0/1"}, {"64.0.0.0/2", "192.0.0.0/2"}, {"2000::/4"}, {"3000::/4"}, {"::ffff:0:0/96"}}) {
             warnsOf("trusted_proxies", b -> b.withTrustedProxies(hops));
@@ -142,8 +142,8 @@ class SecurityWarningsTest {
                 b -> b.withRequestDecompression(org.microproxy.RequestDecompression.builder().maxRatio(0).build()));
         warnsOf("strip_alt_svc_h3", b -> b.withTransparent(true).withAltSvcH3Stripping(false));
         warnsOf("connect_any_port", b -> b.withDestinationPolicy(DestinationPolicy.builder().connectAnyPort(true).build()));
-        warnsOf("connect_udp_any_port",
-                b -> b.withDestinationPolicy(DestinationPolicy.builder().connectUdpAnyPort(true).build()));
+        warnsOf("connect_udp_any_port", b -> b.withConnectUdp(true)
+                .withDestinationPolicy(DestinationPolicy.builder().connectUdpAnyPort(true).build()));
         warnsOf("connect_ip_literals",
                 b -> b.withDestinationPolicy(DestinationPolicy.builder().connectIpLiterals(true).build()));
         warnsOf("allow_chunked_length", b -> b.withAllowChunkedLength(true));
@@ -163,12 +163,12 @@ class SecurityWarningsTest {
         for (String[] crowd : new String[][] {{"0.0.0.0/0"}, {"0.0.0.0/1", "128.0.0.0/1"}, {"2000::/3"}}) {
             warnsOf("shared_client_addresses", b -> b.withSharedClientAddresses(crowd));
         }
-        warnsOf("ignore_hosts", b -> b.withIgnoreHosts("bank\\.test"));
+        warnsOf("ignore_hosts", b -> mitm(b).withIgnoreHosts("bank\\.test"));
         warnsOf("tcp_hosts", b -> b.withTcpHosts("bank\\.test"));
-        warnsOf("quic_hosts", b -> b.withQuicHosts("bank\\.test"));
+        warnsOf("quic_hosts", b -> mitm(b).withTransparent(true).withTransparentQuicPort(0).withQuicHosts("bank\\.test"));
         warnsOf("modify_headers", b -> b.withFiltersSource(org.microproxy.extras.ModifyHeaders.of("|~d ^bank|X-Tenant|a")));
         warnsOf("tls_protocols", b -> b.withTlsProtocols("TLSv1.2", "TLSv1.1"));
-        warnsOf("tls_handshake_timeout", b -> b.withTlsHandshakeTimeout(Duration.ZERO));
+        warnsOf("tls_handshake_timeout", b -> tls(b).withTlsHandshakeTimeout(Duration.ZERO));
         warnsOf("idle_connection_timeout", b -> b.withIdleConnectionTimeout(0));
         warnsOf("request_head_timeout", b -> b.withRequestHeadTimeout(Duration.ZERO));
         warnsOf("max_headers_count", b -> b.onAllProtocols(p -> p.maxHeadersCount(0)));
@@ -196,29 +196,6 @@ class SecurityWarningsTest {
         logged.clear();
         start(plain().withAuthenticateSslClients(true).withSslContextSource(new org.microproxy.tls.SelfSignedSslContextSource(true, true)));
         assertEquals(List.of("withAuthenticateSslClients"), warned());
-    }
-
-    /** Whoever reads the list, at any time, asks nobody anything: a certificate source may build or reload when asked. */
-    @Test
-    void theListAsksNothingOnceTheProxyRuns() throws Exception {
-        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
-        org.microproxy.SslContextSource own = new org.microproxy.tls.SelfSignedSslContextSource(true, true);
-        CertificateAuthority ca = CertificateAuthority.generate("Test CA");
-        HttpProxyServer server = start(plain().withAuthenticateSslClients(true).withSslContextSource(() -> {
-            asked.incrementAndGet();
-            return own.getSslContext();
-        }).withManInTheMiddle(new CertificateAuthorityMitmManager(ca, SslContexts.trustAll()) {
-            @Override
-            public SSLContext serverSslContext(String host, int port) {
-                asked.incrementAndGet();
-                return super.serverSslContext(host, port);
-            }
-        }));
-        List<String> all = List.of("mitm_trust_all", "withAuthenticateSslClients");
-        assertEquals(all, warned());
-        int before = asked.get();
-        for (int i = 0; i < 3; i++) assertEquals(all, dumped(server).stream().map(m -> m.get("setting")).toList());
-        assertEquals(before, asked.get());
     }
 
     /** Passwords and tokens that cross a network in clear text, whoever asks for them. */
@@ -252,28 +229,30 @@ class SecurityWarningsTest {
     /** A limit that is so high that nobody reaches it is none, whether an option or a program sets it. */
     @Test
     void limitsThatAreNoneAreWarnedOf() {
-        warnsOf("stream_idle_timeout", b -> b.withStreamIdleTimeout(Duration.ZERO));
-        warnsOf("stream_idle_timeout", b -> b.onHttp3(p -> p.streamIdleTimeout(Duration.ZERO)));
+        warnsOf("stream_idle_timeout", b -> tls(b).withStreamIdleTimeout(Duration.ZERO));
+        warnsOf("stream_idle_timeout", b -> http3(b, h -> { }).onHttp3(p -> p.streamIdleTimeout(Duration.ZERO)));
         warnsOf("connect_timeout", b -> b.withConnectTimeout(0));
         warnsOf("max_request_headers_kb", b -> b.withMaxRequestHeadersKb(8192));
         warnsOf("max_request_headers_kb", b -> b.withMaxHeaderSize(1 << 30));
         warnsOf("max_request_headers_kb", b -> b.withMaxInitialLineLength(Integer.MAX_VALUE));
         warnsOf("max_request_headers_kb",
-                b -> b.withHttp2Options(org.microproxy.Http2Options.builder().maxHeaderListSize(1 << 30).build()));
+                b -> tls(b).withHttp2Options(org.microproxy.Http2Options.builder().maxHeaderListSize(1 << 30).build()));
         warnsOf("http2_max_concurrent_streams",
-                b -> b.withHttp2Options(org.microproxy.Http2Options.builder().maxConcurrentStreams(1_000_000).build()));
-        warnsOf("Http2Options", b -> b.withHttp2Options(org.microproxy.Http2Options.builder().maxRapidResets(1_000_000).build()));
-        warnsOf("Http2Options", b -> b.withHttp2Options(org.microproxy.Http2Options.builder().connectionWindowSize(1 << 30).build()));
+                b -> tls(b).withHttp2Options(org.microproxy.Http2Options.builder().maxConcurrentStreams(1_000_000).build()));
+        warnsOf("Http2Options", b -> tls(b).withHttp2Options(org.microproxy.Http2Options.builder().maxRapidResets(1_000_000).build()));
+        warnsOf("Http2Options", b -> tls(b).withHttp2Options(org.microproxy.Http2Options.builder().connectionWindowSize(1 << 30).build()));
         // (A short window counts as few as a high limit.)
-        warnsOf("Http2Options", b -> b.withHttp2Options(org.microproxy.Http2Options.builder().rateWindow(Duration.ofMillis(1)).build()));
+        warnsOf("Http2Options", b -> tls(b).withHttp2Options(org.microproxy.Http2Options.builder().rateWindow(Duration.ofMillis(1)).build()));
         warnsOf("http3_max_concurrent_streams", b -> http3(b, h -> h.maxConcurrentStreams(1_000_000)));
         warnsOf("Http3Options", b -> http3(b, h -> h.maxUnknownFrames(1_000_000)));
         warnsOf("masque_max_udp_flows", b -> http3(b, h -> h.connectUdpMaxFlows(10_000_000, 10_000_000)).withConnectUdp(true));
-        warnsOf("withMaxWebSocketMessageSize", b -> b.withMaxWebSocketMessageSize(Integer.MAX_VALUE));
-        warnsOf("withMaxWebSocketFrameBufferSize", b -> b.withMaxWebSocketFrameBufferSize(Integer.MAX_VALUE));
+        warnsOf("withMaxWebSocketMessageSize", b -> b.withMaxWebSocketMessageSize(Integer.MAX_VALUE)
+                .withFiltersSource(org.microproxy.extras.ModifyHeaders.of("|~all|X-Fine|a")));
+        warnsOf("withMaxWebSocketFrameBufferSize", b -> b.withMaxWebSocketFrameBufferSize(Integer.MAX_VALUE)
+                .withFiltersSource(org.microproxy.extras.ModifyHeaders.of("|~all|X-Fine|a")));
         warnsOf("decompress_requests_max_bytes", b -> b.withRequestDecompression(
                 org.microproxy.RequestDecompression.builder().maxDecompressedBytes(1L << 40).build()));
-        start(plain().withMaxRequestHeadersKb(512).withStreamIdleTimeout(Duration.ofMinutes(5))
+        start(tls(plain()).withMaxRequestHeadersKb(512).withStreamIdleTimeout(Duration.ofMinutes(5))
                 .withHttp2Options(org.microproxy.Http2Options.builder().maxConcurrentStreams(1000).maxPings(1000).build())
                 .withMaxWebSocketMessageSize(64 << 20));
         assertEquals(List.of(), warned(), "more than the defaults, and still limits");
@@ -319,6 +298,194 @@ class SecurityWarningsTest {
         }
     }
 
+    /** Whatever the list trips over, the proxy starts, or does not start at all: it never half does. */
+    @Test
+    void theWarningsKeepNoProxyFromStarting() throws Exception {
+        HttpProxyServer server = start(plain());
+        DefaultHttpProxyServer broken = (DefaultHttpProxyServer) server;
+        broken.config.tlsProtocols = null; // (No setter takes it: some state that nobody thought of.)
+        SecurityWarnings.log(broken);
+        assertEquals(List.of("security_warnings"), dumped(server).stream().map(m -> m.get("setting")).toList());
+        assertEquals(1, logged.size());
+        assertTrue(new java.util.logging.SimpleFormatter().formatMessage(logged.get(0)).contains("NullPointerException"));
+    }
+
+    /** Nor does a logger that fails, whatever the program logs with. */
+    @Test
+    void aLoggerThatFailsKeepsNoProxyFromStarting() throws Exception {
+        Handler broken = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                throw new IllegalStateException("no log today");
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        logger.addHandler(broken);
+        try {
+            HttpProxyServer server = start(plain().withAllowTrace(true).withAllowChunkedLength(true));
+            assertEquals(org.microproxy.ServerState.LIVE, server.state());
+        } finally {
+            logger.removeHandler(broken);
+        }
+        assertEquals(List.of("allow_chunked_length", "allow_trace"), warned(), "each is tried");
+    }
+
+    /** What a duration's conversion to nanoseconds cannot hold is as long as anybody waits. */
+    @Test
+    void durationsWithoutEndAreNoTrouble() throws Exception {
+        Duration endless = Duration.ofSeconds(Long.MAX_VALUE);
+        HttpProxyServerBootstrap b = plain().withSslContextSource(new org.microproxy.tls.SelfSignedSslContextSource()).withHttp3(true)
+                .withReverseProxy("http://127.0.0.1:1").withSharedServerConnectionPool(true)
+                .withHttp2Options(org.microproxy.Http2Options.builder().rateWindow(endless).settingsAckTimeout(endless).build())
+                .withHttp3Options(Http3Options.builder().rateWindow(endless).upstreamHandshakeTimeout(endless)
+                        .upstreamFailureTimeout(endless).altSvcMaxAge(endless).transparentRelayIdleTimeout(endless)
+                        .transparentPendingTimeout(endless).connectUdpIdleTimeout(endless).connectUdpReleaseWait(endless).build())
+                .withIdleConnectionTimeout(endless).withTlsHandshakeTimeout(endless).withRequestHeadTimeout(endless)
+                .withMaxConnectionDuration(endless).withDrainTimeout(endless).withRequestTimeout(endless).withStreamIdleTimeout(endless)
+                .withMaxStreamDuration(endless).withPoolIdleTimeout(endless).withUpstreamMaxConnectionDuration(endless)
+                .withUpstreamDrainTimeout(endless);
+        HttpProxyServer server = start(b);
+        for (java.net.http.HttpClient.Version version : java.net.http.HttpClient.Version.values()) {
+            try (java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder().version(version).sslContext(SslContexts.trustAll())
+                    .build()) {
+                assertEquals(502, client.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://localhost:"
+                        + server.getListenAddress().getPort() + "/")).build(), java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode(),
+                        version.toString());
+            }
+        }
+        assertFalse(warned().contains("security_warnings"), logged.toString());
+        // (Not each is used by these requests.)
+        for (Object settings : List.of(b.withDrainTime(endless), ((DefaultHttpProxyServerBootstrap) b).http2Options,
+                ((DefaultHttpProxyServerBootstrap) b).http3Options)) {
+            int durations = 0;
+            for (java.lang.reflect.Field f : settings.getClass().getDeclaredFields()) {
+                if (f.getType() != Duration.class) continue;
+                f.setAccessible(true);
+                assertTrue(((Duration) f.get(settings)).toNanos() > 0, f.getName());
+                durations++;
+            }
+            assertTrue(durations >= 2, settings.getClass().getName());
+        }
+    }
+
+    /** A manager of the program's own may choose by the server it is asked for, and is asked for none here. */
+    @Test
+    void onlyOurOwnCertificatesAreAskedAndOnce() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger source = new java.util.concurrent.atomic.AtomicInteger();
+        List<String> asked = new CopyOnWriteArrayList<>();
+        org.microproxy.SslContextSource own = new org.microproxy.tls.SelfSignedSslContextSource(true, true);
+        HttpProxyServer server = start(plain().withAuthenticateSslClients(true).withSslContextSource(() -> {
+            source.incrementAndGet();
+            return own.getSslContext();
+        }).withManInTheMiddle(new CertificateAuthorityMitmManager(CertificateAuthority.generate("Test CA"), SslContexts.trustAll()) {
+            @Override
+            public SSLContext serverSslContext(String host, int port) {
+                asked.add(host);
+                return super.serverSslContext(host, port);
+            }
+        }));
+        assertEquals(1, source.get());
+        assertEquals(List.of(), asked);
+        assertEquals(List.of("withAuthenticateSslClients"), warned());
+        // (Nor does whoever reads the list later.)
+        for (int i = 0; i < 3; i++) assertEquals(1, dumped(server).size());
+        assertEquals(1, source.get());
+    }
+
+    private static HttpProxyServerBootstrap tls(HttpProxyServerBootstrap b) {
+        return b.withSslContextSource(new org.microproxy.tls.SelfSignedSslContextSource());
+    }
+
+    private static HttpProxyServerBootstrap mitm(HttpProxyServerBootstrap b) {
+        return b.withManInTheMiddle(new CertificateAuthorityMitmManager(CertificateAuthority.generate("Test CA")));
+    }
+
+    /** Settings that are weak wherever they count, and none that depends on nothing. */
+    private static HttpProxyServerBootstrap weakEverywhere() {
+        return plain().onAllProtocols(p -> p.maxHeadersCount(0).streamIdleTimeout(Duration.ZERO).filterConnectAnswer(false)
+                        .servePlainHttpAfterConnect(false).headersWithUnderscoresAction(org.microproxy.HeadersWithUnderscoresAction.ALLOW))
+                .withRequestHeadTimeout(Duration.ZERO).withAllowChunkedLength(true).withHalfClosedClients(true)
+                .withTlsHandshakeTimeout(Duration.ZERO).withNormalizePath(true).withMergeSlashes(true)
+                .withHttp2Options(org.microproxy.Http2Options.builder().maxConcurrentStreams(1_000_000).maxHeaderListSize(1 << 30).build())
+                .withHttp3Options(Http3Options.builder().maxConcurrentStreams(1_000_000).maxUnknownFrames(10_000_000)
+                        .transparentMaxBufferedBytes(1L << 40).connectUdpMaxFlows(10_000_000, 10_000_000).zeroRtt(true).build())
+                .withDestinationPolicy(DestinationPolicy.builder().connectAnyPort(true).connectUdpAnyPort(true).connectIpLiterals(true).build())
+                .withIgnoreHosts("bank\\.test").withTcpHosts("bank\\.test").withQuicHosts("bank\\.test")
+                .withMaxWebSocketMessageSize(Integer.MAX_VALUE);
+    }
+
+    private void judges(String kind, Consumer<HttpProxyServerBootstrap> listener, String... expected) {
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) weakEverywhere();
+        listener.accept(b);
+        List<String> said = new ArrayList<>();
+        for (SecurityWarnings.Warning w : SecurityWarnings.of(b, SecurityWarnings.Seen.of(b))) {
+            String protocols = w.allows().startsWith("from HTTP/") ? w.allows().substring(5, w.allows().indexOf(" clients")) : "";
+            String names = w.allows().contains("(no limit: ") ? w.allows().replaceAll(".*\\(no limit: (.*)\\)", "$1") : "";
+            said.add(w.setting() + (protocols + names).replace("HTTP/", "=").replace(", ", ""));
+        }
+        assertEquals(java.util.Set.of(expected), new java.util.TreeSet<>(said), kind);
+    }
+
+    /** A setting is judged where it counts: a limit of a protocol that nobody can speak to the proxy is no weakness. */
+    @Test
+    void whatIsOffIsNotJudged() throws Exception {
+        CertificateAuthority ca = CertificateAuthority.generate("Test CA");
+        Consumer<HttpProxyServerBootstrap> mitm = b -> b.withManInTheMiddle(new CertificateAuthorityMitmManager(ca));
+        SSLContext tunnelTls = ca.serverContext("localhost");
+        String[] forward = {"connect_any_port", "connect_ip_literals", "tcp_hosts"};
+        String[] http1 = {"request_head_timeout=1", "allow_chunked_length", "half_closed_clients"};
+        judges("HTTP/1 only", b -> { }, all(forward, http1, "max_headers_count=1", "filter_connect_answer=1"));
+        // (The handshake of SOCKS, and the ClientHello that a transparent client begins with, have TLS's time.)
+        judges("SOCKS", b -> b.withSocksServer(true), all(forward, http1, "max_headers_count=1", "filter_connect_answer=1",
+                "tls_handshake_timeout"));
+        judges("transparent", b -> b.withTransparent(true), all(forward, http1, "max_headers_count=1", "filter_connect_answer=1",
+                "tls_handshake_timeout"));
+        judges("HTTP/2 only", b -> b.withHttp2CleartextOnly(true), all(forward, "max_headers_count=2", "filter_connect_answer=2",
+                "stream_idle_timeout=2", "max_request_headers_kb", "http2_max_concurrent_streamsstreams"));
+        // (Inside a CONNECT stream that is opened, a client may speak HTTP/1.)
+        judges("HTTP/2 only, interception", mitm.andThen(b -> b.withHttp2CleartextOnly(true)), all(forward, http1, "max_headers_count=1=2",
+                "filter_connect_answer=1=2", "stream_idle_timeout=2", "max_request_headers_kb", "http2_max_concurrent_streamsstreams",
+                "serve_plain_http_after_connect=1=2", "tls_handshake_timeout", "ignore_hosts"));
+        // (QUIC that is not opened is relayed: its limits count, and those of the HTTP/3 in it do not.)
+        judges("transparent QUIC that is relayed", b -> b.withTransparent(true).withTransparentQuicPort(0), all(forward, http1,
+                "max_headers_count=1", "filter_connect_answer=1", "tls_handshake_timeout", "Http3OptionstransparentMaxBufferedBytes"));
+        judges("interception", mitm, all(forward, http1, "max_headers_count=1=2", "filter_connect_answer=1=2", "stream_idle_timeout=2",
+                "serve_plain_http_after_connect=1=2", "tls_handshake_timeout", "max_request_headers_kb", "http2_max_concurrent_streamsstreams",
+                "ignore_hosts"));
+        judges("interception, HTTP/1 only", mitm.andThen(b -> b.withHttp2(false)), all(forward, http1, "max_headers_count=1",
+                "filter_connect_answer=1", "serve_plain_http_after_connect=1", "tls_handshake_timeout", "ignore_hosts"));
+        judges("TLS and HTTP/3", (b -> tls(b).withHttp3(true)), all(forward, http1, "max_headers_count=1=2=3",
+                "filter_connect_answer=1=2=3", "stream_idle_timeout=2=3", "tls_handshake_timeout", "max_request_headers_kb",
+                "http2_max_concurrent_streamsstreams", "http3_max_concurrent_streamsstreams", "Http3OptionsmaxUnknownFrames", "http3_0rtt"));
+        judges("transparent QUIC", mitm.andThen(b -> b.withTransparent(true).withHttp2(false).withTransparentQuicPort(0)), all(forward, http1,
+                "max_headers_count=1=3", "filter_connect_answer=1=3", "serve_plain_http_after_connect=1=3", "stream_idle_timeout=3",
+                "tls_handshake_timeout", "http3_max_concurrent_streamsstreams", "Http3OptionsmaxUnknownFramestransparentMaxBufferedBytes",
+                "http3_0rtt", "ignore_hosts", "quic_hosts"));
+        judges("CONNECT-UDP", (b -> tls(b).withHttp2(false).withConnectUdp(true)), all(forward, http1, "max_headers_count=1",
+                "filter_connect_answer=1", "tls_handshake_timeout", "masque_max_udp_flowsflowsflows of a connection", "connect_udp_any_port"));
+        judges("reverse", b -> b.withReverseProxy("http://origin.test"), all(http1, "max_headers_count=1"));
+        judges("relay", b -> b.withRelay(RelayOptions.builder().tunnelPort(0).tls(() -> tunnelTls)
+                .authenticator(TunnelTokens.parse("docs=t0ken-1", "test")).backendAccess(Map.of("docs", RelayOptions.Access.PUBLIC)).build()),
+                all(http1, "max_headers_count=1", "tls_handshake_timeout"));
+        judges("agent", b -> b.withAgent(org.microproxy.AgentOptions.builder().relay(java.net.URI.create("https://relay.test")).backend("docs")
+                .token(() -> "t0ken").target(org.microproxy.ReverseProxyMode.parse("http://127.0.0.1:1")).build()),
+                all(http1, "max_headers_count=1=2", "stream_idle_timeout=2", "http2_max_concurrent_streamsstreams",
+                        "max_request_headers_kb"));
+    }
+
+    private static String[] all(String[] more, String... settings) {
+        return java.util.stream.Stream.concat(java.util.Arrays.stream(more), java.util.Arrays.stream(settings)).toArray(String[]::new);
+    }
+
+    private static String[] all(String[] more, String[] others, String... settings) {
+        return all(all(more, others), settings);
+    }
+
     /** Neither hides the other, though each makes the other worse. */
     @Test
     void twoWeakSettingsAreTwoLines() {
@@ -329,7 +496,7 @@ class SecurityWarningsTest {
     /** Each rule that somebody else's server can be found by is a line of its own, but none twice, nor again for a clone. */
     @Test
     void eachLooseRuleIsALineThatNamesItsPattern() {
-        HttpProxyServer first = start(plain().withIgnoreHosts("bank\\.test", "shop\\.test", "bank\\.test", "^fine\\.test:443$"));
+        HttpProxyServer first = start(mitm(plain()).withIgnoreHosts("bank\\.test", "shop\\.test", "bank\\.test", "^fine\\.test:443$"));
         assertEquals(List.of("ignore_hosts", "ignore_hosts"), warned());
         assertEquals(2, dumped(first).size(), "nor in the dump: " + dumped(first));
         String line = new java.util.logging.SimpleFormatter().formatMessage(logged.get(1));
@@ -361,12 +528,12 @@ class SecurityWarningsTest {
     @Test
     void theListComesFromTheSettingsAloneAndChangesNothing() {
         DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) plain().withAllowTrace(true).withAdminInsecure(true)
-                .withAdmin(new InetSocketAddress("0.0.0.0", 0)).withIgnoreHosts("bank\\.test");
+                .withAdmin(new InetSocketAddress("0.0.0.0", 0)).withTcpHosts("bank\\.test");
         List<SecurityWarnings.Warning> first = SecurityWarnings.of(b, SecurityWarnings.Seen.of(b));
         assertEquals(first, SecurityWarnings.of(b, SecurityWarnings.Seen.of(b)));
         assertEquals(List.of(), warned());
         HttpProxyServer server = start(b);
-        assertEquals(List.of("allow_trace", "admin_insecure", "ignore_hosts"), warned(), "none was taken for told");
+        assertEquals(List.of("allow_trace", "admin_insecure", "tcp_hosts"), warned(), "none was taken for told");
         assertEquals(first.stream().map(SecurityWarnings.Warning::key).toList(),
                 SecurityWarnings.of((DefaultHttpProxyServer) server).stream().map(SecurityWarnings.Warning::key).toList());
     }
@@ -469,25 +636,25 @@ class SecurityWarningsTest {
 
     /** What the option for a predecessor's behaviour restores, each on its own, and not what the operator set safe. */
     @Test
-    void compatibilityNamesEachProtectionItTakesAway() {
-        start(plain().withLittleProxyCompatibility(true));
+    void compatibilityNamesEachProtectionItTakesAway() throws Exception {
+        start(mitm(plain()).withLittleProxyCompatibility(true));
         assertEquals(List.of("max_headers_count", "serve_plain_http_after_connect", "filter_connect_answer"), warned());
         logged.clear();
-        start(plain().onHttp1(p -> p.preset(ProtocolPolicy.littleProxy())));
+        start(mitm(plain()).onHttp1(p -> p.preset(ProtocolPolicy.littleProxy())));
         assertEquals(List.of("max_headers_count", "serve_plain_http_after_connect", "filter_connect_answer"), warned());
         logged.clear();
-        start(plain().withLittleProxyCompatibility(true)
+        start(mitm(plain()).withLittleProxyCompatibility(true)
                 .onHttp1(p -> p.maxHeadersCount(100).servePlainHttpAfterConnect(true)));
         assertEquals(List.of("filter_connect_answer"), warned());
         logged.clear();
-        start(plain().withLittleProxyCompatibility(true).onAllProtocols(p -> p.preset(ProtocolPolicy.defaults())));
+        start(mitm(plain()).withLittleProxyCompatibility(true).onAllProtocols(p -> p.preset(ProtocolPolicy.defaults())));
         assertEquals(List.of(), warned());
     }
 
     /** One line for a setting, whichever and however many protocols it is set for; the line says which. */
     @Test
     void aSettingOfSeveralProtocolsIsOneLineThatNamesThem() {
-        start(plain().onHttp2(p -> p.maxHeadersCount(0)).onHttp3(p -> p.maxHeadersCount(0)));
+        start(http3(plain(), h -> { }).onHttp2(p -> p.maxHeadersCount(0)).onHttp3(p -> p.maxHeadersCount(0)));
         assertEquals(List.of("max_headers_count"), warned());
         String line = new java.util.logging.SimpleFormatter().formatMessage(logged.get(0));
         assertTrue(line.contains("HTTP/2") && line.contains("HTTP/3") && !line.contains("HTTP/1"), line);

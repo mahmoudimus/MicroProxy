@@ -1494,7 +1494,7 @@ public final class RelayOptions {
         private static Duration positive(Duration d, String what) {
             Objects.requireNonNull(d, what);
             if (!d.isPositive()) throw new IllegalArgumentException(what + " must be positive: " + d);
-            return d;
+            return org.microproxy.impl.Durations.capped(d);
         }
     }
 

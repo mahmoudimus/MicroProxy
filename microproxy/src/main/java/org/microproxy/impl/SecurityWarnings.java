@@ -70,16 +70,25 @@ final class SecurityWarnings {
     record Seen(boolean publicClientCa, boolean anyClientCertificate, boolean trustsEveryServer) {
 
         /**
-         * Asks the objects of {@code b}. A server does as it is made. For settings that no proxy runs with
-         * yet, take the {@link DefaultHttpProxyServer#seen} of the one that does, if they have the same
-         * certificate source and MITM manager, else ask here before they are used.
+         * Asks the objects of {@code b}. For settings that no proxy runs with yet: one that runs has asked
+         * ({@link DefaultHttpProxyServer#seen}), which holds for others too that have the same certificate
+         * source, with files that did not change, and the same MITM manager.
          */
         static Seen of(DefaultHttpProxyServerBootstrap b) {
+            return of(b, b.sslContextSource == null ? null : b.sslContextSource.getSslContext());
+        }
+
+        /**
+         * What a server knows as it is made.
+         *
+         * @param context what {@code b}'s certificate source gave, null without one: it is not asked again
+         */
+        static Seen of(DefaultHttpProxyServerBootstrap b, javax.net.ssl.SSLContext context) {
             boolean certificates = b.requiresClientCertificates();
             boolean publicCa = certificates && b.sslContextSource instanceof org.microproxy.tls.CertificateFiles files
                     && files.clientCaIsPublic();
             return new Seen(publicCa, certificates && !publicCa
-                    && SslContexts.trustsAll(SslContexts.trustManagerOf(b.sslContextSource.getSslContext())),
+                    && SslContexts.trustsAll(SslContexts.trustManagerOf(context)),
                     SecurityWarnings.trustsEveryServer(b));
         }
     }
@@ -89,11 +98,27 @@ final class SecurityWarnings {
     /** Logs the warnings of {@code server}, but for those a server it is a clone of has logged. */
     static void log(DefaultHttpProxyServer server) {
         Set<String> told = server.config.securityWarningsTold;
-        for (Warning w : of(server)) {
-            if (told.add(w.key())) {
+        for (Warning w : list(server)) {
+            if (!told.add(w.key())) continue;
+            try {
                 LOG.log(Level.WARNING, server.name + " security warning setting=" + w.setting() + " allows: " + w.allows()
                         + ". To restore the protection: " + w.restore());
+            } catch (RuntimeException | StackOverflowError e) {
+                // (A logger that fails: the proxy serves already, and /config_dump has the line.)
             }
+        }
+    }
+
+    /**
+     * {@return what {@code server}'s settings weaken} It never fails: a proxy that serves is not to stop, or
+     * its start to be undone by half, for what is only said of it. That the list could not be made is said.
+     */
+    static List<Warning> list(DefaultHttpProxyServer server) {
+        try {
+            return of(server);
+        } catch (RuntimeException | StackOverflowError e) {
+            return List.of(new Warning("security_warnings", "it is not known what the settings allow, as looking at them failed: " + e,
+                    "report this, please"));
         }
     }
 
@@ -134,13 +159,13 @@ final class SecurityWarnings {
                     + " connections must have: whoever reaches the UDP port goes round the load balancer",
                     "leave out --quic-without-proxy-protocol, and turn QUIC off here"));
         }
-        destinations(b.destinationPolicy, b.reverseProxy != null || b.reverseRoutes != null || b.relay != null, out);
-        if (seen.trustsEveryServer()) {
+        destinations(b, out);
+        if (seen.trustsEveryServer() && b.relay == null) {
             out.add(new Warning("mitm_trust_all", "whoever is on the way to a server can pose as it, and read and change"
                     + " what clients send and get", "leave out --mitm-trust-all; for a private CA use"
                     + " SslContexts.systemDefaultPlus"));
         }
-        if (b.effectivePolicy(1).allowChunkedLength().orElse(false)) {
+        if (on(b, 1) && b.effectivePolicy(1).allowChunkedLength().orElse(false)) {
             out.add(new Warning("allow_chunked_length", "a request with both Transfer-Encoding and Content-Length passes, which"
                     + " a server or proxy in front that reads it otherwise takes for two (request smuggling)",
                     "leave out --allow-chunked-length"));
@@ -168,7 +193,7 @@ final class SecurityWarnings {
             out.add(new Warning("withAuthenticateSslClients", "any client can make a certificate that the listener lets in, as"
                     + " its SSLContext trusts every one", "an SSLContext that trusts the clients' CA alone"));
         }
-        if (b.http3Options.zeroRtt() && (b.http3 || b.transparentQuicPort >= 0 || b.http3Options.connectUdpInterceptQuic())) {
+        if (b.http3Options.zeroRtt() && on(b, 3)) {
             out.add(new Warning("http3_0rtt", "whoever records a client's first packets can send its GET, HEAD and OPTIONS"
                     + " requests again", "leave out --http3-0rtt"));
         }
@@ -215,9 +240,10 @@ final class SecurityWarnings {
             out.add(new Warning("tls_protocols", "connections with " + String.join(", ", oldTls) + ", whose known weaknesses let"
                     + " somebody on the way attack them", "--tls-protocols TLSv1.3,TLSv1.2"));
         }
-        if (b.tlsHandshakeTimeout.isZero()) {
+        if (b.tlsHandshakeTimeout.isZero() && (b.sslContextSource != null || b.mitmManager != null || b.relay != null
+                || b.transparent || b.socksServer || b.socksDetection)) {
             out.add(new Warning("tls_handshake_timeout", "a client can hold a connection for good by not finishing its TLS"
-                    + " handshake", "--tls-handshake-timeout 10000"));
+                    + " or SOCKS handshake", "--tls-handshake-timeout 10000"));
         }
         if (b.idleConnectionTimeout.isZero()) {
             out.add(new Warning("idle_connection_timeout", "a client can hold connections for good without sending anything",
@@ -259,14 +285,17 @@ final class SecurityWarnings {
             out.add(new Warning("connect_timeout", "a client can hold as many requests as it likes for minutes, with servers that do"
                     + " not answer", "--connect-timeout " + DefaultHttpProxyServerBootstrap.CONNECT_TIMEOUT_MILLIS));
         }
-        long head = DefaultHttpProxyServer.requestHeadBytes(b);
+        long head = 0;
+        for (int version = 1; version <= 3; version++) {
+            if (on(b, version)) head = Math.max(head, DefaultHttpProxyServer.requestHeadBytes(b, version));
+        }
         if (head > MAX_HEAD_BYTES) {
             out.add(new Warning("max_request_headers_kb", "a request may have " + (head >> 10) + " KB of header fields, which the"
                     + " proxy holds in memory before anything judges it", "--max-request-headers-kb of 1024 at most, and as much for"
                     + " withMaxHeaderSize, withMaxInitialLineLength and the header limits of Http2Options and Http3Options"));
         }
         org.microproxy.Http2Options h2 = b.http2Options;
-        if (!Boolean.FALSE.equals(b.http2)) {
+        if (on(b, 2)) {
             none(out, "http2_max_concurrent_streams", "a client can run any number of requests at once on one connection",
                     "--http2-max-streams 100", "streams", h2.maxConcurrentStreams(), 100);
             double a = windows(h2.rateWindow());
@@ -277,29 +306,36 @@ final class SecurityWarnings {
                     "maxWindowUpdates", h2.maxWindowUpdates() * a, 10_000, "maxEmptyFrames", h2.maxEmptyFrames() * a, 1000);
         }
         org.microproxy.Http3Options h3 = b.http3Options;
-        if (b.http3 || b.transparentQuicPort >= 0) {
+        List<Object> limits = new ArrayList<>();
+        if (on(b, 3)) {
             none(out, "http3_max_concurrent_streams", "a client can run any number of requests at once on one connection",
                     "--http3-max-streams 100", "streams", h3.maxConcurrentStreams(), 100);
             double a = windows(h3.rateWindow());
-            none(out, "Http3Options", "clients can fill the proxy's memory, or keep it busy with frames and flows that cost it more"
-                    + " than them", "its defaults", "streamReceiveWindow", h3.streamReceiveWindow(), 256 * 1024,
-                    "connectionReceiveWindow", h3.connectionReceiveWindow(), 1024 * 1024, "maxUnknownFrames", h3.maxUnknownFrames() * a, 1000,
-                    "maxUnknownStreams", h3.maxUnknownStreams() * a, 100, "maxRapidResets", h3.maxRapidResets() * a, 100,
-                    "transparentMaxPending", h3.transparentMaxPending(), 1024, "transparentMaxPendingPerSource",
-                    h3.transparentMaxPendingPerSource(), 32, "transparentMaxRelayFlows", h3.transparentMaxRelayFlows(), 4096,
-                    "transparentMaxRelayFlowsPerSource", h3.transparentMaxRelayFlowsPerSource(), 256, "transparentMaxBufferedBytes",
-                    h3.transparentMaxBufferedBytes(), 8 << 20);
+            limits.addAll(List.of("streamReceiveWindow", h3.streamReceiveWindow(), 256 * 1024, "connectionReceiveWindow",
+                    h3.connectionReceiveWindow(), 1024 * 1024, "maxUnknownFrames", h3.maxUnknownFrames() * a, 1000));
+            limits.addAll(List.of("maxUnknownStreams", h3.maxUnknownStreams() * a, 100, "maxRapidResets", h3.maxRapidResets() * a, 100));
         }
+        if (b.transparentQuicPort >= 0) {
+            limits.addAll(List.of("transparentMaxPending", h3.transparentMaxPending(), 1024, "transparentMaxPendingPerSource",
+                    h3.transparentMaxPendingPerSource(), 32, "transparentMaxRelayFlows", h3.transparentMaxRelayFlows(), 4096));
+            limits.addAll(List.of("transparentMaxRelayFlowsPerSource", h3.transparentMaxRelayFlowsPerSource(), 256,
+                    "transparentMaxBufferedBytes", h3.transparentMaxBufferedBytes(), 8 << 20));
+        }
+        none(out, "Http3Options", "clients can fill the proxy's memory, or keep it busy with frames and flows that cost it more than"
+                + " them", "its defaults", limits.toArray());
         if (b.connectUdp) {
             none(out, "masque_max_udp_flows", "clients can open any number of UDP flows, each with a socket and memory of its own",
                     "--masque-max-udp-flows 4096", "flows", h3.connectUdpMaxFlows(), 4096, "flows of a connection",
                     h3.connectUdpMaxFlowsPerConnection(), 64, "queued datagrams", h3.connectUdpMaxQueued(), 128, "queued bytes",
                     h3.connectUdpMaxQueuedBytes(), 512 * 1024);
         }
-        none(out, "withMaxWebSocketFrameBufferSize", "a client or server can fill the proxy's memory with one WebSocket frame, where a"
-                + " filter reads them", "its default, 1 MiB", "bytes", b.maxWebSocketFrameBufferSize, 1 << 20);
-        none(out, "withMaxWebSocketMessageSize", "a client or server can fill the proxy's memory with one WebSocket message, also with a"
-                + " small one that inflates, where a filter reads them", "its default, 16 MiB", "bytes", b.maxWebSocketMessageSize, 16 << 20);
+        // (A proxy without a filter passes frames on as they come.)
+        if (b.filtersSource.getClass() != org.microproxy.HttpFiltersSourceAdapter.class) {
+            none(out, "withMaxWebSocketFrameBufferSize", "a client or server can fill the proxy's memory with one WebSocket frame, where a"
+                    + " filter reads them", "its default, 1 MiB", "bytes", b.maxWebSocketFrameBufferSize, 1 << 20);
+            none(out, "withMaxWebSocketMessageSize", "a client or server can fill the proxy's memory with one WebSocket message, also with a"
+                    + " small one that inflates, where a filter reads them", "its default, 16 MiB", "bytes", b.maxWebSocketMessageSize, 16 << 20);
+        }
         if (b.requestDecompression != null) {
             none(out, "decompress_requests_max_bytes", "a small body may decompress to more than the proxy has memory for",
                     "leave out --decompress-requests-max-bytes", "bytes", b.requestDecompression.maxDecompressedBytes(),
@@ -370,13 +406,41 @@ final class SecurityWarnings {
     /** The rules for servers by name that also find one that somebody else can name. */
     private static void looseServers(DefaultHttpProxyServerBootstrap b, List<Warning> out) {
         List<LooseServerRules.Loose> loose = new ArrayList<>(LooseServerRules.of(b.filtersSource));
-        loose.addAll(LooseServerRules.ofIgnoredHosts(b.ignoreHosts));
-        loose.addAll(LooseServerRules.ofTcpHosts("tcp_hosts", b.tcpHosts));
-        loose.addAll(LooseServerRules.ofTcpHosts("quic_hosts", b.quicHosts));
+        if (intercepts(b)) loose.addAll(LooseServerRules.ofIgnoredHosts(b.ignoreHosts));
+        if (opensTunnels(b)) loose.addAll(LooseServerRules.ofTcpHosts("tcp_hosts", b.tcpHosts));
+        if (interceptsQuic(b)) loose.addAll(LooseServerRules.ofTcpHosts("quic_hosts", b.quicHosts));
         // (The same rule given twice is one.)
         for (LooseServerRules.Loose l : new java.util.LinkedHashSet<>(loose)) {
             out.add(new Warning(l.setting() + " " + l.allows(), l.setting(), l.allows(), l.restore()));
         }
+    }
+
+    /** Whether a client can speak HTTP major version {@code version} to a proxy with these settings. */
+    private static boolean on(DefaultHttpProxyServerBootstrap b, int version) {
+        return switch (version) {
+            // (Without TLS, HTTP/2 alone leaves it to what a client says inside a tunnel that is opened, and to agents.)
+            case 1 -> !b.http2CleartextOnly || intercepts(b) || b.relay != null && b.relay.invertingProxy() != null;
+            // (An agent's relay speaks HTTP/2 to it. Elsewhere it takes TLS that ends here, or the option for it without.)
+            case 2 -> b.http2Cleartext || b.http2CleartextOnly || b.agent != null
+                    || b.offersHttp2() && (b.sslContextSource != null || intercepts(b)
+                            || b.relay != null && b.relay.invertingProxy() != null);
+            default -> b.http3 || interceptsQuic(b);
+        };
+    }
+
+    private static boolean intercepts(DefaultHttpProxyServerBootstrap b) {
+        return b.mitmManager != null && b.relay == null;
+    }
+
+    /** Whether QUIC on its way to a server is opened, and HTTP/3 spoken to its client; else it is relayed unread. */
+    private static boolean interceptsQuic(DefaultHttpProxyServerBootstrap b) {
+        return (b.transparentQuicPort >= 0 || b.connectUdp && b.http3Options.connectUdpInterceptQuic())
+                && b.mitmManager instanceof CertificateAuthorityMitmManager;
+    }
+
+    /** Whether clients name the servers they are taken to, with CONNECT or as SOCKS and transparent clients do. */
+    private static boolean opensTunnels(DefaultHttpProxyServerBootstrap b) {
+        return b.reverseProxy == null && b.reverseRoutes == null && b.relay == null && b.agent == null;
     }
 
     /** A relay's backends that nothing says are public, but that anyone may use. */
@@ -427,7 +491,7 @@ final class SecurityWarnings {
             out.add(new Warning("local_rate_limit_shadow", "the rate limit only counts, and holds nobody back",
                     "leave out --local-rate-limit-shadow"));
         }
-        if (b.halfClosedClients) {
+        if (b.halfClosedClients && on(b, 1)) {
             out.add(new Warning("half_closed_clients", "a client that is gone, or says so, keeps its request and a server's connection"
                     + " until the server answers or the idle timeout ends it", "leave out --half-closed-clients"));
         }
@@ -450,10 +514,11 @@ final class SecurityWarnings {
         }
     }
 
-    private static void destinations(DestinationPolicy p, boolean ownOrigins, List<Warning> out) {
+    private static void destinations(DefaultHttpProxyServerBootstrap b, List<Warning> out) {
+        DestinationPolicy p = b.destinationPolicy;
         if (p.permitsAll()) {
             // (A reverse proxy's clients choose no server, but what a filter or script makes of their requests may.)
-            out.add(new Warning("allow_all_destinations", ownOrigins
+            out.add(new Warning("allow_all_destinations", !opensTunnels(b)
                     ? "a filter or script that picks the server, or is led to one by a request, can reach internal services and"
                             + " the machine's instance metadata"
                     : "clients can reach internal services and the machine's instance metadata through the proxy", "--allow-internal <cidr or host> for what they need, instead of"
@@ -462,12 +527,13 @@ final class SecurityWarnings {
             out.add(new Warning("allow_internal", "its blocks have an address of instance metadata in them, where clients can"
                     + " read the machine's credentials through the proxy", "--allow-internal with only the blocks they need"));
         }
+        if (!opensTunnels(b)) return;
         if (mostPorts(p.connectPorts())) {
             out.add(new Warning("connect_any_port", "clients can open tunnels to any service, such as mail servers and"
                     + " databases, not only to HTTPS", "--connect-port <port> for what they need, instead of"
                     + " --connect-any-port"));
         }
-        if (mostPorts(p.connectUdpPorts())) {
+        if (mostPorts(p.connectUdpPorts()) && b.connectUdp) {
             out.add(new Warning("connect_udp_any_port", "clients can send UDP to any service, such as DNS servers, not only"
                     + " HTTP/3", "--connect-udp-port <port> for what they need, instead of --connect-udp-any-port"));
         }
@@ -486,7 +552,9 @@ final class SecurityWarnings {
         policy(b, out, "max_headers_count", List.of(1, 2, 3), p -> p.maxHeadersCount().orElseThrow() == 0,
                 "a request may have any number of header fields that its size allows, which costs time and memory in the"
                         + " proxy, its filters and the servers", "max_headers_count=100");
-        policy(b, out, "serve_plain_http_after_connect", List.of(1, 2, 3),
+        if (!opensTunnels(b)) return;
+        // (Without interception it is passed on unread either way.)
+        if (intercepts(b)) policy(b, out, "serve_plain_http_after_connect", List.of(1, 2, 3),
                 p -> !p.servePlainHttpAfterConnect().orElseThrow(),
                 "a client can hide plain HTTP requests from filters and logs by sending them after a CONNECT",
                 "serve_plain_http_after_connect=true");
@@ -496,7 +564,7 @@ final class SecurityWarnings {
 
     private static void policy(DefaultHttpProxyServerBootstrap b, List<Warning> out, String field, List<Integer> versions,
             Predicate<ProtocolPolicy> weak, String allows, String restore) {
-        List<Integer> of = versions.stream().filter(v -> weak.test(b.effectivePolicy(v))).toList();
+        List<Integer> of = versions.stream().filter(v -> on(b, v) && weak.test(b.effectivePolicy(v))).toList();
         if (of.isEmpty()) return;
         String names = String.join(", ", of.stream().map(v -> v == 1 ? "HTTP/1" : "HTTP/" + v).toList());
         // (The layer of one protocol wins over the one for all, so it works wherever the weak value came from.)
@@ -504,9 +572,10 @@ final class SecurityWarnings {
         out.add(new Warning(field, "from " + names + " clients, " + allows, flags));
     }
 
-    /** Whether interception checks no server's certificate, as far as can be told: a manager of the program's own is not asked. */
+    /** Whether interception checks no server's certificate. A manager of the program's own, which may choose by server, is not asked. */
     private static boolean trustsEveryServer(DefaultHttpProxyServerBootstrap b) {
-        return b.mitmManager instanceof CertificateAuthorityMitmManager ca
+        return b.mitmManager != null && b.mitmManager.getClass() == CertificateAuthorityMitmManager.class
+                && b.mitmManager instanceof CertificateAuthorityMitmManager ca
                 && SslContexts.trustsAll(SslContexts.trustManagerOf(ca.serverSslContext("", 0)));
     }
 

@@ -467,7 +467,7 @@ public final class Http2Options {
         private static Duration positive(Duration d, String what) {
             Objects.requireNonNull(d, what);
             if (d.isNegative() || d.isZero()) throw new IllegalArgumentException(what + " must be positive: " + d);
-            return d;
+            return org.microproxy.impl.Durations.capped(d);
         }
     }
 }
