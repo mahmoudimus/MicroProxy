@@ -117,14 +117,14 @@ class AdminTest {
         assertEquals("text/plain; charset=utf-8", contentType(index));
         for (String path : List.of("/stats", "/stats/prometheus", "/ready", "/server_info", "/listeners", "/clusters",
                 "/config_dump", "/logging", "/healthcheck/fail", "/healthcheck/ok", "/drain_listeners", "/quitquitquit",
-                "/tunnels")) {
+                "/tunnels", "/certs", "/reload_certs")) {
             assertTrue(index.body().contains("  " + path + ": "), path + " in " + index.body());
         }
         assertEquals(index.body(), get("/help").body());
         HttpResponse<String> head = admin("HEAD", "/");
         assertEquals(200, head.statusCode());
         assertEquals("", head.body());
-        HttpResponse<String> missing = get("/certs");
+        HttpResponse<String> missing = get("/nowhere");
         assertEquals(404, missing.statusCode());
         assertTrue(missing.body().contains("admin commands are:"));
     }
@@ -143,6 +143,7 @@ class AdminTest {
         types.put("/clusters", "text/plain; charset=utf-8");
         types.put("/clusters?format=json", "application/json");
         types.put("/config_dump", "application/json");
+        types.put("/certs", "application/json");
         types.put("/tunnels", "text/plain; charset=utf-8");
         types.put("/tunnels?format=json", "application/json");
         types.put("/logging", "text/plain; charset=utf-8");
@@ -159,7 +160,8 @@ class AdminTest {
             }
             assertEquals(405, admin("DELETE", e.getKey()).statusCode(), "DELETE " + e.getKey());
         }
-        for (String path : List.of("/healthcheck/fail", "/healthcheck/ok", "/drain_listeners", "/quitquitquit")) {
+        for (String path : List.of("/healthcheck/fail", "/healthcheck/ok", "/drain_listeners", "/quitquitquit",
+                "/reload_certs")) {
             HttpResponse<String> r = get(path);
             assertEquals(405, r.statusCode(), "GET " + path);
             assertEquals("POST", r.headers().firstValue("allow").orElseThrow());

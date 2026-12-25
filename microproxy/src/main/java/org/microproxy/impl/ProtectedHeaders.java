@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 
 /**
  * The header fields that a {@code Connection} token cannot remove from a message the proxy
@@ -41,19 +42,25 @@ final class ProtectedHeaders {
             // who may keep a response, for how long and for whom, and who wants none that was kept
             "cache-control", "pragma", "expires", "age", "vary", "set-cookie");
 
+    /**
+     * The fields in which a hop in front of a server names its client's certificate (RFC 9440, and
+     * before it), in lower case; {@code *} ends a prefix.
+     */
+    static final List<String> CLIENT_CERTIFICATE = List.of("client-cert", "client-cert-chain", "x-forwarded-client-cert",
+            "x-client-cert*", "x-arr-clientcert", "ssl-client-*", "x-ssl-*");
+
     /** The fields protected unless an operator says otherwise, in lower case; {@code *} ends a prefix. */
-    static final List<String> HOPS = List.of(
+    static final List<String> HOPS = Stream.concat(CLIENT_CERTIFICATE.stream(), Stream.of(
             // the client's address and what it asked for
             "forwarded", "x-forwarded-*", "x-original-forwarded-for", "x-real-ip", "x-client-ip", "x-cluster-client-ip",
             "true-client-ip", "fastly-client-ip", "x-envoy-*", "x-azure-*", "cf-*",
-            // its certificate (RFC 9440, and before it)
-            "client-cert", "client-cert-chain", "x-client-cert*", "x-arr-clientcert", "ssl-client-*", "x-ssl-*",
+            // (its certificate: CLIENT_CERTIFICATE, above)
             // the user a hop has logged in
             "x-amzn-*", "x-goog-*", "x-ms-client-principal*", "x-ms-token-*", "x-auth-request-*", "remote-user", "remote-groups",
             "remote-name", "remote-email", "x-remote-*",
             // a trace, and the ids that tie logs together
             "x-request-id", "x-correlation-id", "traceparent", "tracestate", "baggage", "b3", "x-b3-*",
-            "x-cloud-trace-context");
+            "x-cloud-trace-context")).toList();
 
     /** Field names and prefixes, in any case. */
     private static final class Names {
@@ -73,6 +80,17 @@ final class ProtectedHeaders {
             }
             return false;
         }
+    }
+
+    /** Whether {@code name} is one of {@link #CLIENT_CERTIFICATE}, in any case, {@code _} read as {@code -} as servers do. */
+    static boolean namesClientCertificate(String name) {
+        // (Few names start so: the usual ones cost one look.)
+        if (name.isEmpty() || "cCxXsS".indexOf(name.charAt(0)) < 0) return false;
+        String n = name.replace('_', '-').toLowerCase(Locale.ROOT);
+        for (String field : CLIENT_CERTIFICATE) {
+            if (field.endsWith("*") ? n.startsWith(field.substring(0, field.length() - 1)) : n.equals(field)) return true;
+        }
+        return false;
     }
 
     /** The defaults alone. */

@@ -7,14 +7,17 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
+import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIServerName;
@@ -67,6 +70,7 @@ public final class AccessLogFormat {
     }
 
     private static final HexFormat HEX = HexFormat.of();
+    private static final HexFormat HEX_UPPER = HEX.withUpperCase();
     private static final Strftime DEFAULT_TIME = Strftime.compile("%Y-%m-%dT%H:%M:%S.%3fZ");
 
     private final String source;
@@ -301,7 +305,7 @@ public final class AccessLogFormat {
                 out.append("\\r");
             } else if (c == '\t') {
                 out.append("\\t");
-            } else if (c < 0x20 || c == 0x7f) {
+            } else if (c < 0x20 || c >= 0x7f && c <= 0x9f) {
                 out.append("\\u00").append(HEX.toHexDigits((byte) c));
             } else {
                 out.append(c);
@@ -310,7 +314,7 @@ public final class AccessLogFormat {
     }
 
     private static boolean needsEscape(char c, Escape escape) {
-        return c < 0x20 || c == 0x7f || (c == ' ' && escape == Escape.NO_SPACES);
+        return c < 0x20 || c >= 0x7f && c <= 0x9f || (c == ' ' && escape == Escape.NO_SPACES);
     }
 
     /** Escapes what was appended from {@code start} on as the inside of a JSON string. */
@@ -574,9 +578,11 @@ public final class AccessLogFormat {
                 case "DOWNSTREAM_TLS_VERSION" -> text(r -> clientSession(r) == null ? null : clientSession(r).getProtocol());
                 case "DOWNSTREAM_TLS_CIPHER" -> text(r -> clientSession(r) == null ? null
                         : clientSession(r).getCipherSuite());
-                case "DOWNSTREAM_PEER_SUBJECT" -> text(r -> peer(clientSession(r), false));
-                case "DOWNSTREAM_PEER_ISSUER" -> text(r -> peer(clientSession(r), true));
-                case "DOWNSTREAM_PEER_FINGERPRINT_256" -> text(r -> fingerprint(clientSession(r)));
+                case "DOWNSTREAM_PEER_SUBJECT" -> text(r -> name(clientCertificate(r), false));
+                case "DOWNSTREAM_PEER_ISSUER" -> text(r -> name(clientCertificate(r), true));
+                case "DOWNSTREAM_PEER_FINGERPRINT_256" -> text(r -> fingerprint(clientCertificate(r)));
+                case "DOWNSTREAM_PEER_DNS_SAN" -> text(r -> names(clientCertificate(r), 2));
+                case "DOWNSTREAM_PEER_URI_SAN" -> text(r -> names(clientCertificate(r), 6));
                 case "REQUESTED_SERVER_NAME" -> text(Operators::serverName);
                 case "CONNECTION_ID" -> number(r -> r.context().getConnectionId());
                 case "STREAM_ID" -> number(r -> r.context().getStreamId());
@@ -745,14 +751,48 @@ public final class AccessLogFormat {
             }
         }
 
-        private static String peer(SSLSession session, boolean issuer) {
-            X509Certificate cert = peerCertificate(session);
-            if (cert == null) return null;
-            return (issuer ? cert.getIssuerX500Principal() : cert.getSubjectX500Principal()).getName();
+        private static X509Certificate clientCertificate(FlowRecord record) {
+            return record.context().getClientCertificate();
         }
 
-        private static String fingerprint(SSLSession session) {
-            X509Certificate cert = peerCertificate(session);
+        /** The subject alternative names of one kind (2 for DNS, 6 for URI), separated by commas, each {@link #encoded}; null for none. */
+        private static String names(X509Certificate cert, int kind) {
+            try {
+                Collection<List<?>> all = cert == null ? null : cert.getSubjectAlternativeNames();
+                if (all == null) return null;
+                String names = all.stream().filter(san -> san.get(0).equals(kind)).map(san -> encoded((String) san.get(1)))
+                        .collect(Collectors.joining(","));
+                return names.isEmpty() ? null : names;
+            } catch (CertificateParsingException e) {
+                return null;
+            }
+        }
+
+        /**
+         * {@code name} with all that could be read as the end of it, or as more of the line, percent-encoded,
+         * and {@code %} itself: whoever has a certificate made chooses its names.
+         */
+        private static String encoded(String name) {
+            StringBuilder out = new StringBuilder(name.length());
+            for (byte b : name.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+                if (b > ' ' && b < 0x7f && ",%\"\\".indexOf(b) < 0) out.append((char) b);
+                else out.append('%').append(HEX_UPPER.toHexDigits(b));
+            }
+            return out.toString();
+        }
+
+        private static String peer(SSLSession session, boolean issuer) {
+            return name(peerCertificate(session), issuer);
+        }
+
+        private static String name(X509Certificate cert, boolean issuer) {
+            if (cert == null) return null;
+            // (What turns the direction of text, or ends a line for some readers, would show another name.)
+            return (issuer ? cert.getIssuerX500Principal() : cert.getSubjectX500Principal()).getName()
+                    .replaceAll("[\\p{Cf}\u2028\u2029]", "?");
+        }
+
+        private static String fingerprint(X509Certificate cert) {
             if (cert == null) return null;
             try {
                 return HEX.formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));

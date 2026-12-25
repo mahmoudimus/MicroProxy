@@ -2,6 +2,7 @@ package org.microproxy.starlark;
 
 import com.google.common.collect.ImmutableList;
 import java.net.InetSocketAddress;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import org.microproxy.ClientHello;
@@ -54,7 +55,10 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
  * None}. {@code route} is the reverse route the request matched as the client sent it ({@link
  * FlowContext#reverseRoute}), a dict: {@code route}, the route's text, {@code clusters}, the names of
  * its clusters, and {@code cluster}, the name of its only one ({@code None} for a split, drawn when
- * the request is sent); {@code None} without reverse routes or a route that matches.
+ * the request is sent); {@code None} without reverse routes or a route that matches. {@code
+ * client_cert} is the certificate the client presented ({@link FlowContext#getClientCertificate}), a
+ * dict of {@code subject}, {@code issuer}, {@code serial}, {@code fingerprint_256}, {@code dns_names}
+ * and {@code uris}, or {@code None}.
  */
 @StarlarkBuiltin(name = "context", doc = "The client and per-request scratch space.")
 public final class ScriptContext implements Structure {
@@ -63,7 +67,8 @@ public final class ScriptContext implements Structure {
             ImmutableList.of("client_ip", "client_port", "user", "connection_id", "tls", "vars", "timings",
                     "script_stats", "client_hello", "forwarded_via", "socks_version", "transparent_quic", "early_data",
                     "protocol",
-                    "failure", "response_flags", "response_code_details", "trace_id", "span_id", "tunnel_backend", "route");
+                    "failure", "response_flags", "response_code_details", "trace_id", "span_id", "tunnel_backend", "route",
+                    "client_cert");
 
     private final InetSocketAddress client;
     private final String user;
@@ -147,8 +152,38 @@ public final class ScriptContext implements Structure {
                     : flow.tunnelBackend().or(flow::requestedTunnelBackend).<Object>map(b -> b).orElse(Starlark.NONE);
             case "route" -> flow == null ? Starlark.NONE
                     : flow.reverseRoute().<Object>map(ScriptContext::route).orElse(Starlark.NONE);
+            case "client_cert" -> {
+                X509Certificate certificate = flow == null ? null : flow.getClientCertificate();
+                yield certificate == null ? Starlark.NONE : clientCert(certificate);
+            }
             default -> null;
         };
+    }
+
+    /** {@code ctx.client_cert}: the client's certificate as a dict of what identifies it. */
+    private static Dict<String, Object> clientCert(X509Certificate certificate) {
+        List<String> dns = new ArrayList<>();
+        List<String> uris = new ArrayList<>();
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        try {
+            java.util.Collection<List<?>> names = certificate.getSubjectAlternativeNames();
+            if (names != null) {
+                for (List<?> name : names) {
+                    if (name.get(0).equals(2)) dns.add((String) name.get(1));
+                    if (name.get(0).equals(6)) uris.add((String) name.get(1));
+                }
+            }
+            m.put("fingerprint_256", java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded())));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e); // (one that was verified can be read)
+        }
+        m.put("subject", certificate.getSubjectX500Principal().getName());
+        m.put("issuer", certificate.getIssuerX500Principal().getName());
+        m.put("serial", certificate.getSerialNumber().toString(16));
+        m.put("dns_names", StarlarkList.immutableCopyOf(dns));
+        m.put("uris", StarlarkList.immutableCopyOf(uris));
+        return Dict.immutableCopyOf(m);
     }
 
     /** {@code ctx.route}: a reverse route as a dict of its text and the names of its clusters. */

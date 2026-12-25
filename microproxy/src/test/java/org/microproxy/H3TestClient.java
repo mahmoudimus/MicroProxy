@@ -18,6 +18,7 @@ import io.github.mahmoudimus.quic.connection.ClientConfig;
 import io.github.mahmoudimus.quic.connection.SessionCache;
 import io.github.mahmoudimus.quic.connection.TransportConfig;
 import io.github.mahmoudimus.quic.tls.CertifiedKey;
+import io.github.mahmoudimus.quic.tls.SignatureScheme;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -90,6 +91,8 @@ public final class H3TestClient implements AutoCloseable {
         boolean earlyData;
         /** What the client presents when the server asks for a certificate; null for none. */
         KeyMaterial certificate;
+        /** The signatures the client can check; null for the default ones. */
+        SignatureScheme[] signatures;
     }
 
     final QuicClient client;
@@ -156,6 +159,7 @@ public final class H3TestClient implements AutoCloseable {
         } else {
             tls.trustManager(trusting(anchor));
         }
+        if (options.signatures != null) tls.signatureSchemes(options.signatures);
         if (options.certificate != null) {
             tls.clientCertificate(new CertifiedKey(options.certificate.chain(), options.certificate.privateKey()));
         }

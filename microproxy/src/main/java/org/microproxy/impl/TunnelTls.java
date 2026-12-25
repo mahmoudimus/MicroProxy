@@ -19,6 +19,7 @@ import javax.net.ssl.X509ExtendedKeyManager;
 import javax.net.ssl.X509TrustManager;
 import org.microproxy.KeyMaterial;
 import org.microproxy.SslContextSource;
+import org.microproxy.tls.CertificateFiles;
 import org.microproxy.tls.SslContexts;
 
 /**
@@ -40,7 +41,7 @@ final class TunnelTls {
      * @throws IllegalStateException if {@code tls} gives no key material for a handshake without SNI
      */
     static SSLContext relayContext(SslContextSource tls, List<X509Certificate> anchors) {
-        if (tls.getKeyMaterial(null) == null) {
+        if (tls.getKeyMaterial(null) == null && !(tls instanceof CertificateFiles)) {
             throw new IllegalStateException("agents' client certificates (RelayOptions.Builder.agentTrust) need the"
                     + " tunnel port's TLS to give its certificate and key (SslContextSource.getKeyMaterial), as"
                     + " KeyStoreSslContextSource and SelfSignedSslContextSource do; " + tls.getClass().getName()

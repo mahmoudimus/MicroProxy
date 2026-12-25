@@ -63,6 +63,7 @@ import org.microproxy.quic.QuicInterceptor;
 import org.microproxy.tcp.TcpInterceptor;
 import org.microproxy.udp.UdpInterceptor;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
+import org.microproxy.tls.CertificateFiles;
 import org.microproxy.tls.SslContexts;
 
 /**
@@ -411,7 +412,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " transparent_quic_port) needs transparent mode (withTransparent, --transparent), and no reverse proxy"
                     + (b.reverseRoutes == null ? "" : " routes (withReverseRoutes, " + RouteSettings.ROUTE_NAMES + ")"));
         }
-        if (b.transparentQuicPort >= 0 && b.sslContextSource != null && b.authenticateSslClients) {
+        if (b.transparentQuicPort >= 0 && b.requiresClientCertificates()) {
             throw new IllegalStateException("the listener requires client certificates (withAuthenticateSslClients), which"
                     + " the clients of transparent QUIC (withTransparentQuicPort, --transparent-quic-port,"
                     + " transparent_quic_port) cannot be asked for: they would be served without one");
@@ -443,7 +444,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         checkTunnels(b);
         checkClientCertificates(b);
         this.http3Keys = b.http3 ? http3Keys(b) : null;
-        this.http3ClientTrust = b.http3 && b.authenticateSslClients && b.sslContextSource != null
+        this.http3ClientTrust = b.http3 && b.requiresClientCertificates()
                 ? http3ClientTrust(b.sslContextSource) : null;
         this.config = b;
         this.name = b.name;
@@ -482,7 +483,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.socksServer = b.socksServer;
         this.socksDetection = b.socksDetection;
         this.sslContextSource = b.sslContextSource;
-        this.authenticateSslClients = b.authenticateSslClients;
+        this.authenticateSslClients = b.requiresClientCertificates();
         this.proxyAuthenticator = b.proxyAuthenticator;
         this.chainProxyManager = b.chainProxyManager;
         // A relay intercepts nothing: its CONNECTs go down the tunnels (checkTunnels warns of a MITM manager set).
@@ -967,7 +968,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 : b.reverseRoutes != null ? firstHost(b.reverseRoutes) : null;
         if (b.sslContextSource != null) {
             SslContextSource source = b.sslContextSource;
-            if (source.getKeyMaterial(upstreamHost) == null && source.getKeyMaterial(null) == null) {
+            // (CertificateFiles has some, which it may give for their own names only.)
+            if (!(source instanceof CertificateFiles) && source.getKeyMaterial(upstreamHost) == null
+                    && source.getKeyMaterial(null) == null) {
                 throw new IllegalStateException("HTTP/3 needs the TLS listener's certificate and key, but its "
                         + source.getClass().getName() + " provides none (SslContextSource.getKeyMaterial); use a"
                         + " KeyStoreSslContextSource or SelfSignedSslContextSource, or implement getKeyMaterial");
@@ -994,11 +997,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private static void checkClientCertificates(DefaultHttpProxyServerBootstrap b) {
         if (b.sslContextSource == null) return;
         SSLContext context = b.sslContextSource.getSslContext();
-        if (b.authenticateSslClients && SslContexts.trustsAll(SslContexts.trustManagerOf(context))) {
+        if (b.requiresClientCertificates() && SslContexts.trustsAll(SslContexts.trustManagerOf(context))) {
             LOG.log(Level.WARNING, "the listener requires client certificates (withAuthenticateSslClients), but its"
                     + " SSLContext trusts every certificate: any client can make one that is let in");
         }
-        if (!b.http3 && b.transparentQuicPort < 0 || b.authenticateSslClients) return;
+        if (!b.http3 && b.transparentQuicPort < 0 || b.requiresClientCertificates()) return;
         String configure = b.sslContextSource.getClass().getName() + ".configure";
         String instead = ": clients over QUIC (HTTP/3: withHttp3, --http3, http3; transparent QUIC:"
                 + " withTransparentQuicPort, --transparent-quic-port, transparent_quic_port) would be served without one."

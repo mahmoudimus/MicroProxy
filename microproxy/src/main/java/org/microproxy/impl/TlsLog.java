@@ -57,9 +57,9 @@ final class TlsLog {
     static void started(Peer peer, Socket plain, boolean clientMode, boolean needClientAuth) {
         if (peer == null || !LOG.isLoggable(Level.DEBUG)) return;
         try {
-            LOG.log(Level.DEBUG, peer.logPrefix() + "TLS handshake with " + peer.peer() + " started: "
+            LOG.log(Level.DEBUG, oneLine(peer.logPrefix() + "TLS handshake with " + peer.peer() + " started: "
                     + describePeer(peer, plain, null) + " mode=" + (clientMode ? "client" : "server")
-                    + (clientMode ? "" : needClientAuth ? " clientAuth=required" : " clientAuth=none"));
+                    + (clientMode ? "" : needClientAuth ? " clientAuth=required" : " clientAuth=none")));
         } catch (RuntimeException e) {
             diagnosticsFailed(peer, e);
         }
@@ -105,7 +105,7 @@ final class TlsLog {
             }
             line.append("; local cert: ").append(describe(localCertificates(session)));
             line.append("; peer chain: ").append(describe(peerCertificates(session, error)));
-            LOG.log(level, line.toString());
+            LOG.log(level, oneLine(line.toString()));
         } catch (RuntimeException e) {
             diagnosticsFailed(peer, e);
         }
@@ -226,6 +226,21 @@ final class TlsLog {
             root = root.getCause();
         }
         return root;
+    }
+
+    /** {@code line} with nothing in it that ends a line or moves a terminal: the names in certificates are their makers'. */
+    private static String oneLine(String line) {
+        StringBuilder clean = null;
+        for (int i = 0; i < line.length(); i++) {
+            int type = Character.getType(line.charAt(i));
+            if (type != Character.CONTROL && type != Character.FORMAT && type != Character.LINE_SEPARATOR
+                    && type != Character.PARAGRAPH_SEPARATOR) {
+                continue;
+            }
+            if (clean == null) clean = new StringBuilder(line);
+            clean.setCharAt(i, '?');
+        }
+        return clean == null ? line : clean.toString();
     }
 
     private static String message(Throwable t) {

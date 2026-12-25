@@ -660,7 +660,8 @@ and ends it with the FIN; its writes wait for QUIC's flow control and send windo
 - **Resumption and early data.** `Http3Listener.serverConfig` gives every QUIC server that
   serves HTTP/3 (the HTTP/3 listener, the transparent QUIC listener and `MasqueQuic`'s) session
   tickets sealed with the proxy's `Ticketer` (one per `DefaultHttpProxyServer`, `quicTicketer`,
-  typed `Object` so the class loads without the module) and, with `Http3Options.zeroRtt`, 0-RTT
+  typed `Object` so the class loads without the module; its clock leaps two lifetimes when
+  `CertificateFiles` takes changed certificates in use, which drops the keys of before) and, with `Http3Options.zeroRtt`, 0-RTT
   under one anti-replay `EarlyDataPolicy` they share (`quicEarlyDataPolicy`), so that a ticket's
   early data is accepted once in all. `QuicFlows.streamsConfig`, for QUIC intercepted stream by
   stream, has no ticketer: no resumption, no 0-RTT. A QUIC server hands out a connection that

@@ -258,6 +258,7 @@ final class ProxyStats {
         registry.gauge("server.memory_allocated", "Heap bytes in use", () -> memory.getHeapMemoryUsage().getUsed());
         registry.gauge("server.memory_heap_size", "Heap bytes committed", () -> memory.getHeapMemoryUsage().getCommitted());
         registry.gauge("server.total_connections", "Client connections open", server::getOpenConnectionCount);
+        ListenerCertificates.registerStats(registry, listenerAddress(server.getListenAddress()), server.sslContextSource);
         if (server.pool != null) {
             SharedConnectionPool pool = server.pool;
             registry.gauge("connection_pool.total_connections", "Pooled server connections, leased or idle",

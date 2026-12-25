@@ -51,7 +51,11 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | `--decompress-requests-max-bytes <n>` | the largest body when decompressed (default 67108864); a larger one gets `413` | `decompress_requests_max_bytes` |
 | `--decompress-requests-max-ratio <n>` | how many times its compressed size a body may become, past its first 64 KiB (default 100; 0 for any); one beyond it gets `413` | `decompress_requests_max_ratio` |
 | `--decompress-requests-ignore-no-transform` | decompress also when the request's `Cache-Control` says `no-transform` | `decompress_requests_ignore_no_transform` |
-| `--listener-keystore <file>` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2, and the certificate --http3 presents) | `listener_keystore` |
+| `--listener-cert <file>` | serve TLS on the listener with this PEM certificate chain (HTTPS, HTTP/2, and the certificate `--http3` presents); read again when it changes. Repeatable, each with its `--listener-key`: the client's SNI [chooses](../guides/forward-proxy.md#several-certificates), else the first | `listener_cert` |
+| `--listener-key <file>` | the PEM private key, not encrypted, of the `--listener-cert` at the same place | `listener_key` |
+| `--listener-require-sni-match` | refuse clients that ask for a name no certificate has, or for none, instead of presenting the first certificate | `listener_require_sni_match` |
+| `--listener-client-ca <file>` | require a [client certificate](../guides/forward-proxy.md#client-certificates) from one of these CAs (PEM or DER), over HTTP/3 too | `listener_client_ca` |
+| `--listener-keystore <file>` | serve TLS on the listener with this PKCS#12 or JKS key store's first key entry (HTTPS, HTTP/2, and the certificate --http3 presents); read again when it changes; not with `--listener-cert` | `listener_keystore` |
 | `--listener-keystore-password <pw>` | the key store's password (default empty) | `listener_keystore_password` |
 | `--listener-keystore-password-file <file>` | the same, the file's first line as it is: spaces at its ends belong to the password |  |
 | `--help` | show this help |  |

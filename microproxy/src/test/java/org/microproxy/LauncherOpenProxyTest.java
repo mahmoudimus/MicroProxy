@@ -30,6 +30,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.tls.CertificateAuthority;
+import org.microproxy.tls.SslContexts;
 
 /**
  * The launcher starts no proxy that anyone on the network could use without a login, unless {@code
@@ -66,6 +67,8 @@ class LauncherOpenProxyTest {
                 "--server --port 0 --masque --http2-cleartext",
                 "--server --port 0 --listener-keystore SITE --listener-keystore-password secret",
                 "--server --port 0 --listener-keystore SITE --listener-keystore-password secret --http3",
+                // Anybody can get a certificate from a public CA
+                "--server --port 0 --listener-keystore SITE --listener-keystore-password secret --listener-client-ca PUBLIC",
                 // Lets requests through when the service does not answer
                 "--server --port 0 --ext-authz http://127.0.0.1:9/ --ext-authz-failure-mode-allow",
                 "--config allow_local_only=false port=0 ext_authz=http://127.0.0.1:9/ ext_authz_failure_mode_allow=true",
@@ -96,6 +99,8 @@ class LauncherOpenProxyTest {
         "--config allow_local_only=false port=0 proxy_auth_file=USERS",
         "--config proxy_auth_file=USERS --server --port 0 --socks",
         "--server --port 0 --ext-authz http://127.0.0.1:9/",
+        "--server --port 0 --listener-keystore SITE --listener-keystore-password secret --listener-client-ca CLIENTS",
+        "--server --port 0 --listener-client-ca CLIENTS --http3 --config listener_keystore=SITE listener_keystore_password=secret",
         // These reach the servers of their configuration only
         "--server --port 0 --reverse http://127.0.0.1:9",
         "--server --port 0 --reverse-cluster a=http://127.0.0.1:9 --reverse-route prefix:/_->_a",
@@ -245,7 +250,8 @@ class LauncherOpenProxyTest {
         Properties file = null;
         for (String word : settings.split(" ")) {
             word = word.replace("USERS", dir.resolve("users").toString()).replace("TOKENS", dir.resolve("tokens").toString())
-                    .replace("SITE", dir.resolve("site.p12").toString()).replace("DIR", dir.toString())
+                    .replace("CLIENTS", dir.resolve("clients.pem").toString())
+                    .replace("PUBLIC", dir.resolve("public.pem").toString()).replace("SITE", dir.resolve("site.p12").toString()).replace("DIR", dir.toString())
                     .replace("_->_", " -> ");
             boolean config = word.equals("--config");
             if (config || word.startsWith("--")) {
@@ -263,6 +269,12 @@ class LauncherOpenProxyTest {
         if (settings.contains("--config")) args.addAll(0, List.of("--config", dir.resolve("proxy.properties").toString()));
         Files.writeString(dir.resolve("users"), "me:secret\n");
         Files.writeString(dir.resolve("tokens"), "notebooks=0123456789abcdef0123456789abcdef\n");
+        CertificateAuthority.generate("clients").writeCertificatePem(dir.resolve("clients.pem"));
+        if (settings.contains("PUBLIC")) {
+            // The first CA that the JDK trusts
+            new CertificateAuthority(null, SslContexts.trustManagerOf(SslContexts.systemDefault()).getAcceptedIssuers()[0])
+                    .writeCertificatePem(dir.resolve("public.pem"));
+        }
         if (settings.contains("SITE")) {
             try {
                 KeyPairGenerator keys = KeyPairGenerator.getInstance("EC");

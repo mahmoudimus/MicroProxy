@@ -3,6 +3,7 @@ package org.microproxy.impl;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.net.InetSocketAddress;
+import java.security.cert.X509Certificate;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.EnumSet;
 import java.util.Optional;
@@ -139,6 +140,8 @@ final class ClientFlowContext extends FlowContext {
     private volatile SSLSession upstreamSslSession;
     /** The proxy's end of the client connection, or null. */
     private volatile InetSocketAddress localAddress;
+    /** On a client connection's own context, the certificate its client presented to the listener, or null. */
+    private volatile X509Certificate clientCertificate;
     /** The TCP peer, when a PROXY header named another client; else null. */
     private volatile InetSocketAddress directClientAddress;
     /** The destination of the PROXY header the connection started with, or null. */
@@ -906,6 +909,22 @@ final class ClientFlowContext extends FlowContext {
     @Override
     public InetSocketAddress getProxyProtocolDestinationAddress() {
         return proxyProtocolDestination;
+    }
+
+    /** Records the certificate the client presented to the listener; null for none. */
+    void clientCertificate(X509Certificate certificate) {
+        clientCertificate = certificate;
+    }
+
+    /** The certificate recorded for the client connection by {@link #clientCertificate}, or null. */
+    X509Certificate listenerClientCertificate() {
+        return ((ClientFlowContext) getConnectionContext()).clientCertificate;
+    }
+
+    @Override
+    public X509Certificate getClientCertificate() {
+        X509Certificate intercepted = super.getClientCertificate();
+        return intercepted != null ? intercepted : listenerClientCertificate();
     }
 
     /** Records the TCP peer of a client connection whose PROXY header named another client. */

@@ -350,8 +350,12 @@ final class AdminConfigDump {
         if (b.sslContextSource != null) {
             tls = new LinkedHashMap<>();
             tls.put("source", b.sslContextSource.getClass().getName());
-            tls.put("authenticate_clients", b.authenticateSslClients);
+            tls.put("authenticate_clients", b.requiresClientCertificates());
             tls.put("key_store_password", REDACTED);
+            if (b.sslContextSource instanceof org.microproxy.tls.CertificateFiles files) {
+                tls.put("require_sni_match", files.requiresSniMatch());
+            }
+            tls.putAll(ListenerCertificates.describe(b.sslContextSource));
         }
         boot.put("listener_tls", tls);
         Map<String, Object> auth = null;

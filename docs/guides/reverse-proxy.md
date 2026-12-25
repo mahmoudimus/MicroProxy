@@ -62,7 +62,7 @@ Filters, scripts, the cache and logs work as for any request.
 | To | Command line | Java |
 |---|---|---|
 | let the server see the client's `Host`, not its own name | `--keep-host-header` | `withKeepHostHeader(true)` |
-| serve HTTPS and HTTP/2 to clients | [`--listener-keystore`](forward-proxy.md#tls-listener) | `withSslContextSource(...)` |
+| serve HTTPS and HTTP/2 to clients | [`--listener-cert`, `--listener-key`](forward-proxy.md#tls-listener) | `withSslContextSource(...)` |
 | serve [HTTP/3](http3.md#serving-http3-in-reverse-mode) too | `--http3` | `withHttp3(true)` |
 | use HTTP/3 to a server that offers it | `--http3-upstream` | `withHttp3Upstream(true)` |
 | take plain-text gRPC clients | `--http2-cleartext` | `withHttp2Cleartext(true)` |

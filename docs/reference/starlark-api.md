@@ -187,6 +187,7 @@ Names match in any case. `h["name"]` is the first value; `h["name"] = v` and `"n
 | `user` | the name it authenticated with |
 | `vars` | a dict for your own values. It lasts for one request, or for a WebSocket's connection |
 | `client_hello` | what the client said when its opened HTTPS session began: a [`hello`](#hello), or `None` |
+| `client_cert` | the [certificate the client presented](../guides/forward-proxy.md#client-certificates): a dict of `subject`, `issuer`, `serial` (hex), `fingerprint_256`, `dns_names` and `uris`, or `None`. Compare whole names, not parts of the subject |
 | `timings` | [how long each phase took](#where-a-response-came-from-and-how-long-it-took) |
 | `route` | the [reverse route](../guides/reverse-proxy.md#several-upstreams-routes-and-clusters) the request matched: a dict of `route`, `clusters` and `cluster`, or `None` |
 | `failure` | why the proxy must answer itself: a [`failure`](#failure), or `None` |

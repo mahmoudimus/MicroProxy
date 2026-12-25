@@ -805,8 +805,60 @@ public final class TunnelSettings {
         return blocks;
     }
 
-    /** Loads one or more X.509 certificates from a PEM or DER file. */
-    static List<X509Certificate> loadCertificates(Path file) {
+    /**
+     * A certificate chain and its private key from PEM files. For {@link
+     * org.microproxy.tls.CertificateFiles}.
+     *
+     * @param certificate the chain, its own certificate first
+     * @param key the private key, not encrypted; may be the same file
+     * @return both
+     * @throws IllegalArgumentException if a file cannot be read, or the key does not fit
+     */
+    public static KeyMaterial pemKeyMaterial(Path certificate, Path key) {
+        List<X509Certificate> chain = loadCertificates(certificate, true);
+        PrivateKey privateKey = loadPrivateKey(key, null, "one that is not");
+        if (!keyMatchesCertificate(privateKey, chain.getFirst())) {
+            throw new IllegalArgumentException("private key in " + key + " does not match certificate in " + certificate);
+        }
+        checkChain(chain, certificate);
+        return new KeyMaterial(chain, privateKey);
+    }
+
+    /**
+     * Checks that each certificate of a chain issued the one before it: with another, clients cannot
+     * build a path to the CA they trust.
+     *
+     * @param chain the chain, end-entity certificate first
+     * @param source its file, for the error
+     * @throws IllegalArgumentException if one did not
+     */
+    public static void checkChain(List<X509Certificate> chain, Path source) {
+        for (int i = 0; i + 1 < chain.size(); i++) {
+            X509Certificate certificate = chain.get(i);
+            X509Certificate issuer = chain.get(i + 1);
+            boolean issued = certificate.getIssuerX500Principal().equals(issuer.getSubjectX500Principal());
+            if (issued) {
+                try {
+                    certificate.verify(issuer.getPublicKey());
+                } catch (GeneralSecurityException e) {
+                    issued = false;
+                }
+            }
+            if (!issued) {
+                throw new IllegalArgumentException("certificate " + (i + 1) + " in " + source + " was not issued by the one"
+                        + " that follows it: a chain is the certificate, then its issuer, then that one's");
+            }
+        }
+    }
+
+    /**
+     * Loads one or more X.509 certificates from a PEM or DER file.
+     *
+     * @param file the file
+     * @return its certificates
+     * @throws IllegalArgumentException if it cannot be read, or has none
+     */
+    public static List<X509Certificate> loadCertificates(Path file) {
         return loadCertificates(file, false);
     }
 
@@ -911,6 +963,9 @@ public final class TunnelSettings {
         byte[] sec1 = null;
         byte[] parameters = null;
         byte[] pkcs1Rsa = null;
+        if (blocks.stream().filter(b -> b.label().endsWith("PRIVATE KEY")).count() > 1) {
+            throw new IllegalArgumentException("several private keys in " + source + ": leave only the certificate's");
+        }
         for (PemBlock block : blocks) {
             String label = block.label();
             String body = block.body();
@@ -1047,7 +1102,14 @@ public final class TunnelSettings {
         return out.toByteArray();
     }
 
-    private static boolean keyMatchesCertificate(PrivateKey privateKey, X509Certificate certificate) {
+    /**
+     * Whether a private key is a certificate's.
+     *
+     * @param privateKey the key
+     * @param certificate the certificate
+     * @return whether they belong together
+     */
+    public static boolean keyMatchesCertificate(PrivateKey privateKey, X509Certificate certificate) {
         PublicKey publicKey = certificate.getPublicKey();
         if (publicKey instanceof RSAPublicKey pub && privateKey instanceof RSAPrivateKey priv) {
             return pub.getModulus().equals(priv.getModulus());
