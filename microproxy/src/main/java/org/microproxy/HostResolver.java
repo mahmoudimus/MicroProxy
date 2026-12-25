@@ -4,9 +4,12 @@ import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 
 /**
- * Resolves server host names. A lookup for a request with a duration limit ({@link
- * ProtocolPolicy#maxStreamDuration()}) runs on a virtual thread of its own, which is interrupted at the
- * limit; any other on the request's thread. A resolver that heeds the interrupt leaves nothing behind.
+ * Resolves server host names. A lookup for a request runs on a platform thread of the proxy's, not
+ * on the request's, so it may block. Requests that want the same host and port at the same time
+ * share one lookup, and the number of lookups is limited, for each client and in all. A request waits
+ * 10 seconds at most, or until its duration limit ({@link ProtocolPolicy#maxStreamDuration()}) if that
+ * is sooner. Once no request waits for it, the lookup's thread is interrupted: a resolver that heeds
+ * that leaves nothing behind.
  */
 @FunctionalInterface
 public interface HostResolver {
