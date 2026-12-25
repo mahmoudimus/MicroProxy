@@ -128,6 +128,37 @@ class TimedLookupsTest {
         assertEquals(2, lookups.successes.sum());
     }
 
+    /** All addresses of a name are another question than its one: they share lookups with their like. */
+    @Test
+    void aLookupOfAllAddressesIsSharedToo() throws Exception {
+        List<CompletableFuture<List<InetSocketAddress>>> all = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) all.add(on("client" + i % 2, () -> lookups.resolveAll("a.test", 80)));
+        CompletableFuture<InetSocketAddress> one = ask("client0", "a.test");
+        running(2);
+        answer("a.test").countDown();
+        for (CompletableFuture<List<InetSocketAddress>> f : all) {
+            assertEquals(List.of(new InetSocketAddress(FOUND.getAddress(), 80)), f.get(30, TimeUnit.SECONDS));
+        }
+        assertEquals(80, one.get(30, TimeUnit.SECONDS).getPort());
+        running(0);
+        // One that has no answer in time is given up as any other, and the name is left alone for a while.
+        lookups.limitNanos = 1;
+        assertEquals("b.test: its lookup had no answer in time",
+                failure(UnknownHostException.class, on("client0", () -> lookups.resolveAll("b.test", 80))).getMessage());
+    }
+
+    @Test
+    void theJdksAddressesHaveThePortAskedFor() throws Exception {
+        TimedLookups jdk = new TimedLookups(new DefaultHostResolver(), this::asker, (host, port) -> false);
+        List<CompletableFuture<List<InetSocketAddress>>> all = new java.util.ArrayList<>();
+        for (int i = 1; i < 50; i++) {
+            int port = i;
+            all.add(on("a", () -> jdk.resolveAll("localhost", port)));
+        }
+        for (int i = 1; i < 50; i++) assertEquals(i, all.get(i - 1).get(30, TimeUnit.SECONDS).getFirst().getPort());
+        jdk.close();
+    }
+
     /** Only the JDK's answer is known to be the same for every port. */
     @Test
     void thePortIsPartOfTheName() throws Exception {

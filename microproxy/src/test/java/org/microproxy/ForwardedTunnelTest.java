@@ -506,23 +506,40 @@ class ForwardedTunnelTest {
                 "GET /plain?n=1 via=" + corpTarget(), "GET /plain?n=2 via=" + corpTarget())), seen.toString());
     }
 
+    /**
+     * A tunnel goes wherever the session's server likes, which may be the client's own. So a rule leaves none closed, by its
+     * target or by its server name.
+     */
     @ParameterizedTest
     @EnumSource(Way.class)
-    void anIgnoredServerNameIsTunnelledAsItIsThroughTheProxy(Way way) throws Exception {
+    void noRuleLeavesATunnelThroughASessionsServerClosed(Way way) throws Exception {
         HttpsServer origin = TestSupport.httpsOrigin(serverCa.serverContext("origin.test"), TestSupport.echo());
         closeables.add(() -> origin.stop(0));
-        // The target is an address: only the ClientHello's name tells that the rule applies.
-        String target = "127.0.0.1:" + origin.getAddress().getPort();
+        int port = origin.getAddress().getPort();
         start(way, microProxy().withIgnoreHosts("^origin\\.test:"));
-        SSLSocket tls = startTls(session().tunnel(target), "origin.test", serverCa.clientContext(), "http/1.1");
-        // The client sees the server's own certificate.
+        for (String target : List.of("origin.test:" + port, "127.0.0.1:" + port)) {
+            SSLSocket tls = startTls(session().tunnel(target), "origin.test", proxyCa.clientContext(), "http/1.1");
+            assertEquals(proxyCa.getCertificate().getSubjectX500Principal().getName(), TlsHellos.issuer(tls), target);
+        }
+        assertEquals(List.of(forwarded("origin.test:" + port), forwarded("127.0.0.1:" + port)), corpSaw);
+    }
+
+    /** What an operator does whose clients go through a company's proxy: with that one ignored, all through it stays closed. */
+    @ParameterizedTest
+    @EnumSource(Way.class)
+    void allThroughAnIgnoredProxyStaysClosed(Way way) throws Exception {
+        HttpsServer origin = TestSupport.httpsOrigin(serverCa.serverContext("origin.test"), TestSupport.echo());
+        closeables.add(() -> origin.stop(0));
+        String target = "origin.test:" + origin.getAddress().getPort();
+        start(way, microProxy().withIgnoreHosts(way.https() ? "^corp\\.test:" : "^127\\.0\\.0\\.1:"));
+        Socket s = closing(new Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort()));
+        s.setSoTimeout(20_000);
+        assertTrue(connect(s, corpTarget()).startsWith("HTTP/1.1 200"));
+        if (way.https()) s = startTls(s, "corp.test", serverCa.clientContext(), "http/1.1");
+        assertTrue(connect(s, target).startsWith("HTTP/1.1 200"));
+        SSLSocket tls = startTls(s, "origin.test", serverCa.clientContext(), "http/1.1");
         assertEquals(serverCa.getCertificate().getSubjectX500Principal().getName(), TlsHellos.issuer(tls));
-        String head = request(tls, "GET /real HTTP/1.1", "origin.test");
-        assertTrue(head.startsWith("HTTP/1.1 200"), head);
-        String body = body(tls, head);
-        assertEquals("/real", echoedUri(body));
-        assertEquals(List.of(), echoedHeader(body, "via"));
-        assertEquals(List.of(forwarded(target)), corpSaw);
+        assertEquals(List.of(), echoedHeader(body(tls, request(tls, "GET /real HTTP/1.1", "origin.test")), "via"));
     }
 
     @ParameterizedTest
@@ -581,7 +598,7 @@ class ForwardedTunnelTest {
 
     @ParameterizedTest
     @EnumSource(Way.class)
-    void plainHttpToATcpHostIsRelayedAsBytesThroughTheProxy(Way way) throws Exception {
+    void plainHttpToATcpHostGoesThroughTheFiltersInATunnel(Way way) throws Exception {
         HttpServer origin = TestSupport.origin(TestSupport.echo());
         closeables.add(() -> origin.stop(0));
         // (The client's proxy resolves the name.)
@@ -593,9 +610,9 @@ class ForwardedTunnelTest {
         assertTrue(head.startsWith("HTTP/1.1 200"), head);
         String body = body(tunnel, head);
         assertEquals("/raw", echoedUri(body));
-        // Not through MicroProxy's filters.
-        assertEquals(List.of(), echoedHeader(body, "via"));
-        assertTrue(seen.stream().noneMatch(s -> s.startsWith("GET /raw")), seen.toString());
+        // (Only the client says that the tunnel goes to the TCP host.)
+        assertEquals(List.of("1.1 mp"), echoedHeader(body, "via"));
+        assertTrue(seen.stream().anyMatch(s -> s.startsWith("GET /raw")), seen.toString());
         assertEquals(List.of(forwarded(target)), corpSaw);
     }
 
@@ -611,8 +628,9 @@ class ForwardedTunnelTest {
         TestSupport.RawServer inner = tlsLineEcho("inner.test");
         List<String> names = new CopyOnWriteArrayList<>();
         CountDownLatch ended = new CountDownLatch(2);
-        start(way, microProxy().withIgnoreHosts("^inner\\.test:").withTcpInterceptor(serverNames(names, ended)));
-        // A ClientHello that the host rules decline by its name: relayed as it is, with that name.
+        start(way, microProxy().withFiltersSource((request, ctx) -> HttpFilters.builder()
+                .allowMitmFor(hello -> !"inner.test".equals(hello.sni())).build()).withTcpInterceptor(serverNames(names, ended)));
+        // A ClientHello that a filter declines by its name: relayed as it is, with that name.
         SSLSocket tls = startTls(session().tunnel(target(inner)), "inner.test", serverCa.clientContext());
         write(tls.getOutputStream(), "own name\n");
         assertEquals("own name\n", readUntil(tls.getInputStream(), "\n"));

@@ -1264,6 +1264,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     name, AdminServer.hostPort(boundAddress));
         }
         for (String rule : org.microproxy.extras.LooseServerRules.of(filtersSource)) LOG.log(Level.WARNING, name + " " + rule);
+        for (String rule : org.microproxy.extras.LooseServerRules.ofIgnoredHosts(config.ignoreHosts)) {
+            LOG.log(Level.WARNING, name + " " + rule);
+        }
+        for (String rule : org.microproxy.extras.LooseServerRules.ofTcpHosts("tcp_hosts", config.tcpHosts)) LOG.log(Level.WARNING, name + " " + rule);
+        for (String rule : org.microproxy.extras.LooseServerRules.ofTcpHosts("quic_hosts", config.quicHosts)) LOG.log(Level.WARNING, name + " " + rule);
         try {
             // Before the proxy is ready and accepts: a relay is not ready without its tunnel port.
             startTunnel();

@@ -500,6 +500,7 @@ class TcpInterceptorTest {
                     .withHttp2(true)
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, serverCa.clientContext()))
                     .withIgnoreHosts("^inner\\.test:")
+                    .withServerResolver((host, port) -> new java.net.InetSocketAddress(TestSupport.LOOPBACK, port))
                     .withTcpInterceptor(interceptor));
             try (H2StreamClient c = H2StreamClient.tls(proxy.getListenAddress(), serverCa.clientContext(), "localhost")) {
                 // A ClientHello that the host rules decline by its name: relayed as it is, with that name.

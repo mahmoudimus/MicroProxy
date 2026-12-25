@@ -44,7 +44,7 @@ MicroProxy.bootstrap()
 The [ignore and allow rules](mitm.md#ignoring-and-allowing-hosts) come first.
 
 `--quic-hosts` (`withQuicHosts(...)`, `quic_hosts`) takes regular expressions, searched for in the server's host name
-and the SNI. **Filters and frame hooks do not see the HTTP/3 of these hosts.**
+and the SNI, which counts only for its own server, as for [`--ignore-hosts`](mitm.md#ignoring-and-allowing-hosts). **Filters and frame hooks do not see the HTTP/3 of these hosts.**
 
 ### Pick a hook
 

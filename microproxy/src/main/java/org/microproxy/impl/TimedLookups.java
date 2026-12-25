@@ -259,6 +259,16 @@ final class TimedLookups implements HostResolver {
      *
      * @param left the nanoseconds left, {@link Long#MAX_VALUE} for no limit
      */
+    Scope alsoWithin(LongSupplier left) {
+        LongSupplier own = limit.get();
+        return within(own == null ? left : () -> Math.min(own.getAsLong(), left.getAsLong()));
+    }
+
+    /**
+     * Bounds this thread's lookups by {@code left} until the returned scope closes, whatever bounded them before.
+     *
+     * @param left the nanoseconds left, {@link Long#MAX_VALUE} for no limit
+     */
     Scope within(LongSupplier left) {
         LongSupplier previous = limit.get();
         limit.set(left);
@@ -278,6 +288,18 @@ final class TimedLookups implements HostResolver {
         InetSocketAddress found = find(new Name(host.toLowerCase(Locale.ROOT), jdk ? 0 : port), host, asker(host, port), () -> resolver.resolve(host, port));
         if (!jdk || found.getPort() == port) return found;
         return new InetSocketAddress(found.getAddress(), port);
+    }
+
+    /** What {@link #resolveAll} looks up: an answer of another kind than {@link #resolve}'s. */
+    private record AllOf(Name name) {}
+
+    @Override
+    public List<InetSocketAddress> resolveAll(String host, int port) throws UnknownHostException {
+        if (knowsAddresses && DestinationPolicy.parseLiteral(host) != null) return resolver.resolveAll(host, port);
+        List<InetSocketAddress> found = find(new AllOf(new Name(host.toLowerCase(Locale.ROOT), jdk ? 0 : port)), host,
+                asker(host, port), () -> resolver.resolveAll(host, port));
+        // (A request that asked for another port may have begun the lookup.)
+        return jdk ? found.stream().map(a -> new InetSocketAddress(a.getAddress(), port)).toList() : found;
     }
 
     /** Has the calling thread's lookups count for {@code asker} until the returned scope closes: for a thread that serves a request's. */

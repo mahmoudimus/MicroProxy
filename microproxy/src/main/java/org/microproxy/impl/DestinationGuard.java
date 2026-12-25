@@ -339,7 +339,32 @@ final class DestinationGuard {
     /** {@return {@code delegate}, with its host canonicalized and judged before, and its answers after} */
     HostResolver around(HostResolver delegate) {
         this.delegate = delegate;
-        return (host, port) -> resolve(delegate, host, port);
+        return new HostResolver() {
+            @Override
+            public InetSocketAddress resolve(String host, int port) throws UnknownHostException {
+                return DestinationGuard.this.resolve(delegate, host, port);
+            }
+
+            @Override
+            public java.util.List<InetSocketAddress> resolveAll(String host, int port) throws UnknownHostException {
+                return DestinationGuard.this.resolveAll(delegate, host, port);
+            }
+        };
+    }
+
+    /**
+     * As {@link #resolve}, for all addresses of the name: the first is judged, and if it is refused
+     * so is the name, whatever the others are. Of those, each must be judged ({@link #checkConnect},
+     * {@link #verifyConnect}) before it is connected to.
+     */
+    private java.util.List<InetSocketAddress> resolveAll(HostResolver delegate, String host, int port)
+            throws UnknownHostException {
+        String name = active ? admit(host, port).host() : host;
+        bindingAdmit(host, port);
+        java.util.List<InetSocketAddress> all = delegate.resolveAll(name, port);
+        if (all == null || all.isEmpty()) throw new UnknownHostException(name);
+        checkConnect(all.getFirst(), name);
+        return java.util.List.copyOf(all);
     }
 
     private InetSocketAddress resolve(HostResolver delegate, String host, int port) throws UnknownHostException {

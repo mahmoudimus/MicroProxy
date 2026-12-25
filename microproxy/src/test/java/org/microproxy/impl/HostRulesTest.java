@@ -15,16 +15,28 @@ class HostRulesTest {
         HostRules ignore = HostRules.of(List.of("^name\\.example:443$"), List.of());
         for (String name : List.of("name.example:443", "name.example.:443", "NAME.EXAMPLE.:443")) {
             assertTrue(ignore.ignoredByTarget(name), name);
-            assertTrue(ignore.ignored(name, null), name);
-            assertTrue(ignore.ignored("192.0.2.1:443", name), name);
+            assertTrue(ignore.ignored(name, null, () -> false), name);
+            assertTrue(ignore.ignored("192.0.2.1:443", name, () -> true), name);
         }
         for (String other : List.of("name.example..:443", "name.example.:444", "name.example.org.:443")) {
             assertFalse(ignore.ignoredByTarget(other), other);
-            assertFalse(ignore.ignored("192.0.2.1:443", other), other);
+            assertFalse(ignore.ignored("192.0.2.1:443", other, () -> true), other);
         }
         HostRules allow = HostRules.of(List.of(), List.of("^name\\.example:"));
-        assertFalse(allow.ignored("name.example.:443", null));
-        assertTrue(allow.ignored("other.example.:443", null));
+        assertFalse(allow.ignored("name.example.:443", null, () -> false));
+        assertTrue(allow.ignored("other.example.:443", null, () -> false));
+    }
+
+    /** A client may write any SNI: an ignored one counts only for its own server. */
+    @Test
+    void anSniCountsOnlyIfItIsTheTargets() {
+        HostRules ignore = HostRules.of(List.of("^name\\.example:443$"), List.of());
+        assertFalse(ignore.ignored("192.0.2.1:443", "name.example:443", () -> false));
+        assertTrue(ignore.ignored("name.example:443", "other.example:443", () -> { throw new AssertionError("asked"); }));
+        assertFalse(ignore.ignored("192.0.2.1:443", "other.example:443", () -> { throw new AssertionError("asked"); }));
+        // For what is opened, finding more is the safe side.
+        HostRules allow = HostRules.of(List.of(), List.of("^name\\.example:"));
+        assertFalse(allow.ignored("192.0.2.1:443", "name.example:443", () -> false));
     }
 
     @Test

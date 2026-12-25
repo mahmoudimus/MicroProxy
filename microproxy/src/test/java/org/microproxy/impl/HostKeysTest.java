@@ -191,13 +191,13 @@ class HostKeysTest {
     void hostsRelayedAsTcpOrQuic() {
         TcpHosts hosts = TcpHosts.of(List.of("^x\\.test$"));
         for (String host : List.of("x.test", "x.test.", "X.TEST.")) {
-            assertTrue(hosts.matches(host, null), host);
-            assertTrue(hosts.matches("192.0.2.1", host), host);
+            assertTrue(hosts.matches(host, null, () -> true), host);
+            assertTrue(hosts.matches("192.0.2.1", host, () -> true), host);
         }
-        assertEquals(false, hosts.matches("y.test", null));
+        assertEquals(false, hosts.matches("y.test", null, () -> true));
         // An address by its shortest form, or as the rule and the client both write it.
         for (String rule : List.of("^::1$", "^0:0:0:0:0:0:0:1$")) {
-            assertTrue(TcpHosts.of(List.of(rule)).matches("0:0:0:0:0:0:0:1", null), rule);
+            assertTrue(TcpHosts.of(List.of(rule)).matches("0:0:0:0:0:0:0:1", null, () -> true), rule);
         }
     }
 

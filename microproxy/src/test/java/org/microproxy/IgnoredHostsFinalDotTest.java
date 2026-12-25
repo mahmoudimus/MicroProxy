@@ -55,7 +55,7 @@ class IgnoredHostsFinalDotTest {
     /** How the {@code CONNECT} comes. */
     enum Way {
         HTTP1, HTTP2, HTTP3,
-        /** Inside a session, for the server the client takes for its proxy. */
+        /** Inside a session, for the server the client takes for its proxy: no rule leaves that closed. */
         FORWARDED
     }
 
@@ -123,10 +123,11 @@ class IgnoredHostsFinalDotTest {
     @ParameterizedTest
     @EnumSource(Way.class)
     void anIgnoredNameIsTunnelledWithItsDotToo(Way way) throws Exception {
+        String closed = way == Way.FORWARDED ? INTERCEPTED : TUNNELLED;
         String rule = "^name\\.example:" + port + "$";
-        assertEquals(TUNNELLED, issuer(way, bootstrap().withIgnoreHosts(rule), "name.example"));
+        assertEquals(closed, issuer(way, bootstrap().withIgnoreHosts(rule), "name.example"));
         resolved.clear();
-        assertEquals(TUNNELLED, issuer(way, bootstrap().withIgnoreHosts(rule), "NAME.example."));
+        assertEquals(closed, issuer(way, bootstrap().withIgnoreHosts(rule), "NAME.example."));
         // (The connection is to the name as it was given.)
         assertEquals(List.of("NAME.example."), resolved.stream().filter(h -> h.startsWith("NAME")).distinct().toList());
         assertEquals(INTERCEPTED, issuer(way, bootstrap().withIgnoreHosts(rule), "other.example."));
@@ -142,6 +143,6 @@ class IgnoredHostsFinalDotTest {
         String[] rules = {"^name\\.example:", "^127\\."};
         assertEquals(INTERCEPTED, issuer(way, bootstrap().withAllowHosts(rules), "name.example"));
         assertEquals(INTERCEPTED, issuer(way, bootstrap().withAllowHosts(rules), "name.example."));
-        assertEquals(TUNNELLED, issuer(way, bootstrap().withAllowHosts(rules), "other.example."));
+        assertEquals(way == Way.FORWARDED ? INTERCEPTED : TUNNELLED, issuer(way, bootstrap().withAllowHosts(rules), "other.example."));
     }
 }

@@ -76,6 +76,19 @@ class ServerNamesTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"^(.+\\.)?bank\\.example:443$", "\\.bank\\.example:443$", "^localhost:", "^bank\\.example:\\d+$", "^bank\\.example:(443|8443)$",
+        "^(?:www|api)\\.bank\\.example:"})
+    void aWholeHostAndPortIsFine(String regex) {
+        assertEquals(List.of(), LooseServerRules.ofIgnoredHosts(List.of(regex)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bank\\.example", "bank\\.example:443$", "^bank.example:443$", "^bank\\.example", "^10\\.", "^bank\\.example:?", "^bank\\.example:|x"})
+    void aHostAndPortThatAnotherCanHaveIsNot(String regex) {
+        assertEquals(1, LooseServerRules.ofIgnoredHosts(List.of(regex)).size(), regex);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"^https://bank\\.test/", "^https?://bank\\.test/login$", "^https:\\/\\/bank\\.test\\/", "^https://bank\\.test:8443/a.*b",
         "^http(s)?://(www|api)\\.bank\\.test(:\\d+)?/", "^https://[^/?#.]+\\.bank\\.test/", "^https://bank\\.test$"})
     void aWholeUrlHostIsFine(String regex) {

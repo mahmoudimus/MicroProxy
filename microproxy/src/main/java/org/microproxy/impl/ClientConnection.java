@@ -8275,8 +8275,8 @@ final class ClientConnection implements Runnable {
         if (first == 0x16) {
             // The whole ClientHello must arrive within the handshake deadline, as the rest of the
             // handshake must: a client cannot hold the connection by sending it a byte at a time.
-            long deadline = server.tlsHandshakeTimeout.isZero() ? 0
-                    : System.nanoTime() + server.tlsHandshakeTimeout.toNanos();
+            helloBegan = System.nanoTime();
+            long deadline = server.tlsHandshakeTimeout.isZero() ? 0 : helloBegan + server.tlsHandshakeTimeout.toNanos();
             int[] need = {5};
             while (true) {
                 if (!ensureBuffered(in, need[0], deadline, "ClientHello")) {
@@ -8435,7 +8435,8 @@ final class ClientConnection implements Runnable {
                 return false;
             }
             case HTTP -> {
-                if (server.tcpHosts != null && server.tcpHosts.matches(target.host(), null)) {
+                // (In a tunnel that a session's server opened, the target is only what the client says: forwardConnect.)
+                if (via == null && server.tcpHosts != null && server.tcpHosts.matches(target.host(), null, () -> false)) {
                     return tunnelAfterPeek(ex, conn, hostAndPort, route, "plain bytes to a TCP host");
                 }
                 if (ex.policy.servePlainHttpAfterConnect()) return servePlainSession(ex, conn, hostAndPort);
@@ -8535,6 +8536,60 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * Whether {@code sni}, which a client may write as it likes, is a name of the server at {@code hostAndPort}: the
+     * same name, or, for an address, one that the proxy finds that address for. If the lookup fails, or takes longer than
+     * the handshake may, it is not. The rules ask more than once for a handshake, and get one answer.
+     */
+    private boolean isTarget(String sni, String hostAndPort) {
+        SniJudged judged = sniJudged;
+        if (judged == null || !judged.sni().equals(sni) || !judged.hostAndPort().equals(hostAndPort)) {
+            sniJudged = judged = new SniJudged(sni, hostAndPort, judgeTarget(sni, hostAndPort));
+        }
+        return judged.isTarget();
+    }
+
+    private record SniJudged(String sni, String hostAndPort, boolean isTarget) {}
+
+    private volatile SniJudged sniJudged;
+    /** When the first bytes of the ClientHello that is judged arrived, on {@link System#nanoTime}'s clock. */
+    private volatile long helloBegan;
+
+    /** What is left of the time for the client's handshake. */
+    private long handshakeLeft() {
+        long limit = server.tlsHandshakeTimeout.toNanos();
+        return limit == 0 ? Long.MAX_VALUE : Math.max(0, limit - (System.nanoTime() - helloBegan));
+    }
+
+    private boolean judgeTarget(String sni, String hostAndPort) {
+        HostAndPort target;
+        try {
+            target = HostAndPort.parse(hostAndPort, 443);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        String name = HostConsistency.canonical(sni);
+        if (name == null) return false;
+        if (name.equals(HostConsistency.canonical(target.host()))) return true;
+        InetSocketAddress pinned = pinnedServer;
+        java.net.InetAddress address = pinned != null ? pinned.getAddress()
+                : org.microproxy.DestinationPolicy.parseLiteral(target.host());
+        if (address == null) return false;
+        // (No request is served while a QUIC flow is decided on: the lookup is its client's all the same.)
+        InetSocketAddress client = flowContext.isTransparentQuic() ? flowContext.getClientAddress() : null;
+        try (TimedLookups.Scope timed = server.lookups.alsoWithin(this::handshakeLeft);
+                TimedLookups.Scope theirs = client == null || client.getAddress() == null ? () -> { }
+                        : server.lookups.onBehalfOf(DecisionLog.client(client.getAddress()))) {
+            // (Nothing is connected to: the lookup is not judged.)
+            for (InetSocketAddress a : server.lookups.resolveAll(name, target.port())) {
+                if (address.equals(a.getAddress())) return true;
+            }
+        } catch (UnknownHostException | RuntimeException e) {
+            LOG.log(Level.DEBUG, () -> logPrefix + "no address for the SNI of a client that connects to an address: " + e);
+        }
+        return false;
+    }
+
+    /**
      * Why a TLS connection with {@code hello} is not intercepted, or null if it is: the host rules,
      * a client offering only protocols the proxy does not speak (unless the TCP hooks are to see
      * them, and the server's handshake can offer the same), the MITM manager, the filters.
@@ -8549,7 +8604,9 @@ final class ClientConnection implements Runnable {
             return "no MITM manager";
         }
         String sniName = hello.sni() == null ? null : new HostAndPort(hello.sni(), port).toString();
-        if (server.hostRules != null && server.hostRules.ignored(hostAndPort, sniName)) {
+        // (In a tunnel that a session's server opened, neither name is known to be the server's: forwardConnect.)
+        if (via == null && server.hostRules != null
+                && server.hostRules.ignored(hostAndPort, sniName, () -> isTarget(hello.sni(), hostAndPort))) {
             return "an ignored host" + (sniName == null ? "" : " (SNI " + hello.sni() + ")");
         }
         if (offersNoHttp(hello)) {
@@ -9020,12 +9077,8 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, new ProxyFailure.BadRequest("invalid CONNECT target"), false);
         }
         String hostAndPort = target.toString();
-        if (mitm && server.hostRules != null && server.hostRules.ignoredByTarget(hostAndPort)) {
-            // As for a CONNECT to this proxy: whatever its SNI, the tunnel is ignored, and its
-            // ClientHello need not be waited for. Other rules decide by the ClientHello.
-            LOG.log(Level.DEBUG, ex.log + "not intercepting " + hostAndPort + ": an ignored host");
-            mitm = false;
-        }
+        // (The host rules leave no such tunnel closed: where it goes is the session's server's choice, and the target
+        // is only what the client says.)
         // An HTTP/2 stream's CONNECT reaches an HTTP/1.1 proxy as HTTP/1.1.
         request.setProtocolVersion(HttpVersion.HTTP_1_1);
         Hop hop = new Hop(mitmHostAndPort, !plainSession, via, request);
@@ -9492,7 +9545,8 @@ final class ClientConnection implements Runnable {
         if (ClientHello.H2.equals(alpn)) return null;
         if (conn == null || conn.multiplexed() || conn.http2 || conn.perRequestLease || conn.used) return null;
         ClientHello hello = flowContext.getClientHello();
-        if (server.tcpHosts != null && server.tcpHosts.matches(target.host(), hello == null ? null : hello.sni())) {
+        if (via == null && server.tcpHosts != null && server.tcpHosts.matches(target.host(), hello == null ? null : hello.sni(),
+                () -> isTarget(hello.sni(), target.toString()))) {
             return "a TCP host";
         }
         if (ClientHello.HTTP_1_1.equals(alpn) || ClientHello.HTTP_1_0.equals(alpn)) return null;
@@ -9797,6 +9851,7 @@ final class ClientConnection implements Runnable {
         flowContext.clientHello(hello);
         flowContext.startExchange();
         transparentSession = true;
+        helloBegan = System.nanoTime();
         server.trackers.fire(t -> t.clientConnected(flowContext));
         HttpRequest connect = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.CONNECT, hostAndPort);
         connect.headers().set(HttpHeaderNames.HOST, hostAndPort);
@@ -9881,10 +9936,11 @@ final class ClientConnection implements Runnable {
         if (mitmManager() == null) return new QuicDecision(QuicVerdict.RELAY, "no MITM manager for the connection");
         HostAndPort target = HostAndPort.parse(hostAndPort, 443);
         String sniName = hello.sni() == null ? null : new HostAndPort(hello.sni(), target.port()).toString();
-        if (server.hostRules != null && server.hostRules.ignored(hostAndPort, sniName)) {
+        if (server.hostRules != null && server.hostRules.ignored(hostAndPort, sniName, () -> isTarget(hello.sni(), hostAndPort))) {
             return new QuicDecision(QuicVerdict.RELAY, "an ignored host (SNI " + hello.sni() + ")");
         }
-        boolean quicHost = server.quicHosts != null && server.quicHosts.matches(target.host(), hello.sni());
+        boolean quicHost = server.quicHosts != null && server.quicHosts.matches(target.host(), hello.sni(),
+                () -> isTarget(hello.sni(), hostAndPort));
         boolean http3 = !quicHost && hello.offersAlpn(TransparentQuicListener.H3);
         if (!http3 && !quicHost && server.quicInterceptor == null) {
             return new QuicDecision(QuicVerdict.RELAY, "the client offers no HTTP/3 (ALPN " + hello.alpnProtocols() + ")");

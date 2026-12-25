@@ -26,6 +26,28 @@ class DefaultHostResolverTest {
     }
 
     @Test
+    void allAddressesBeginWithTheOneOfResolve() throws UnknownHostException {
+        List<InetSocketAddress> all = resolver.resolveAll("localhost", 443);
+        assertEquals(java.net.InetAddress.getAllByName("localhost").length, all.size());
+        assertEquals(resolver.resolve("localhost", 443), all.getFirst());
+    }
+
+    @Test
+    void aResolverWithOneAddressHasThatOneOnly() throws UnknownHostException {
+        InetSocketAddress one = new InetSocketAddress("192.0.2.1", 443);
+        HostResolver lambda = (host, port) -> one;
+        assertEquals(List.of(one), lambda.resolveAll("localhost", 443));
+        // A subclass that only changes resolve is not passed over.
+        HostResolver subclass = new DefaultHostResolver() {
+            @Override
+            public InetSocketAddress resolve(String host, int port) {
+                return one;
+            }
+        };
+        assertEquals(List.of(one), subclass.resolveAll("localhost", 443));
+    }
+
+    @Test
     void ipLiteralsNeedNoLookup() throws UnknownHostException {
         assertEquals("127.0.0.1", resolver.resolve("127.0.0.1", 9090).getAddress().getHostAddress());
         assertEquals(9090, resolver.resolve("127.0.0.1", 9090).getPort());

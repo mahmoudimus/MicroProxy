@@ -2,6 +2,7 @@ package org.microproxy;
 
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
+import java.util.List;
 
 /**
  * Resolves server host names. A lookup for a request runs on a platform thread of the proxy's, not
@@ -23,4 +24,20 @@ public interface HostResolver {
      * @throws UnknownHostException if the host cannot be resolved
      */
     InetSocketAddress resolve(String host, int port) throws UnknownHostException;
+
+    /**
+     * Resolves a host name to all its addresses, each with the requested port. The proxy asks for them
+     * where it has to tell whether an address is one of the name's.
+     *
+     * <p>The default is the one address of {@link #resolve}, which is what a resolver written as a
+     * lambda expression gives. Not asked where only one address is used: {@link #resolve} is.
+     *
+     * @param host the destination host name
+     * @param port the destination port
+     * @return the addresses, at least one, the one to try first at the front: that of {@link #resolve}
+     * @throws UnknownHostException if the host cannot be resolved
+     */
+    default List<InetSocketAddress> resolveAll(String host, int port) throws UnknownHostException {
+        return List.of(resolve(host, port));
+    }
 }
