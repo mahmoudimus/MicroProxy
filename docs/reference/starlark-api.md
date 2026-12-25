@@ -129,6 +129,7 @@ What happens to a larger one depends on how it was asked for:
 | Field | |
 |---|---|
 | `url`, `scheme`, `host`, `port`, `path`, `query` | parts of the address, read-only. `host` is a [name to compare](#host-names) |
+| `normalized_path` | the path to decide by, read-only: `None` if servers may read it in different ways ([below](#paths-to-decide-by)) |
 | `method` | to read and assign |
 | `uri` | assign it to change the path, or to send the request to another server |
 | `headers` | [headers](#headers), to read and change |
@@ -164,6 +165,23 @@ assigns `req.uri` or changes the header.
 > **To refuse an address, use [`--deny-destination`](../security.md#which-servers-clients-can-reach-ssrf), not a script.** An
 > address has more spellings, such as `127.1` for `127.0.0.1`, and a name can lead to it. The destination policy judges the
 > address that the proxy connects to.
+
+#### Paths to decide by
+
+**Compare `req.normalized_path`, not `req.path`.** `req.path` is what the client wrote, if the proxy does not normalize paths
+([a forward proxy does not](../security.md#paths-that-hide-from-your-rules)). So a rule on `/admin` is passed with
+`/x/../admin` or `/%61dmin`.
+
+```python
+def on_request(req, ctx):
+    path = req.normalized_path
+    if path == None or path.startswith("/admin"):
+        return response(403)
+```
+
+`None` stands for a path that servers read in different ways: one with `.` or `..` segments, `//`, `;`, a backslash, `%2F`,
+`%5C`, or a `%` without two hex digits. Refuse it where a rule forbids something. A request without a path, such as a
+`CONNECT`, has `""`.
 
 ### res
 
@@ -458,7 +476,7 @@ With [OpenTelemetry](../observability/opentelemetry.md) on, a script can add to 
 ```python
 def on_request(req, ctx):
     trace.set_attribute("tenant", req.headers.get("x-tenant", "none"))
-    if trace.is_recording() and req.path.startswith("/admin"):
+    if trace.is_recording() and (req.normalized_path or "").startswith("/admin"):
         trace.add_event("admin.access", {"user": ctx.user or "anonymous"})
     req.headers["X-Trace-Id"] = ctx.trace_id or "untraced"
 ```

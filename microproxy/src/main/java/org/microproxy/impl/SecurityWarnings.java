@@ -10,8 +10,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import org.microproxy.DestinationPolicy;
+import org.microproxy.HeadersWithUnderscoresAction;
 import org.microproxy.HttpFiltersChain;
 import org.microproxy.HttpFiltersSource;
+import org.microproxy.PathWithEscapedSlashesAction;
 import org.microproxy.ProtocolPolicy;
 import org.microproxy.ProxyProtocolMode;
 import org.microproxy.extras.ExternalAuthorization;
@@ -249,6 +251,7 @@ final class SecurityWarnings {
             out.add(new Warning("idle_connection_timeout", "a client can hold connections for good without sending anything",
                     "--idle-timeout 70"));
         }
+        if (b.servesOwnOrigins()) paths(b, out);
         policies(b, out);
         connections(b, out);
         limits(b, out);
@@ -440,7 +443,7 @@ final class SecurityWarnings {
 
     /** Whether clients name the servers they are taken to, with CONNECT or as SOCKS and transparent clients do. */
     private static boolean opensTunnels(DefaultHttpProxyServerBootstrap b) {
-        return b.reverseProxy == null && b.reverseRoutes == null && b.relay == null && b.agent == null;
+        return !b.servesOwnOrigins() && b.agent == null;
     }
 
     /** A relay's backends that nothing says are public, but that anyone may use. */
@@ -453,6 +456,22 @@ final class SecurityWarnings {
         out.add(new Warning("tunnel_user_auth", "whoever can reach the relay can use " + names + " without a login",
                 "--tunnel-user-auth <file>; for those that are meant for anyone, say so with --tunnel-backend-access"
                         + " <backend>=public"));
+    }
+
+    /** A reverse proxy's or relay's, in front of servers and rules of the operator's. */
+    private static void paths(DefaultHttpProxyServerBootstrap b, List<Warning> out) {
+        if (!b.normalizesPath()) {
+            out.add(new Warning("normalize_path", "a rule or route on /admin is passed with /a/../admin or /%61dmin",
+                    "--normalize-path (normalize_path=true, withNormalizePath(true))"));
+        }
+        if (!b.mergesSlashes()) {
+            out.add(new Warning("merge_slashes", "a rule or route on /admin is passed with //admin",
+                    "--merge-slashes (merge_slashes=true, withMergeSlashes(true))"));
+        }
+        if (b.escapedSlashes() == PathWithEscapedSlashesAction.KEEP_UNCHANGED) {
+            out.add(new Warning("path_with_escaped_slashes_action", "a rule or route on /admin/ is passed with /admin%2F, if"
+                    + " the server takes that for a slash", "--path-with-escaped-slashes reject"));
+        }
     }
 
     /** Where clouds serve instance metadata and the credentials of machines and containers. */
@@ -552,6 +571,12 @@ final class SecurityWarnings {
         policy(b, out, "max_headers_count", List.of(1, 2, 3), p -> p.maxHeadersCount().orElseThrow() == 0,
                 "a request may have any number of header fields that its size allows, which costs time and memory in the"
                         + " proxy, its filters and the servers", "max_headers_count=100");
+        if (b.servesOwnOrigins()) {
+            policy(b, out, "headers_with_underscores_action", List.of(1, 2, 3),
+                    p -> p.headersWithUnderscoresAction().orElseThrow() == HeadersWithUnderscoresAction.ALLOW,
+                    "a header such as X_User passes rules on X-User, and some servers read it as that",
+                    "headers_with_underscores_action=drop_header");
+        }
         if (!opensTunnels(b)) return;
         // (Without interception it is passed on unread either way.)
         if (intercepts(b)) policy(b, out, "serve_plain_http_after_connect", List.of(1, 2, 3),

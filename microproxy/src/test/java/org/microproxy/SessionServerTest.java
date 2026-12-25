@@ -429,6 +429,15 @@ class SessionServerTest {
         assertFalse(evilGot.toString().contains("/login"), evilGot.toString());
     }
 
+    /** Nor by spelling its path another way: both URLs are looked at in every way a server may read them. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"127\\.0\\.0\\.1", "bank\\.test"})
+    void aRuleThatBlocksReadsThePathForBothServers(String host) throws Exception {
+        proxy(b -> b.plusFiltersSource(org.microproxy.extras.BlockList.of("|~u ^https?://" + host + "[:0-9]*/login$|403")));
+        assertEquals(403, RawProxyClient.exchange(session("127.0.0.1:" + evil), post("/;x//%6cogin", "bank.test")).status());
+        assertEquals(List.of(), evilGot);
+    }
+
     static Stream<org.junit.jupiter.params.provider.Arguments> blocks() {
         List<org.junit.jupiter.params.provider.Arguments> all = new ArrayList<>();
         for (By by : By.values()) {

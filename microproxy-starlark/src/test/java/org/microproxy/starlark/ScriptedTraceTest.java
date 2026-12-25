@@ -55,7 +55,7 @@ class ScriptedTraceTest {
     static final String README = """
             def on_request(req, ctx):
                 trace.set_attribute("tenant", req.headers.get("x-tenant", "none"))
-                if trace.is_recording() and req.path.startswith("/admin"):
+                if trace.is_recording() and (req.normalized_path or "").startswith("/admin"):
                     trace.add_event("admin.access", {"user": ctx.user or "anonymous"})
                 req.headers["X-Trace-Id"] = ctx.trace_id or "untraced"
             """;

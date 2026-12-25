@@ -39,7 +39,8 @@ import org.microproxy.stats.StatsSource;
  * FaultInjection faults = FaultInjection.builder()
  *         .delay(10, Duration.ofMillis(500))     // 10% of requests wait 500 ms
  *         .abort(5, 503)                          // 5% are answered 503
- *         .when((request, flow) -> request.uri().contains("/api/"))
+ *         .when((request, flow) -> HttpUtil.normalizedPath(request)
+ *                 .map(p -> p.startsWith("/api/")).orElse(false))
  *         .build();
  * MicroProxy.bootstrap().plusFiltersSource(faults).start();
  * }</pre>

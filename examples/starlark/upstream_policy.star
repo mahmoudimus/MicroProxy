@@ -6,6 +6,6 @@
 # See: `third time lucky`. Without the script the first answer comes through, a 503.
 
 def upstream_policy(req, ctx):
-    if req.path.startswith("/api/"):
+    if (req.normalized_path or "").startswith("/api/"):
         return {"retry_on": "5xx,reset", "num_retries": 2, "max_stream_duration_ms": 5000}
     return None  # the proxy's settings

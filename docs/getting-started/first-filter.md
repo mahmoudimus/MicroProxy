@@ -27,13 +27,16 @@ public class BlockingProxy {
                 .withPort(8080)
                 .withFiltersSource(HttpFilters.builder()
                         .onRequest(req ->
-                                req.uri().contains("/blocked") ? blocked() : null)
+                                HttpUtil.normalizedPath(req).map(p -> p.startsWith("/blocked")).orElse(true) ? blocked() : null)
                         .build())
                 .start();
         System.out.println("listening on " + proxy.getListenAddress());
     }
 }
 ```
+
+**Decide by `HttpUtil.normalizedPath`, not by `uri()`.** `uri()` is what the client wrote, and `/x/../blocked` or `/%62locked` is
+the same page to the server. The result is empty if servers disagree on what the path is, so `orElse(true)` blocks those.
 
 `onRequest` runs for every request. Return a response, and the client gets it without the server being asked. Return `null`,
 and the request goes on.
@@ -65,7 +68,8 @@ MicroProxy.bootstrap()
         .withFiltersSource((request, ctx) -> new HttpFilters() {
             @Override
             public HttpResponse clientToProxyRequest(HttpObject part) {
-                if (part instanceof HttpRequest r && r.uri().contains("/blocked")) {
+                if (part instanceof HttpRequest r
+                        && HttpUtil.normalizedPath(r).map(p -> p.startsWith("/blocked")).orElse(true)) {
                     return blocked();
                 }
                 return null;   // go on

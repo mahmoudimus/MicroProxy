@@ -22,7 +22,7 @@ ExternalAuthorization authz = ExternalAuthorization.builder()
         .service(URI.create("http://authz.internal:9000/check"))
         .allowedRequestHeaders("authorization", "cookie")   // sent to the service
         .allowedUpstreamHeaders("x-user", "x-tenant")       // copied from its 200
-        .when((request, flow) -> !request.uri().startsWith("/public/"))
+        .when((request, flow) -> !HttpUtil.normalizedPath(request).map(p -> p.startsWith("/public/")).orElse(false))
         .build();
 MicroProxy.bootstrap().plusFiltersSource(authz).start();
 ```
@@ -183,8 +183,9 @@ has a host and a port only.
 | another `status`, or a `denied_response` | gets its status (`403` by default), headers and body |
 | an error, a broken answer, or nothing in time | fails as [above](#timeout-and-failure-mode) |
 
-> **The service gets the path as the server will, `..` included.** A service that decides by path has to normalize it, or
-> the proxy does with [`--normalize-path`](../security.md#paths-that-hide-from-your-rules).
+> **Decide by the header `X-MicroProxy-Normalized-Path`, not by the path.** The path is what the server will get, `..`
+> included. The header has the one path that every server reads in it. It is not there if servers may read the path in
+> different ways: refuse such a request. HTTP and gRPC services get it, and a client's own is never passed on.
 
 > **`headers_to_remove` is applied without a list of yours.** The service can remove any header from the request but `Host`
 > and those of the connection and the body's length.

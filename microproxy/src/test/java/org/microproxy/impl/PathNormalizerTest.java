@@ -93,7 +93,38 @@ class PathNormalizerTest {
         assertEquals("/admin", forwarded(NORMALIZE, "/a/%2E./admin"));
         assertEquals("/a/b", forwarded(NORMALIZE, "/a/%2e/b"));
         // Other escapes are left as they are.
-        assertEquals("/a/%41/%2ex", forwarded(NORMALIZE, "/a/%41/%2ex"));
+        assertEquals("/a/A/.x", forwarded(NORMALIZE, "/a/%41/%2ex"));
+    }
+
+    /** An escape that need not be one is the same path without; one that decoding makes counts too. */
+    @Test
+    void needlessEscapesAreDecoded() {
+        assertEquals("/admin", forwarded(NORMALIZE, "/%61%64min"));
+        assertEquals("/admin", forwarded(NORMALIZE, "/%%36%31dmin"));
+        assertEquals("/admin", forwarded(NORMALIZE, "/a/%2%45%2%45/admin"));
+        assertEquals("/%C3%A9%20", forwarded(NORMALIZE, "/%c3%a9%20"));
+        assertEquals("/100%", forwarded(NORMALIZE, "/100%"));
+        assertEquals("/%2561", forwarded(NORMALIZE, "/%2561"), "an escaped percent sign stays one");
+        java.util.Random random = new java.util.Random(7);
+        String alphabet = "%%%2346561efE./";
+        for (int i = 0; i < 20_000; i++) {
+            StringBuilder path = new StringBuilder("/");
+            for (int n = random.nextInt(24); n > 0; n--) path.append(alphabet.charAt(random.nextInt(alphabet.length())));
+            String once = PathNormalizer.decodeUnreserved(path.toString());
+            assertEquals(once, PathNormalizer.decodeUnreserved(once), path.toString());
+        }
+    }
+
+    /** Servers that drop parameters read {@code /;x/admin} as {@code /admin}. */
+    @Test
+    void segmentsOfNothingButParametersAreRemoved() {
+        assertEquals("/admin", forwarded(NORMALIZE, "/;/admin"));
+        assertEquals("/admin", forwarded(NORMALIZE, "/;x=1/admin"));
+        assertEquals("/admin", forwarded(NORMALIZE, "/;a/;b/admin"));
+        assertEquals("/admin", forwarded(NORMALIZE, "/a/;x/../admin"));
+        assertEquals("/admin", forwarded(NORMALIZE, "/%3Bx/../admin"));
+        assertEquals("/a/;jsessionid=1", forwarded(NORMALIZE, "/a/;jsessionid=1"));
+        assertEquals("/a;x=1/b", forwarded(NORMALIZE, "/a;x=1/b"));
     }
 
     @Test
@@ -130,7 +161,7 @@ class PathNormalizerTest {
         // Names with parameters are names.
         assertEquals("/a/...;x/b", forwarded(NORMALIZE, "/a/...;x/b"));
         assertEquals("/a/..x;y/b", forwarded(NORMALIZE, "/a/..x;y/b"));
-        assertEquals("/a/;x/b", forwarded(NORMALIZE, "/a/;x/b"));
+        assertEquals("/a/b", forwarded(NORMALIZE, "/a/;x/b"), "but one of parameters alone has no name");
         // Without normalize_path, the server resolves them.
         assertEquals("/public/..;/admin", forwarded(MERGE, "/public/..;/admin"));
     }
@@ -143,7 +174,7 @@ class PathNormalizerTest {
         assertEquals("/a/b/c", forwarded(NORMALIZE, "/a\\b\\c"));
         assertEquals("http://h.test/admin?q=\\..\\", forwarded(NORMALIZE, "http://h.test/x\\..\\admin?q=\\..\\"));
         // An escaped backslash stays escaped ({"/%5c%25", "/%5c%25"}), unless it is unescaped first.
-        assertEquals("/%5c%25", forwarded(NORMALIZE, "/%5c%25"));
+        assertEquals("/%5C%25", forwarded(NORMALIZE, "/%5c%25"));
         PathNormalizer unescape = escaped(PathWithEscapedSlashesAction.UNESCAPE_AND_FORWARD);
         assertEquals("/admin", forwarded(unescape, "/public%5C..%5Cadmin"));
         // Envoy's UnescapeSlashes example, then normalized and merged.
@@ -216,7 +247,7 @@ class PathNormalizerTest {
     @Test
     void escapedSlashesAreKeptByDefault() {
         assertEquals("/a%2F..%2Fadmin", forwarded(BOTH, "/a%2F..%2Fadmin"));
-        assertEquals("/a%5cb", forwarded(BOTH, "/a%5cb"));
+        assertEquals("/a%5Cb", forwarded(BOTH, "/a%5cb"));
     }
 
     @Test
@@ -229,7 +260,7 @@ class PathNormalizerTest {
         }
         // Only the path counts, and only %2F and %5C.
         assertEquals("/a?next=%2Fhome", forwarded(reject, "/a?next=%2Fhome"));
-        assertEquals("/a%2Eb%25%2", forwarded(reject, "/a%2Eb%25%2"));
+        assertEquals("/a.b%25%2", forwarded(reject, "/a%2Eb%25%2"));
     }
 
     @Test

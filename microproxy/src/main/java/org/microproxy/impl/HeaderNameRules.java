@@ -1,6 +1,7 @@
 package org.microproxy.impl;
 
 import java.io.IOException;
+import java.lang.System.Logger.Level;
 import org.microproxy.HeadersWithUnderscoresAction;
 import org.microproxy.ResponseFlag;
 import org.microproxy.http.HttpContent;
@@ -22,6 +23,8 @@ final class HeaderNameRules {
 
     /** The response code details of a request refused for an underscore in a header name, as Envoy's. */
     static final String UNEXPECTED_UNDERSCORE = "unexpected_underscore";
+
+    private static final System.Logger LOG = System.getLogger(HeaderNameRules.class.getName());
 
     private HeaderNameRules() {}
 
@@ -48,6 +51,7 @@ final class HeaderNameRules {
             stats.rqHeadersWithUnderscoresRejected.inc();
             return false;
         }
+        stats.underscores.dropped(underscored, headers);
         headers.removeIf(HeaderNameRules::hasUnderscore);
         stats.rqHeadersWithUnderscoresDropped.add(underscored);
         return true;
@@ -72,6 +76,45 @@ final class HeaderNameRules {
     static boolean refused(MessageBody body) {
         if (body instanceof DecompressedBody d) return refused(d.compressed());
         return body instanceof CheckedTrailers checked && checked.refused;
+    }
+
+    /**
+     * Says that fields were dropped: at WARNING the first time and then at most every {@link
+     * #EVERY_NANOS}, as a server that wanted one answers with an error that does not say why; the
+     * others at DEBUG. One for each proxy.
+     */
+    static final class Notice {
+        static final long EVERY_NANOS = java.util.concurrent.TimeUnit.MINUTES.toNanos(10);
+
+        private final java.util.function.LongSupplier clock;
+        /** When the next line at WARNING may come; 0 before the first. */
+        private final java.util.concurrent.atomic.AtomicLong next = new java.util.concurrent.atomic.AtomicLong();
+
+        Notice(java.util.function.LongSupplier clock) {
+            this.clock = clock;
+        }
+
+        void dropped(int fields, HttpHeaders headers) {
+            long now = clock.getAsLong();
+            long due = next.get();
+            long after = now + EVERY_NANOS;
+            boolean first = (due == 0 || now - due >= 0) && next.compareAndSet(due, after == 0 ? 1 : after);
+            Level level = first ? Level.WARNING : Level.DEBUG;
+            if (!LOG.isLoggable(level)) return;
+            LOG.log(level, "dropped request headers with an underscore in the name: " + names(headers) + (first
+                    ? ". Some servers read it as a hyphen, which rules on headers do not see. For servers that need such headers:"
+                            + " --headers-with-underscores allow (headers_with_underscores_action). More are logged at debug"
+                            + " level, and here at most every ten minutes" : " (" + fields + ")"));
+        }
+    }
+
+    /** The first few names with an underscore, cut to a length that suits a log line. */
+    private static String names(HttpHeaders headers) {
+        StringBuilder names = new StringBuilder();
+        for (int i = 0, n = headers.size(); i < n && names.length() < DecisionLog.MAX_VALUE; i++) {
+            if (hasUnderscore(headers.nameAt(i))) names.append(names.isEmpty() ? "" : ", ").append(headers.nameAt(i));
+        }
+        return names.length() <= DecisionLog.MAX_VALUE ? names.toString() : names.substring(0, DecisionLog.MAX_VALUE) + "...";
     }
 
     private static boolean hasUnderscore(String name) {

@@ -39,6 +39,7 @@ final class ScriptType extends StarlarkType {
             .put("host", Types.STR)
             .put("port", Types.INT)
             .put("path", Types.STR)
+            .put("normalized_path", Types.union(Types.STR, Types.NONE))
             .put("query", Types.STR)
             .put("headers", HEADERS)
             .put("body", BYTES)

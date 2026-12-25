@@ -146,11 +146,11 @@ once, before `on_request`:
 
 ```python
 def upstream_policy(req, ctx):
-    if req.path.startswith("/api/"):
+    if (req.normalized_path or "").startswith("/api/"):
         # Idempotent API calls: retry 5xx and resets twice, two seconds per try.
         return {"retry_on": "5xx,reset", "num_retries": 2, "per_try_timeout_ms": 2000,
                 "max_stream_duration_ms": 10000}
-    if req.path.startswith("/events/"):
+    if (req.normalized_path or "").startswith("/events/"):
         # Server-sent events: never retried, no duration limit.
         return {"retry_on": "", "max_stream_duration_ms": 0}
     return None  # the proxy's settings
@@ -261,8 +261,8 @@ These paths get `400`, because servers differ in how they read them:
 | a `%` without two hex digits | `/health%2%46..%2%46admin` | `/admin` |
 | `.` or `..`, plain or escaped | `/health/%2E%2E/admin` | `/admin` |
 
-- [`--normalize-path`](reverse-proxy.md#path-normalization) removes `.` and `..` first, for the hook and the server, so
-  those requests go on.
+- [`--normalize-path`](reverse-proxy.md#path-normalization), the default of a reverse proxy, removes `.` and `..` first,
+  for the hook and the server, so those requests go on.
 - Servlet containers put `;` in paths: `/app;jsessionid=...`. `--script-allow-ambiguous-paths` is for them. In Java it is
   `ScriptedProxy.Builder.allowAmbiguousPathsInFilterConfig(true)`.
 - A request that no [route](reverse-proxy.md#several-upstreams-routes-and-clusters) may take gets `400` before the hook.

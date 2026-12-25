@@ -111,10 +111,13 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     ReverseProxyMode reverseProxy;
     org.microproxy.ReverseRoutes reverseRoutes;
     boolean keepHostHeader;
-    /** Path normalization: Envoy's normalize_path, merge_slashes and path_with_escaped_slashes_action. */
-    boolean normalizePath;
-    boolean mergeSlashes;
-    PathWithEscapedSlashesAction pathWithEscapedSlashesAction = PathWithEscapedSlashesAction.KEEP_UNCHANGED;
+    /**
+     * Path normalization: Envoy's normalize_path, merge_slashes and path_with_escaped_slashes_action;
+     * null for the default, which depends on {@link #servesOwnOrigins()}.
+     */
+    private Boolean normalizePath;
+    private Boolean mergeSlashes;
+    private PathWithEscapedSlashesAction pathWithEscapedSlashesAction;
     /** The listener serves SOCKS clients only ({@code socks5} mode) / besides HTTP ones. */
     boolean socksServer;
     boolean socksDetection;
@@ -1128,8 +1131,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
                         + " or --server, or add --allow-open-proxy (allow_open_proxy=true) if that is meant"
                 : who + " could use this proxy without a login" + (requiresClientCertificates()
                         ? " (a certificate from the public CA of --listener-client-ca can be had by anybody)" : "")
-                        + ": add --proxy-auth-file <file>, or --allow-open-proxy"
-                        + " (allow_open_proxy=true) if that is meant");
+                        + ": add --proxy-auth-file <file>, with --listener-cert and --listener-key so that no password"
+                        + " crosses the network in clear text, or leave out --server and --address to listen on loopback, or"
+                        + " add --allow-open-proxy (allow_open_proxy=true) if that is meant");
     }
 
     @Override
@@ -1853,11 +1857,37 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         };
         ProtocolPolicy defaults = version == 1 && littleProxyCompatibility ? ProtocolPolicy.littleProxy()
                 : ProtocolPolicy.defaults();
-        ProtocolPolicy effective = own.orElse(allProtocolsPolicy.build()).orElse(defaults);
+        ProtocolPolicy effective = own.orElse(allProtocolsPolicy.build()).orElse(defaults)
+                .orElse(ProtocolPolicy.builder().headersWithUnderscoresAction(servesOwnOrigins()
+                        ? HeadersWithUnderscoresAction.DROP_HEADER : HeadersWithUnderscoresAction.ALLOW).build());
         if (version == 1 && effective.allowChunkedLength().isEmpty()) {
             effective = effective.orElse(new Http1PolicyBuilder().allowChunkedLength(allowChunkedLength).build());
         }
         return effective;
+    }
+
+    /**
+     * Whether clients take the proxy for the server: a reverse proxy or a relay, whose servers are
+     * the operator's. A forward proxy's are anybody's. (An agent gets what its relay has judged.)
+     */
+    boolean servesOwnOrigins() {
+        return reverseProxy != null || reverseRoutes != null || relay != null;
+    }
+
+    /** {@code normalize_path} as it is in effect: a forward proxy leaves the paths of others' servers alone. */
+    boolean normalizesPath() {
+        return normalizePath != null ? normalizePath : servesOwnOrigins();
+    }
+
+    /** {@code merge_slashes} as it is in effect. */
+    boolean mergesSlashes() {
+        return mergeSlashes != null ? mergeSlashes : servesOwnOrigins();
+    }
+
+    /** {@code path_with_escaped_slashes_action} as it is in effect. */
+    PathWithEscapedSlashesAction escapedSlashes() {
+        if (pathWithEscapedSlashesAction != null) return pathWithEscapedSlashesAction;
+        return servesOwnOrigins() ? PathWithEscapedSlashesAction.REJECT_REQUEST : PathWithEscapedSlashesAction.KEEP_UNCHANGED;
     }
 
     @Override

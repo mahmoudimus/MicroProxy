@@ -69,7 +69,7 @@ A script or filter can decide about one request. That comes before the share and
 
 ```python
 def on_request(req, ctx):
-    if req.path.startswith("/checkout"):
+    if (req.normalized_path or "").startswith("/checkout"):
         req.mirror = False                    # never copy payments
     elif req.headers.get("X-Canary") == "1":
         req.mirror = "http://canary.example.com:8080"   # copy it there

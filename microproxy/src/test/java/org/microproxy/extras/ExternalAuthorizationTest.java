@@ -244,6 +244,54 @@ class ExternalAuthorizationTest {
         assertTrue(record(200).responseFlags().isEmpty());
     }
 
+    /** What the service decides by is the proxy's word: a client's header of that name never reaches it, allowed or not. */
+    @Test
+    void theServiceGetsThePathToDecideByAndNeverTheClientsWordOnIt() {
+        ExternalAuthorization authz = ExternalAuthorization.builder().service(URI.create("http://127.0.0.1:9/"))
+                .allowedRequestHeaders("x-microproxy-normalized-path", "cookie").build();
+        for (Map.Entry<String, String> e : Map.of("/%61dmin/x?y=1", "/admin/x", "http://a.test/public", "/public",
+                "/a/../admin", "", "//admin", "", "/public%2F..%2Fadmin", "").entrySet()) {
+            org.microproxy.http.HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, e.getKey());
+            request.headers().set("Host", "a.test");
+            request.headers().set("X-MicroProxy-Normalized-Path", "/public");
+            assertEquals(e.getValue(), String.join(",", authz.checkRequest(request, null).headers()
+                    .allValues("x-microproxy-normalized-path")), e.getKey());
+        }
+    }
+
+    /** An answer that is kept for a path is not for the path a client names in a header. */
+    @Test
+    void aCachedAnswerIsForThePathTheProxySees() throws Exception {
+        List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        com.sun.net.httpserver.HttpServer service = TestSupport.origin(exchange -> {
+            String path = exchange.getRequestHeaders().getFirst("X-MicroProxy-Normalized-Path");
+            asked.add(String.valueOf(path));
+            exchange.sendResponseHeaders("/public".equals(path) ? 200 : 403, -1);
+            exchange.close();
+        });
+        com.sun.net.httpserver.HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "ok"));
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).plusFiltersSource(ExternalAuthorization.builder()
+                .service(URI.create(TestSupport.url(service, "/"))).cacheKeyHeaders("x-microproxy-normalized-path")
+                .cacheTtl(Duration.ofMinutes(5)).build()).start();
+        try {
+            for (int i = 0; i < 2; i++) assertTrue(claiming(proxy, origin, "/public", "/x").startsWith("HTTP/1.1 200"));
+            assertEquals(List.of("/public"), asked, "the second answer was kept");
+            assertTrue(claiming(proxy, origin, "/admin", "/public").startsWith("HTTP/1.1 403"));
+            for (String path : List.of("/a//b", "/a/../admin")) assertTrue(claiming(proxy, origin, path, "/public").startsWith("HTTP/1.1 403"));
+            assertEquals(List.of("/public", "/admin", "null", "null"), asked);
+        } finally {
+            proxy.abort();
+            service.stop(0);
+            origin.stop(0);
+        }
+    }
+
+    private static String claiming(HttpProxyServer proxy, com.sun.net.httpserver.HttpServer origin, String path, String claim)
+            throws java.io.IOException {
+        return TestSupport.rawExchange(proxy.getListenAddress(), "GET " + TestSupport.url(origin, path) + " HTTP/1.1\r\nHost: x\r\n"
+                + "X-MicroProxy-Normalized-Path: " + claim + "\r\nConnection: close\r\n\r\n");
+    }
+
     @Test
     void theServiceGetsTheMethodPathAndOnlyTheAllowedHeaders() {
         HttpServer origin = origin();

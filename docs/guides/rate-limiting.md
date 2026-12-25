@@ -56,7 +56,7 @@ LocalRateLimiter limiter = LocalRateLimiter.builder()
         .tokensPerFill(10)                       // default: maxTokens
         .fillInterval(Duration.ofSeconds(1))
         .key(LocalRateLimiter.byUser())          // default: byClientIp()
-        .when((request, flow) -> request.uri().contains("/api/"))
+        .when((request, flow) -> HttpUtil.normalizedPath(request).map(p -> p.startsWith("/api/")).orElse(true))
         .responseHeaders(true)
         .build();
 MicroProxy.bootstrap().plusFiltersSource(limiter).start();
@@ -80,7 +80,7 @@ Set a header in a script, and key on it:
 ```python
 # key.star: one bucket per tenant, named by the first path segment
 def on_request(req, ctx):
-    req.headers["x-rl-key"] = req.path.split("/")[1]
+    req.headers["x-rl-key"] = (req.normalized_path or "/ambiguous").split("/")[1]
 ```
 
 ```sh

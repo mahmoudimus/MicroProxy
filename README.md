@@ -93,7 +93,8 @@ HttpProxyServer proxy = MicroProxy.bootstrap()
                 return new HttpFiltersAdapter(originalRequest, ctx) {
                     @Override
                     public HttpResponse clientToProxyRequest(HttpObject httpObject) {
-                        if (httpObject instanceof HttpRequest r && r.uri().contains("/blocked")) {
+                        if (httpObject instanceof HttpRequest r
+                                && HttpUtil.normalizedPath(r).map(p -> p.startsWith("/blocked")).orElse(true)) {
                             return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
                                     HttpResponseStatus.FORBIDDEN, "blocked by proxy");
                         }

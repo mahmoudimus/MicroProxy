@@ -13,7 +13,13 @@ public sealed interface HttpRequest extends HttpMessage permits FullHttpRequest,
      */
     HttpRequest setMethod(HttpMethod method);
 
-    /** {@return the request-target exactly as it appears on the request line} */
+    /**
+     * The request-target exactly as it appears on the request line. Do not decide by its path what a
+     * client may do: the same path has more spellings ({@code /x/../admin}, {@code /%61dmin}). Use
+     * {@link HttpUtil#normalizedPath(HttpRequest)}.
+     *
+     * @return the request-target
+     */
     String uri();
 
     /**

@@ -17,6 +17,9 @@ import org.microproxy.PathWithEscapedSlashesAction;
  * <ol>
  *   <li>a target holding {@code #} is refused, as Envoy refuses a {@code :path} with a fragment:
  *       what follows it would never be normalized;
+ *   <li>with {@code normalize_path}, escapes of characters that need none ({@code %61} for {@code
+ *       a}) are decoded, and others written in upper case, as RFC 3986 section 6.2.2 has it: they
+ *       are the same path. An escape that decoding makes counts too;
  *   <li>escaped slashes ({@code %2F}, {@code %5C}, in either case) are kept, refused, or unescaped
  *       to {@code /} and {@code \};
  *   <li>with {@code normalize_path}, a path holding {@code %00} (or a NUL) is refused, as Envoy's
@@ -105,7 +108,7 @@ final class PathNormalizer {
         }
         int end = indexOfAny(uri, start, "?");
         String original = uri.substring(start, end);
-        String path = original;
+        String path = normalizePath ? decodeUnreserved(original) : original;
         Verdict verdict = Verdict.FORWARD;
         if (escapedSlashes != PathWithEscapedSlashesAction.KEEP_UNCHANGED && hasEscapedSlash(path)) {
             if (escapedSlashes == PathWithEscapedSlashesAction.REJECT_REQUEST) return reject;
@@ -114,7 +117,7 @@ final class PathNormalizer {
         }
         if (normalizePath) {
             if (hasNul(path)) return reject;
-            path = removeDotSegments(path.replace('\\', '/'));
+            path = removeDotSegments(removeBareParameters(path.replace('\\', '/')));
         }
         if (mergeSlashes) path = mergeSlashes(path);
         String normalized = path.equals(original) ? uri : uri.substring(0, start) + path + uri.substring(end);
@@ -132,6 +135,54 @@ final class PathNormalizer {
             if (chars.indexOf(s.charAt(i)) >= 0) return i;
         }
         return s.length();
+    }
+
+    /**
+     * {@code path} without the segments that are nothing but parameters, but for the last: {@code
+     * /;x/admin} is {@code /admin}, as it is to servers that drop parameters. The last one may be a
+     * session's, as in {@code /app/;jsessionid=1}, and hides no name.
+     */
+    static String removeBareParameters(String path) {
+        if (!path.contains("/;")) return path;
+        StringBuilder out = new StringBuilder(path.length());
+        for (int from = 0; from < path.length(); ) {
+            int next = path.indexOf('/', from + 1);
+            int to = next < 0 ? path.length() : next;
+            if (next < 0 || !path.startsWith("/;", from)) out.append(path, from, to);
+            from = to;
+        }
+        return out.toString();
+    }
+
+    /**
+     * {@code path} with the escapes of unreserved characters (RFC 3986 section 2.3) decoded and the
+     * others in upper case, until none is left: {@code %%36%31} becomes {@code %61}, which is
+     * {@code a}. In one pass, since only the end of what is written can become an escape.
+     */
+    static String decodeUnreserved(String path) {
+        if (path.indexOf('%') < 0) return path;
+        StringBuilder out = new StringBuilder(path.length());
+        for (int i = 0; i < path.length(); i++) {
+            out.append(path.charAt(i));
+            for (int at = out.length() - 3; at >= 0 && out.charAt(at) == '%'; at = out.length() - 3) {
+                int hi = Character.digit(out.charAt(at + 1), 16);
+                int lo = Character.digit(out.charAt(at + 2), 16);
+                if (hi < 0 || lo < 0) break;
+                char c = (char) (hi << 4 | lo);
+                if (!unreserved(c)) {
+                    out.setCharAt(at + 1, Character.toUpperCase(out.charAt(at + 1)));
+                    out.setCharAt(at + 2, Character.toUpperCase(out.charAt(at + 2)));
+                    break;
+                }
+                out.setLength(at);
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean unreserved(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~';
     }
 
     /**

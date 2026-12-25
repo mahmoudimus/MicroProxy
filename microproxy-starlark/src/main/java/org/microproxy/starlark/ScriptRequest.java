@@ -39,7 +39,8 @@ import org.microproxy.thirdparty.starlark.syntax.TypeConstructor;
 public final class ScriptRequest extends ScriptMessage {
 
     private static final ImmutableList<String> FIELDS = ImmutableList.of(
-            "method", "uri", "url", "scheme", "host", "port", "path", "query", "headers", "body", "text", "has_body", "has_text", "http_version",
+            "method", "uri", "url", "scheme", "host", "port", "path", "normalized_path", "query", "headers", "body", "text", "has_body", "has_text",
+            "http_version",
             "mirror");
 
     private final HttpRequest request;
@@ -128,6 +129,10 @@ public final class ScriptRequest extends ScriptMessage {
             case "host" -> target().host;
             case "port" -> StarlarkInt.of(target().port);
             case "path" -> target().path;
+            case "normalized_path" -> {
+                Object path = org.microproxy.http.HttpUtil.normalizedPath(request).orElse(null);
+                yield path == null ? Starlark.NONE : path;
+            }
             case "query" -> target().query;
             case "headers" -> headers();
             case "body" -> body();

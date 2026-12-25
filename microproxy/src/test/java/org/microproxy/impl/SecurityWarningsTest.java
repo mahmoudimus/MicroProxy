@@ -175,6 +175,12 @@ class SecurityWarningsTest {
         warnsOf("fault_header_control", b -> b.withFiltersSource(FaultInjection.builder().headerControl(true).build()));
         warnsOf("ext_authz_failure_mode_allow", b -> b.withFiltersSource(ExternalAuthorization.builder()
                 .set("service", "http://127.0.0.1:9").failureModeAllow(true).build()));
+        warnsOf("normalize_path", b -> b.withReverseProxy("http://origin.test").withNormalizePath(false));
+        warnsOf("merge_slashes", b -> b.withReverseProxy("http://origin.test").withMergeSlashes(false));
+        warnsOf("path_with_escaped_slashes_action", b -> b.withReverseProxy("http://origin.test")
+                .withPathWithEscapedSlashesAction(org.microproxy.PathWithEscapedSlashesAction.KEEP_UNCHANGED));
+        warnsOf("headers_with_underscores_action", b -> b.withReverseProxy("http://origin.test")
+                .withHeadersWithUnderscoresAction(org.microproxy.HeadersWithUnderscoresAction.ALLOW));
         warnsOf("stickycookie_shared", b -> b.withFiltersSource(StickyCookie.of("~all").sharedByAllClients()));
         CertificateAuthority ca = CertificateAuthority.loadOrCreate(dir.resolve("ca.p12"), "secret".toCharArray(), "Test CA");
         warnsOf("mitm_trust_all",
@@ -468,10 +474,11 @@ class SecurityWarningsTest {
                 "http3_0rtt", "ignore_hosts", "quic_hosts"));
         judges("CONNECT-UDP", (b -> tls(b).withHttp2(false).withConnectUdp(true)), all(forward, http1, "max_headers_count=1",
                 "filter_connect_answer=1", "tls_handshake_timeout", "masque_max_udp_flowsflowsflows of a connection", "connect_udp_any_port"));
-        judges("reverse", b -> b.withReverseProxy("http://origin.test"), all(http1, "max_headers_count=1"));
+        judges("reverse", b -> b.withReverseProxy("http://origin.test"), all(http1, "max_headers_count=1",
+                "headers_with_underscores_action=1"));
         judges("relay", b -> b.withRelay(RelayOptions.builder().tunnelPort(0).tls(() -> tunnelTls)
                 .authenticator(TunnelTokens.parse("docs=t0ken-1", "test")).backendAccess(Map.of("docs", RelayOptions.Access.PUBLIC)).build()),
-                all(http1, "max_headers_count=1", "tls_handshake_timeout"));
+                all(http1, "max_headers_count=1", "headers_with_underscores_action=1", "tls_handshake_timeout"));
         judges("agent", b -> b.withAgent(org.microproxy.AgentOptions.builder().relay(java.net.URI.create("https://relay.test")).backend("docs")
                 .token(() -> "t0ken").target(org.microproxy.ReverseProxyMode.parse("http://127.0.0.1:1")).build()),
                 all(http1, "max_headers_count=1=2", "stream_idle_timeout=2", "http2_max_concurrent_streamsstreams",

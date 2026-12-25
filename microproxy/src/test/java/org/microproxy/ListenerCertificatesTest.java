@@ -744,7 +744,10 @@ class ListenerCertificatesTest {
     void onlyATrustedHopMayNameItsClientsCertificate(String trusted) throws Exception {
         origin.stop(0);
         origin = TestSupport.origin(TestSupport.echo());
-        start(files("a", leaf("a.test")), trusted.isEmpty() ? List.of() : List.of("--trusted-proxies", trusted));
+        // (One of the spellings has underscores, which a reverse proxy drops by itself.)
+        List<String> options = new ArrayList<>(List.of("--headers-with-underscores", "allow"));
+        if (!trusted.isEmpty()) options.addAll(List.of("--trusted-proxies", trusted));
+        start(files("a", leaf("a.test")), options);
         StringBuilder fields = new StringBuilder("X-Other: other-value\r\n");
         for (String field : CERTIFICATE_FIELDS) fields.append(field).append(": Subject=admin\r\n");
         try (SSLSocket tls = connect(SslContexts.trustAll(), "a.test")) {

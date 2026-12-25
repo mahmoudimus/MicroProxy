@@ -37,7 +37,7 @@ class FaultScriptTest {
             STATUS = int(FAULT_STATUS)
 
             def on_request(req, ctx):
-                if req.path.startswith("/api/") and random.random() * 100 < PERCENT:
+                if (req.normalized_path or "").startswith("/api/") and random.random() * 100 < PERCENT:
                     ctx.add_response_flag("FI")
                     return response(STATUS, "fault filter abort\\n")
                 return None

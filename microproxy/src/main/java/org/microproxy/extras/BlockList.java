@@ -33,6 +33,11 @@ import org.microproxy.http.HttpVersion;
  * are read, unless a filter looks at the request body ({@code ~bq}).
  *
  * <p>URL rules see the normalized URL ({@link FlowFilter}). A rule also blocks when it matches the
+ * URL as a server reads it that takes {@code %2F}, {@code %5C} and {@code \\} for slashes, merges
+ * runs of slashes and drops {@code ;} parameters: {@code |~u ^https?://[^/]+/admin|403} blocks
+ * {@code //admin} and {@code /x/..%2Fadmin}. The proxy forwards what it lets through as it came.
+ *
+ * <p>A rule also blocks when it matches the
  * URL with its query fully percent-decoded, with {@code +} kept or read as a space ({@link
  * FlowFilter#queryDecoded}), since origins decode query values: {@code |~u [?&]file=/files/x|403}
  * blocks {@code ?file=%2Ffiles%2Fx}, and an allow written as {@code |!~u ^https://example\.com/dl\?file=/ok$|403} still blocks {@code
@@ -142,7 +147,7 @@ public final class BlockList implements HttpFiltersSource {
             for (Rule rule : rules) {
                 int n = requestBufferFor(rule.filter(), head, maxBodySize);
                 if (n == 0 && rule.filter().usesUrl() && rule.filter().usesRequestBody() && unbufferedBody(head)) {
-                    for (FlowFilter.Flow decoded : FlowFilter.queryDecoded(flow(null))) {
+                    for (FlowFilter.Flow decoded : FlowFilter.readings(flow(null))) {
                         if (rule.filter().mayMatch(decoded)) n = maxBodySize;
                     }
                 }
@@ -153,7 +158,7 @@ public final class BlockList implements HttpFiltersSource {
                 for (Rule rule : rules) {
                     if (!rule.filter().usesRequestBody()) continue;
                     if (rule.filter().mayMatch(other)) return maxBodySize;
-                    for (FlowFilter.Flow decoded : FlowFilter.queryDecoded(other)) {
+                    for (FlowFilter.Flow decoded : FlowFilter.readings(other)) {
                         if (rule.filter().mayMatch(decoded)) return maxBodySize;
                     }
                 }
@@ -166,12 +171,12 @@ public final class BlockList implements HttpFiltersSource {
             if (!(httpObject instanceof HttpRequest r)) return null;
             request = r;
             FlowFilter.Flow flow = flow(null);
-            List<FlowFilter.Flow> decoded = usesUrl ? FlowFilter.queryDecoded(flow) : List.of();
+            List<FlowFilter.Flow> decoded = usesUrl ? FlowFilter.readings(flow) : List.of();
             // A client that names one server and reaches another gets by as neither.
             FlowFilter.Flow other = ServerCheck.asOther(r, ctx);
-            List<FlowFilter.Flow> otherDecoded = other != null && usesUrl ? FlowFilter.queryDecoded(other) : List.of();
+            List<FlowFilter.Flow> otherDecoded = other != null && usesUrl ? FlowFilter.readings(other) : List.of();
             for (Rule rule : rules) {
-                // Origins decode query values: a rule blocks on either form, so a deny is not passed
+                // Servers read paths in more than one way, and decode query values: a rule blocks on any form, so a deny is not passed
                 // by escaping the query and an allow (!~u) does not widen through decoding.
                 if (!matchesAnyForm(rule.filter(), flow, decoded)
                         && (other == null || !matchesAnyForm(rule.filter(), other, otherDecoded))) {

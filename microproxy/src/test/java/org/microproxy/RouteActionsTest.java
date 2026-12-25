@@ -373,11 +373,12 @@ class RouteActionsTest {
         }
     }
 
-    /** Whatever normalizes paths first, the routes and the rewrite go by the one path it gives. */
-    @Test
-    void aNormalizedPathIsRoutedAndRewritten() throws Exception {
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withNormalizePath(true).withMergeSlashes(true)
-                .withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.REJECT_REQUEST),
+    /** Whatever normalizes paths first, by default or when told to, the routes and the rewrite go by the one path it gives. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void aNormalizedPathIsRoutedAndRewritten(boolean byDefault) throws Exception {
+        HttpProxyServer proxy = start(byDefault ? MicroProxy.bootstrap() : MicroProxy.bootstrap().withNormalizePath(true)
+                .withMergeSlashes(true).withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.REJECT_REQUEST),
                 "prefix:/admin -> api prefix_rewrite:/v2", "any -> direct_response:404");
         for (String target : List.of("/admin/x", "/a/../admin/x", "/%61dmin/x", "//admin//x", "/a/%2e%2e/admin/x")) {
             assertEquals("/v2/x [/admin/x]", rewritten(proxy, target), target);

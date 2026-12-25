@@ -74,7 +74,6 @@ public final class ProtocolPolicy {
             .requestTimeout(Duration.ZERO)
             .maxStreamDuration(Duration.ZERO)
             .maxHeadersCount(DEFAULT_MAX_HEADERS_COUNT)
-            .headersWithUnderscoresAction(HeadersWithUnderscoresAction.ALLOW)
             .asPreset()
             .build();
 
@@ -93,7 +92,6 @@ public final class ProtocolPolicy {
             .requestTimeout(Duration.ZERO)
             .maxStreamDuration(Duration.ZERO)
             .maxHeadersCount(0)
-            .headersWithUnderscoresAction(HeadersWithUnderscoresAction.ALLOW)
             .asPreset()
             .build();
 
@@ -175,11 +173,11 @@ public final class ProtocolPolicy {
      *   <li>{@link #drainTimeout()}: 5 seconds, Envoy's default;
      *   <li>{@link #maxRequestsPerConnection()}, {@link #maxConnectionDuration()}, {@link
      *       #requestTimeout()} and {@link #maxStreamDuration()}: zero, none (Envoy's defaults
-     *       too); {@link #headersWithUnderscoresAction()}: {@link
-     *       HeadersWithUnderscoresAction#ALLOW}, Envoy's default.
+     *       too).
      * </ul>
      *
-     * <p>{@link #streamIdleTimeout()} and {@link #maxRequestHeadersKb()} are left unset, so that
+     * <p>{@link #headersWithUnderscoresAction()} is left unset: what applies depends on what the
+     * proxy is. {@link #streamIdleTimeout()} and {@link #maxRequestHeadersKb()} are left unset, so that
      * the connection's idle timeout and the protocols' own header size limits keep applying as
      * before (Envoy's defaults, 5 minutes and 60 KiB, are not).
      *
@@ -232,7 +230,7 @@ public final class ProtocolPolicy {
      *   <li>{@link #maxHeadersCount()}: zero, no limit: LittleProxy (Netty's {@code
      *       HttpObjectDecoder}) limits a head's size only, never its number of fields.
      *   <li>The other limits as in {@link #defaults()}: {@link #drainTimeout()} 5 seconds, no
-     *       other limit, underscores allowed; LittleProxy had none of them.
+     *       other limit; LittleProxy had none of them.
      * </ul>
      *
      * @return LittleProxy's policy
@@ -515,8 +513,8 @@ public final class ProtocolPolicy {
 
     /**
      * What the proxy does with request headers whose names contain an underscore ({@link
-     * HeadersWithUnderscoresAction}); {@link HeadersWithUnderscoresAction#ALLOW} by default, as in
-     * Envoy.
+     * HeadersWithUnderscoresAction}). Unset, it is {@link HeadersWithUnderscoresAction#DROP_HEADER}
+     * for a reverse proxy and a relay, and {@link HeadersWithUnderscoresAction#ALLOW} for any other.
      *
      * @return the field's value, or empty when this policy leaves it unset
      */

@@ -359,7 +359,7 @@ You see `third time lucky`. Without the script the first answer comes through, a
 # See: `third time lucky`. Without the script the first answer comes through, a 503.
 
 def upstream_policy(req, ctx):
-    if req.path.startswith("/api/"):
+    if (req.normalized_path or "").startswith("/api/"):
         return {"retry_on": "5xx,reset", "num_retries": 2, "max_stream_duration_ms": 5000}
     return None  # the proxy's settings
 ```
@@ -402,7 +402,8 @@ You see `200`, `200`, `429`: the third attempt is refused.
 # See: `200`, `200`, `429`: the third attempt is refused.
 
 def filter_config(req, ctx):
-    if req.path == "/login":
+    # (None: servers may read the path in more than one way, /login among them.)
+    if req.normalized_path in ("/login", None):
         return {"local_rate_limit": {"name": "login", "rate": "2/1m"}}
     return None  # the filters' own settings
 ```

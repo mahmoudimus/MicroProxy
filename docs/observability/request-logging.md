@@ -62,7 +62,7 @@ HttpLogger logger = HttpLogger.builder()
         .level(HttpLogger.Level.HEADERS)
         .redact("X-Api-Key")
         .redactQueryParams("token", "api_key")
-        .only((request, ctx) -> request.uri().contains("/api/"))
+        .only((request, ctx) -> HttpUtil.normalizedPath(request).map(p -> p.startsWith("/api/")).orElse(true))
         .build();
 MicroProxy.bootstrap().plusFiltersSource(logger).start();
 ```
