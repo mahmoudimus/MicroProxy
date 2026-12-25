@@ -169,6 +169,19 @@ final class H2TestOrigin implements AutoCloseable {
         return c;
     }
 
+    /**
+     * {@link #serve(Socket)} on a connection that a {@code 101} just switched to {@code h2c} (RFC 7540
+     * section 3.2): the request {@code head} that asked for it is stream 1, already whole.
+     */
+    Conn serveUpgraded(Socket socket, List<HeaderField> head) throws IOException {
+        Conn c = new Conn(socket);
+        connections.add(c);
+        accepts.incrementAndGet();
+        c.upgraded = head;
+        c.serve();
+        return c;
+    }
+
     private static SSLParameters alpnH2(SSLParameters params) {
         params.setApplicationProtocols(new String[] {"h2"});
         return params;
@@ -271,6 +284,8 @@ final class H2TestOrigin implements AutoCloseable {
         private int open;
         private int lastStreamId;
         private boolean goingAway;
+        /** The request of stream 1, for {@link #serveUpgraded}. */
+        private List<HeaderField> upgraded;
 
         Conn(SSLSocket socket) throws IOException {
             this.socket = socket;
@@ -351,6 +366,7 @@ final class H2TestOrigin implements AutoCloseable {
             } finally {
                 lock.unlock();
             }
+            if (upgraded != null) onHeaders(1, upgraded, true);
             Frame f;
             while ((f = reader.readFrame()) != null) {
                 switch (f) {
@@ -429,21 +445,24 @@ final class H2TestOrigin implements AutoCloseable {
         }
 
         private void onHeaders(Frame.Headers h) throws IOException {
-            List<HeaderField> fields = decoder.decode(h.streamId(), h.fieldBlock());
+            onHeaders(h.streamId(), decoder.decode(h.streamId(), h.fieldBlock()), h.endStream());
+        }
+
+        private void onHeaders(int id, List<HeaderField> fields, boolean endStream) throws IOException {
             Stream st;
             boolean fresh;
             boolean refuse = false;
             lock.lock();
             try {
-                st = streams.get(h.streamId());
+                st = streams.get(id);
                 fresh = st == null;
                 if (fresh) {
-                    lastStreamId = h.streamId();
+                    lastStreamId = id;
                     if (open >= options.maxConcurrentStreams) {
                         refuse = true;
                     } else {
-                        st = new Stream(this, h.streamId(), fields, peerInitialWindow);
-                        streams.put(h.streamId(), st);
+                        st = new Stream(this, id, fields, peerInitialWindow);
+                        streams.put(id, st);
                         open++;
                         maxOpenStreams.accumulateAndGet(open, Math::max);
                     }
@@ -453,13 +472,13 @@ final class H2TestOrigin implements AutoCloseable {
             }
             if (refuse) {
                 refused.incrementAndGet();
-                write(() -> writer.writeRstStream(h.streamId(), ErrorCode.REFUSED_STREAM));
+                write(() -> writer.writeRstStream(id, ErrorCode.REFUSED_STREAM));
                 return;
             }
             if (fresh) {
-                if (h.endStream()) st.inbound.add(END);
+                if (endStream) st.inbound.add(END);
                 Stream started = st;
-                Thread.ofVirtual().name("h2-origin-stream-" + h.streamId()).start(() -> {
+                Thread.ofVirtual().name("h2-origin-stream-" + id).start(() -> {
                     try {
                         handler.handle(started);
                     } catch (Exception e) {

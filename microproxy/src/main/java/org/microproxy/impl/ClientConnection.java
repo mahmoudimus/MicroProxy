@@ -287,20 +287,39 @@ final class ClientConnection implements Runnable {
         return !rewritesFrames(filters) || filters.takesTruncatedWebSocketFrames();
     }
 
-    /** Whether the server's {@code Upgrade} says that it switched to WebSocket. */
-    private static boolean namesWebSocket(String upgrade) {
-        return upgrade != null && HttpHeaders.splitList(upgrade).stream().anyMatch(token -> token.equalsIgnoreCase("websocket"));
+    /**
+     * Refuses a {@code 101} that would turn the connection into something the client did not ask for, or
+     * that nobody here could judge:
+     * <ul>
+     *   <li>one to anything but a single protocol that the request, as it was sent, named in {@code
+     *       Upgrade} (RFC 9110 section 15.2.2). A client that asked for nothing goes on sending requests,
+     *       which the server alone would read;
+     *   <li>one to another protocol than WebSocket, which only a request that a transparent proxy left alone
+     *       names, when there are filters, a login or TCP hooks. {@code h2c} would carry requests past them.
+     * </ul>
+     */
+    private void checkSwitch(Exchange ex, HttpResponse response) throws ServerFailure {
+        if (response.status().code() != 101) return;
+        List<String> to = response.headers().getAllElements(HttpHeaderNames.UPGRADE);
+        HttpHeaders asked = ex.request.headers();
+        if (to.size() != 1 || !asked.containsValue(HttpHeaderNames.CONNECTION, "upgrade", true)
+                || !asked.containsValue(HttpHeaderNames.UPGRADE, to.getFirst(), true)) {
+            throw switchRefused(ex, "the server switched to a protocol that the request did not ask for");
+        }
+        if (!to.getFirst().equalsIgnoreCase("websocket") && looksAtTraffic()) {
+            throw switchRefused(ex, "the server switched to a protocol that the proxy cannot show its filters");
+        }
     }
 
-    /**
-     * Refuses a {@code 101} that switches to something other than the WebSocket the client asked for:
-     * the filters that are to judge its frames would see nothing of it.
-     */
-    private void checkWebSocketAnswer(Exchange ex, HttpResponse response) throws ServerFailure {
-        if (response.status().code() == 101 && ex.kind == FlowRecord.Kind.WEBSOCKET && judgesWebSockets(ex.filters)
-                && !namesWebSocket(response.headers().get(HttpHeaderNames.UPGRADE))) {
-            throw webSocketRefused(ex, "the server switched to another protocol than WebSocket");
-        }
+    /** Whether something here is to judge requests or the bytes of tunnels, which a relay of an unknown protocol would pass by. */
+    private boolean looksAtTraffic() {
+        return server.filtersSource.getClass() != HttpFiltersSourceAdapter.class || server.proxyAuthenticator != null
+                || server.tcpInterceptor != null;
+    }
+
+    private static ServerFailure switchRefused(Exchange ex, String problem) {
+        LOG.log(Level.DEBUG, ex.log + "refusing the server's 101: " + problem);
+        return new ServerFailure("invalid 101 Switching Protocols", new IOException(problem));
     }
 
     private ServerFailure webSocketRefused(Exchange ex, String problem) {
@@ -6787,7 +6806,7 @@ final class ClientConnection implements Runnable {
             return false;
         }
 
-        checkWebSocketAnswer(ex, response);
+        checkSwitch(ex, response);
         if ("websocket".equals(ex.channel.tunnelProtocol()) && !conn.multiplexed()
                 && (response.status().code() == 101 || response.status().code() / 100 == 2)
                 && !WebSocketHandshake.valid(request, response)) {
@@ -6927,7 +6946,7 @@ final class ClientConnection implements Runnable {
             if (!ex.channel.multiplexed()) closeClientAfterResponse(ex);
             return false;
         }
-        boolean webSocket = switching && namesWebSocket(upgrade);
+        boolean webSocket = switching && "websocket".equalsIgnoreCase(upgrade);
         // Parsing buffers each frame before forwarding it, so only do it for filters that listen.
         WebSocketRelay relay = webSocket ? webSocketRelay(ex, serverExtensions, finalResponse) : null;
         if (pump != null && pump.clientFailed()) {
@@ -12605,19 +12624,23 @@ final class ClientConnection implements Runnable {
         if (!server.transparent) {
             HttpHeaders headers = request.headers();
             ProxyUtils.removeSdchEncoding(headers);
-            String upgrade = webSocket ? headers.get(HttpHeaderNames.UPGRADE) : null;
             int kept = ProxyUtils.stripConnectionTokens(headers, server.protectedHeaders);
             if (kept > 0) server.stats.http.rqProtectedHeaderKept.add(kept);
             ProxyUtils.stripHopByHopHeaders(headers);
-            if (upgrade != null) {
+            if (webSocket) {
+                // Nothing else the client named beside it: a server that chose h2c would go on unseen.
                 headers.set(HttpHeaderNames.CONNECTION, "Upgrade");
-                headers.set(HttpHeaderNames.UPGRADE, upgrade);
+                headers.set(HttpHeaderNames.UPGRADE, "websocket");
+                headers.remove("HTTP2-Settings");
             }
             ProxyUtils.addVia(request, server.proxyAlias);
         } else {
-            // Left alone, except that no Connection token may name a protected field for the next hop to remove.
+            // Left alone, except that no Connection token may name a protected field for the next hop to remove,
+            // and that a client's offer to go on in HTTP/2, which some make by themselves, is not made to the
+            // server when what looks at the requests here would not see those (checkSwitch).
             int dropped = ProxyUtils.dropProtectedConnectionTokens(request.headers(), server.protectedHeaders);
             if (dropped > 0) server.stats.http.rqProtectedHeaderKept.add(dropped);
+            if (looksAtTraffic()) ProxyUtils.dropHttp2Offer(request.headers());
         }
     }
 
