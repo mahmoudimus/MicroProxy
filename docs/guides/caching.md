@@ -158,9 +158,23 @@ The cache runs after all filters and scripts. They see each request first, and t
   not name the backend.
 - **`Vary` is the server's job.** If its answers depend on `Origin`, `User-Agent`, `Accept` or `Accept-Language`, it must name
   them in `Vary`. The cache does not guess.
-- **What picks the answer must be in the URL.** The cache cannot tell when a chained proxy manager, or a request field that
-  a filter adds (such as the user's name), makes the server answer differently. Have the server send `private` or `Vary`, or
-  have the filter set `Cache-Control: no-store, no-cache` on the request.
+- **Headers that your filters set are taken into account.** If a filter or script adds a request header or changes one, such as the
+  user's name or group, each value has pages of its own. A header with the same value for all costs nothing.
+- **A URL gets pages for 8 such values in an hour.** More are passed on and not kept: `Cache-Status` says
+  `detail=many-variants`, and the log has one warning. A value that has its page gets it renewed all the same. So these set-ups
+  have few hits or none:
+    - a filter that adds the client's address;
+    - a user's name or group, with more than 8 of them for one URL;
+    - a time, or a signature with the time in it.
+
+  Two ways out. If your server's pages do not depend on the header, name it with `--cache-harmless-headers`. Or set it in
+  `proxyToServerRequest`, after the cache looked, and have the server send `private` where a page depends on it.
+  `X-Request-Id`, `traceparent` and the like count as harmless from the start.
+- **After a restart** such pages are fetched again, also with `--cache-dir`: they are found by a hash with a key that is
+  never written down, as such a header may be a password.
+- **What else picks the answer must be in the URL.** The cache cannot tell when a chained proxy manager makes the server answer
+  differently, or a header that a filter sets only in `proxyToServerRequest`, after the cache looked. Have the server send `private`
+  or `Vary`, or have a filter set `Cache-Control: no-store, no-cache` on the request in `clientToProxyRequest`.
 - **The cache answers before an address is looked up.** A page that is still fresh is served also to a request that
   `resolveWith` or `proxyToServerTlsIdentity` would send elsewhere. For such requests, have a filter set
   `Cache-Control: no-store, no-cache` on the request in `clientToProxyRequest`.

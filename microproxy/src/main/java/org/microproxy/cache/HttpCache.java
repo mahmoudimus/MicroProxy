@@ -98,6 +98,13 @@ import org.microproxy.impl.StoredResponse;
  * a few others, but for those that are {@linkplain Builder#harmlessFields harmless}), is neither answered from the cache nor its response stored:
  * {@code Cache-Status: MicroProxy; fwd=bypass; detail=unkeyed-request}.
  *
+ * <p>In a shared cache a page belongs to what the filters asked for. Request fields that they added or changed
+ * before the cache looks, under any name, choose among a URL's pages as if the server named them in {@code
+ * Vary}, but for {@linkplain Builder#harmlessFields harmless} ones: a filter may have made the value of what
+ * its client sent. Only a keyed hash of them is kept, as one may be a login; the key is this cache's, so
+ * another process finds no such page in a store on disk. A URL gets pages for at most {@value #ASKED_IN_A_WHILE} of
+ * these hashes an hour: a value that is another for every request, a time say, would only fill the store.
+ *
  * <p>A response fetched by an exchange with a {@linkplain org.microproxy.HttpFilters#destinationAllowance()
  * destination allowance}, or whose filters chose its server's address or TLS identity or changed it as
  * it was sent ({@link FlowContext#hasOwnUpstream}), is never stored: it may come from a server other
@@ -138,6 +145,20 @@ public final class HttpCache implements HttpFiltersSource {
             "x-b3-spanid", "x-b3-parentspanid", "x-b3-sampled", "x-b3-flags", "x-cloud-trace-context", "x-amzn-trace-id",
             "x-client-trace-id", "x-datadog-trace-id", "x-datadog-parent-id", "x-datadog-sampling-priority",
             "x-datadog-origin", "x-datadog-tags");
+    /** Fields of a trace, which filters add anew to each request and pages are not made by. */
+    static final Set<String> TRACE_FIELDS = Set.of("traceparent", "tracestate", "b3");
+    /** Fields that are in the key, that this cache goes by itself, or that are about one connection or body. */
+    private static final Set<String> KNOWN_FIELDS = Set.of("host", "cache-control", "pragma", "range", "if-none-match",
+            "if-modified-since", "if-match", "if-unmodified-since", "if-range", "connection", "proxy-connection", "keep-alive", "te",
+            "trailer", "transfer-encoding", "upgrade", "content-length", "expect", "via");
+    /**
+     * Stands among the fields that {@code Vary} names, for all that filters added or changed ({@link
+     * Filters#asked}); no field has that name.
+     */
+    static final String ASKED = ":filters";
+    /** For how many values of {@link #ASKED} a URL gets pages in {@link #A_WHILE_MILLIS}. */
+    static final int ASKED_IN_A_WHILE = 8;
+    private static final long A_WHILE_MILLIS = 3_600_000;
     /** Answers to {@code HEAD} that tell what a {@code GET} would get, and not what the server makes of the request. */
     private static final Set<Integer> HEAD_TELLS = Set.of(200, 203, 204, 300, 301, 302, 307, 308, 404, 410);
     private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS", "TRACE");
@@ -166,6 +187,12 @@ public final class HttpCache implements HttpFiltersSource {
     /** For {@link #slot}: nobody can choose URLs that share a slot with another's. */
     private final long slotFactor = new java.security.SecureRandom().nextLong() | 1;
 
+    /** For {@link Filters#asked}: nobody who reads a store can try values. */
+    private final javax.crypto.spec.SecretKeySpec askedKey;
+    /** What each {@link #ASKED} of this cache begins with: those of a process before it match no request, and do not count. */
+    private final String askedBy;
+    private final java.util.concurrent.atomic.AtomicBoolean saidTooMany = new java.util.concurrent.atomic.AtomicBoolean();
+
     private final AtomicLong hits = new AtomicLong();
     private final AtomicLong misses = new AtomicLong();
     private final AtomicLong stores = new AtomicLong();
@@ -185,6 +212,10 @@ public final class HttpCache implements HttpFiltersSource {
         this.name = b.name;
         java.util.stream.Stream<String> all = java.util.stream.Stream.concat(HARMLESS_FIELDS.stream(), b.harmless.stream());
         this.harmless = all.collect(java.util.stream.Collectors.toUnmodifiableSet());
+        byte[] key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        this.askedKey = new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256");
+        this.askedBy = Long.toHexString(new java.security.SecureRandom().nextLong()) + ":";
     }
 
     /**
@@ -397,7 +428,7 @@ public final class HttpCache implements HttpFiltersSource {
 
     @Override
     public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
-        return new Filters(flowContext, unkeyed(originalRequest));
+        return new Filters(flowContext, unkeyed(originalRequest), originalRequest.headers());
     }
 
     /** The fields the client sent that the key should have told of ({@link #UNKEYED_FIELDS}). */
@@ -425,6 +456,12 @@ public final class HttpCache implements HttpFiltersSource {
 
         private final FlowContext ctx;
         private final List<String> unkeyed;
+        /** The request's fields as they came, before any filter. */
+        private final HttpHeaders arrived;
+        /** What tells this request's pages from others of the URL besides {@code Vary}, as {@link CachedResponse#vary} has it. */
+        private Map<String, String> own = Map.of();
+        /** The names of the fields in {@link #ASKED}. */
+        private Set<String> ownNames = Set.of();
         private HttpRequest request;
         private String key;
         private boolean cacheable;
@@ -442,7 +479,9 @@ public final class HttpCache implements HttpFiltersSource {
         /** Why the exchange neither looks up, stores nor removes anything, for {@code Cache-Status}; null if it does. */
         private String bypassed;
 
-        Filters(FlowContext ctx, List<String> unkeyed) {
+        Filters(FlowContext ctx, List<String> unkeyed, HttpHeaders arrived) {
+            // (Other filters have the same object, and may write on it.)
+            this.arrived = arrived.copy();
             this.ctx = ctx;
             this.unkeyed = unkeyed;
         }
@@ -508,15 +547,16 @@ public final class HttpCache implements HttpFiltersSource {
             }
             cacheable = get;
             asked = steps.get();
+            asked(req.headers());
             CachedResponse stored;
             if (store instanceof DiskCacheStore disk) {
-                DiskCacheStore.Found found = disk.find(entry(key), vary -> varies(vary, req));
+                DiskCacheStore.Found found = disk.find(entry(key), vary -> varies(vary, req, own));
                 known = found.ids();
                 stored = found.response();
             } else {
                 List<CachedResponse> variants = store.get(entry(key));
                 known = variants.stream().map(CachedResponse::id).collect(java.util.stream.Collectors.toUnmodifiableSet());
-                stored = select(variants, req);
+                stored = select(variants, req, own);
             }
             if (stored != null && shared && !allows(stored.cacheControl(), req)) {
                 stored = null;
@@ -568,6 +608,51 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         /**
+         * Notes in {@link #own} what the filters asked for: the fields that they added or gave another value,
+         * as the server gets them. (One they removed it does not get.) In a single user's cache every page is that user's.
+         */
+        private void asked(HttpHeaders headers) {
+            if (!shared) return;
+            List<String> names = headers.names().stream().map(n -> n.toLowerCase(Locale.ROOT)).distinct()
+                    .filter(n -> !KNOWN_FIELDS.contains(n) && !TRACE_FIELDS.contains(n) && !harmless.contains(n)
+                            && !headers.getAll(n).equals(arrived.getAll(n))).sorted().toList();
+            if (names.isEmpty()) return;
+            ownNames = Set.copyOf(names);
+            try {
+                javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+                mac.init(askedKey);
+                for (String name : names) {
+                    for (String value : headers.getAll(name)) {
+                        // (Each with its length: nothing in a value reads as another field.)
+                        mac.update((name + " " + value.length() + " " + value).getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+                own = Map.of(ASKED, askedBy + java.util.HexFormat.of().formatHex(mac.doFinal()));
+            } catch (java.security.GeneralSecurityException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        /**
+         * Whether the URL may have a page for this request's {@link #ASKED}: it has one for that already, or had
+         * none for too many others within a while.
+         */
+        private boolean roomForAsked(long now) {
+            String mine = own.get(ASKED);
+            if (mine == null) return true;
+            Set<String> others = new java.util.HashSet<>();
+            // (Of a store on disk no file is read for this.)
+            List<DiskCacheStore.Kept> pages = store instanceof DiskCacheStore disk ? disk.kept(entry(key))
+                    : store.get(entry(key)).stream().map(r -> new DiskCacheStore.Kept(r.vary(), r.responseTime())).toList();
+            for (DiskCacheStore.Kept page : pages) {
+                String asked = page.vary().get(ASKED);
+                if (mine.equals(asked)) return true;
+                if (asked != null && asked.startsWith(askedBy) && now - page.responseTime() < A_WHILE_MILLIS) others.add(asked);
+            }
+            return others.size() < ASKED_IN_A_WHILE;
+        }
+
+        /**
          * The request goes out now. If the filters had it go elsewhere after the cache looked, what is
          * stored is no answer to it, and the server it goes to must not be asked, nor able to say, that it
          * is ({@code 304}): the cache's own conditions are taken back. The client's stay.
@@ -609,7 +694,7 @@ public final class HttpCache implements HttpFiltersSource {
             if (!cacheable && !head) return httpObject;
             if (status == 304 && candidate != null && validatorsAdded) {
                 boolean of = isOf(res.headers(), candidate);
-                CachedResponse updated = of ? candidate.revalidated(res.headers(), request, requestTime, now) : candidate;
+                CachedResponse updated = of ? candidate.revalidated(res.headers(), request, own, ownNames, requestTime, now) : candidate;
                 // (One of another page is no word on this one, whose bytes its fields do not describe. This client is
                 // given what the server was asked about. The next one's request goes out without conditions.)
                 if (of) revalidated(updated, now);
@@ -625,7 +710,7 @@ public final class HttpCache implements HttpFiltersSource {
             if (status == 304 && candidate != null) {
                 // (To the client's own conditions: what it has may be the stored response.)
                 if (isOf(res.headers(), candidate)) {
-                    revalidated(candidate.revalidated(res.headers(), request, requestTime, now), now);
+                    revalidated(candidate.revalidated(res.headers(), request, own, ownNames, requestTime, now), now);
                 }
                 candidate.describeStored(res.headers());
             }
@@ -639,11 +724,21 @@ public final class HttpCache implements HttpFiltersSource {
             String fwd = candidate != null ? "fwd=stale" : "fwd=miss";
             if (cacheable && !ofItsOwn() && res instanceof FullHttpResponse full && storable(full)
                     && full.content().length <= maxEntrySize) {
-                CachedResponse fresh = new CachedResponse(entry(key), varyValues(full.headers(), request), status,
+                CachedResponse fresh = new CachedResponse(entry(key), varyValues(full.headers(), request, own, ownNames), status,
                         full.status().reasonPhrase(), full.headers(), full.content(), requestTime, now);
-                if (underLock(key, () -> !invalidated() && store.put(fresh, known))) {
+                boolean[] room = {true};
+                // (Under the lock: of many at once, each knows of those stored before it.)
+                if (underLock(key, () -> !invalidated() && (room[0] = roomForAsked(now)) && store.put(fresh, known))) {
                     stores.incrementAndGet();
                     return tag(res, fwd + "; stored");
+                }
+                if (!room[0]) {
+                    if (saidTooMany.compareAndSet(false, true)) {
+                        LOG.log(System.Logger.Level.WARNING, "a page is not kept, as filters set request headers to another value nearly"
+                                + " each time: " + String.join(", ", new java.util.TreeSet<>(ownNames)) + ". If your servers' pages do not depend on"
+                                + " one, name it with --cache-harmless-headers (HttpCache.Builder.harmlessFields). This is said once");
+                    }
+                    return tag(res, fwd + "; detail=many-variants");
                 }
             }
             return tag(res, fwd);
@@ -790,7 +885,7 @@ public final class HttpCache implements HttpFiltersSource {
             } else {
                 same &= weak(etag);
             }
-            if (same) revalidated(candidate.revalidated(now, request, requestTime, time), time);
+            if (same) revalidated(candidate.revalidated(now, request, own, ownNames, requestTime, time), time);
             else drop();
         }
 
@@ -912,12 +1007,16 @@ public final class HttpCache implements HttpFiltersSource {
         return headers.getAllElements("Vary").stream().map(s -> s.strip().toLowerCase(Locale.ROOT)).toList();
     }
 
-    /** The request's values for the fields the response varies on. */
-    static Map<String, String> varyValues(HttpHeaders response, HttpRequest request) {
+    /**
+     * The request's values for the fields the response varies on, and {@code own}, whose names begin with a colon.
+     * Not those of {@code ownNames}: {@link #ASKED} tells them apart, and one may be a login that a filter added.
+     */
+    static Map<String, String> varyValues(HttpHeaders response, HttpRequest request, Map<String, String> own, Set<String> ownNames) {
         Map<String, String> values = new HashMap<>();
         for (String name : varyNames(response)) {
-            values.put(name, normalized(request.headers(), name));
+            if (!name.startsWith(":") && !ownNames.contains(name)) values.put(name, normalized(request.headers(), name));
         }
+        values.putAll(own);
         return values;
     }
 
@@ -928,17 +1027,19 @@ public final class HttpCache implements HttpFiltersSource {
     }
 
     /** The most recently stored variant that matches the request. */
-    static CachedResponse select(List<CachedResponse> variants, HttpRequest request) {
+    static CachedResponse select(List<CachedResponse> variants, HttpRequest request, Map<String, String> own) {
         for (CachedResponse r : variants) {
-            if (varies(r.vary(), request)) return r;
+            if (varies(r.vary(), request, own)) return r;
         }
         return null;
     }
 
     /** Whether {@code request} has the values of a variant's {@code vary} fields. */
-    private static boolean varies(Map<String, String> vary, HttpRequest request) {
+    private static boolean varies(Map<String, String> vary, HttpRequest request, Map<String, String> own) {
+        if (!vary.entrySet().containsAll(own.entrySet())) return false;
         for (Map.Entry<String, String> e : vary.entrySet()) {
-            if (!Objects.equals(e.getValue(), normalized(request.headers(), e.getKey()))) return false;
+            String name = e.getKey();
+            if (!Objects.equals(e.getValue(), name.startsWith(":") ? own.get(name) : normalized(request.headers(), name))) return false;
         }
         return true;
     }
