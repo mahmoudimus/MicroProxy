@@ -217,7 +217,8 @@ class WorkflowTest(unittest.TestCase):
 
     def test_what_a_pom_names_outside_its_module_is_read(self):
         named = {name for pom in [ROOT / 'pom.xml', *ROOT.glob('*/pom.xml')] for name in re.findall(
-            r'\$\{maven\.multiModuleProjectDirectory\}/([^\s<"]+)', pom.read_text())}
+            r'\$\{maven\.multiModuleProjectDirectory\}/([^\s<"]+)', pom.read_text())
+            if not name.startswith('target/')}  # what the build makes
         self.assertEqual(proof_scope.READ, named)
         for name in named:
             self.assertTrue((ROOT / name).is_file(), name)

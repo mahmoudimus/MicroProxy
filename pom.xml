@@ -314,6 +314,34 @@
                         </executions>
                     </plugin>
                     <plugin>
+                        <!-- The test jars are for the tests of the other modules, which need them attached in this build too,
+                             and nobody else. The publishing plugin leaves out whole modules only, so they are taken from what
+                             it has staged, with their signatures and checksums. That is what the modules before have staged:
+                             the last one, which makes the bundle, has no test jar. (Before the publishing plugin, for the order
+                             in the deploy phase.) -->
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-clean-plugin</artifactId>
+                        <version>3.2.0</version>
+                        <executions>
+                            <execution>
+                                <id>no-test-jars</id>
+                                <phase>deploy</phase>
+                                <goals><goal>clean</goal></goals>
+                                <configuration>
+                                    <excludeDefaultDirectories>true</excludeDefaultDirectories>
+                                    <filesets>
+                                        <fileset>
+                                            <directory>${maven.multiModuleProjectDirectory}/target/central-staging</directory>
+                                            <includes>
+                                                <include>**/*-tests.jar*</include>
+                                            </includes>
+                                        </fileset>
+                                    </filesets>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
                         <groupId>org.sonatype.central</groupId>
                         <artifactId>central-publishing-maven-plugin</artifactId>
                         <version>0.11.0</version>
