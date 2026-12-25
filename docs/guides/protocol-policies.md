@@ -153,6 +153,10 @@ takes, and `request_timeout` ends once the response starts. Tunnels and WebSocke
 - `request_head_timeout` acts only on HTTP/1. Zero turns it off.
 - `stream_idle_timeout` is for each wait for the next piece of a body. HTTP/1 ignores it. Tunnels, and streams to servers
   over HTTP/3, keep the idle connection timeout.
+- The server's idle timeout runs only while the proxy waits for the server: again from each piece of the body it is sent, and not
+  while the client is the one to go on. So a `stream_idle_timeout` may be longer than the idle connection timeout. If it is `0`,
+  the idle connection timeout ends a stalled upload, with the same `408`. An HTTP/3 connection to a server that carries nothing
+  else ends at its own idle timeout, and the upload with it.
 - After a `408` the stream is reset or the connection closed, as the rest of the request is not read.
 
 | Expired | Flag | Details | Stat |

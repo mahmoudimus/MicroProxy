@@ -66,6 +66,9 @@ final class ByteReader {
     java.util.function.LongSupplier clock = System::nanoTime;
     /** Optional predicate checked on timeout: false means the request_timeout ended (response started). */
     private BooleanSupplier deadlineActive;
+    /** What says how long each read may wait ({@link #beginTurns}), and the socket {@link #in} reads; null for none. */
+    private Turns turns;
+    private Socket turnsSocket;
 
     ByteReader(InputStream in, BufferPool pool) {
         this.in = in;
@@ -646,6 +649,55 @@ final class ByteReader {
         };
     }
 
+    /** How long the peer has, when that depends on more than its own silence. */
+    interface Turns {
+        /**
+         * How long to wait for it now, in milliseconds, at least 1. The wait goes on for as long as this says so.
+         *
+         * @throws SocketTimeoutException once its time is up
+         */
+        int left() throws SocketTimeoutException;
+
+        /** Some of what is read came. */
+        void heard();
+    }
+
+    /** Reads that fill the buffer wait as {@code turns} says from now on, until {@link #endTurns}: a line that is half read stays so. */
+    void beginTurns(Socket socket, Turns turns) {
+        this.turnsSocket = socket;
+        this.turns = turns;
+    }
+
+    /** Ends {@link #beginTurns}, and gives the socket back its read timeout, {@code originalTimeout}. */
+    void endTurns(int originalTimeout) {
+        Socket socket = turnsSocket;
+        turnsSocket = null;
+        turns = null;
+        if (records != null) records.unbounded();
+        if (socket.isClosed()) return;
+        try {
+            socket.setSoTimeout(originalTimeout);
+        } catch (IOException ignored) {
+            // The connection is already closing or its read has failed.
+        }
+    }
+
+    private int readInTurns(byte[] b, int off, int len) throws IOException {
+        while (true) {
+            int wait = turns.left();
+            turnsSocket.setSoTimeout(wait);
+            // (Inside a TLS record too.)
+            if (records != null) records.until(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(wait));
+            try {
+                int n = in.read(b, off, len);
+                turns.heard();
+                return n;
+            } catch (SocketTimeoutException e) {
+                // It says whether that was all.
+            }
+        }
+    }
+
     private boolean fill() throws IOException {
         if (requestHead) {
             awaitNext();
@@ -654,7 +706,8 @@ final class ByteReader {
         if (buf == null) buf = pool.take();
         pos = 0;
         limit = 0;
-        int n = deadlineEnabled ? readUnderDeadline(buf, 0, buf.length) : in.read(buf, 0, buf.length);
+        int n = turns != null ? readInTurns(buf, 0, buf.length)
+                : deadlineEnabled ? readUnderDeadline(buf, 0, buf.length) : in.read(buf, 0, buf.length);
         if (n <= 0) return false;
         limit = n;
         return true;

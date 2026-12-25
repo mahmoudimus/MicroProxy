@@ -386,6 +386,12 @@ Each is the chance, in percent, that a detection ejects. At `0` it is only count
 - Nor is a request that ends before its response because the client left, or because the proxy ended it for the client's
   side (`request_timeout`, `max_stream_duration`, `drain_timeout`). It does not count as a success either.
   A connection attempt that fails meanwhile still counts, but not one that `max_stream_duration` cut short.
+- Nor is what comes of a client that leaves its request unfinished, or a server could be ejected with a few uploads that never
+  end. That is a timeout while the proxy waits for the rest of the request, and a reset, a close or a `5xx` from a server that
+  gives up first, once the request has been unfinished for 3 seconds (and for a second after an end that came later).
+  A server that ends each request sooner still counts. If yours gives a request less than 3 seconds, set a `request_timeout` below
+  that limit. For a limit on silence alone, a shorter `stream_idle_timeout` does, and for HTTP/1.1 clients the idle connection
+  timeout. The proxy then ends such an upload first, and the server is not counted.
 - To detect a server that never answers while clients give up first, use active health checks, or set a
   per-try timeout shorter than theirs. That one applies only to requests the retry policy may retry, and not to WebSockets.
 - Through a chained proxy only that proxy is counted. A server's bad certificate inside its tunnel is not its failure.

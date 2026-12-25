@@ -5,7 +5,6 @@ import io.github.mahmoudimus.http3.Http3ErrorCode;
 import io.github.mahmoudimus.http3.Http3Exception;
 import io.github.mahmoudimus.http3.Http3Headers;
 import io.github.mahmoudimus.http3.ResponseHeaders;
-import io.github.mahmoudimus.quic.QuicConnectionException;
 import io.github.mahmoudimus.quic.QuicStream;
 import io.github.mahmoudimus.quic.QuicStreamException;
 import io.github.mahmoudimus.quic.connection.ConnectionError;
@@ -250,11 +249,6 @@ final class Http3UpstreamStream extends ServerConnection {
     }
 
     @Override
-    boolean awaitResponseHeadFullDuplex() throws IOException {
-        return awaitResponseHead();
-    }
-
-    @Override
     boolean awaitResponseHead() throws IOException {
         try {
             if (!reader.awaitHead(connection.readTimeoutNanos())) {
@@ -264,6 +258,12 @@ final class Http3UpstreamStream extends ServerConnection {
         } catch (IOException e) {
             throw translate(e);
         }
+    }
+
+    @Override
+    HttpResponse readResponseInTurns(HttpCodec.Limits limits, ByteReader.Turns turns) throws IOException {
+        // (The head arrives whole: awaitResponse waited for it.)
+        return readResponse(limits);
     }
 
     @Override
@@ -468,8 +468,11 @@ final class Http3UpstreamStream extends ServerConnection {
         if (e instanceof QuicStreamException q && q.errorCode() == Http3ErrorCode.H3_REQUEST_REJECTED.code()) {
             return new Http3UpstreamConnection.Unprocessed("stream " + id + " rejected by " + hostAndPort);
         }
-        if (e instanceof QuicConnectionException q && q.error().kind() == ConnectionError.Kind.TIMED_OUT) {
-            return new SocketTimeoutException("the HTTP/3 connection to " + hostAndPort + " timed out");
+        // (Asked of the connection: what fails first as it ends may not say why.)
+        ConnectionError ended = e instanceof QuicStreamException || e instanceof Http3UpstreamConnection.Unprocessed ? null
+                : connection.quic.closeReason();
+        if (ended != null && ended.kind() == ConnectionError.Kind.TIMED_OUT) {
+            return new Http3UpstreamConnection.Idled("the HTTP/3 connection to " + hostAndPort + " timed out");
         }
         return e;
     }
@@ -481,7 +484,8 @@ final class Http3UpstreamStream extends ServerConnection {
 
     @Override
     boolean isOpen() {
-        return !done.get() && !connection.closed;
+        // (QUIC knows it first: the connection may be about to learn of it.)
+        return !done.get() && !connection.closed && connection.quic.isOpen();
     }
 
     // ---------------------------------------------------------------------------------------

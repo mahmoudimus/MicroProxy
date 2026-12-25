@@ -251,6 +251,7 @@ final class Http3StreamReader {
         } catch (QuicStreamException e) {
             peerReset(e, false);
         } catch (QuicConnectionException e) {
+            if (Tls.TEST_HOOKS && endpoint instanceof Http3UpstreamConnection) Http3UpstreamConnection.ending(true);
             fail(e);
         } catch (IOException e) {
             if (!endpoint.closed) LOG.log(Level.DEBUG, endpoint.logPrefix + "stream " + id + " failed: " + e);

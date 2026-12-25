@@ -694,6 +694,10 @@ final class ClientConnection implements Runnable {
         volatile boolean responseStarted;
         /** The request body will never be read (server answered before 100-continue or mid-upload). */
         boolean bodyAbandoned;
+        /** Whose turn it is as the current attempt relays the body; null while it does not, or did not have to wait for any. */
+        volatile UploadTurns turns;
+        /** When the current attempt sent the server the request's head ({@link System#nanoTime()}). */
+        long headSent;
         /** The server stopped reading the request, all of which the proxy had: its connection has no further one. */
         boolean serverStalled;
         /** The request-body pump running for a full-duplex exchange, or null. */
@@ -6126,6 +6130,7 @@ final class ClientConnection implements Runnable {
         boolean notSent = false;
         // (Until it is written, nothing was sent that a retry could repeat.)
         ex.wroteRetriable = true;
+        ex.turns = null;
         try {
             // (Recording it, like the chained proxy's hooks, may throw: in here, the connection,
             // or stream, is closed then.)
@@ -6159,6 +6164,7 @@ final class ClientConnection implements Runnable {
                 ex.wroteRetriable = ex.retries == null || Retries.mayRetry(ex.retries.policy(), request);
                 // (Once more: a hook may have changed the method, or taken long.)
                 if (!retryAllowed || !ex.wroteIdempotent) conn.checkStillOpen();
+                ex.headSent = System.nanoTime();
                 conn.writeRequestHead(request, streamingBody, ex.trailersAccepted);
             } catch (ServerConnection.NotSent e) {
                 notSent = true;
@@ -6272,7 +6278,9 @@ final class ClientConnection implements Runnable {
                 }
             }
             headRead = true;
-            outlierResult(ex, conn, conn.responseStatus(response));
+            int answered = conn.responseStatus(response);
+            // (Its error for a request that did not come is no failure of the server's.)
+            if (answered < 500 || !overdue(ex)) outlierResult(ex, conn, answered);
             if (ex.retries != null && (pump == null || pump.endedReplayable())) {
                 retryOnStatus(ex, conn, response);
             }
@@ -6280,8 +6288,13 @@ final class ClientConnection implements Runnable {
         } catch (ServerTimeout e) {
             if (ex.durationUp()) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
+            boolean idled = e.getCause() instanceof Http3UpstreamConnection.Idled;
+            if (idled && clientPaused(ex)) {
+                conn.close();
+                return requestTimedOut(ex, RequestTimeoutException.streamIdle("the client left its request unfinished"));
+            }
             // (Outlier detection counts a timeout as a 504.)
-            if (!headRead) outlierResult(ex, conn, 504);
+            if (!headRead && !(idled && overdue(ex))) outlierResult(ex, conn, 504);
             if (e.getCause() instanceof PerTryTimeout perTry) {
                 cluster.rqPerTryTimeout.inc();
                 if (!headRead && retriable(ex) && retrying(ex, cluster,
@@ -6308,6 +6321,12 @@ final class ClientConnection implements Runnable {
             if (ex.durationUp()) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             IOException reason = e.reason();
+            if (pump != null && reason instanceof SocketTimeoutException timeout && (pump.clientSilentFor(conn.readTimeoutMillis())
+                    || reason instanceof Http3UpstreamConnection.Idled && clientPaused(ex))) {
+                // Both are silent amid the response: what the proxy waits for first is the rest of the request.
+                pump.clientStalled(timeout);
+                return clientLeft(ex, conn, pump);
+            }
             if (ex.channel.cancelled()) {
                 // The client reset its stream, or the proxy ended it for the client's side, which closed the
                 // server's: no failure of the server's, to retry or count, and no result for outlier detection.
@@ -6318,9 +6337,11 @@ final class ClientConnection implements Runnable {
             // (Outlier detection counts a reset before the response head as a 503, unless the
             // proxy caused it: it closed this client connection, at its drain_timeout say, and
             // with it the server connections it owns, or the drain timeout of the retired
-            // connection to the server cut the stream.)
+            // connection to the server cut the stream. Nor is it one of a server that gives up on
+            // a request that has been unfinished for long.)
             boolean judged = HookFailures.causedBy(reason);
-            if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason) && !judged) {
+            if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason) && !judged
+                    && (reason instanceof HttpParseException || !overdue(ex))) {
                 outlierResult(ex, conn, 503);
             }
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
@@ -6455,8 +6476,6 @@ final class ClientConnection implements Runnable {
     private final class RequestPump {
         /** How long {@link #endedReplayable()} or {@link #finishIfSent()} waits for a finishing pump. */
         private static final long REPLAY_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
-        /** Grace window for a stalled client read timeout to fire right after an equal server timeout. */
-        private static final long CLIENT_TIMEOUT_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
         private final Exchange ex;
         private final ServerConnection conn;
         private final Thread thread;
@@ -6467,10 +6486,7 @@ final class ClientConnection implements Runnable {
         volatile boolean sent;
         /** Set when the exchange stops relaying the upload (e.g. early response or closing). */
         volatile boolean abandoned;
-        /** True while the pump is blocked reading from the client socket/stream. */
-        volatile boolean readingClient;
-        /** Monotonic counter bumped after every body write to {@code conn}. */
-        volatile long progressCount;
+        private final UploadTurns turns;
         private volatile boolean done;
         /** When the exchange's limit is up ({@link #limitAt}), taken before a response can start. */
         private final long limitNanos;
@@ -6479,10 +6495,14 @@ final class ClientConnection implements Runnable {
             this.ex = ex;
             this.conn = conn;
             this.limitNanos = limitAt(ex);
+            this.turns = new UploadTurns(ex.headSent, System.nanoTime());
+            ex.turns = turns;
             this.thread = Thread.ofVirtual().name(server.name + "-request-body-" + id).start(this::run);
         }
 
         private void run() {
+            Runnable hook = pumpStarted;
+            if (Tls.TEST_HOOKS && hook != null) hook.run();
             try (RateLimiter.Bound bound = boundUntil(limitNanos)) {
                 if (relayRequestBody(ex, conn, this)) {
                     sent = true;
@@ -6505,7 +6525,6 @@ final class ClientConnection implements Runnable {
                     conn.close();
                 }
             } finally {
-                readingClient = false;
                 done = true;
             }
         }
@@ -6523,23 +6542,17 @@ final class ClientConnection implements Runnable {
             abandoned = true;
         }
 
-        /**
-         * Waits briefly for an imminent client timeout when both client and server idle timeouts
-         * expire together while the pump is blocked reading from the client.
-         */
-        void awaitImminentClientFailure() {
-            if (!readingClient || done) return;
-            long deadline = System.nanoTime() + CLIENT_TIMEOUT_GRACE_NANOS;
-            while (!done && readingClient) {
-                long left = deadline - System.nanoTime();
-                if (left <= 0) return;
-                try {
-                    thread.join(java.time.Duration.ofNanos(Math.min(left, 2_000_000L)));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
+        /** Whether the proxy has waited for the client to go on with its request for {@code millis} (0 for no limit). */
+        boolean clientSilentFor(int millis) {
+            UploadTurns.Turn t = turns.now();
+            return millis > 0 && t.client() && !done && !abandoned
+                    && t.lasted(System.nanoTime()) >= TimeUnit.MILLISECONDS.toNanos(millis);
+        }
+
+        /** Holds the client's reads to have timed out, though they have no limit: {@code e} ended the wait for the server. */
+        <E extends IOException> E clientStalled(E e) {
+            failure = new ClientFailure(RequestTimeoutException.streamIdle("the client left its request unfinished"));
+            return e;
         }
 
         /**
@@ -6655,7 +6668,76 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /** Whether reads of a client's request end by themselves when it sends nothing (an HTTP/2 or HTTP/3 stream's may not). */
+    private static boolean readsLimited(ClientChannel channel) {
+        return !(channel instanceof StreamSocket.Stream stream) || stream.readTimeout() > 0;
+    }
+
+    /** Whether an end of the server's now is put down to {@code ex}'s client, whose request is overdue ({@link UploadTurns#overdue}). */
+    private static boolean overdue(Exchange ex) {
+        UploadTurns turns = ex.turns;
+        return turns != null && turns.overdue(System.nanoTime());
+    }
+
+    /** Whether a connection to the server that ended for being idle did so for the pause of {@code ex}'s client. */
+    private static boolean clientPaused(Exchange ex) {
+        UploadTurns turns = ex.turns;
+        return turns != null && turns.paused(System.nanoTime());
+    }
+
+    /**
+     * How long the server has to answer while its request's body is relayed: its read timeout, which runs only while the
+     * proxy waits for it. It does not while the client leaves its request unfinished, whose own limit ends the wait then (a
+     * client could have a healthy server ejected otherwise); where that has none, this one does.
+     */
+    private final class AnswerInTurns implements ByteReader.Turns {
+        private final Exchange ex;
+        private final RequestPump pump;
+        private final int millis;
+        /** When the wait began, or the server was heard last. */
+        private long heard = System.nanoTime();
+
+        AnswerInTurns(Exchange ex, RequestPump pump, ServerConnection conn) {
+            this.ex = ex;
+            this.pump = pump;
+            this.millis = conn.readTimeoutMillis();
+        }
+
+        /** Waits for the response's first byte, or the end of the connection. */
+        void await(ServerConnection conn) throws IOException {
+            while (!conn.awaitResponse(left())) { }
+            heard();
+        }
+
+        @Override
+        public int left() throws SocketTimeoutException {
+            if (millis <= 0) return Integer.MAX_VALUE;
+            if (ex.durationUp() || pump.clientFailed()) throw timedOut();
+            long now = System.nanoTime();
+            // (One look: its turn and the time of it are of the same moment.)
+            UploadTurns.Turn t = pump.turns.now();
+            if (t.client() && readsLimited(ex.channel)) return millis;
+            long left = TimeUnit.MILLISECONDS.toNanos(millis) - Math.min(now - heard, t.lasted(now));
+            if (left <= 0) throw t.client() ? pump.clientStalled(timedOut()) : timedOut();
+            return (int) TimeUnit.NANOSECONDS.toMillis(left - 1) + 1;
+        }
+
+        @Override
+        public void heard() {
+            heard = System.nanoTime();
+        }
+
+        private SocketTimeoutException timedOut() {
+            return new SocketTimeoutException("no response from the server for " + millis + " ms");
+        }
+    }
+
+    /** Run by a {@link RequestPump} before it first reads the client, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable pumpStarted;
+
     private void pumpRequestBody(Exchange ex, ServerConnection conn) throws IOException {
+        UploadTurns turns = new UploadTurns(ex.headSent, System.nanoTime());
+        ex.turns = turns;
         if (!observes(ex.filters, OBSERVES_REQUEST_CONTENT)
                 && (conn.chainedProxy == null || !FILTERS_REQUEST_CONTENT.get(conn.chainedProxy.getClass()))) {
             relayRequestBody(ex, conn);
@@ -6669,8 +6751,11 @@ final class ClientConnection implements Runnable {
                 throw new ClientFailure(e);
             }
             if (content == null) {
+                turns.whole(System.nanoTime());
                 return;
             }
+            // (Not a write that the server did not take in time: the connection ended while the client paused.)
+            if (!conn.isOpen()) throw new ServerWriteFailure(new IOException("the connection to the server ended"));
             ex.filters.clientToProxyRequest(content);
             ex.filters.proxyToServerRequest(content);
             if (conn.chainedProxy != null) {
@@ -6791,6 +6876,7 @@ final class ClientConnection implements Runnable {
             throws IOException {
         while (true) {
             HttpResponse response;
+            AnswerInTurns inTurns = null;
             // A throttled read's wait counts against the per-try timeout from the first byte waited
             // for: the whole head may arrive in that first read.
             try (RateLimiter.Bound limit = boundByLimit(ex);
@@ -6801,32 +6887,19 @@ final class ClientConnection implements Runnable {
                         ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
                     }
                 } else if (pump != null) {
-                    while (true) {
-                        long progress = pump.progressCount;
-                        try {
-                            if (conn.awaitResponseHeadFullDuplex()) {
-                                ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
-                            }
-                            break;
-                        } catch (SocketTimeoutException e) {
-                            if (ex.durationUp() || pump.clientFailed() || pump.failure != null) {
-                                throw e;
-                            }
-                            if (pump.progressCount == progress) {
-                                // No upload progress during this idle window. If the pump is still
-                                // waiting on the client, give an equal client timeout a brief grace
-                                // window so a stalled client does not penalize a healthy upstream.
-                                pump.awaitImminentClientFailure();
-                                throw e;
-                            }
-                        }
+                    AnswerInTurns turns = new AnswerInTurns(ex, pump, conn);
+                    turns.await(conn);
+                    if (conn.awaitResponseHead()) {
+                        ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
                     }
+                    inTurns = turns;
                 } else {
                     if (conn.awaitResponseHead()) {
                         ex.flow.markFirst(ClientFlowContext.FIRST_RESPONSE_BYTE);
                     }
                 }
-                response = ex.perTryDeadline != 0 ? readPerTry(ex, conn) : conn.readResponse(server.limits);
+                response = ex.perTryDeadline != 0 ? readPerTry(ex, conn)
+                        : inTurns != null ? conn.readResponseInTurns(server.limits, inTurns) : conn.readResponse(server.limits);
             } catch (SocketTimeoutException e) {
                 throw new ServerTimeout(e);
             } catch (HttpParseException e) {
@@ -7348,17 +7421,18 @@ final class ClientConnection implements Runnable {
 
     private boolean relayRequestBody(Exchange ex, ServerConnection conn, byte[] buf, RequestPump pump)
             throws IOException {
+        UploadTurns turns = ex.turns;
         while (true) {
             if (pump != null && pump.abandoned) return false;
             int n;
-            if (pump != null) pump.readingClient = true;
+            turns.clients(System.nanoTime());
             try {
                 n = ex.body.read(buf, 0, buf.length);
             } catch (IOException e) {
                 if (pump != null && pump.abandoned) return false;
                 throw new ClientFailure(e);
             } finally {
-                if (pump != null) pump.readingClient = false;
+                turns.servers(System.nanoTime());
             }
             if (pump != null && pump.abandoned) return false;
             if (n < 0) break;
@@ -7370,7 +7444,7 @@ final class ClientConnection implements Runnable {
             try {
                 conn.writeData(buf, 0, n);
                 if (!ex.body.hasBufferedInput()) conn.flush();
-                if (pump != null) pump.progressCount = pump.progressCount + 1;
+                turns.servers(System.nanoTime());
             } catch (IOException e) {
                 if (pump != null && pump.abandoned) return false;
                 throw new ServerWriteFailure(e);
@@ -7382,7 +7456,7 @@ final class ClientConnection implements Runnable {
         }
         try {
             conn.writeEnd(ex.body.trailers());
-            if (pump != null) pump.progressCount = pump.progressCount + 1;
+            turns.whole(System.nanoTime());
         } catch (IOException e) {
             if (pump != null && pump.abandoned) return false;
             throw new ServerWriteFailure(e);

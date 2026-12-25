@@ -454,16 +454,17 @@ class ServerConnection {
     }
 
     /**
-     * Like {@link #awaitResponseHead()}, but leaves the socket's input open on a read timeout so a
-     * full-duplex exchange whose upload is still making progress can keep waiting for the response.
+     * Reads the next response head as {@link #readResponse} does, with {@code turns} saying before each wait how long
+     * it may take: of a head whose first byte {@link #awaitResponse} waited for, the rest may be long in coming.
      */
-    boolean awaitResponseHeadFullDuplex() throws IOException {
-        if (!in.awaitData()) {
-            throw new java.net.SocketTimeoutException("no response from the server");
+    HttpResponse readResponseInTurns(HttpCodec.Limits limits, ByteReader.Turns turns) throws IOException {
+        int original = socket.getSoTimeout();
+        in.beginTurns(socket, turns);
+        try {
+            return readResponse(limits);
+        } finally {
+            in.endTurns(original);
         }
-        if (in.buffered() > 0) return true;
-        closedByServer = true;
-        return false;
     }
 
     /**

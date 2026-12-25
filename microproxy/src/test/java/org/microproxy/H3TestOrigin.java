@@ -89,6 +89,13 @@ final class H3TestOrigin implements AutoCloseable {
     final AtomicInteger rejecting = new AtomicInteger();
     /** H3_REQUEST_REJECTED: not processed. */
     volatile long resetCode = 0x010b;
+    /** What is done with a {@code /stall} request as its head has come, if anything, instead of an answer. */
+    volatile Stalled stalled;
+
+    interface Stalled {
+        void run(QuicConnection connection, QuicStream stream) throws IOException, InterruptedException;
+    }
+
     /** An optional reserved control frame after SETTINGS, for tests that order peer SETTINGS against a request. */
     volatile boolean settingsMarker;
     /** Whether connections made from now on get no control stream, so no SETTINGS. */
@@ -403,7 +410,7 @@ final class H3TestOrigin implements AutoCloseable {
             }
         }
 
-        void handle(QuicStream s) throws IOException {
+        void handle(QuicStream s) throws IOException, InterruptedException {
             long id = s.id();
             Http3FrameReader reader = new Http3FrameReader(s.getInputStream());
             reader.setMaxFramePayloadSize(1 << 20);
@@ -422,6 +429,11 @@ final class H3TestOrigin implements AutoCloseable {
                                 return;
                             }
                             if (request.path().equals("/unread")) awaitRelease(request.path());
+                            Stalled hook = stalled;
+                            if (hook != null && request.path().equals("/stall")) {
+                                hook.run(quic, s);
+                                return;
+                            }
                         } else {
                             trailers = fields;
                         }

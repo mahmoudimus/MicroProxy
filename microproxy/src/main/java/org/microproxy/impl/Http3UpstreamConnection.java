@@ -54,6 +54,13 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         }
     }
 
+    /** The connection ended for being idle: nothing went either way, or nothing came back, for as long as either end allows. */
+    static final class Idled extends java.net.SocketTimeoutException {
+        Idled(String message) {
+            super(message);
+        }
+    }
+
     final Http3Origins origins;
     /** As {@link ServerConnection#ownAddress}. */
     volatile boolean ownAddress;
@@ -476,8 +483,17 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     /** The QUIC client (a UDP socket) made for this connection alone, closed with it; or null. */
     io.github.mahmoudimus.quic.QuicClient ownedClient;
 
+    /** Run with {@link Tls#TEST_HOOKS} as a stream (true) or the connection (false) is about to learn that the connection ended. */
+    static volatile java.util.function.Consumer<Boolean> ending;
+
+    static void ending(boolean stream) {
+        java.util.function.Consumer<Boolean> hook = ending;
+        if (hook != null) hook.accept(stream);
+    }
+
     @Override
     void closed() {
+        if (Tls.TEST_HOOKS) ending(false);
         super.closed();
         if (!shutDown.compareAndSet(false, true)) return;
         for (ScheduledFuture<?> timer : new ScheduledFuture<?>[] {lifetime, drain}) {
