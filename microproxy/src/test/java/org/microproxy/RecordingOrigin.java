@@ -58,7 +58,14 @@ final class RecordingOrigin implements AutoCloseable {
     volatile boolean lenient;
 
     /** Bytes written some time after an answer: a server that sends more than it was asked for. */
-    private record Later(int delayMillis, byte[] bytes) {}
+    private record Later(Wait when, byte[] bytes) {}
+
+    /** Returns when it is time to write them. */
+    @FunctionalInterface
+    interface Wait {
+        void await() throws InterruptedException;
+    }
+
     private final AtomicInteger connections = new AtomicInteger();
     private final List<Socket> open = Collections.synchronizedList(new ArrayList<>());
 
@@ -107,8 +114,13 @@ final class RecordingOrigin implements AutoCloseable {
 
     /** Answers a request for {@code target} with {@code first}, and writes {@code extra} {@code delayMillis} later. */
     void scriptThen(String target, String first, int delayMillis, String extra) {
+        scriptThen(target, first, () -> Thread.sleep(delayMillis), extra);
+    }
+
+    /** Answers a request for {@code target} with {@code first}, and writes {@code extra} once {@code wait} returns. */
+    void scriptThen(String target, String first, Wait wait, String extra) {
         scripts.put(target, first.getBytes(StandardCharsets.ISO_8859_1));
-        later.put(target, new Later(delayMillis, extra.getBytes(StandardCharsets.ISO_8859_1)));
+        later.put(target, new Later(wait, extra.getBytes(StandardCharsets.ISO_8859_1)));
     }
 
     /** How many times the peer closed a connection between requests. */
@@ -177,7 +189,7 @@ final class RecordingOrigin implements AutoCloseable {
                 if (l != null) {
                     Thread.ofVirtual().start(() -> {
                         try {
-                            Thread.sleep(l.delayMillis());
+                            l.when().await();
                             synchronized (out) {
                                 out.write(l.bytes());
                                 out.flush();

@@ -164,6 +164,8 @@ class LateUpstreamBytesTest {
         // filters ran: a filter holds the request until the server's late bytes have arrived.
         IdleSweepProbe.enable(false);
         java.util.concurrent.atomic.AtomicInteger held = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.CountDownLatch leased = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<java.util.function.BooleanSupplier> arrived = new java.util.concurrent.atomic.AtomicReference<>();
         proxy = TestBootstrap.bootstrap().withPort(0).withSharedServerConnectionPool(true)
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
@@ -172,22 +174,19 @@ class LateUpstreamBytesTest {
                         return new HttpFilters() {
                             @Override
                             public void proxyToServerRequestSending() {
-                                if (held.incrementAndGet() == 1) {
-                                    try {
-                                        Thread.sleep(600);
-                                    } catch (InterruptedException e) {
-                                        Thread.currentThread().interrupt();
-                                    }
-                                }
+                                if (held.incrementAndGet() > 1) return;
+                                leased.countDown();
+                                TestSupport.eventually("the late bytes have arrived", arrived.get());
                             }
                         };
                     }
                 }).start();
-        origin.scriptThen("/late", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", 300, POISON);
+        origin.scriptThen("/late", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", leased::await, POISON);
         try (Socket a = client(); Socket b = client()) {
             send(a, "GET", origin.authority(), "/late");
             assertEquals("ok", read(a.getInputStream(), "GET")[1]);
-            // Leased at once, with nothing waiting; the late bytes arrive while the filter holds the request.
+            arrived.set(IdleSweepProbe.pooled(proxy));
+            // Leased with nothing waiting; the late bytes are sent, and arrive, while the filter holds the request.
             send(b, "GET", origin.authority(), "/benign-held");
             String[] answer = read(b.getInputStream(), "GET");
             assertEquals("200", answer[0]);
