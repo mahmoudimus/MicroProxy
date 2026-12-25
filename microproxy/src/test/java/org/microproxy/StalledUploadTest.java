@@ -10,6 +10,8 @@ import static org.microproxy.TestSupport.write;
 import com.sun.net.httpserver.HttpsServer;
 import io.github.mahmoudimus.http2.ErrorCode;
 import io.github.mahmoudimus.http3.HeaderField;
+import io.github.mahmoudimus.http3.Http3FrameWriter;
+import io.github.mahmoudimus.http3.QpackEncoder;
 import io.github.mahmoudimus.quic.connection.TransportConfig;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -21,6 +23,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -156,7 +159,11 @@ class StalledUploadTest {
                     s.setSoTimeout(30_000);
                     write(s.getOutputStream(), method + " /stall HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\n" + body);
                     String answer = readUntil(s.getInputStream(), "\r\n\r\n");
-                    return answer.isEmpty() ? "none" : answer.substring(9, 12);
+                    if (answer.isEmpty()) return "none";
+                    // (To its end: a client that leaves before is one that left, on the record too.)
+                    String length = WebSocketTestSupport.header(answer, "Content-Length");
+                    if (length != null) s.getInputStream().readNBytes(Integer.parseInt(length));
+                    return answer.substring(9, 12);
                 }
             }
             case "h2" -> {
@@ -169,16 +176,17 @@ class StalledUploadTest {
                     if (body.length() == 10) s.end();
                     String status = "" + s.status();
                     // (Its end, the proxy's doing, comes before the client closes.)
-                    if (body.isEmpty()) s.awaitEnd();
+                    s.awaitEnd();
                     return status;
                 }
             }
             default -> {
                 try (H3TestClient c = H3TestClient.connect(address(), "localhost", TLS.getCertificate())) {
                     // (QUIC's idle timeout is the proxy's: other requests keep the connection.)
+                    AtomicBoolean over = new AtomicBoolean();
                     Thread others = Thread.ofVirtual().start(() -> {
                         try {
-                            while (true) {
+                            while (!over.get()) {
                                 c.get("/hello");
                                 Thread.sleep(50);
                             }
@@ -187,10 +195,16 @@ class StalledUploadTest {
                         }
                     });
                     closeables.add(others::interrupt);
-                    H3TestClient.Tunnel s = c.open(List.of(new HeaderField(":method", method), new HeaderField(":scheme", "https"),
-                            new HeaderField(":authority", "localhost"), new HeaderField(":path", "/stall"),
-                            new HeaderField("content-length", "10")));
-                    return "" + s.status;
+                    try {
+                        H3TestClient.Tunnel s = c.open(List.of(new HeaderField(":method", method), new HeaderField(":scheme", "https"),
+                                new HeaderField(":authority", "localhost"), new HeaderField(":path", "/stall"),
+                                new HeaderField("content-length", "10")));
+                        return "" + s.status;
+                    } finally {
+                        // (None of them is left amid its answer.)
+                        over.set(true);
+                        others.join();
+                    }
                 }
             }
         }
@@ -220,7 +234,9 @@ class StalledUploadTest {
 
     private void assertServerBlameless(boolean asked) throws Exception {
         if (asked) try (H2StreamClient c = H2StreamClient.tls(address(), trust(), "localhost")) {
-            assertEquals(200, c.open(c.request("GET", "/hello"), true).status());
+            H2StreamClient.Stream s = c.open(c.request("GET", "/hello"), true);
+            assertEquals(200, s.status());
+            s.awaitEnd();
         }
         for (String s : List.of("upstream_rq_timeout", "upstream_rq_per_try_timeout", "upstream_rq_retry", "upstream_rq_rx_reset",
                 "ejections_detected_consecutive_5xx", "ejections_detected_consecutive_gateway_failure")) {
@@ -352,9 +368,10 @@ class StalledUploadTest {
         assertEquals(0, stats("upstream_rq_rx_reset"));
     }
 
-    /** Nor does a server that stops reading get away with it, while the client has more to send. */
+    /** Nor does a server that stops reading get away with it, while the client has more to send, however long the request has taken. */
     @Test
     void aServerThatDoesNotRead() throws Exception {
+        UploadProbe.overdue(Duration.ofMillis(100), Duration.ofSeconds(1));
         TestSupport.RawServer server = TestSupport.rawServer(s -> {
             readUntil(s.getInputStream(), "\r\n\r\n");
             Thread.sleep(60_000);
@@ -480,7 +497,9 @@ class StalledUploadTest {
             assertEquals(0, stats(s), s);
         }
         try (H2StreamClient c = H2StreamClient.tls(address(), trust(), "localhost")) {
-            assertEquals(200, c.open(c.request("GET", "/hello"), true).status());
+            H2StreamClient.Stream s = c.open(c.request("GET", "/hello"), true);
+            assertEquals(200, s.status());
+            s.awaitEnd();
         }
     }
 
@@ -561,6 +580,26 @@ class StalledUploadTest {
         }
         answered.countDown();
         assertEquals(how.equals("h3-idle") ? 0 : 1, stats("ejections_detected_consecutive_gateway_failure"));
+    }
+
+    /** Nor is it a reset by the server amid its response. */
+    @Test
+    void aConnectionThatIdlesAmidTheResponse() throws Exception {
+        H3TestOrigin idle = new H3TestOrigin(originCa, TransportConfig.builder().maxIdleTimeout(Duration.ofSeconds(1)).build());
+        closeables.add(idle::close);
+        idle.stalled = (connection, stream) -> {
+            Http3FrameWriter w = new Http3FrameWriter(stream.getOutputStream());
+            w.writeHeaders(new QpackEncoder().encode(stream.id(),
+                    List.of(new HeaderField(":status", "200"), new HeaderField("content-length", "10"))));
+            w.writeData("ab".getBytes(StandardCharsets.US_ASCII));
+            w.flush();
+        };
+        start(proxyTo("h1").withReverseProxy("https://localhost:" + idle.port()).withIdleConnectionTimeout(Duration.ofSeconds(30))
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(proxyCa, originCa.clientContext()))
+                .withHttp3Upstream(true).withHttp3UpstreamHosts("localhost"));
+        assertEquals("200", upload("h2", ""));
+        assertEquals("[STREAM_IDLE_TIMEOUT]", record().responseFlags().toString());
+        assertEquals(0, stats("upstream_rq_rx_reset"));
     }
 
     /** The end came as the connection idled: that is no failure of the server's to answer. */
