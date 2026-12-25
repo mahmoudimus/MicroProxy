@@ -20,6 +20,7 @@ import org.microproxy.ProxyFailure;
 import org.microproxy.ResponseFlag;
 import org.microproxy.ResponseSource;
 import org.microproxy.TunnelPrincipal;
+import org.microproxy.http.HttpRequest;
 
 /**
  * The context of one client connection, which also records the exchange in progress (exchanges on
@@ -152,6 +153,10 @@ final class ClientFlowContext extends FlowContext {
     /** The credential the exchange's client authenticated with (what {@code ProxyAuthenticator.credentials()} is keyed by), or null. */
     private volatile String principal;
     private volatile FlowTrace trace = FlowTrace.NONE;
+    private volatile java.util.function.Function<HttpRequest, String> sharedCacheUrls;
+    private volatile boolean otherUsers;
+    private volatile boolean destinationDenied;
+    private volatile boolean ownUpstream;
     /** The extra destinations the current exchange may reach ({@link org.microproxy.HttpFilters#destinationAllowance}). */
     private volatile DestinationPolicy.Allowance destinationAllowance = DestinationPolicy.Allowance.NONE;
 
@@ -395,6 +400,9 @@ final class ClientFlowContext extends FlowContext {
         resetScriptStats();
         trace = FlowTrace.NONE;
         destinationAllowance = DestinationPolicy.Allowance.NONE;
+        sharedCacheUrls = null;
+        destinationDenied = false;
+        ownUpstream = false;
         startMillis = System.currentTimeMillis();
         startNanos = now();
     }
@@ -406,6 +414,54 @@ final class ClientFlowContext extends FlowContext {
     @Override
     public DestinationPolicy.Allowance getDestinationAllowance() {
         return destinationAllowance;
+    }
+
+    /** Says whether the proxy may have several users ({@link #mayHaveOtherUsers}). */
+    void otherUsers(boolean several) {
+        otherUsers = several;
+    }
+
+    @Override
+    public boolean mayHaveOtherUsers() {
+        return otherUsers;
+    }
+
+    /** Its filters gave the exchange an upstream of its own ({@link #hasOwnUpstream}). */
+    void ownUpstream() {
+        ownUpstream = true;
+    }
+
+    @Override
+    public boolean hasOwnUpstream() {
+        return ownUpstream;
+    }
+
+    /** The destination policy, or the credential's binding, refused a destination of the exchange. */
+    void destinationDenied() {
+        destinationDenied = true;
+    }
+
+    /** Says how the exchange's requests are kept for others ({@link #sharedCacheUrl}); null as they name themselves. */
+    void sharedCacheUrls(java.util.function.Function<HttpRequest, String> urls) {
+        sharedCacheUrls = urls;
+    }
+
+    /** Forgets {@code urls}, if they are still the ones it asks. */
+    void forgetCacheUrls(java.util.function.Function<HttpRequest, String> urls) {
+        if (sharedCacheUrls == urls) sharedCacheUrls = null;
+    }
+
+    /** (For this package.) */
+    @Override
+    protected String ownUrl(HttpRequest request) {
+        return super.ownUrl(request);
+    }
+
+    @Override
+    public java.util.Optional<String> sharedCacheUrl(HttpRequest request) {
+        if (destinationDenied) return java.util.Optional.empty();
+        java.util.function.Function<HttpRequest, String> urls = sharedCacheUrls;
+        return urls == null ? java.util.Optional.of(ownUrl(request)) : java.util.Optional.ofNullable(urls.apply(request));
     }
 
     /** Records that phase {@code mark} happened now. */

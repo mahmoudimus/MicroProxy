@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Pattern;
 import org.microproxy.extras.HttpLogger;
 import org.microproxy.http.HttpHeaders;
 
@@ -38,7 +40,10 @@ import org.microproxy.http.HttpHeaders;
 public final class DiskCacheStore implements CacheStore {
 
     private static final System.Logger LOG = System.getLogger(DiskCacheStore.class.getName());
-    private static final int MAGIC = 0x4D504331; // "MPC1"
+    /** The format's version, "MPC2": raised when entries of the version before may not be served any more. */
+    private static final int MAGIC = 0x4D504332;
+    /** The name of an entry, or of one being written. */
+    private static final Pattern OWN_NAME = Pattern.compile("[0-9a-f]{40}\\.entry(\\.[0-9]+\\.tmp)?");
     private static final String SUFFIX = ".entry";
 
     private final Path dir;
@@ -55,7 +60,9 @@ public final class DiskCacheStore implements CacheStore {
     private record Meta(String key, String signature, Path file, long weight) {}
 
     /**
-     * Opens (creating if needed) a store in {@code dir}, indexing the entries already there.
+     * Opens (creating if needed) a store in {@code dir}, indexing the entries already there. Entries
+     * that another version of the format wrote are removed, and never served. Files that are not the
+     * cache's are left alone, with a warning.
      *
      * @param maxSize the most {@link CachedResponse#weight()} to hold, in bytes
      *
@@ -68,12 +75,19 @@ public final class DiskCacheStore implements CacheStore {
         this.maxSize = maxSize;
         Files.createDirectories(dir);
         List<Path> files = new ArrayList<>();
+        int older = 0;
+        int foreign = 0;
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
             for (Path p : stream) {
-                String name = p.getFileName().toString();
-                if (name.endsWith(".tmp")) {
+                int version = version(p);
+                if (version < 0) {
+                    foreign++;
+                } else if (p.getFileName().toString().endsWith(".tmp")) {
                     Files.deleteIfExists(p);
-                } else if (name.endsWith(SUFFIX)) {
+                } else if (version != (MAGIC & 0xFF)) {
+                    Files.deleteIfExists(p);
+                    older++;
+                } else {
                     files.add(p);
                 }
             }
@@ -88,6 +102,35 @@ public final class DiskCacheStore implements CacheStore {
                 LOG.log(Level.WARNING, "dropping unreadable cache file " + p + ": " + e);
                 Files.deleteIfExists(p);
             }
+        }
+        if (older > 0) {
+            LOG.log(Level.INFO, "removed " + older + " cache entries of another format version from " + dir
+                    + ": the cache starts without them");
+        }
+        if (foreign > 0) {
+            LOG.log(Level.WARNING, "the cache directory " + dir + " holds " + foreign
+                    + " files that are not the cache's: they are left alone");
+        }
+    }
+
+    /**
+     * The format version of a file of the cache's own, or -1 for any other file, which is none of its
+     * business: a file has both a name as {@link #fileName} makes them (or a temporary one of {@link
+     * #put}) and the mark that entries begin with. A temporary one that is empty is the cache's by its
+     * name: it was left as it was made.
+     */
+    private static int version(Path file) {
+        if (!OWN_NAME.matcher(file.getFileName().toString()).matches()
+                || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return -1;
+        }
+        try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
+            if (file.getFileName().toString().endsWith(".tmp") && Files.size(file) == 0) return MAGIC & 0xFF;
+            int magic = in.readInt();
+            int version = magic & 0xFF;
+            return magic >>> 8 == MAGIC >>> 8 && version >= '1' && version <= '9' ? version : -1;
+        } catch (IOException e) {
+            return -1;
         }
     }
 
@@ -129,13 +172,18 @@ public final class DiskCacheStore implements CacheStore {
     public void put(CachedResponse response) {
         if (response.weight() > maxSize) return;
         Path file = dir.resolve(fileName(response.key(), response.vary()));
-        Path tmp = dir.resolve(file.getFileName() + "." + Thread.currentThread().threadId() + ".tmp");
+        Path tmp = null;
         try {
+            // (A new file, whatever is there: its name is one that OWN_NAME knows.)
+            tmp = Files.createTempFile(dir, file.getFileName() + ".", ".tmp");
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
                 write(response, out);
             }
             lock.lock();
             try {
+                if (Files.exists(file, LinkOption.NOFOLLOW_LINKS) && version(file) < 0) {
+                    throw new IOException(file + " is not the cache's, and is left alone");
+                }
                 try {
                     Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 } catch (AtomicMoveNotSupportedException e) {
@@ -150,7 +198,7 @@ public final class DiskCacheStore implements CacheStore {
         } catch (IOException e) {
             LOG.log(Level.WARNING, "cannot store " + HttpLogger.loggedUrl(response.key()) + ": " + e.getMessage());
             try {
-                Files.deleteIfExists(tmp);
+                if (tmp != null) Files.deleteIfExists(tmp);
             } catch (IOException ignored) {
                 // nothing more to do
             }
@@ -267,6 +315,7 @@ public final class DiskCacheStore implements CacheStore {
 
     private static void write(CachedResponse r, DataOutputStream out) throws IOException {
         out.writeInt(MAGIC);
+        out.flush(); // (At once: a file that is left half written is known as the cache's by it.)
         writeString(out, r.key());
         out.writeLong(r.requestTime());
         out.writeLong(r.responseTime());

@@ -44,8 +44,11 @@ import org.microproxy.http.HttpVersion;
  * <ul>
  *   <li><b>Storing:</b> complete responses to {@code GET}, up to {@link Builder#maxEntrySize}, that
  *       are storable for a shared cache: not {@code no-store} or {@code private}, not to requests
- *       with {@code Authorization} (unless {@code public}, {@code s-maxage} or {@code
- *       must-revalidate}), not {@code Vary: *}, and not setting cookies unless {@code public}.
+ *       with {@code Authorization} or {@code Cookie} (unless {@code public} or {@code s-maxage}, or for
+ *       {@code Authorization} {@code must-revalidate}), not {@code Vary: *}, not setting cookies unless {@code public}, and
+ *       not those that say nothing of caching: neither a lifetime, nor {@code Last-Modified}, nor an
+ *       {@code ETag}. What is stored for others is not given to a request with {@code Authorization}
+ *       or {@code Cookie} either, on the same terms.
  *   <li><b>Freshness:</b> from {@code s-maxage}, {@code max-age}, {@code Expires}, or 10% of the
  *       time since {@code Last-Modified} (at most a day); ages follow the RFC's calculation,
  *       including {@code Age} and response delay. Request directives {@code max-age}, {@code
@@ -62,11 +65,13 @@ import org.microproxy.http.HttpVersion;
  *   <li><b>Invalidation:</b> a successful unsafe request ({@code POST}, {@code PUT}, ...) removes
  *       the stored responses for its URL and for same-origin {@code Location} / {@code
  *       Content-Location}.
- *   <li><b>Unreachable servers:</b> when the server cannot be reached (the proxy would answer
- *       {@code 502} or {@code 504}) a stale entry is served instead, unless it says {@code
- *       must-revalidate}, {@code proxy-revalidate}, {@code no-cache} or {@code s-maxage}. A server
+ *   <li><b>Unreachable servers:</b> when no connection to the server can be made a stale entry is
+ *       served instead, unless it says {@code must-revalidate}, {@code proxy-revalidate}, {@code
+ *       no-cache} or {@code s-maxage}, or a shared cache has only its {@code ETag}. A server that was
+ *       reached and hung up, or did not answer in time, may have done so for the request: that is
+ *       the client's answer. A server
  *       error ({@code 5xx}) is replaced by a stale entry only within its {@code stale-if-error}
- *       window. Intercepted HTTPS keeps working: a {@code CONNECT} to an unreachable server is
+ *       window, on the same terms. Intercepted HTTPS keeps working: a {@code CONNECT} to an unreachable server is
  *       still intercepted so cached pages can be served inside it.
  *   <li><b>Offline mode</b> ({@link Builder#offline}): requests are answered only from the cache,
  *       whatever their age and directives; anything not stored gets {@code 504}.
@@ -78,9 +83,15 @@ import org.microproxy.http.HttpVersion;
  * handling of a {@code 304} assumes. Its response carries {@code Cache-Status: MicroProxy;
  * fwd=bypass; detail=route-compression}.
  *
+ * <p>An exchange that may not reach the server, or whose server is not known to be the one its request
+ * names ({@link org.microproxy.FlowContext#sharedCacheUrl}), neither looks up, stores nor removes: else a client could
+ * keep its own server's answers for another's name. Its response carries {@code Cache-Status:
+ * MicroProxy; fwd=bypass; detail=not-shared}.
+ *
  * <p>A response fetched by an exchange with a {@linkplain org.microproxy.HttpFilters#destinationAllowance()
- * destination allowance} is never stored: it may come from a server other clients must not reach. Such
- * an exchange can still be answered with what the others stored.
+ * destination allowance}, or whose filters chose its server's address or TLS identity or changed it as
+ * it was sent ({@link FlowContext#hasOwnUpstream}), is never stored: it may come from a server other
+ * clients must not reach. Such an exchange can still be answered with what the others stored.
  *
  * <p>Responses carry a {@code Cache-Status} field (RFC 9211), e.g. {@code MicroProxy; hit} or
  * {@code MicroProxy; fwd=miss; stored}. Not implemented: {@code stale-while-revalidate}, partial
@@ -121,6 +132,10 @@ public final class HttpCache implements HttpFiltersSource {
         this.store = Objects.requireNonNullElseGet(b.store, () -> new MemoryCacheStore(64L << 20));
         this.maxEntrySize = b.maxEntrySize;
         this.shared = b.shared;
+        if (!shared) {
+            LOG.log(System.Logger.Level.WARNING, "the HTTP cache is for a single user (--cache-single-user): every"
+                    + " client of this proxy gets what it keeps, pages behind a login or a cookie among it");
+        }
         this.offline = b.offline;
         this.serveStaleOnError = b.serveStaleOnError;
         this.heuristicFraction = b.heuristicFraction;
@@ -176,7 +191,12 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         /**
-         * Whether the rules for shared caches apply (default true). False makes a private cache.
+         * Whether the rules for shared caches apply (default true). False makes a private cache, for a
+         * proxy with a single user: it keeps responses to {@code Authorization} and {@code Cookie}, and
+         * gives them to every client. A warning is logged when it is made. A proxy refuses to start with
+         * one if it listens beyond loopback without a login, or its login has not exactly one user. (One
+         * that it cannot see, within a filter source of your own, is passed by with every request
+         * then: {@link FlowContext#mayHaveOtherUsers}.) A shared cache on the same store does not see the entries, nor this one a shared one's.
          *
          * @param shared whether shared-cache rules apply
          * @return this builder
@@ -198,7 +218,8 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         /**
-         * Serve stale entries when servers cannot be reached (default true).
+         * Serve stale entries when servers cannot be reached, or answer an error within {@code
+         * stale-if-error} (default true).
          *
          * @param serveStaleOnError whether stale responses may be served on upstream failures
          * @return this builder
@@ -290,6 +311,16 @@ public final class HttpCache implements HttpFiltersSource {
         return store;
     }
 
+    /** {@return whether the rules for shared caches apply ({@link Builder#shared})} */
+    public boolean isShared() {
+        return shared;
+    }
+
+    /** What the store keeps {@code url}'s responses under: a single user's are never found by a shared cache. */
+    private String entry(String url) {
+        return shared ? url : "single-user " + url;
+    }
+
     /**
      * Reports whether the cache operates without contacting servers.
      *
@@ -323,8 +354,8 @@ public final class HttpCache implements HttpFiltersSource {
         private boolean answered;
         private boolean sawServerResponse;
         private long requestTime;
-        /** Set when the exchange has a per-route compression config: it neither looks up nor stores. */
-        private boolean bypassed;
+        /** Why the exchange neither looks up, stores nor removes anything, for {@code Cache-Status}; null if it does. */
+        private String bypassed;
 
         Filters(FlowContext ctx) {
             this.ctx = ctx;
@@ -342,6 +373,12 @@ public final class HttpCache implements HttpFiltersSource {
             HttpMethod method = req.method();
             if (method.equals(HttpMethod.CONNECT)) return null;
             key = absoluteUrl(req, ctx);
+            if (ctx != null) {
+                java.util.Optional<String> shared = ctx.sharedCacheUrl(req);
+                if (shared.isEmpty() || !HttpCache.this.shared && ctx.mayHaveOtherUsers()) bypassed = "not-shared";
+                else key = shared.get();
+            }
+            key = canonicalUrl(key);
             requestTime = clock.millis();
             head = method.equals(HttpMethod.HEAD);
             boolean get = method.equals(HttpMethod.GET);
@@ -354,12 +391,23 @@ public final class HttpCache implements HttpFiltersSource {
                 return requestCc.has("only-if-cached") ? answer(gatewayTimeout("the cache answers no "
                         + (get || head ? "range" : method.name()) + " request"), "fwd=bypass; detail=only-if-cached") : null;
             }
+            if (bypassed != null) {
+                LOG.log(System.Logger.Level.DEBUG, () -> "not caching " + org.microproxy.extras.HttpLogger.loggedUrl(key)
+                        + ": the exchange shares no response with others");
+                head = false;
+                if (offline) {
+                    return answer(gatewayTimeout("offline mode: not from the cache for this request"),
+                            "fwd=bypass; detail=offline");
+                }
+                return requestCc.has("only-if-cached") ? answer(gatewayTimeout("not from the cache for this "
+                        + "request"), "fwd=bypass; detail=only-if-cached") : null;
+            }
             if (compressionOverridden()) {
                 // Entries are made only under the compressor's own settings: a stored variant and
                 // the 304s that revalidate it are then described alike.
                 LOG.log(System.Logger.Level.DEBUG, () -> "not caching " + org.microproxy.extras.HttpLogger.loggedUrl(key)
                         + ": the exchange has a per-route compression config");
-                bypassed = true;
+                bypassed = "route-compression";
                 head = false;
                 if (offline) {
                     return answer(gatewayTimeout("offline mode: not cached under a per-route compression config"),
@@ -369,9 +417,8 @@ public final class HttpCache implements HttpFiltersSource {
                         + "compression config"), "fwd=bypass; detail=only-if-cached") : null;
             }
             cacheable = get;
-            CachedResponse stored = select(store.get(key), req);
-            if (stored != null && shared && req.headers().contains("Authorization")
-                    && !allowsAuthorized(stored.cacheControl())) {
+            CachedResponse stored = select(store.get(entry(key)), req);
+            if (stored != null && shared && !allows(stored.cacheControl(), req)) {
                 stored = null;
             }
             long now = clock.millis();
@@ -398,7 +445,7 @@ public final class HttpCache implements HttpFiltersSource {
                     return serve(stored, now, "hit; ttl=" + (lifetime - age) / 1000);
                 }
                 long maxStale = requestCc.secondsOrAny("max-stale");
-                if (acceptable && maxStale >= 0 && !revalidationRequired(responseCc)
+                if (acceptable && maxStale >= 0 && mayBeStale(stored, false)
                         && (maxStale == Long.MAX_VALUE || age - lifetime <= maxStale * 1000)) {
                     hits.incrementAndGet();
                     staleServed.incrementAndGet();
@@ -420,9 +467,25 @@ public final class HttpCache implements HttpFiltersSource {
             return null;
         }
 
+        /**
+         * The request goes out now. If the filters had it go elsewhere after the cache looked, what is
+         * stored is no answer to it, and the server it goes to must not be asked, nor able to say, that it
+         * is ({@code 304}): the cache's own conditions are taken back. The client's stay.
+         */
+        @Override
+        public void proxyToServerRequestSending() {
+            if (candidate == null || !ofItsOwn()) return;
+            if (validatorsAdded) {
+                request.headers().remove("If-None-Match");
+                request.headers().remove("If-Modified-Since");
+            }
+            validatorsAdded = false;
+            candidate = null;
+        }
+
         @Override
         public int responseBufferSizeInBytes(HttpResponse response) {
-            if (!cacheable || underAllowance() || !storable(response)) return 0;
+            if (!cacheable || ofItsOwn() || !storable(response)) return 0;
             return HttpUtil.getContentLength(response, -1) > maxEntrySize ? 0 : maxEntrySize;
         }
 
@@ -434,14 +497,14 @@ public final class HttpCache implements HttpFiltersSource {
             int status = res.status().code();
             String method = request.method().name();
             if (!SAFE_METHODS.contains(method)) {
-                if (status < 400) invalidate(res);
+                if (status < 400 && !"not-shared".equals(bypassed)) invalidate(res);
                 return httpObject;
             }
-            if (bypassed) return tag(res, "fwd=bypass; detail=route-compression");
+            if (bypassed != null) return tag(res, "fwd=bypass; detail=" + bypassed);
             if (!cacheable && !head) return httpObject;
             if (status == 304 && candidate != null && validatorsAdded) {
                 CachedResponse updated = candidate.revalidated(res.headers(), requestTime, now);
-                if (cacheable && !underAllowance() && storable(updated.toResponse(now, false))) store.put(updated);
+                if (cacheable && !ofItsOwn() && storable(updated.toResponse(now, false))) store.put(updated);
                 revalidations.incrementAndGet();
                 answered = true;
                 return tag(updated.toResponse(now, head), "fwd=stale; fwd-status=304");
@@ -456,9 +519,9 @@ public final class HttpCache implements HttpFiltersSource {
                 return tag(candidate.toResponse(now, head), "fwd=stale; fwd-status=" + status + "; detail=stale-if-error");
             }
             String fwd = candidate != null ? "fwd=stale" : "fwd=miss";
-            if (cacheable && !underAllowance() && res instanceof FullHttpResponse full && storable(full)
+            if (cacheable && !ofItsOwn() && res instanceof FullHttpResponse full && storable(full)
                     && full.content().length <= maxEntrySize) {
-                store.put(new CachedResponse(key, varyValues(full, request), status, full.status().reasonPhrase(),
+                store.put(new CachedResponse(entry(key), varyValues(full, request), status, full.status().reasonPhrase(),
                         full.headers(), full.content(), requestTime, now));
                 stores.incrementAndGet();
                 return tag(res, fwd + "; stored");
@@ -468,10 +531,12 @@ public final class HttpCache implements HttpFiltersSource {
 
         @Override
         public HttpResponse proxyToServerFailure(ProxyFailure failure) {
-            if (!answered && !sawServerResponse && candidate != null && !tooLarge()) {
-                int status = failure.status().code();
-                if ((status == 502 || status == 504) && serveStaleOnError && !requestCc.has("no-cache")
-                        && !revalidationRequired(candidate.cacheControl())) {
+            // (Without a candidate the request may not even have got here: a body refused as it was gathered.)
+            if (candidate == null) return null;
+            // (Refused by where its name led, the server is no unreachable one.)
+            boolean refused = ctx != null && ctx.sharedCacheUrl(request).isEmpty() || ctx != null && ctx.hasOwnUpstream();
+            if (!answered && !sawServerResponse && !tooLarge() && !refused) {
+                if (unreachable(failure) && mayBeStale(candidate, true)) {
                     staleServed.incrementAndGet();
                     hits.incrementAndGet();
                     answered = true;
@@ -479,6 +544,22 @@ public final class HttpCache implements HttpFiltersSource {
                 }
             }
             return null;
+        }
+
+        /**
+         * Whether {@code stored} may be used stale at all: for {@code max-stale}, or {@code onError} for a
+         * server that cannot be reached or that answers an error (RFC 9111 section 4.2.4).
+         */
+        private boolean mayBeStale(CachedResponse stored, boolean onError) {
+            if (onError && (!serveStaleOnError || requestCc.has("no-cache"))) return false;
+            // (With an ETag alone, the server said to ask it each time, and not whom the response is for.)
+            return !revalidationRequired(stored.cacheControl()) && (!shared || saysHowLong(stored.headersUnsafe()));
+        }
+
+        /** Whether no connection to the server was made: a client's request cannot bring that about. */
+        private boolean unreachable(ProxyFailure failure) {
+            return failure instanceof ProxyFailure.UnresolvedHost || failure instanceof ProxyFailure.ConnectFailed
+                    || failure instanceof ProxyFailure.TlsFailed;
         }
 
         /**
@@ -508,17 +589,25 @@ public final class HttpCache implements HttpFiltersSource {
             return ctx != null && ctx.filterConfig(org.microproxy.extras.ResponseCompressor.PerRoute.class).isPresent();
         }
 
-        /** Whether the stored response may be used for a request with {@code Authorization}. */
-        private boolean allowsAuthorized(CacheControl cc) {
-            return cc.has("public") || cc.has("s-maxage") || cc.has("must-revalidate");
+        /**
+         * Whether a response with {@code cc} may be shared though the request's fields say who the client
+         * is. For {@code Authorization} RFC 9111 section 3.5 names what permits it. A {@code Cookie} needs a
+         * response that says it is for all: servers send {@code must-revalidate} with the pages behind a
+         * session's cookie, too.
+         */
+        private boolean allows(CacheControl cc, HttpRequest req) {
+            if (cc.has("public") || cc.has("s-maxage")) return true;
+            return !req.headers().contains("Cookie")
+                    && (!req.headers().contains("Authorization") || cc.has("must-revalidate"));
         }
 
         /**
-         * Whether the exchange was granted destinations of its own: its response may come from a server
+         * Whether the exchange was granted destinations of its own, or its filters gave it a server
+         * of its own ({@link FlowContext#hasOwnUpstream}): its response may come from a server
          * that other exchanges must not reach, and the key, the URL, does not tell them apart.
          */
-        private boolean underAllowance() {
-            return ctx != null && !ctx.getDestinationAllowance().isEmpty();
+        private boolean ofItsOwn() {
+            return ctx != null && (!ctx.getDestinationAllowance().isEmpty() || ctx.hasOwnUpstream());
         }
 
         private boolean storable(HttpResponse res) {
@@ -526,33 +615,32 @@ public final class HttpCache implements HttpFiltersSource {
             if (requestCc.has("no-store")) return false;
             CacheControl cc = CacheControl.of(res.headers(), false);
             if (cc.has("no-store") || (shared && cc.has("private"))) return false;
-            if (shared && request.headers().contains("Authorization") && !allowsAuthorized(cc)) return false;
+            if (shared && !allows(cc, request)) return false;
             if (varyNames(res.headers()).contains("*")) return false;
             if (res.headers().contains("Set-Cookie") && !cc.has("public")) return false;
             boolean explicit = cc.has("max-age") || (shared && cc.has("s-maxage")) || cc.has("public")
                     || res.headers().contains("Expires");
+            // (Nothing would ever let it be used but a failure: whom it was for, the server does not say.)
+            if (shared && !explicit && !saysHowLong(res.headers()) && !res.headers().contains("ETag")) return false;
             return explicit || HEURISTIC_STATUSES.contains(res.status().code());
         }
 
         private boolean withinStaleIfError(CachedResponse stored, long now) {
             long window = Math.max(stored.cacheControl().seconds("stale-if-error"), requestCc.seconds("stale-if-error"));
-            if (window < 0) return false;
+            if (window < 0 || !mayBeStale(stored, true)) return false;
             long staleness = stored.currentAge(now) - lifetime(stored);
             return staleness <= window * 1000;
         }
 
         private void invalidate(HttpResponse res) {
-            store.remove(key);
+            store.remove(entry(key));
             for (String field : List.of("Location", "Content-Location")) {
                 String value = res.headers().get(field);
                 if (value == null) continue;
                 try {
                     URI base = URI.create(key);
-                    URI target = base.resolve(value.strip());
-                    if (Objects.equals(base.getScheme(), target.getScheme())
-                            && Objects.equals(base.getRawAuthority(), target.getRawAuthority())) {
-                        store.remove(target.toString());
-                    }
+                    String target = canonicalUrl(base.resolve(value.strip()).toString());
+                    if (origin(key).equals(origin(target))) store.remove(entry(target));
                 } catch (IllegalArgumentException e) {
                     // Not a usable URL; nothing to invalidate.
                 }
@@ -583,6 +671,13 @@ public final class HttpCache implements HttpFiltersSource {
         r.headers().set(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
         r.headers().set("Content-Length", String.valueOf(body.length));
         return r;
+    }
+
+    /** Whether the server says, or lets the cache work out, how long its response may be used. */
+    private static boolean saysHowLong(HttpHeaders headers) {
+        CacheControl cc = CacheControl.of(headers, false);
+        return cc.has("max-age") || cc.has("s-maxage") || cc.has("public") || headers.contains("Expires")
+                || headers.contains("Last-Modified");
     }
 
     private static boolean isConditional(HttpRequest req) {
@@ -623,6 +718,53 @@ public final class HttpCache implements HttpFiltersSource {
             if (match) return r;
         }
         return null;
+    }
+
+    /**
+     * One form for the URLs of one resource, so that a response is found, replaced and removed whichever
+     * way a client writes them (RFC 9110 section 4.2.3): the scheme and the host in lower case, an
+     * international name in ASCII, an IPv6 address in one spelling, no default port, and {@code /} for
+     * an empty path. The path and the query stay as they are, as does a host's final dot: with DNS
+     * search domains, that may be another server.
+     */
+    static String canonicalUrl(String url) {
+        int end = url.indexOf("://");
+        if (end < 0) return url;
+        String scheme = url.substring(0, end).toLowerCase(Locale.ROOT);
+        int from = end + 3;
+        int to = from;
+        while (to < url.length() && "/?#".indexOf(url.charAt(to)) < 0) to++;
+        String host = url.substring(from, to);
+        String rest = url.substring(to);
+        if (!rest.startsWith("/")) rest = "/" + rest;
+        int colon = host.lastIndexOf(':');
+        String port = "";
+        if (colon > host.lastIndexOf(']')) {
+            try {
+                int number = colon == host.length() - 1 ? -1 : Integer.parseInt(host.substring(colon + 1));
+                if (number >= 0 && number != (scheme.equals("https") ? 443 : 80)) port = ":" + number;
+                host = host.substring(0, colon);
+            } catch (NumberFormatException e) {
+                return url;
+            }
+        }
+        if (host.startsWith("[") && host.endsWith("]")) {
+            java.net.InetAddress literal = org.microproxy.DestinationPolicy.parseLiteral(host.substring(1, host.length() - 1));
+            if (literal instanceof java.net.Inet6Address) host = "[" + literal.getHostAddress() + "]";
+        } else if (host.indexOf('@') < 0) {
+            try {
+                host = java.net.IDN.toASCII(host, java.net.IDN.ALLOW_UNASSIGNED);
+            } catch (IllegalArgumentException e) {
+                // No valid name: as it is written.
+            }
+        }
+        return scheme + "://" + host.toLowerCase(Locale.ROOT) + port + rest;
+    }
+
+    /** The scheme and authority of a {@linkplain #canonicalUrl canonical} URL. */
+    private static String origin(String url) {
+        int from = url.indexOf("://");
+        return from < 0 ? url : url.substring(0, Math.max(from + 3, url.indexOf('/', from + 3)));
     }
 
     static String absoluteUrl(HttpRequest request, FlowContext ctx) {

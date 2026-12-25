@@ -99,6 +99,8 @@ final class DestinationGuard {
     private final ThreadLocal<Boolean> routeHop = new ThreadLocal<>();
     /** The destination of an {@link #operator} scope, whatever the policy: whose name is the configuration's own. */
     private final ThreadLocal<Configured> asWritten = new ThreadLocal<>();
+    /** Set while the calling thread only asks ({@link #admits}). */
+    private final ThreadLocal<Boolean> asked = new ThreadLocal<>();
     /** Extra CIDR blocks granted to the calling thread's exchange ({@link org.microproxy.HttpFilters#destinationAllowance()}). */
     private final ThreadLocal<DestinationPolicy.Allowance> exchangeAllowance = new ThreadLocal<>();
 
@@ -597,6 +599,23 @@ final class DestinationGuard {
     }
 
     /**
+     * Whether a request may go to {@code hostAndPort} as far as {@link #checkDestination} tells: its
+     * name, port and an IP literal. Nothing is connected to for it, so a refusal is neither counted nor
+     * logged; the request's own is, if it goes on.
+     */
+    boolean admits(String hostAndPort) {
+        asked.set(Boolean.TRUE);
+        try {
+            checkDestination(hostAndPort, false);
+            return true;
+        } catch (DestinationDeniedException e) {
+            return false;
+        } finally {
+            asked.remove();
+        }
+    }
+
+    /**
      * Judges the destination {@code hostAndPort} of a connection that may be handed to a chained
      * proxy, which resolves it itself: its name and, for an IP literal, its address.
      *
@@ -739,6 +758,8 @@ final class DestinationGuard {
 
     /** Counts a refusal and logs it, in the request's own terms (the client, the credential) when one is being served. */
     private void record(Verdict verdict, String host, InetAddress address, int port) {
+        if (asked.get() != null) return;
+        log.destinationDenied();
         stats.denied(verdict.reason());
         boolean credential = verdict.reason() == Reason.CREDENTIAL_SOURCE || verdict.reason() == Reason.CREDENTIAL_UPSTREAM;
         InetAddress shown = address != null ? address : verdict.address();

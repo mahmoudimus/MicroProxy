@@ -530,6 +530,9 @@ public final class Launcher {
               --cache-size <MB>            disk cache limit (default 1024)
               --cache-memory <MB>          cache responses in memory instead
               --offline                    answer only from the cache (needs --cache-dir or --cache-memory)
+              --cache-single-user          the proxy has one user: also keep pages that belong to a login
+                                           or a cookie, which every client then gets. Refused beyond
+                                           loopback without a login, and with a login of several users
               --warc-dir <dir>             record traffic with servers as WARC files
               --save-har <file>            record exchanges as a HAR file, written on exit
                                            (.zhar: zlib-compressed)
@@ -844,6 +847,7 @@ public final class Launcher {
         long cacheSizeMb = 1024;
         long cacheMemoryMb = 0;
         boolean offline = false;
+        boolean cacheSingleUser = false;
         Path warcDir = null;
         String accessLog = null;
         String accessLogFormat = null;
@@ -1198,6 +1202,7 @@ public final class Launcher {
                 case "--cache-size" -> cacheSizeMb = longValue(queue, arg);
                 case "--cache-memory" -> cacheMemoryMb = longValue(queue, arg);
                 case "--offline" -> offline = true;
+                case "--cache-single-user" -> cacheSingleUser = true;
                 case "--warc-dir" -> warcDir = Path.of(value(queue, arg));
                 case "--save-har" -> saveHar = Path.of(value(queue, arg));
                 case "--save-har-filter" -> saveHarFilter = value(queue, arg);
@@ -1541,7 +1546,7 @@ public final class Launcher {
                     + HttpLogger.LOGGER_NAME);
         }
         if (cacheDir != null || cacheMemoryMb > 0) {
-            HttpCache.Builder cache = HttpCache.builder().offline(offline);
+            HttpCache.Builder cache = HttpCache.builder().offline(offline).shared(!cacheSingleUser);
             cache.store(cacheDir != null ? new DiskCacheStore(cacheDir, cacheSizeMb << 20)
                     : new MemoryCacheStore(cacheMemoryMb << 20));
             bootstrap.withHttpCache(cache.build());
@@ -1549,6 +1554,8 @@ public final class Launcher {
                     + (offline ? " (offline: answering only from the cache)" : ""));
         } else if (offline) {
             throw new IllegalArgumentException("--offline needs --cache-dir or --cache-memory");
+        } else if (cacheSingleUser) {
+            throw new IllegalArgumentException("--cache-single-user needs --cache-dir or --cache-memory");
         }
         if (metrics || statsd != null || statsOptions != null) {
             // Before the extensions, whose scripts may count into the registry.
