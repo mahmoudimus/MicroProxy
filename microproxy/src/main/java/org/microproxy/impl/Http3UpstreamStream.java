@@ -366,6 +366,15 @@ final class Http3UpstreamStream extends ServerConnection {
             }
 
             @Override
+            public void awaitInput() throws IOException {
+                try {
+                    body.awaitInput();
+                } catch (IOException e) {
+                    throw translate(e);
+                }
+            }
+
+            @Override
             public HttpHeaders trailers() {
                 return body.trailers();
             }

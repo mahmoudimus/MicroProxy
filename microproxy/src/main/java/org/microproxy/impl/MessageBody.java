@@ -38,6 +38,12 @@ interface MessageBody {
      */
     int read(byte[] dst, int off, int len) throws IOException;
 
+    /**
+     * Waits until {@link #read} finds something without waiting: bytes, or the end. The peer may take as long as it
+     * likes, so the caller holds no buffer for the read meanwhile.
+     */
+    void awaitInput() throws IOException;
+
     /** The trailer fields, once {@link #read} has returned -1; empty if there are none. */
     HttpHeaders trailers();
 

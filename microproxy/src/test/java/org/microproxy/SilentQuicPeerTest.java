@@ -239,7 +239,8 @@ class SilentQuicPeerTest {
         server.serverSilent = true;
         long held = ConnectionLimitsProbe.uploads(proxy);
         assertTrue(held >= SendWindowProbe.bufferedForServers(proxy) - LEAST, held + " bytes held");
-        assertTrue(ConnectionLimitsProbe.bytes(proxy) < 100_000, ConnectionLimitsProbe.bytes(proxy) + " bytes charged for the connection");
+        // (Its place, and a buffer.)
+        assertTrue(ConnectionLimitsProbe.bytes(proxy) < 200_000, ConnectionLimitsProbe.bytes(proxy) + " bytes charged for the connection");
         client.close();
         eventually("the client is gone", () -> ConnectionLimitsProbe.current(proxy) == 0 && ConnectionLimitsProbe.bytes(proxy) == 0);
         eventually("all is given back", () -> ConnectionLimitsProbe.uploads(proxy) == 0);

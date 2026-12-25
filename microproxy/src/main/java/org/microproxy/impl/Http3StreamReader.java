@@ -950,6 +950,17 @@ final class Http3StreamReader {
         }
 
         @Override
+        public void awaitInput() throws IOException {
+            if (done || chunk != null) return;
+            if (take() instanceof Chunk c) {
+                chunk = c.data();
+                offset = 0;
+            } else {
+                done = true;
+            }
+        }
+
+        @Override
         public HttpHeaders trailers() {
             return trailers != null ? trailers : new HttpHeaders();
         }

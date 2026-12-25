@@ -58,6 +58,9 @@ class TunnelIdentityTest {
             }
 
             @Override
+            public void awaitInput() {}
+
+            @Override
             public HttpHeaders trailers() {
                 return trailers;
             }

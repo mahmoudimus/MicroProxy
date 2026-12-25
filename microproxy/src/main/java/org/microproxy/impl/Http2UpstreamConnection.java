@@ -1843,6 +1843,17 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         }
 
         @Override
+        public void awaitInput() throws IOException {
+            if (done) return;
+            stateLock.lock();
+            try {
+                awaitChunk();
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        @Override
         public HttpHeaders trailers() {
             stateLock.lock();
             try {

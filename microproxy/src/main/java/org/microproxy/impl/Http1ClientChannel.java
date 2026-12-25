@@ -621,6 +621,17 @@ final class Http1ClientChannel implements ClientChannel {
         }
 
         @Override
+        public void awaitInput() throws IOException {
+            begin();
+            boolean armed = arm();
+            try {
+                body.awaitInput();
+            } finally {
+                if (armed) in.endDeadline();
+            }
+        }
+
+        @Override
         public HttpHeaders trailers() {
             return body.trailers();
         }

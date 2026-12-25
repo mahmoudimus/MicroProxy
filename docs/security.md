@@ -998,14 +998,17 @@ What these rules cannot do:
   three times, as that often it is copied, and trailers count for as long as they are kept. So a site whose cookies or tokens
   come to more than 24 KB may get a `431` while the memory is short. Over HTTP/2 a field block that goes on past 64 KB
   ends the whole connection when there is no room, with the other requests on it. If a load balancer puts many users on one
-  connection, keep the header limits below that. A lower limit makes a connection count for less. An HTTP/2 or HTTP/3 request counts as 5 KB and one and a half times its head, beyond the first 32 KB of a
-  connection's. A request without room is refused unprocessed (`REFUSED_STREAM`, `H3_REQUEST_REJECTED`), which clients may
-  send again, and counts in `http.<name>.downstream_rq_memory_overflow`.
+  connection, keep the header limits below that. A lower limit makes a connection count for less.
+- **An HTTP/2 or HTTP/3 request** counts as 12 KB and one and a half times its head, beyond the first 32 KB of a
+  connection's. With a body, or once 4 KB of its response have gone out or wait to, it counts as 20 KB. A request without room is refused unprocessed (`REFUSED_STREAM`, `H3_REQUEST_REJECTED`), which clients may
+  send again, and counts in `http.<name>.downstream_rq_memory_overflow`. One that has been passed on is never refused.
+- **Bodies that pass through** hold no buffer while the proxy waits for more of them. A body in motion has 64 KB at a time,
+  which count for the client. Without room it goes on with 4 KB at a time, more slowly.
 - **The large receive window comes with the first request that is let in.** Until then an HTTP/2 client can send 64 KB ahead.
   Then it gets `http2_connection_window_size`, if half of the memory and of the client's share is free with it. Otherwise
   its uploads go on with 64 KB, more slowly over long distances.
 - **What an HTTP/3 client has not acknowledged yet** is kept to be sent again: 64 KB, which the connection's place covers, and
-  4 KB for each request. The more a client acknowledges, the more it is sent at a time, up to 10 MB. That counts for the
+  4 KB for each request, which its 20 KB cover. The more a client acknowledges, the more it is sent at a time, up to 10 MB. That counts for the
   client. One connection has at most an eighth of what is free beside it, so each has less the more there are. Downloads over long
   distances are slower then. What clients upload to HTTP/3 servers has an eighth of the memory besides, shared alike.
 - **Bodies held whole** are not in this memory. They have [their own](#bodies-held-whole).

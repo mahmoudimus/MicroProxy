@@ -112,6 +112,17 @@ final class ReplayableBody implements MessageBody {
         return n;
     }
 
+    @Override
+    public void awaitInput() throws IOException {
+        if (position < length || ended) return;
+        reading = true;
+        try {
+            body.awaitInput();
+        } finally {
+            reading = false;
+        }
+    }
+
     private void keep(byte[] src, int off, int n) {
         if (copy == null || n == 0) return;
         if (length + n > limit) {

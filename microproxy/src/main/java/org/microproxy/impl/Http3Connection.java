@@ -517,11 +517,13 @@ final class Http3Connection extends Http3Endpoint {
             return null;
         }
         // (Its frame, charged as it came, is not held any more.)
-        if (!charge(s, StreamCharge.ofFields(Http3StreamReader.size(head.fields())) - head.charged())) {
+        long body = reader.endsHere() ? 0 : StreamCharge.BODY;
+        if (!charge(s, StreamCharge.ofFields(Http3StreamReader.size(head.fields())) - head.charged() + body)) {
             // Not processed: the client may send it again.
             s.resetStream(Http3ErrorCode.H3_REQUEST_REJECTED);
             return null;
         }
+        s.bodyCharged = body > 0;
         RequestHeaders request;
         try {
             request = Http3Headers.toRequest(s.id, head.fields(), true);
@@ -599,6 +601,18 @@ final class Http3Connection extends Http3Endpoint {
             return null;
         }
         return http1;
+    }
+
+    /** As {@link Http2Connection#longResponse}. */
+    void longResponse(Http3StreamChannel s) {
+        stateLock.lock();
+        try {
+            if (s.bodyCharged || streams.get(s.id) != s || !charge.add(StreamCharge.BODY)) return;
+            s.charged += StreamCharge.BODY;
+            s.bodyCharged = true;
+        } finally {
+            stateLock.unlock();
+        }
     }
 
     /** Charges stream {@code s} for {@code n} bytes more, or gives {@code -n} back; false without room for them, which is counted. */

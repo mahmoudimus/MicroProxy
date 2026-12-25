@@ -312,6 +312,38 @@ final class ByteReader {
         }
     }
 
+    /**
+     * As {@link #awaitNext()}, for the bytes of a body, which has the deadlines of its reads. What the stream has
+     * is left there but for a first byte, for {@link #readBody} to get.
+     */
+    void awaitInput() throws IOException {
+        if (pos < limit || turns != null) return;
+        release();
+        if (in.available() > 0) return;
+        int first = read();
+        if (first < 0) return;
+        buf = pool.take();
+        buf[0] = (byte) first;
+        pos = 0;
+        limit = 1;
+    }
+
+    /**
+     * {@link #read(byte[], int, int)} of a body's bytes, none past which are read: they go straight to {@code b}. So
+     * this holds no buffer of its own while the caller passes them on, which may take long.
+     */
+    int readBody(byte[] b, int off, int len) throws IOException {
+        if (len == 0) return 0;
+        int n = 0;
+        if (pos < limit) {
+            n = read(b, off, len);
+            release();
+            if (n == len || in.available() <= 0) return n;
+        }
+        int more = deadlineEnabled ? readUnderDeadline(b, off + n, len - n) : in.read(b, off + n, len - n);
+        return more < 0 && n > 0 ? n : n + more;
+    }
+
     /** Returns the next byte without consuming it, blocking until one arrives; -1 at EOF. */
     int peek() throws IOException {
         if (pos >= limit && !fill()) return -1;
@@ -553,9 +585,13 @@ final class ByteReader {
      * bounded time for a peer before deciding what to do.
      */
     boolean awaitData() throws IOException {
-        if (pos < limit) return true;
         try {
-            fill();
+            awaitInput();
+            // (That leaves in the stream what it has already: whoever asks finds it here, or else the stream has ended.)
+            if (in.available() > 0) {
+                if (pos >= limit) fill();
+                else if (limit - pos == 1) readMore(pool.size());
+            }
             return true;
         } catch (SocketTimeoutException e) {
             return false;

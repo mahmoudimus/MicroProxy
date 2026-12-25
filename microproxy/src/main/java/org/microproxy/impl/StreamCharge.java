@@ -4,7 +4,7 @@ package org.microproxy.impl;
  * What the requests in progress on one HTTP/2 or HTTP/3 connection are charged to its client's memory
  * ({@link DownstreamConnectionLimits.Permit}). A client that lets no answer out (a flow-control window
  * of 0) keeps each request, its head included, for as long as the streams last: a hundred of them hold
- * 0.5 MB, and 2.3 MB with heads of 14 KB.
+ * 1.2 to 2 MB, and 1.8 MB more with heads of 14 KB.
  *
  * <p>The connection's own charge covers the first {@link #FREE} bytes, and what is beyond is taken in
  * pieces of {@link #PIECE}, so that few requests at a time ask nothing of what all connections share.
@@ -15,10 +15,15 @@ final class StreamCharge {
     static final long FREE = 32 * 1024;
     static final long PIECE = 32 * 1024;
     /**
-     * What a request holds besides its head: its thread, its exchange, its answer. Over HTTP/3 it covers the 4 KB
-     * that the array of a HEADERS frame starts with too (Http3FrameReader.FIRST_PAYLOAD_BYTES): keep it larger.
+     * What a request holds besides its head: its thread, its exchange, its connection to the server. Over HTTP/3 it covers
+     * the 4 KB that the array of a HEADERS frame starts with too (Http3FrameReader.FIRST_PAYLOAD_BYTES): keep it larger.
      */
-    private static final long STREAM = 5 * 1024;
+    private static final long STREAM = 12 * 1024;
+    /**
+     * What it holds besides while its body comes, for a second thread; or while its client takes no more of a long response,
+     * for the pieces that wait at each step ({@link RelayBuffers#SMALL}, and what QUIC lets each stream have).
+     */
+    static final long BODY = 8 * 1024;
 
     private final DownstreamConnectionLimits.Permit permit;
     private long used;

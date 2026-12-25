@@ -230,16 +230,7 @@ final class Retries {
 
         @Override
         public int read(byte[] dst, int off, int len) throws IOException {
-            while (current == null && !pieces.isEmpty()) {
-                HttpContent piece = pieces.peek();
-                if (piece.contentLength() > 0) {
-                    current = piece.content();
-                    offset = 0;
-                    break;
-                }
-                poll();
-            }
-            if (current != null) {
+            if (ahead()) {
                 int n = Math.min(len, current.length - offset);
                 System.arraycopy(current, offset, dst, off, n);
                 offset += n;
@@ -260,6 +251,25 @@ final class Retries {
                 held.give(back);
             }
             return piece;
+        }
+
+        /** Whether bytes read ahead are left: those of {@link #current}. */
+        private boolean ahead() {
+            while (current == null && !pieces.isEmpty()) {
+                HttpContent piece = pieces.peek();
+                if (piece.contentLength() > 0) {
+                    current = piece.content();
+                    offset = 0;
+                    break;
+                }
+                poll();
+            }
+            return current != null;
+        }
+
+        @Override
+        public void awaitInput() throws IOException {
+            if (!ahead() && last == null) rest.awaitInput();
         }
 
         @Override
