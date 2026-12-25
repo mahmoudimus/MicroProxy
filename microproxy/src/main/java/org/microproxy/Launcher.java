@@ -708,6 +708,7 @@ public final class Launcher {
      */
     public static void main(String[] args) throws IOException {
         registerSocketWaitsDirectly();
+        LastResort.install();
         HttpProxyServer server;
         try {
             server = start(args, System.out);
@@ -724,6 +725,102 @@ public final class Launcher {
 
     /** The exit status when the options or the configuration are refused. */
     static final int EXIT_CONFIGURATION = 2;
+
+    /** The exit status when a thread the process cannot do without ran out of memory. */
+    static final int EXIT_OUT_OF_MEMORY = 3;
+
+    /**
+     * What an exception that ended a thread does: it is printed, as the JDK does. An {@link
+     * OutOfMemoryError} also ends the process if the thread is one it {@linkplain #needed cannot do
+     * without}: the proxy looks alive then and serves nobody, and no more memory brings the thread
+     * back. A new process does. Any other thread is a connection's or one of a pool, which makes
+     * itself a new one.
+     *
+     * <p>Nothing runs at the end, neither shutdown hooks nor a drain, as they need memory: a HAR file
+     * is not written, and logs and WARC files may lack their last lines.
+     *
+     * <p>Made while there is memory, and all that the way to the end uses is used once then: the
+     * first use of a constant, a method or a class can allocate, which fails when it matters.
+     */
+    static final class LastResort implements Thread.UncaughtExceptionHandler {
+
+        /**
+         * Whether the process cannot do without {@code t}: the JDK's own threads that wake virtual
+         * threads (pollers, the unparker; on JDK 25 the scheduler of the pool of carriers, which is
+         * in their group), the one that serves the admin port, and the proxy's own that watches idle
+         * connections. Told by group and name. The carriers themselves never come here: the JDK gives
+         * them a handler that does nothing, and their pool makes new ones. JDK 25's scheduler of the
+         * common pool does, and no pool makes a second scheduler, but only the timeouts of {@link
+         * java.util.concurrent.CompletableFuture} need it, and nothing in the proxy waits for those.
+         */
+        static boolean needed(Thread t) {
+            if (t.isVirtual()) return false;
+            ThreadGroup group = t.getThreadGroup();
+            String in = group == null ? "" : group.getName();
+            String name = t.getName();
+            return in.equals("InnocuousThreadGroup") || in.equals("CarrierThreads") || name.equals("HTTP-Dispatcher")
+                    || name.equals("MicroProxy-idle-timeouts");
+        }
+
+        private final byte[] outOfMemory = ("microproxy: out of memory, and a thread it cannot do without is lost:"
+                + " the process ends\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        private final PrintStream err;
+        private final java.io.OutputStream last;
+        private final java.util.function.IntConsumer halt;
+
+        /**
+         * @param err takes the exceptions of all other threads
+         * @param last takes the line before the end: no {@link PrintStream}, whose lock a thread may
+         *     hold that prints a trace
+         * @param halt ends the process with a status
+         */
+        LastResort(PrintStream err, java.io.OutputStream last, java.util.function.IntConsumer halt) {
+            this.err = err;
+            this.last = last;
+            this.halt = halt;
+            needed(Thread.ofPlatform().unstarted(() -> { })); // (none of the names: it is held against each)
+            end(0, status -> { });
+        }
+
+        @Override
+        public void uncaughtException(Thread t, Throwable e) {
+            if (e instanceof OutOfMemoryError && endsWith(t)) {
+                end(outOfMemory.length, halt);
+                return;
+            }
+            err.print("Exception in thread \"" + t.getName() + "\" ");
+            e.printStackTrace(err);
+        }
+
+        /** Makes this the handler of all threads without one of their own. */
+        static void install() {
+            Runtime runtime = Runtime.getRuntime();
+            // (Makes the JDK set up its class for the end of the process, which halt would do otherwise.)
+            Thread none = new Thread(() -> { });
+            runtime.addShutdownHook(none);
+            runtime.removeShutdownHook(none);
+            Thread.setDefaultUncaughtExceptionHandler(new LastResort(System.err,
+                    new java.io.FileOutputStream(java.io.FileDescriptor.err), runtime::halt));
+        }
+
+        private static boolean endsWith(Thread t) {
+            try {
+                return needed(t);
+            } catch (OutOfMemoryError another) {
+                return true; // no memory even to tell
+            }
+        }
+
+        private void end(int length, java.util.function.IntConsumer halt) {
+            try {
+                last.write(outOfMemory, 0, length);
+            } catch (IOException | OutOfMemoryError e) {
+                // it ends without the line
+            } finally {
+                halt.accept(EXIT_OUT_OF_MEMORY);
+            }
+        }
+    }
 
     /**
      * On JDK 21, a virtual thread about to wait for a socket queues the socket's registration to a

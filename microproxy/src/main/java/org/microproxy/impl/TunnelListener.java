@@ -129,6 +129,7 @@ final class TunnelListener implements TunnelService {
     /** The tunnel port's HTTP/2 connections, which close once the relay has stopped its tunnels. */
     private final Set<PortConnection> http2Connections = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean accepting = new AtomicBoolean();
+    private final AcceptLoop<Socket> accepts;
     private volatile ServerSocket serverSocket;
     private volatile InetSocketAddress address;
     /** Whether {@link #start} succeeded: the calls that stop do nothing otherwise. */
@@ -151,6 +152,7 @@ final class TunnelListener implements TunnelService {
      */
     TunnelListener(DefaultHttpProxyServer server, RelayOptions options) {
         this.server = server;
+        this.accepts = new AcceptLoop<>(server.name + " tunnel port", accepting::get, server::acceptFailed);
         this.options = options;
         this.tls = options.tls() != null ? options.tls() : server.sslContextSource;
         if (tls == null && !options.allowPlaintextForTests()) {
@@ -192,6 +194,21 @@ final class TunnelListener implements TunnelService {
     /** {@return whether new agents are taken: from {@link #start} until {@link #stopAccepting} or {@link #stop}} */
     boolean accepting() {
         return accepting.get();
+    }
+
+    /** {@return the thread that accepts on the tunnel port (for tests); null before it does} */
+    Thread acceptThread() {
+        return accepts.thread();
+    }
+
+    /** Whether the tunnel port, if there is one, accepts, and its last accept worked. */
+    boolean portAccepts() {
+        return accepting.get() && !accepts.failing();
+    }
+
+    /** {@link #portAccepts}, and the same of the port for agents of google/inverting-proxy. */
+    boolean portsAccept() {
+        return portAccepts() && (invertingProxy == null || invertingProxy.portAccepts());
     }
 
     /** {@return the failed upgrades counted against {@code address} in its current window (for tests)} */
@@ -260,7 +277,7 @@ final class TunnelListener implements TunnelService {
         InetAddress host = listener != null ? listener.getAddress() : null;
         ServerSocket socket = null;
         try {
-            socket = new ServerSocket();
+            socket = server.newServerSocket("tunnel");
             socket.setReuseAddress(true);
             server.socketBuffers.listener(socket);
             socket.bind(new InetSocketAddress(host, options.tunnelPort()), 1024);
@@ -274,7 +291,8 @@ final class TunnelListener implements TunnelService {
         accepting.set(true);
         started = true;
         ServerSocket accepted = socket;
-        Thread.ofVirtual().name(server.name + "-tunnel-acceptor").start(() -> acceptLoop(accepted));
+        // (No virtual one: its interrupt would close the port, and closing the port could leave it open. See AcceptLoop.)
+        Thread.ofPlatform().daemon().name(server.name + "-tunnel-acceptor").start(() -> acceptLoop(accepted));
         LOG.log(Level.INFO, "{0} accepting reverse-tunnel agents on {1}{2}", server.name, address,
                 tls == null ? " without TLS (allowPlaintextForTests)" : "");
     }
@@ -283,6 +301,7 @@ final class TunnelListener implements TunnelService {
     public void stopAccepting() {
         if (!started || !accepting.compareAndSet(true, false)) return;
         if (serverSocket != null) Tls.closeQuietly(serverSocket);
+        accepts.awaitEnd();
         // (Not the inverting-proxy agents' port: each request in progress takes them new calls.)
     }
 
@@ -453,32 +472,26 @@ final class TunnelListener implements TunnelService {
     // ---------------------------------------------------------------------------------------
 
     private void acceptLoop(ServerSocket socket) {
-        while (accepting.get()) {
-            Socket s;
-            try {
-                s = socket.accept();
-            } catch (IOException e) {
-                if (accepting.get()) LOG.log(Level.WARNING, server.name + " tunnel port stopped accepting: " + e);
-                return;
-            }
-            InetSocketAddress remote = s.getRemoteSocketAddress() instanceof InetSocketAddress a ? a : null;
-            Attempts.Attempt attempt = attempts.admit(remote);
-            if (attempt == null) {
-                // As many of its address's upgrades in progress as it may fail: not even a handshake.
-                LOG.log(Level.DEBUG, "[tunnel {0}] closed: {1} upgrades of its address in progress already", remote,
-                        options.maxUpgradeAttemptsPerAddress());
-                Tls.closeQuietly(s);
-                continue;
-            }
-            long id = IDS.incrementAndGet();
-            try {
-                Thread.ofVirtual().name(server.name + "-tunnel-" + id)
-                        .start(() -> upgrade(new PortDoor(s), id, remote, attempt));
-            } catch (RuntimeException | Error e) {
-                attempt.done();
-                Tls.closeQuietly(s);
-                throw e;
-            }
+        AcceptLoop.run(accepts, socket, this::accepted);
+    }
+
+    private void accepted(Socket s) {
+        InetSocketAddress remote = s.getRemoteSocketAddress() instanceof InetSocketAddress a ? a : null;
+        Attempts.Attempt attempt = attempts.admit(remote);
+        if (attempt == null) {
+            // As many of its address's upgrades in progress as it may fail: not even a handshake.
+            LOG.log(Level.DEBUG, "[tunnel {0}] closed: {1} upgrades of its address in progress already", remote,
+                    options.maxUpgradeAttemptsPerAddress());
+            Tls.closeQuietly(s);
+            return;
+        }
+        long id = IDS.incrementAndGet();
+        try {
+            Thread.ofVirtual().name(server.name + "-tunnel-" + id)
+                    .start(() -> upgrade(new PortDoor(s), id, remote, attempt));
+        } catch (RuntimeException | Error e) {
+            attempt.done();
+            throw e;
         }
     }
 
@@ -1419,8 +1432,10 @@ final class TunnelListener implements TunnelService {
                 prune(now);
                 Entry e = entry(key(remote.getAddress()), now);
                 if (e.inProgress >= options.maxUpgradeAttemptsPerAddress()) return null;
+                // (Made before it is counted: were there no memory for it, nobody would give it back.)
+                Attempt attempt = new Attempt(e);
                 e.inProgress++;
-                return new Attempt(e);
+                return attempt;
             }
         }
 

@@ -743,4 +743,30 @@ class OverloadManagerTest {
     private static Object monitor(Map<String, Object> described, int index) {
         return ((List<?>) described.get("monitors")).get(index);
     }
+
+    /** An Error costs one refresh and not the thread: the actions in force would stay so for good. */
+    @Test
+    void anErrorDoesNotEndTheRefreshing() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0)
+                .withAdmin(new java.net.InetSocketAddress(TestSupport.LOOPBACK, 0))
+                .withOverloadManager(OverloadManager.builder().monitor("mine", () -> {
+                    int n = asked.incrementAndGet();
+                    if (n == 2) throw new OutOfMemoryError("Java heap space");
+                    return n < 3 ? 1 : 0;
+                }).action("stop_accepting_requests=0.9").failReadinessOnStopAcceptingRequests(true)
+                        .refreshInterval(java.time.Duration.ofMillis(50)).build()).start();
+        try {
+            TestSupport.eventually("ready again", () -> {
+                try {
+                    return TestSupport.rawExchange(proxy.getAdminAddress(),
+                            "GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").startsWith("HTTP/1.1 200");
+                } catch (java.io.IOException e) {
+                    return false;
+                }
+            });
+        } finally {
+            proxy.abort();
+        }
+    }
 }

@@ -156,7 +156,8 @@ final class AdminServer {
                 new Endpoint("/stats/prometheus", "the stats in Prometheus's text format 0.0.4; ?filter=, ?usedonly",
                         GET, (p, m) -> prometheus(p)),
                 new Endpoint("/ready", "200 LIVE when ready for traffic, else 503 and the state "
-                        + "(DRAINING, INITIALIZING, HEALTH_CHECK_FAILED, OVERLOADED, NOT_READY); needs no token", GET,
+                        + "(DRAINING, INITIALIZING, HEALTH_CHECK_FAILED, OVERLOADED, NOT_ACCEPTING, NOT_READY); needs"
+                        + " no token", GET,
                         (p, m) -> ready()),
                 new Endpoint("/live", "200 ALIVE unless the proxy has stopped or its listener no longer accepts "
                         + "(503 and STOPPED or NOT_ACCEPTING), for a liveness probe", GET, (p, m) -> live()),
@@ -526,6 +527,7 @@ final class AdminServer {
         if (state != ServerState.LIVE) return Reply.text(503, state.name() + "\n");
         if (server.isHealthCheckFailed()) return Reply.text(503, "HEALTH_CHECK_FAILED\n");
         if (server.overload.failsReadiness()) return Reply.text(503, "OVERLOADED\n");
+        if (!server.acceptsEverywhere()) return Reply.text(503, "NOT_ACCEPTING\n");
         if (!server.readinessCheckPasses()) return Reply.text(503, "NOT_READY\n");
         return Reply.text(200, "LIVE\n");
     }
@@ -713,7 +715,7 @@ final class AdminServer {
         if (server.acceptProxyProtocol) {
             tcp.add(server.proxyProtocolMode == org.microproxy.ProxyProtocolMode.OPTIONAL ? "proxy_protocol_optional" : "proxy_protocol");
         }
-        list.add(listener(server.name, "tcp", addresses[0], tcp, accepting));
+        list.add(listener(server.name, "tcp", addresses[0], tcp, accepting && server.acceptWorks()));
         if (addresses[1] != null) {
             List<String> h3 = new ArrayList<>(List.of("quic", "h3"));
             if (server.connectUdpTemplate != null) h3.add("masque");
@@ -728,13 +730,13 @@ final class AdminServer {
             List<String> protocols = new ArrayList<>();
             if (tunnels.tls()) protocols.add("tls");
             protocols.addAll(List.of("http/1.1", TunnelHandshake.UPGRADE_TOKEN));
-            list.add(listener(server.name + "_tunnel", "tcp", tunnels.address(), protocols, tunnels.accepting()));
+            list.add(listener(server.name + "_tunnel", "tcp", tunnels.address(), protocols, tunnels.portAccepts()));
         }
         if (server.tunnel instanceof TunnelListener tunnels && tunnels.invertingProxy() != null
                 && tunnels.invertingProxy().address() != null) {
             List<String> protocols = tunnels.tls() ? List.of("tls", "http/1.1", "h2") : List.of("http/1.1");
             list.add(listener(server.name + "_inverting_proxy", "tcp", tunnels.invertingProxy().address(), protocols,
-                    tunnels.invertingProxy().accepting()));
+                    tunnels.invertingProxy().portAccepts()));
         }
         return list;
     }

@@ -91,6 +91,11 @@ final class TransparentQuicListener implements AutoCloseable {
     // For tests and monitoring
     // ---------------------------------------------------------------------------------------
 
+    /** Whether its acceptor runs. */
+    boolean acceptWorks() {
+        return flows.acceptWorks();
+    }
+
     /** The flows pending: ClientHellos being read or decided on. */
     int pendingFlows() {
         return flows.pendingFlows();

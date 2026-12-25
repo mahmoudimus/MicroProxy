@@ -55,4 +55,29 @@ public final class Http3Probe {
         Http3Origins origins = ((DefaultHttpProxyServer) proxy).http3Origins;
         return origins == null ? 0 : (int) origins.connections().stream().filter(Http3UpstreamConnection::usable).count();
     }
+
+    /** Interrupts the thread that accepts {@code proxy}'s HTTP/3 connections. */
+    public static void interruptAcceptor(HttpProxyServer proxy) {
+        ((DefaultHttpProxyServer) proxy).http3Listener().accepts().thread().interrupt();
+    }
+
+    /** Has the next {@code times} connections of {@code proxy} find no thread; what they leave is {@link #leftBehind}. */
+    public static void refuseThreads(HttpProxyServer proxy, int times) {
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) proxy;
+        java.util.concurrent.ExecutorService real = server.executor;
+        java.util.concurrent.atomic.AtomicInteger left = new java.util.concurrent.atomic.AtomicInteger(times);
+        server.executor = (java.util.concurrent.ExecutorService) java.lang.reflect.Proxy.newProxyInstance(Http3Probe.class.getClassLoader(),
+                new Class<?>[] {java.util.concurrent.ExecutorService.class}, (p, method, args) -> {
+                    if (method.getName().equals("execute") && left.getAndDecrement() > 0) {
+                        throw new OutOfMemoryError("unable to create native thread");
+                    }
+                    return method.invoke(real, args);
+                });
+    }
+
+    /** The connections {@code proxy} counts, against its limits and as open. */
+    public static int leftBehind(HttpProxyServer proxy) {
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) proxy;
+        return server.downstreamLimits.current() + server.connections.size();
+    }
 }

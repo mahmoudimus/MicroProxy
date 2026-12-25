@@ -255,7 +255,7 @@ final class QuicFlows implements AutoCloseable {
     private int pending;
     private int relayed;
     private long heldBytes;
-    private boolean closed;
+    private volatile boolean closed;
 
     /** Datagrams dropped: past a bound, unreadable Initials, refused flows. */
     private final AtomicLong dropped = new AtomicLong();
@@ -263,6 +263,7 @@ final class QuicFlows implements AutoCloseable {
     private final AtomicLong moves = new AtomicLong();
     private volatile QuicServer quic;
     private Thread acceptor;
+    private final AcceptLoop<QuicConnection> accepts;
     private Thread sweeper;
 
     /**
@@ -279,6 +280,7 @@ final class QuicFlows implements AutoCloseable {
         this.keys = keys;
         this.origins = origins;
         this.name = name;
+        this.accepts = new AcceptLoop<>(name, () -> !closed, server::acceptFailed);
     }
 
     /** Starts serving the flows of {@code quic}, whose filter is {@link #filter}. */
@@ -286,6 +288,12 @@ final class QuicFlows implements AutoCloseable {
         this.quic = quic;
         this.acceptor = Thread.ofVirtual().name(name + "-acceptor").start(this::acceptLoop);
         this.sweeper = Thread.ofVirtual().name(name + "-sweeper").start(this::sweepLoop);
+    }
+
+    /** Whether the acceptor runs. */
+    boolean acceptWorks() {
+        Thread t = acceptor;
+        return !accepts.failing() && t != null && t.isAlive();
     }
 
     /** Whether flows can be intercepted at all: a CA issues the certificates. */
@@ -940,37 +948,64 @@ final class QuicFlows implements AutoCloseable {
     // ---------------------------------------------------------------------------------------
 
     private void acceptLoop() {
-        while (true) {
-            QuicConnection connection;
-            try {
-                connection = quic.accept();
-            } catch (IOException e) {
-                if (!server.isStopping()) LOG.log(Level.DEBUG, name + " stopped: " + e);
-                return;
+        accepts.run(new AcceptLoop.Source<>() {
+            private boolean gone;
+
+            @Override
+            public QuicConnection accept(int millis) throws IOException {
+                try {
+                    return millis == 0 ? quic.accept() : quic.accept(Duration.ofMillis(millis));
+                } catch (ClosedChannelException e) {
+                    gone = true;
+                    throw e;
+                }
             }
-            Accepting a;
-            lock.lock();
-            try {
-                a = accepting.remove(new FlowKey(connection.remoteAddress(), connection.initialDestinationId()));
-            } finally {
-                lock.unlock();
+
+            @Override
+            public void serve(QuicConnection connection) {
+                accepted(connection);
             }
-            if (a == null) {
-                // Not one the flows decided to intercept (its decision has expired).
-                connection.close(0x0100, "");
-                continue;
+
+            @Override
+            public void drop(QuicConnection connection) {
+                connection.close();
             }
-            if (server.refusesNewConnections()) {
-                connection.close(0x0100, "the proxy is stopping");
-                abandon(a);
-                continue;
+
+            @Override
+            public boolean isClosed() {
+                return gone;
             }
+        });
+    }
+
+    private void accepted(QuicConnection connection) {
+        Accepting a;
+        lock.lock();
+        try {
+            a = accepting.remove(new FlowKey(connection.remoteAddress(), connection.initialDestinationId()));
+        } finally {
+            lock.unlock();
+        }
+        if (a == null) {
+            // Not one the flows decided to intercept (its decision has expired).
+            connection.close(0x0100, "");
+            return;
+        }
+        if (server.refusesNewConnections()) {
+            connection.close(0x0100, "the proxy is stopping");
+            abandon(a);
+            return;
+        }
+        try {
             a.origin().intercepted(connection);
             if (a.upstream() != null) {
                 server.acceptQuicStreams(connection, a.client(), a.upstream(), a.origin().masque());
             } else {
                 server.acceptTransparentQuic(connection, a.client());
             }
+        } catch (RuntimeException | Error e) {
+            abandon(a);
+            throw e;
         }
     }
 

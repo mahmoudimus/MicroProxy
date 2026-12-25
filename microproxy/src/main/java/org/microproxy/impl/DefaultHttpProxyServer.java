@@ -7,7 +7,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketException;
 import java.nio.file.Path;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -319,12 +318,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** The overload manager's monitors and actions' scales; one with none when not configured. */
     final Overload overload;
     private ServerSocket serverSocket;
-    private ExecutorService executor;
+    ExecutorService executor;
     /** The timers of client connections' lifetime limits; made as the server binds. */
     volatile ConnectionLifetimes lifetimes;
     /** The exchanges' max_stream_duration timers (ExchangeDeadlines); made when the server starts. */
     ExchangeDeadlines exchangeDeadlines;
     private volatile Thread acceptor;
+    private final AcceptLoop<Socket> accepts;
     /** Whether the warning for an explicit EAGER server handshake with a browser profile was logged. */
     final AtomicBoolean warnedEagerBrowserProfile = new AtomicBoolean();
     private final AtomicBoolean stopping = new AtomicBoolean();
@@ -461,6 +461,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 ? http3ClientTrust(b.sslContextSource) : null;
         this.config = b;
         this.name = b.name;
+        this.accepts = new AcceptLoop<>(name + " listener", () -> !refusesNewConnections(), this::acceptFailed);
         // The admin listener shows the stats: it turns them on.
         if ((b.adminAddress != null || b.statsAddress != null) && !b.stats.enabled()) {
             b.stats = org.microproxy.stats.StatsRegistry.create();
@@ -1308,7 +1309,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         destinations.refuseConfiguredSelf(java.util.Arrays.asList(requested, config.adminAddress, config.statsAddress));
         for (int attempt = 1; ; attempt++) {
             try {
-                serverSocket = new ServerSocket();
+                serverSocket = newServerSocket("listener");
                 serverSocket.setReuseAddress(true);
                 socketBuffers.listener(serverSocket);
                 serverSocket.bind(requested, 1024);
@@ -1373,6 +1374,16 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         return this;
     }
 
+    /** Counts a failure to accept, on whichever of the proxy's ports. */
+    void acceptFailed() {
+        stats.listener().acceptFailed.inc();
+    }
+
+    /** An unbound socket for the TCP listener {@code which}: the proxy's, or a relay's port. */
+    ServerSocket newServerSocket(String which) throws IOException {
+        return config.serverSocketsForTests != null ? config.serverSocketsForTests.apply(which) : new ServerSocket();
+    }
+
     /** Accepts on the TCP listener and turns the state LIVE, once everything else has started. */
     private void goLive() {
         // A platform, non-daemon acceptor keeps the JVM alive while the proxy runs, like Netty's
@@ -1389,39 +1400,32 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     }
 
     private void acceptLoop() {
-        while (!refusesNewConnections()) {
-            Socket socket;
-            try {
-                socket = serverSocket.accept();
-            } catch (SocketException e) {
-                if (!refusesNewConnections()) LOG.log(Level.WARNING, "accept failed", e);
-                break;
-            } catch (IOException e) {
-                LOG.log(Level.WARNING, "accept failed", e);
-                continue;
-            }
-            if (!overloadAdmits(socket.getRemoteSocketAddress())) {
-                // stop_accepting_connections ended by the listener's closing, or reject_incoming_connections.
-                Tls.closeQuietly(socket);
-                continue;
-            }
-            DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(socket.getInetAddress());
-            if (!permit.admitted()) {
-                // Over a limit: closed before anything is read from it.
-                overflowed(permit, socket.getRemoteSocketAddress());
-                Tls.closeQuietly(socket);
-                continue;
-            }
-            ClientConnection connection = new ClientConnection(this, socket);
+        AcceptLoop.run(accepts, serverSocket, this::accepted);
+    }
+
+    private void accepted(Socket socket) {
+        if (!overloadAdmits(socket.getRemoteSocketAddress())) {
+            // stop_accepting_connections ended by the listener's closing, or reject_incoming_connections.
+            Tls.closeQuietly(socket);
+            return;
+        }
+        DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(socket.getInetAddress());
+        if (!permit.admitted()) {
+            // Over a limit: closed before anything is read from it.
+            overflowed(permit, socket.getRemoteSocketAddress());
+            Tls.closeQuietly(socket);
+            return;
+        }
+        ClientConnection connection = null;
+        try {
+            connection = new ClientConnection(this, socket);
             connection.admitted(permit);
             connections.add(connection);
-            try {
-                executor.execute(connection);
-            } catch (RuntimeException e) {
-                connections.remove(connection);
-                permit.release();
-                Tls.closeQuietly(socket);
-            }
+            executor.execute(connection);
+        } catch (RuntimeException | Error e) {
+            if (connection != null) connections.remove(connection);
+            permit.release();
+            throw e;
         }
     }
 
@@ -1517,7 +1521,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** H3_EXCESSIVE_LOAD: the code a QUIC connection over the connection limits is closed with. */
     private static final long H3_EXCESSIVE_LOAD = 0x0107;
 
-    /** Serves a QUIC connection the HTTP/3 listener accepted, as a client connection of its own. */
+    /** Serves a QUIC connection the HTTP/3 listener accepted, as a client connection of its own; the caller closes one it throws at. */
     void acceptHttp3(io.github.mahmoudimus.quic.QuicConnection quic) {
         InetSocketAddress client = quic.remoteAddress();
         if (overload.saturated(org.microproxy.OverloadAction.REJECT_INCOMING_CONNECTIONS)) {
@@ -1534,15 +1538,17 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             quic.close(H3_EXCESSIVE_LOAD, "too many connections");
             return;
         }
-        ClientConnection connection = new ClientConnection(this, client);
-        connection.admitted(permit);
-        connections.add(connection);
+        ClientConnection connection = null;
         try {
-            executor.execute(() -> connection.serveHttp3(quic));
-        } catch (RuntimeException e) {
-            connections.remove(connection);
+            connection = new ClientConnection(this, client);
+            connection.admitted(permit);
+            connections.add(connection);
+            ClientConnection served = connection;
+            executor.execute(() -> served.serveHttp3(quic));
+        } catch (RuntimeException | Error e) {
+            if (connection != null) connections.remove(connection);
             permit.release();
-            quic.close();
+            throw e;
         }
     }
 
@@ -1554,10 +1560,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         connections.add(connection);
         try {
             executor.execute(() -> connection.serveTransparentQuic(quic));
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
+            // (The caller closes and ends the rest.)
             connections.remove(connection);
-            quic.close();
-            connection.endTransparentQuic(false);
+            throw e;
         }
     }
 
@@ -1570,11 +1576,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         connections.add(connection);
         try {
             executor.execute(() -> connection.serveQuicStreams(quic, upstream, masque));
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             connections.remove(connection);
-            quic.close();
-            upstream.close();
-            connection.endTransparentQuic(false);
+            throw e;
         }
     }
 
@@ -1592,6 +1596,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     public InetSocketAddress getTransparentQuicAddress() {
         TransparentQuicListener listener = transparentQuicListener;
         return listener == null ? null : listener.localAddress();
+    }
+
+    /** {@return the HTTP/3 listener (for tests); null without one} */
+    Http3Listener http3Listener() {
+        return http3Listener;
     }
 
     /** Whether the HTTP/3 listener takes connections (for tests); false without one. */
@@ -2204,6 +2213,21 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         Thread a = acceptor;
         ServerSocket s = serverSocket;
         return a != null && a.isAlive() && s != null && s.isBound() && !s.isClosed();
+    }
+
+    /** Whether every port that serves clients or agents accepts: what {@code /ready} asks of a proxy that is LIVE. */
+    boolean acceptsEverywhere() {
+        if (!accepting() || accepts.failing()) return false;
+        Http3Listener h3 = http3Listener;
+        if (h3 != null && !h3.acceptWorks()) return false;
+        TransparentQuicListener quic = transparentQuicListener;
+        if (quic != null && !quic.acceptWorks()) return false;
+        return !(tunnel instanceof TunnelListener tunnels) || tunnels.portsAccept();
+    }
+
+    /** Whether the TCP listener's last accept worked. */
+    boolean acceptWorks() {
+        return !accepts.failing();
     }
 
     @Override

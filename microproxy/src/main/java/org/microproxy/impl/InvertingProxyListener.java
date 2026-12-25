@@ -82,6 +82,7 @@ final class InvertingProxyListener {
     private volatile ServerSocket serverSocket;
     private volatile InetSocketAddress address;
     private volatile boolean accepting;
+    private final AcceptLoop<Socket> accepts;
 
     /** How long {@link #close} waits for the calls whose answers have ended, at most; for tests to change. */
     volatile long closeMillis = 500;
@@ -94,6 +95,8 @@ final class InvertingProxyListener {
     InvertingProxyListener(DefaultHttpProxyServer server, org.microproxy.RelayOptions relay,
             TunnelListener.Attempts attempts, Handshake handshake) {
         this.server = server;
+        this.accepts = new AcceptLoop<>(server.name + " inverting-proxy port", () -> accepting,
+                server::acceptFailed);
         this.relay = relay;
         this.options = relay.invertingProxy();
         this.attempts = attempts;
@@ -123,12 +126,22 @@ final class InvertingProxyListener {
         return accepting;
     }
 
+    /** {@return the thread that accepts (for tests); null before it does} */
+    Thread acceptThread() {
+        return accepts.thread();
+    }
+
+    /** Whether the port accepts, and its last accept worked. */
+    boolean portAccepts() {
+        return accepting && !accepts.failing();
+    }
+
     void start() {
         InetSocketAddress listener = server.getListenAddress();
         InetAddress host = listener != null ? listener.getAddress() : null;
         ServerSocket socket = null;
         try {
-            socket = new ServerSocket();
+            socket = server.newServerSocket("inverting-proxy");
             socket.setReuseAddress(true);
             server.socketBuffers.listener(socket);
             socket.bind(new InetSocketAddress(host, options.port()), 1024);
@@ -140,7 +153,8 @@ final class InvertingProxyListener {
         address = new InetSocketAddress(socket.getInetAddress(), socket.getLocalPort());
         accepting = true;
         ServerSocket accepted = socket;
-        Thread.ofVirtual().name(server.name + "-inverting-proxy-acceptor").start(() -> acceptLoop(accepted));
+        // (No virtual one: its interrupt would close the port, and closing the port could leave it open. See AcceptLoop.)
+        Thread.ofPlatform().daemon().name(server.name + "-inverting-proxy-acceptor").start(() -> acceptLoop(accepted));
         LOG.log(Level.INFO, "{0} accepting inverting-proxy agents on {1}{2}", server.name, address, options.path());
     }
 
@@ -154,6 +168,7 @@ final class InvertingProxyListener {
     void close() {
         accepting = false;
         if (serverSocket != null) Tls.closeQuietly(serverSocket);
+        accepts.awaitEnd();
         exchanges.close();
         awaitAnswers();
         ClientConnection.closeAll(connections.stream().map(c -> c.client).filter(c -> c != null).toList());
@@ -206,28 +221,22 @@ final class InvertingProxyListener {
     }
 
     private void acceptLoop(ServerSocket socket) {
-        while (accepting) {
-            Socket s;
-            try {
-                s = socket.accept();
-            } catch (IOException e) {
-                if (accepting) LOG.log(Level.WARNING, server.name + " inverting-proxy port stopped accepting: " + e);
-                return;
-            }
-            InetSocketAddress remote = s.getRemoteSocketAddress() instanceof InetSocketAddress a ? a : null;
-            TunnelListener.Attempts.Attempt attempt = attempts.admit(remote);
-            if (attempt == null) {
-                Tls.closeQuietly(s);
-                continue;
-            }
+        AcceptLoop.run(accepts, socket, this::accepted);
+    }
+
+    private void accepted(Socket s) {
+        InetSocketAddress remote = s.getRemoteSocketAddress() instanceof InetSocketAddress a ? a : null;
+        TunnelListener.Attempts.Attempt attempt = attempts.admit(remote);
+        if (attempt == null) {
+            Tls.closeQuietly(s);
+            return;
+        }
+        try {
             Connection c = new Connection(s, remote, attempt);
-            try {
-                Thread.ofVirtual().name(server.name + "-inverting-proxy-" + IDS.incrementAndGet()).start(c::serve);
-            } catch (RuntimeException | Error e) {
-                attempt.done();
-                Tls.closeQuietly(s);
-                throw e;
-            }
+            Thread.ofVirtual().name(server.name + "-inverting-proxy-" + IDS.incrementAndGet()).start(c::serve);
+        } catch (RuntimeException | Error e) {
+            attempt.done();
+            throw e;
         }
     }
 
