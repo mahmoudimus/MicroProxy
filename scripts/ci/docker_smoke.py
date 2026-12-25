@@ -134,6 +134,19 @@ class Smoke:
         expect(refused.returncode == 2 and '--no-such-flag' in refused.stderr,
                'an unknown flag: exit %d, %s' % (refused.returncode, refused.stderr))
 
+    def class_cache(self):
+        """The JVM starts without a cache that does not fit, and only logs it. Told that it needs the cache, it does not start:
+        the proxy does here if it gets as far as its flags, with either collector, and the health check if it asks."""
+        needed = ['--env', 'JDK_JAVA_OPTIONS=-XX:AOTMode=on']
+        for memory in ('512m', '2g'):
+            proxy = run('docker', 'run', '--rm', '--memory', memory, *needed, self.image, '--no-such-flag', check=False)
+            expect(proxy.returncode == 2 and 'unknown option' in proxy.stderr + proxy.stdout,
+                   'with %s the proxy does not use its class cache: %s%s' % (memory, proxy.stdout, proxy.stderr))
+        test = json.loads(run('docker', 'image', 'inspect', '--format', '{{json .Config.Healthcheck.Test}}', self.image).stdout)
+        check = run('docker', 'run', '--rm', *needed, '--entrypoint', test[1], self.image, *test[2:], check=False)
+        expect('no answer from' in check.stderr + check.stdout,
+               'the health check does not use the class cache: %s%s' % (check.stdout, check.stderr))
+
     def no_open_proxy(self):
         refused = run('docker', 'run', '--rm', self.image, check=False)
         expect(refused.returncode == 2 and '--proxy-auth-file' in refused.stderr,
@@ -217,7 +230,7 @@ class Smoke:
         expect(state['ExitCode'] == 143, 'docker stop: exit %d (137 is a kill)' % state['ExitCode'])
 
     def all(self):
-        for name in ('image_itself', 'no_open_proxy', 'servers', 'forward', 'intercept', 'reverse', 'health', 'stop'):
+        for name in ('image_itself', 'class_cache', 'no_open_proxy', 'servers', 'forward', 'intercept', 'reverse', 'health', 'stop'):
             print(name.replace('_', ' '), flush=True)
             getattr(self, name)()
 
