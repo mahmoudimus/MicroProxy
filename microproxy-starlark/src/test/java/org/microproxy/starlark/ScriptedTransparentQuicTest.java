@@ -62,8 +62,11 @@ class ScriptedTransparentQuicTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        origin = TestSupport.httpsOrigin(ORIGIN_CA.serverContext("origin.test", "skip.test"), TestSupport.echo());
-        skipped = quicServer(origin.getAddress().getPort());
+        var both = TestSupport.onSamePort(
+                () -> TestSupport.httpsOrigin(ORIGIN_CA.serverContext("origin.test", "skip.test"), TestSupport.echo()),
+                ScriptedTransparentQuicTest::quicServer);
+        origin = both.tcp();
+        skipped = both.udp();
         ScriptedProxy script = ScriptedProxy.builder(SCRIPT + ScriptedHttp3Test.ON_FRAME, "quic.star").build();
         proxy = TestBootstrap.bootstrap()
                 .withPort(0)
