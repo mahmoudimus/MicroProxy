@@ -427,6 +427,8 @@ final class ProxyStats {
         final Counter cxMaxDurationReached;
         /** Requests the overload manager's {@code stop_accepting_requests} answered {@code 503}. */
         final Counter rqOverloadClose;
+        /** Requests refused because the memory of the clients' connections was used up. */
+        final Counter rqMemoryOverflow;
         /** Client connections the overload manager's {@code disable_http_keepalive} closed after a request. */
         final Counter cxOverloadDisableKeepalive;
 
@@ -498,6 +500,8 @@ final class ProxyStats {
                     "Client connections closed after max_requests_per_connection requests");
             cxMaxDurationReached = registry.counter(prefix + "downstream_cx_max_duration_reached",
                     "Client connections closed after max_connection_duration");
+            rqMemoryOverflow = registry.counter(prefix + "downstream_rq_memory_overflow",
+                    "HTTP/2 and HTTP/3 requests refused unprocessed: the clients' connections, or this client's, held their share of memory");
             rqOverloadClose = registry.counter(prefix + "downstream_rq_overload_close",
                     "Requests answered 503 (OM) by the overload manager's stop_accepting_requests");
             cxOverloadDisableKeepalive = registry.counter(prefix + "downstream_cx_overload_disable_keepalive",
@@ -569,6 +573,8 @@ final class ProxyStats {
         final Counter cxOverflowPerClient;
         /** Failures to accept a connection, as with no file descriptor left ({@link AcceptLoop}). */
         final Counter acceptFailed;
+        /** Idle connections of clients without a login whose place went to another client. */
+        final Counter cxEvicted;
         /** Connections closed as accepted by the overload manager's {@code reject_incoming_connections}. */
         final Counter cxOverloadReject;
 
@@ -586,6 +592,8 @@ final class ProxyStats {
             cxOverflowPerClient = registry.counter(p + "downstream_cx_overflow_per_client",
                     "Connections closed as accepted: their client held max_connections_per_client already");
             acceptFailed = registry.counter(p + "accept_failed", "Failures to accept a connection, on any port of the proxy");
+            cxEvicted = registry.counter(p + "downstream_cx_evicted",
+                    "Idle connections of clients without a login, closed for another client's with no place left");
             cxOverloadReject = registry.counter(p + "downstream_cx_overload_reject",
                     "Connections closed as accepted by the overload manager's reject_incoming_connections");
         }

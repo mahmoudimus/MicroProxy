@@ -144,6 +144,14 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
     }
 
     @Override
+    public void leaveUnprocessed() {
+        resetStream(Http3ErrorCode.H3_REQUEST_REJECTED);
+    }
+
+    /** What the stream is charged to its connection's memory ({@link StreamCharge}). */
+    long charged;
+
+    @Override
     public String tunnelProtocol() {
         return protocol;
     }

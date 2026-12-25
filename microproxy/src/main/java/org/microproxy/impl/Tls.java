@@ -486,7 +486,7 @@ final class Tls {
         try {
             if (tcp instanceof StreamSocket stream) {
                 stream.cut();
-            } else if (tcp.getClass() == Socket.class) {
+            } else if (PlaceSocket.tcp(tcp)) {
                 try {
                     tcp.shutdownInput();
                 } catch (IOException | UnsupportedOperationException ignored) {
@@ -512,7 +512,7 @@ final class Tls {
      */
     static void closeSoon(Socket socket) {
         if (socket == null) return;
-        if (socket.getClass() == Socket.class) {
+        if (PlaceSocket.tcp(socket)) {
             closeQuietly(socket);
             return;
         }

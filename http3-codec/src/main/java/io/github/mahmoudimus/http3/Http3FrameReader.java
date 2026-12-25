@@ -60,6 +60,7 @@ public final class Http3FrameReader {
     private final InputStream in;
     private int maxFramePayloadSize = DEFAULT_MAX_FRAME_PAYLOAD_SIZE;
     private boolean deliverUnknownFrames = true;
+    private Growth payloadGrowth = size -> {};
     // What is left of a DATA frame longer than the limit, returned in pieces.
     private long dataRemaining;
 
@@ -101,6 +102,30 @@ public final class Http3FrameReader {
      */
     public int maxFramePayloadSize() {
         return maxFramePayloadSize;
+    }
+
+    /** The array a payload starts with, whatever length its frame claims. */
+    private static final int FIRST_PAYLOAD_BYTES = 4096;
+
+    /** Told before the payload of a frame other than DATA, which is read whole, gets a larger array. */
+    @FunctionalInterface
+    public interface Growth {
+        /**
+         * The array is about to grow.
+         *
+         * @param size its size from now on, in bytes; the one before is still there as it is copied
+         * @throws IOException if it may not: {@link #readFrame()} fails with it
+         */
+        void to(int size) throws IOException;
+    }
+
+    /**
+     * Sets who is told as a payload grows past 4096 bytes, to count or refuse the memory; nobody by default.
+     *
+     * @param growth the non-null callback, called on the reading thread
+     */
+    public void setPayloadGrowth(Growth growth) {
+        this.payloadGrowth = Objects.requireNonNull(growth, "growth");
     }
 
     /**
@@ -153,7 +178,7 @@ public final class Http3FrameReader {
                 throw Http3Exception.connectionError(Http3ErrorCode.H3_EXCESSIVE_LOAD,
                         Http3FrameType.name(type) + " frame of " + length + " bytes exceeds the limit of " + maxFramePayloadSize);
             }
-            return parsePayload(type, readFully((int) length));
+            return parsePayload(type, payload((int) length));
         }
     }
 
@@ -263,6 +288,19 @@ public final class Http3FrameReader {
             v = (v << 8) | b;
         }
         return v;
+    }
+
+    /** A payload of {@code n} bytes, in an array that grows as they come: a frame's header may claim any length. */
+    private byte[] payload(int n) throws IOException {
+        byte[] b = new byte[Math.min(n, FIRST_PAYLOAD_BYTES)];
+        for (int done = 0; ; ) {
+            done += in.readNBytes(b, done, b.length - done);
+            if (done < b.length) throw truncated();
+            if (done == n) return b;
+            int larger = (int) Math.min(n, 2L * b.length);
+            payloadGrowth.to(larger);
+            b = Arrays.copyOf(b, larger);
+        }
     }
 
     private byte[] readFully(int n) throws IOException {

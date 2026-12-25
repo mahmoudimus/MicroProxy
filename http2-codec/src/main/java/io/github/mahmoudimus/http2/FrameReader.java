@@ -70,6 +70,7 @@ public final class FrameReader {
     private int maxContinuationFrames = DEFAULT_MAX_CONTINUATION_FRAMES;
     private boolean deliverUnknownFrames;
     private boolean deliverOriginFrames;
+    private Growth blockGrowth = size -> {};
 
     // The frame header just read.
     private int length;
@@ -86,6 +87,28 @@ public final class FrameReader {
      */
     public FrameReader(InputStream in) {
         this.in = Objects.requireNonNull(in, "in");
+    }
+
+    /** Told before a field block, whose CONTINUATION frames go on, gets a larger array. */
+    @FunctionalInterface
+    public interface Growth {
+        /**
+         * The array is about to grow.
+         *
+         * @param size its size from now on, in bytes; the one before is still there as it is copied
+         * @throws IOException if it may not: {@link #readFrame()} fails with it
+         */
+        void to(int size) throws IOException;
+    }
+
+    /**
+     * Sets who is told as a field block grows, to count or refuse the memory; nobody by default. One that
+     * comes in a single HEADERS frame does not grow.
+     *
+     * @param growth the non-null callback, called on the reading thread
+     */
+    public void setHeaderBlockGrowth(Growth growth) {
+        this.blockGrowth = Objects.requireNonNull(growth, "growth");
     }
 
     /**
@@ -389,7 +412,9 @@ public final class FrameReader {
             }
             if ((long) size + length > maxHeaderBlockSize) throw headerBlockTooLarge(id, (long) size + length);
             if (size + length > block.length) {
-                block = Arrays.copyOf(block, Math.min(maxHeaderBlockSize, Math.max(size + length, block.length * 2)));
+                int larger = (int) Math.min(maxHeaderBlockSize, Math.max((long) size + length, block.length * 2L));
+                blockGrowth.to(larger);
+                block = Arrays.copyOf(block, larger);
             }
             readFully(block, size, length);
             size += length;

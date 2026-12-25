@@ -19,6 +19,10 @@ Here "full" is a heap at 90% of `-Xmx`. As it fills up:
 | from 80% | slow and idle clients are dropped sooner and sooner |
 | from 95% | new requests get `503`, and `/ready` fails so that the load balancer goes elsewhere |
 
+Without any such option the launcher has `--overload-connections --overload-action reduce_timeouts=0.8:0.95`: slow and idle
+clients go sooner when the [client connections](../security.md#client-connection-limits) near their limit. Options of yours
+replace that. The heap is not watched by default: a healthy one may be nearly full just before a collection.
+
 `curl -s localhost:9901/overload` shows where you are now. Refused requests have the flag `OM` in the
 [access log](../observability/access-logs.md).
 
@@ -31,7 +35,7 @@ A monitor measures a pressure: 0 is idle, 1 is full.
 | Monitor | Flag | Full when |
 |---|---|---|
 | `heap` | `--overload-heap-max 90%`, or a size such as `1g` | the heap in use after a garbage collection reaches it |
-| `connections` | `--overload-connections` | the clients reach [`--global-downstream-max-connections`](../security.md#client-connection-limits), which it needs |
+| `connections` | `--overload-connections` | the clients reach the [limit on connections or on their memory](../security.md#client-connection-limits) |
 | `active_requests` | `--overload-max-active-requests <n>` | `n` requests and tunnels are in progress |
 | your own, in Java | `monitor(name, supplier)` | your `DoubleSupplier` returns 1 |
 
@@ -49,7 +53,7 @@ Pressures are measured every second and after each garbage collection.
 - A pressure passes 1 when the resource goes over its maximum.
 - Your own monitor must be quick and must not block. One that throws keeps its last pressure and counts
   `overload.<name>.failed_updates`.
-- The proxy refuses to start when a monitor cannot work, such as `connections` without a global limit.
+- The proxy refuses to start when a monitor cannot work, such as `connections` with a global limit of `0`.
 - Full names, as stats and `/overload` show them: `envoy.resource_monitors.fixed_heap`,
   `envoy.resource_monitors.global_downstream_max_connections` and `microproxy.resource_monitors.active_requests`. Envoy has
   no such monitor for the last.
@@ -103,7 +107,7 @@ connection actions.
   before the client connection limits.
 - Envoy's names are the same, prefixed with `envoy.overload_actions.`.
 - **On a relay** with `--tunnel-same-listener`, agents are exempt from the connection actions once their upgrade is
-  accepted. Agents on `--tunnel-port` always are, and from the client connection limits too.
+  accepted. Agents on `--tunnel-port` always are, and have [places of their own](../security.md#client-connection-limits).
 - **On an [agent](reverse-tunnels.md#agent):** `disable_http_keepalive` and the `idle_connection` timer leave the tunnels to
   the relay alone.
 
@@ -193,7 +197,7 @@ For alerts, use the gauges:
 <details markdown>
 <summary>Other fields, and when it is off</summary>
 
-- The connections monitor adds `current` and `limit`, the active requests monitor `current` and `max`.
+- The connections monitor adds `current`, `limit`, `charged_bytes` and `max_bytes`, the active requests monitor `current` and `max`.
 - Without an overload manager the answer is `{"enabled": false, "monitors": [], "actions": []}`.
 - `scale_percent` is 100 only when the action is fully on. Only configured actions have gauges.
 - `/config_dump` has the configuration under `overload_manager`.

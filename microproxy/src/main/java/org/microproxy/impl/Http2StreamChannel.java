@@ -96,6 +96,11 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     final ArrayDeque<byte[]> inbound = new ArrayDeque<>();
     /** Bytes of the first inbound chunk already read. */
     private int headOffset;
+    /** What the stream is charged to its connection's memory ({@link StreamCharge}). */
+    long charged;
+    /** The request passed authentication, or needed none. */
+    volatile boolean accepted;
+    final long openedNanos = System.nanoTime();
     /** Request bytes buffered and not yet read. */
     long buffered;
     /** Request data bytes received (for content-length). */
@@ -262,6 +267,17 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     @Override
     public boolean supportsTunnels() {
         return true;
+    }
+
+    @Override
+    public void leaveUnprocessed() {
+        connection.refuse(this);
+    }
+
+    @Override
+    public void requestAccepted() {
+        accepted = true;
+        connection.requestAccepted(this);
     }
 
     @Override

@@ -127,8 +127,9 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `use_shared_server_connection_pool` | share server connections between clients | `false` |
 | `server_connection_pool_type` | pool implementation (`CONCURRENT_MAP`) | `CONCURRENT_MAP` |
 | `max_connections_per_host` / `max_total_connections` | pool limits | `10` / `200` |
-| `global_downstream_max_connections` | Envoy's limit on client connections held at once, the TCP and HTTP/3 listeners' together; more are closed as accepted, before any read (see [Client connection limits](../security.md#client-connection-limits)); `0` = no limit | `0` |
-| `max_connections_per_client` | the most connections one client address may hold at once (the TCP or UDP peer, before any PROXY header); `0` = no limit | `0` |
+| `global_downstream_max_connections` | Envoy's limit on client connections held at once, on all listeners together; more are closed as accepted, before any read (see [Client connection limits](../security.md#client-connection-limits)); `0` = no limit, on their memory neither | from the heap and the file descriptors |
+| `max_connections_per_client` | the most connections one client may hold at once: an address, or an IPv6 `/64`; the PROXY header's source when there is one; `0` = no limit | [its share](../security.md#a-clients-share), a quarter of the limit above at most |
+| `shared_client_addresses` | addresses that many clients share, such as a NAT gateway's, as IPs or CIDRs separated by commas: no limit per client for them | none |
 | `circuit_breakers` | Envoy's [circuit breakers](../guides/upstream-resilience.md#circuit-breakers) for every upstream: `max_connections=N,max_pending_requests=N,max_requests=N,max_retries=N` (one left out takes Envoy's default: `1024`, `1024`, `1024`, `3`; a value or the whole setting may be `unlimited`; `default` sets Envoy's four); over a threshold, `503` at once with `UO` | `unlimited` (off) |
 | `circuit_breakers.<host>_<port>` | the thresholds of one destination server, as `circuit_breakers` (the port after the last underscore, or `host\:port` with the colon escaped) | `circuit_breakers` |
 | `circuit_breakers_proxy.<host>_<port>` | the thresholds of one chained proxy, by its address | `circuit_breakers` |

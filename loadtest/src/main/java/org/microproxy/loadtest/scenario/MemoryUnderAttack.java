@@ -63,7 +63,8 @@ final class MemoryUnderAttack extends Scenario {
                 continue;
             }
             ProxyProcess.Options o = new ProxyProcess.Options(s.getInt("idle-timeout"), s.get("attack-heap"),
-                    s.get("attack-direct"), s.get("attack-cgroup-limit"), s.get("attack-cgroup-sockets").equals("include"), h2c);
+                    s.get("attack-direct"), s.get("attack-cgroup-limit"), s.get("attack-cgroup-sockets").equals("include"), h2c,
+                    false);
             try (ProxyProcess p = ProxyProcess.start(ctx, proxy, name() + "-" + attack, o);
                     ClientControl attacker = ctx.startClient(proxy + "-" + name() + "-" + attack, p.port, List.of());
                     ClientControl prober = ctx.startClient(proxy + "-" + name() + "-" + attack + "-probe", p.port, List.of());

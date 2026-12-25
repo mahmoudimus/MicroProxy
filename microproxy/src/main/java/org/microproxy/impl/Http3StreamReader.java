@@ -64,7 +64,8 @@ final class Http3StreamReader {
     static final int BUFFER = 64 * 1024;
 
     /** A header section, or the head that was over the size limit ({@code fields} null). */
-    record Head(List<HeaderField> fields) {
+    /** @param charged what its frame was charged as it came ({@link Charges}), which goes with it */
+    record Head(List<HeaderField> fields, long charged) {
         boolean tooLarge() {
             return fields == null;
         }
@@ -135,6 +136,38 @@ final class Http3StreamReader {
     private final Http3StreamValidator rules;
     private final Http3Frames.State[] state = {Http3Frames.State.HEADERS};
     private boolean finalHead;
+    /** Whom the memory of frames that are read whole is charged to. */
+    interface Charges {
+        /**
+         * Takes {@code n} bytes.
+         *
+         * @param passedOn whether the request's head was: its client must not take it for one that nothing was done for
+         * @throws Http3Exception without room for them
+         */
+        void take(long n, boolean passedOn) throws Http3Exception;
+
+        void give(long n);
+    }
+
+    /** Null for nobody. Set before {@link #start}. */
+    Charges charges;
+    /** What the frame being read was charged, until a head or trailers take it over; the reading thread's. */
+    private long frameCharged;
+
+    /** The payload of the frame being read is about to have an array of {@code size} bytes: twice that, as it is copied then. */
+    private void grown(int size) throws Http3Exception {
+        long more = 2L * size - frameCharged;
+        if (more <= 0) return;
+        charges.take(more, finalHead);
+        frameCharged += more;
+    }
+
+    /** What the frame was charged, which is the caller's from now on. */
+    private long takeCharged() {
+        long n = frameCharged;
+        frameCharged = 0;
+        return n;
+    }
     private long declaredLength = -1;
     private long received;
     private boolean noContent;
@@ -220,12 +253,15 @@ final class Http3StreamReader {
             if (onBytes != null) in = CountingStreams.counting(in, onBytes);
             Http3FrameReader reader = new Http3FrameReader(in);
             reader.setMaxFramePayloadSize(endpoint.maxFramePayload);
+            if (charges != null) reader.setPayloadGrowth(this::grown);
             for (io.github.mahmoudimus.http3.Http3Frame frame; (frame = reader.readFrame()) != null; ) {
                 Runnable hook = frameRead;
                 if (Tls.TEST_HOOKS && response && hook != null) hook.run();
                 if (stopped()) return;
                 rules.onFrame(frame);
                 onFrame(frame);
+                // (Of a frame that nobody kept.)
+                if (frameCharged > 0) charges.give(takeCharged());
             }
             rules.onEndOfStream();
             if (!noContent) Http3Headers.checkContentLength(id, declaredLength, received, true);
@@ -350,7 +386,7 @@ final class Http3StreamReader {
                     if (finalHead || response) throw e;
                     // An oversized request head: the exchange answers 431, and reads no further.
                     finalHead = true;
-                    queue(new Head(null), 0);
+                    queue(new Head(null, takeCharged()), 0);
                     return;
                 }
                 if (response && !finalHead && interim(fields)) rules.interimResponse();
@@ -413,6 +449,13 @@ final class Http3StreamReader {
         }
         if (finalHead) {
             if (!noContent) Http3Headers.checkContentLength(id, declaredLength, received, true);
+            if (charges != null) {
+                // (As a head's fields: StreamCharge. They are kept until the exchange is done.)
+                long cost = StreamCharge.ofFields(size(fields));
+                long frame = takeCharged();
+                if (frame > cost) charges.give(frame - cost);
+                else if (cost > frame) charges.take(cost - frame, true);
+            }
             queue(new Trailers(fields), 0);
             return;
         }
@@ -428,7 +471,7 @@ final class Http3StreamReader {
             declaredLength = contentLength(fields);
             noContent = response && (headRequest || status(fields) == 204 || status(fields) == 304);
         }
-        queue(new Head(fields), 0);
+        queue(new Head(fields, takeCharged()), 0);
     }
 
     private void onData(byte[] data) throws IOException {
@@ -438,6 +481,13 @@ final class Http3StreamReader {
         received += data.length;
         if (!noContent) Http3Headers.checkContentLength(id, declaredLength, received, false);
         if (data.length > 0) queue(new Chunk(data), data.length);
+    }
+
+    /** The bytes of {@code fields} as HTTP/3 counts them. */
+    static long size(List<HeaderField> fields) {
+        long n = 0;
+        for (HeaderField f : fields) n += f.name().length() + f.value().length() + 32;
+        return n;
     }
 
     private static long contentLength(List<HeaderField> fields) {

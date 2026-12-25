@@ -102,6 +102,8 @@ final class Http3Connection extends Http3Endpoint {
     /** GOAWAY was written (or failed to be); guarded by goAwayWrite. */
     private boolean goAwayWritten;
 
+    /** What the open streams are charged; guarded by stateLock. */
+    private final StreamCharge charge;
     private volatile int activeStreams;
     /** The request streams the proxy accepted, for max_requests_per_connection; the accepting thread's. */
     private int requests;
@@ -127,6 +129,7 @@ final class Http3Connection extends Http3Endpoint {
                 server.trackers.fire(inbound ? t -> t.bytesReceivedFromClient(flow, n) : t -> t.bytesSentToClient(flow, n)));
         this.role = role;
         this.target = target;
+        this.charge = new StreamCharge(client.permit());
         this.origin = new Http3Frames.Origin(connectionFlow.getConnectionId(), connectionFlow.getClientAddress(), null);
     }
 
@@ -353,13 +356,17 @@ final class Http3Connection extends Http3Endpoint {
     void onRequestStream(QuicStream s) throws IOException {
         long id = s.id();
         boolean refuse;
+        boolean full;
         stateLock.lock();
         try {
             refuse = goAwaySent || server.isStopping() || id > Integer.MAX_VALUE;
+            full = !refuse && !charge.add(StreamCharge.of(0));
+            refuse |= full;
             if (!refuse) lastStreamId = Math.max(lastStreamId, id);
         } finally {
             stateLock.unlock();
         }
+        if (full) server.requestOverflowed(client.permit());
         if (refuse) {
             // Not processed: the client may retry it on another connection (RFC 9114 section 4.1.1).
             try {
@@ -390,6 +397,22 @@ final class Http3Connection extends Http3Endpoint {
         Http3StreamChannel stream = new Http3StreamChannel(this, reader, writer, flow);
         channel[0] = stream;
         writer.onUnjudged = reader::unjudged;
+        stream.charged = StreamCharge.of(0);
+        reader.charges = new Http3StreamReader.Charges() {
+            @Override
+            public void take(long n, boolean passedOn) throws Http3Exception {
+                if (!charge(stream, n)) {
+                    // (REJECTED would say that nothing was done, and that it may be sent again.)
+                    throw Http3Exception.streamError(id, passedOn ? Http3ErrorCode.H3_EXCESSIVE_LOAD : Http3ErrorCode.H3_REQUEST_REJECTED,
+                            "no room for a HEADERS frame");
+                }
+            }
+
+            @Override
+            public void give(long n) {
+                charge(stream, -n);
+            }
+        };
         reader.onResetHere = () -> stream.endedByProxy = true;
         reader.onResetDone = stream::tellEnded;
         // (Not a tunnel's: its client closed it as a socket is closed, and what it sent may be on its way.)
@@ -459,6 +482,9 @@ final class Http3Connection extends Http3Endpoint {
         }
     }
 
+    /** Run, with {@link Tls#TEST_HOOKS}, as an exchange is about to take a request's head. */
+    static volatile Runnable headTaken;
+
     /**
      * Reads the request head and makes it an HTTP/1-style request; answers itself (and returns
      * null) what goes no further: a head over the size limit ({@code 431}), a malformed one (a
@@ -470,6 +496,8 @@ final class Http3Connection extends Http3Endpoint {
     private HttpRequest readRequest(Http3StreamChannel s) throws IOException {
         Http3StreamReader reader = s.reader;
         if (!reader.awaitHead(readTimeoutNanos())) throw new SocketTimeoutException("no request head on stream " + s.id);
+        Runnable hook = headTaken;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
         Http3StreamReader.Head head = reader.takeHead();
         if (head.tooLarge()) {
             LOG.log(Level.DEBUG, s.logPrefix() + "431: request field section over " + maxFieldSectionSize + " bytes");
@@ -485,6 +513,12 @@ final class Http3Connection extends Http3Endpoint {
             if (!reader.endsHere()) reader.abort(Http3ErrorCode.H3_NO_ERROR);
             refuse(s, HttpCodec.tooManyHeadersDetails(3),
                     head.fields().stream().noneMatch(f -> f.name().equals(":method") && f.value().equals("HEAD")));
+            return null;
+        }
+        // (Its frame, charged as it came, is not held any more.)
+        if (!charge(s, StreamCharge.ofFields(Http3StreamReader.size(head.fields())) - head.charged())) {
+            // Not processed: the client may send it again.
+            s.resetStream(Http3ErrorCode.H3_REQUEST_REJECTED);
             return null;
         }
         RequestHeaders request;
@@ -564,6 +598,24 @@ final class Http3Connection extends Http3Endpoint {
             return null;
         }
         return http1;
+    }
+
+    /** Charges stream {@code s} for {@code n} bytes more, or gives {@code -n} back; false without room for them, which is counted. */
+    private boolean charge(Http3StreamChannel s, long n) {
+        stateLock.lock();
+        try {
+            // (One that is over gave back all.)
+            if (streams.get(s.id) != s) return n <= 0;
+            if (n < 0) charge.remove(-n);
+            if (n < 0 || charge.add(n)) {
+                s.charged += n;
+                return true;
+            }
+        } finally {
+            stateLock.unlock();
+        }
+        server.requestOverflowed(client.permit());
+        return false;
     }
 
     /**
@@ -673,7 +725,10 @@ final class Http3Connection extends Http3Endpoint {
         boolean lastOne;
         stateLock.lock();
         try {
-            if (streams.remove(s.id, s)) stats.streamsActive.dec();
+            if (streams.remove(s.id, s)) {
+                charge.remove(s.charged);
+                stats.streamsActive.dec();
+            }
             activeStreams = streams.size();
             lastOne = streams.isEmpty() && goAwaySent;
             stateChanged.signalAll();

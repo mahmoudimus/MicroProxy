@@ -1518,8 +1518,8 @@ final class ClientConnection implements Runnable {
     /**
      * The slot this connection holds under the client connection limits ({@link
      * DownstreamConnectionLimits}), when a listener admitted it; null for the connections made up
-     * inside another (an intercepted stream, a CONNECT-UDP flow) and transparent QUIC flows, which
-     * do not count. Given back once, however many of the paths that end a connection run.
+     * inside another (an intercepted stream has its tunnel's, a CONNECT-UDP flow none) and those
+     * the proxy opened itself. Given back once, however many of the paths that end a connection run.
      */
     private volatile DownstreamConnectionLimits.Permit admission;
 
@@ -1529,6 +1529,7 @@ final class ClientConnection implements Runnable {
         this.owner = this;
         this.flowContext = new ClientFlowContext(id, clientDetails::getClientAddress, () -> sslSession, clientDetails);
         this.http1 = new Http1ClientChannel(server, socket, flowContext, logPrefix, this::close);
+        http1.headRoom(new HeadRoom(server, this::permit, DownstreamConnectionLimits.Limits.ORDINARY_HEAD));
     }
 
     /**
@@ -1556,6 +1557,7 @@ final class ClientConnection implements Runnable {
         parent.flowContext.socksVersion().ifPresent(flowContext::socksVersion);
         copyAddresses(parent);
         this.http1 = new Http1ClientChannel(server, tunnel, flowContext, logPrefix, this::close);
+        http1.headRoom(new HeadRoom(server, this::permit, DownstreamConnectionLimits.Limits.ORDINARY_HEAD));
     }
 
     /**
@@ -1570,6 +1572,7 @@ final class ClientConnection implements Runnable {
         clientDetails.setClientAddress(clientAddress);
         this.flowContext = new ClientFlowContext(id, clientDetails::getClientAddress, () -> sslSession, clientDetails);
         this.http1 = new Http1ClientChannel(server, rawSocket, flowContext, logPrefix, this::close);
+        http1.headRoom(new HeadRoom(server, this::permit, DownstreamConnectionLimits.Limits.ORDINARY_HEAD));
     }
 
     /**
@@ -1614,12 +1617,76 @@ final class ClientConnection implements Runnable {
     /** This connection, accepted by a listener, holds {@code permit}'s slot until it ends ({@link #releaseAdmission}). */
     void admitted(DownstreamConnectionLimits.Permit permit) {
         admission = permit;
+        // (Closing may wait for the client.)
+        permit.evictable(() -> Thread.ofVirtual().name(server.name + "-evict").start(() -> {
+            server.stats.listener().cxEvicted.inc();
+            LOG.log(Level.DEBUG, logPrefix + "closing: idle, and its place goes to another client: " + clientDetails.getClientAddress());
+            Http2Connection h2 = http2;
+            // (An HTTP/2 client is told which of its streams were looked at; no other is waited for.)
+            if (h2 != null) h2.stopGracefully();
+            else Tls.cut(rawSocket);
+            close();
+        }));
+    }
+
+    /**
+     * A request on the connection passed authentication, by the credentials of {@code user} if {@code login}
+     * (null if that has no name), or needed none. False if the connection has made room for another's
+     * meanwhile and is being closed: the request goes no further ({@link #placeLost}).
+     */
+    private boolean letIn(Exchange ex, boolean login, String user) {
+        DownstreamConnectionLimits.Permit permit = permit();
+        if (permit != null) {
+            if (login) permit.login(user);
+            if (ex.flow.letInBy() == null) {
+                if (!permit.requestLetIn()) return false;
+                ex.flow.letInBy(permit);
+            }
+        }
+        ex.channel.requestAccepted();
+        return true;
+    }
+
+    /** Ends {@code ex} on a connection whose place another has: unprocessed, where the protocol can say so. */
+    private boolean placeLost(Exchange ex) {
+        ex.flow.setResponseCodeDetails("downstream_connection_limit");
+        ex.channel.leaveUnprocessed();
+        return false;
+    }
+
+    /** The request of {@code flow} is over: the connection does nothing, unless it has another. */
+    private void requestEnded(ClientFlowContext flow) {
+        DownstreamConnectionLimits.Permit by = flow.letInBy();
+        flow.letInBy(null);
+        DownstreamConnectionLimits.Permit permit = by != null ? by : permit();
+        if (permit != null) permit.requestEnded(by != null);
     }
 
     /** Gives back the connection's slot under the client connection limits, if it holds one; once. */
     void releaseAdmission() {
         DownstreamConnectionLimits.Permit permit = admission;
         if (permit != null) permit.release();
+    }
+
+    /**
+     * What the connection's memory is charged to: its own slot, or the one of the connection it runs
+     * in; null for a connection that no limit counts (an agent's, or the agent's own to its relay).
+     */
+    DownstreamConnectionLimits.Permit permit() {
+        DownstreamConnectionLimits.Permit own = admission;
+        if (own != null) return own;
+        return tunnelPlace != null ? tunnelPlace : owner == this ? null : owner.permit();
+    }
+
+    /** The place of the tunnel in a stream that this connection runs in, which is its stream's to give back; or null. */
+    private volatile DownstreamConnectionLimits.Permit tunnelPlace;
+
+    /** Charges the connection for HTTP/2, before it is served; false when there is no room. */
+    private boolean chargeMultiplexed() {
+        DownstreamConnectionLimits.Permit permit = permit();
+        if (permit == null || permit.takeForConnection(permit.limits().multiplexedBytes())) return true;
+        server.overflowed(permit, clientDetails.getClientAddress());
+        return false;
     }
 
     /** The connection's own flow context (not one of its streams'). */
@@ -2225,13 +2292,17 @@ final class ClientConnection implements Runnable {
             LOG.log(Level.WARNING, logPrefix + "unexpected error on client connection", e);
             server.trackers.fire(t -> t.connectionExceptionCaught(flowContext, e));
         } finally {
-            close();
-            cxClosed(remote || clientClosed);
-            if (connectedFired) {
-                SSLSession session = sslSession;
-                server.trackers.fire(t -> t.clientDisconnected(flowContext, session));
+            // (Whatever error one of these ends with, its place is given back: with no memory left, say.)
+            try {
+                close();
+                cxClosed(remote || clientClosed);
+                if (connectedFired) {
+                    SSLSession session = sslSession;
+                    server.trackers.fire(t -> t.clientDisconnected(flowContext, session));
+                }
+            } finally {
+                server.unregister(this);
             }
-            server.unregister(this);
         }
     }
 
@@ -2250,6 +2321,12 @@ final class ClientConnection implements Runnable {
         int idle = server.idleTimeoutMillis();
         int timeout = idle > 0 ? Math.min(idle, PROXY_HEADER_TIMEOUT_MILLIS) : PROXY_HEADER_TIMEOUT_MILLIS;
         ProxyProtocol.Header header = http1.readProxyHeader(optional, trusted, timeout, server.stats.proxyProtocol);
+        InetSocketAddress named = header == null ? null : header.source();
+        DownstreamConnectionLimits.Permit permit = admission;
+        if (permit != null && !permit.client((named != null ? named : peer).getAddress(), named != null)) {
+            server.overflowed(permit, named != null ? named : peer);
+            throw new java.net.SocketException("too many connections of the client");
+        }
         if (header == null) return;
         proxyHeader = header;
         flowContext.proxyProtocolDestination(header.destination());
@@ -2281,9 +2358,24 @@ final class ClientConnection implements Runnable {
         cxCarries(8);
         flowContext.clientTlsFinished();
         sslSession = tls.getSession();
+        DownstreamConnectionLimits.Permit place = admission;
+        if (place != null) {
+            // A client certificate the listener asked for is a login; any handshake is something done.
+            if (needClientAuth) place.login(certificateName(sslSession));
+            place.requestEnded(false);
+        }
         SSLSession session = sslSession;
         server.trackers.fire(t -> t.clientSSLHandshakeSucceeded(flowContext, session));
         return tls;
+    }
+
+    /** The subject of the client's certificate; null without a verified one. */
+    private static String certificateName(SSLSession session) {
+        try {
+            return session.getPeerPrincipal().getName();
+        } catch (javax.net.ssl.SSLPeerUnverifiedException e) {
+            return null;
+        }
     }
 
     /**
@@ -2560,12 +2652,22 @@ final class ClientConnection implements Runnable {
         // tunnels' stop and time limits.
         handedOff = true;
         boolean taken = false;
+        DownstreamConnectionLimits.Permit place = admission;
+        // An agent's connection has a place among the agents', as on a port of theirs, and gives the users' back
+        // as this connection ends.
+        DownstreamConnectionLimits.Permit[] theirs = new DownstreamConnectionLimits.Permit[1];
         try {
-            // (Closed since: that close may have read handedOff before it was set, and closes the socket.)
+            // (Closed since: that close may have read handedOff before it was set, and closes the socket.
+            // Asked again right before the tunnel has it: whether it still has its place, too.)
             taken = !closed && tunnels.acceptUpgraded(http1.socket(), request, pipelined,
-                    clientDetails.getClientAddress(), sslSession, () -> !closed);
+                    clientDetails.getClientAddress(), sslSession, () -> {
+                        if (closed || place != null && !place.keep()) return -1;
+                        theirs[0] = server.agentPlace(clientDetails.getClientAddress());
+                        return theirs[0] == null ? 503 : 0;
+                    });
         } finally {
             handedOff = taken; // (Not taken: closed already, and again as this connection ends.)
+            if (theirs[0] != null && !(taken && PlaceSocket.give(rawSocket, theirs[0]))) theirs[0].release();
         }
         return true;
     }
@@ -2730,6 +2832,8 @@ final class ClientConnection implements Runnable {
         } finally {
             // (Whatever ended it, even unexpectedly while it was no one's: the connection is its user's again.)
             flow.authenticated();
+            requestEnded(flow);
+            if (channel instanceof Http1ClientChannel h1) h1.headDone();
         }
     }
 
@@ -2992,6 +3096,25 @@ final class ClientConnection implements Runnable {
                 return respondDirect(ex, local, true, ResponseSource.PROXY);
             } finally {
                 // Answered before its filters were made: no exchangeEnded, but a record.
+                recordExchange(ex);
+            }
+        }
+
+        if (!placeForTunnel(ex)) {
+            requestStarted(ex);
+            try {
+                return respondDirect(ex, errorResponse(ex, HttpResponseStatus.SERVICE_UNAVAILABLE, "Too many connections"),
+                        false, ResponseSource.PROXY);
+            } finally {
+                recordExchange(ex);
+            }
+        }
+        // (A relay's backends may each ask for a login of their own: authorizeTunnelBackend.)
+        if (server.relay == null && !letIn(ex, server.proxyAuthenticator != null, ex.flow.principal())) {
+            requestStarted(ex);
+            try {
+                return placeLost(ex);
+            } finally {
                 recordExchange(ex);
             }
         }
@@ -3443,6 +3566,25 @@ final class ClientConnection implements Runnable {
     }
 
     /**
+     * A tunnel in a stream takes a place as a connection does, for as long as its stream lasts: it has
+     * a socket to its server, and often a session of its own inside. False when there is none, and the
+     * request is to be answered {@code 503}.
+     */
+    private boolean placeForTunnel(Exchange ex) {
+        if (!ex.channel.multiplexed() || !ProxyUtils.isCONNECT(ex.request) && ex.channel.tunnelProtocol() == null) return true;
+        DownstreamConnectionLimits.Permit connection = permit();
+        if (connection == null) return true;
+        DownstreamConnectionLimits.Permit place = connection.tunnel();
+        if (place.admitted()) {
+            ex.flow.tunnelPlace(place);
+            return true;
+        }
+        server.overflowed(place, clientDetails.getClientAddress());
+        ex.flow.setResponseCodeDetails("downstream_connection_limit");
+        return false;
+    }
+
+    /**
      * The overload manager's {@code stop_accepting_requests} refuses {@code ex}: {@code 503} with the
      * {@code OM} response flag and the details {@code overload}, counted in {@code
      * downstream_rq_overload_close}. Its filters are never made.
@@ -3867,6 +4009,10 @@ final class ClientConnection implements Runnable {
         if (shortCircuit != null) {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
+        // (A filter may be what checks logins: then it named the user.)
+        String named = ex.flow.getClientDetails().getUserName();
+        DownstreamConnectionLimits.Permit place = named == null ? null : permit();
+        if (place != null) place.login(named);
         // OPTIONS * is http://host/* to every filter (RewriteRules.absoluteUrl): left so by them all,
         // and still an OPTIONS, it is that server's OPTIONS * from here on.
         if (asterisk && HttpMethod.OPTIONS.equals(ex.request.method())) {
@@ -5428,6 +5574,8 @@ final class ClientConnection implements Runnable {
         if (refusal != null) {
             return respondDirect(ex, refusal, false, ResponseSource.PROXY);
         }
+        String known = ex.flow.getClientDetails().getUserName();
+        if (!letIn(ex, known != null, known)) return placeLost(ex);
         if (noInvertingProxySessions(backend, ex.channel.tunnelProtocol() != null
                 || ProxyUtils.isSwitchingToWebSocketProtocol(ex.request))) {
             return invertingProxyRefusal(ex);
@@ -5631,6 +5779,8 @@ final class ClientConnection implements Runnable {
         if (refusal != null) {
             return respondDirect(ex, refusal, false, ResponseSource.PROXY);
         }
+        String known = ex.flow.getClientDetails().getUserName();
+        if (!letIn(ex, known != null, known)) return placeLost(ex);
         if (noInvertingProxySessions(backend, true)) return invertingProxyRefusal(ex);
         // What the agent is asked for: its backend's port, which it maps to its own host.
         HostAndPort agentTarget = new HostAndPort(backend, target.port());
@@ -7910,6 +8060,7 @@ final class ClientConnection implements Runnable {
                 // this client's, with the flow's target as the server.
                 flow.inspectQuic(masque.attach(flow, targetAddress -> {
                     ClientConnection inner = new ClientConnection(this, targetAddress);
+                    inner.tunnelPlace = ex.flow.tunnelPlace();
                     inner.inheritClient(ex.flow);
                     return inner;
                 }));
@@ -9621,6 +9772,7 @@ final class ClientConnection implements Runnable {
             return false;
         }
         ClientConnection inner = new ClientConnection(this, tunnel, via);
+        inner.tunnelPlace = ex.flow.tunnelPlace();
         inner.inheritClient(ex.flow);
         LOG.log(Level.DEBUG, ex.log + "intercepting " + hostAndPort + " inside the stream: " + inner.logPrefix.strip());
         inner.serveTunnel(ex, conn, serverSession, serverAlpn, target, hostAndPort, route, http2Key);
@@ -9705,6 +9857,7 @@ final class ClientConnection implements Runnable {
      */
     private void serveHttp2(Socket socket, byte[] received, HostAndPort target) throws IOException {
         preCxDone();
+        if (!chargeMultiplexed()) return;
         cxCarries(2);
         armLifetime(2);
         // Choose once, before concurrent streams begin (secure extended CONNECT may need
@@ -9768,6 +9921,12 @@ final class ClientConnection implements Runnable {
                 cxOpened(null);
                 cxCarries(4);
                 if (server.http3ClientTrust != null) flowContext.clientCertificate(quic.peerCertificates().getFirst());
+                DownstreamConnectionLimits.Permit place = admission;
+                if (place != null && server.authenticateSslClients) {
+                    // (A client certificate is a login, as over TCP.)
+                    List<java.security.cert.X509Certificate> chain = quic.peerCertificates();
+                    if (!chain.isEmpty()) place.login(chain.getFirst().getSubjectX500Principal().getName());
+                }
                 server.trackers.fire(t -> t.clientConnected(flowContext));
             }
             if (server.mitmManager != null) mitmManager();
@@ -9785,20 +9944,23 @@ final class ClientConnection implements Runnable {
             LOG.log(Level.WARNING, logPrefix + "unexpected error on HTTP/3 connection", e);
             server.trackers.fire(t -> t.connectionExceptionCaught(flowContext, e));
         } finally {
-            close();
-            quic.close();
-            Http3Connection h3 = http3;
-            if (h3 != null) h3.awaitStreams(STREAMS_END_WAIT_NANOS);
-            if (countsBytes()) {
-                // QUIC counts its datagrams' bytes itself; they are added once, as the connection ends.
-                io.github.mahmoudimus.quic.QuicConnection.Stats bytes = quic.stats();
-                server.stats.http.cxRxBytes.add(bytes.receivedBytes());
-                server.stats.http.cxTxBytes.add(bytes.sentBytes());
+            try {
+                close();
+                quic.close();
+                Http3Connection h3 = http3;
+                if (h3 != null) h3.awaitStreams(STREAMS_END_WAIT_NANOS);
+                if (countsBytes()) {
+                    // QUIC counts its datagrams' bytes itself; they are added once, as the connection ends.
+                    io.github.mahmoudimus.quic.QuicConnection.Stats bytes = quic.stats();
+                    server.stats.http.cxRxBytes.add(bytes.receivedBytes());
+                    server.stats.http.cxTxBytes.add(bytes.sentBytes());
+                }
+                cxClosed(!server.isStopping());
+                endQuicFilters(true);
+                server.trackers.fire(t -> t.clientDisconnected(flowContext, null));
+            } finally {
+                server.unregister(this);
             }
-            cxClosed(!server.isStopping());
-            endQuicFilters(true);
-            server.trackers.fire(t -> t.clientDisconnected(flowContext, null));
-            server.unregister(this);
         }
     }
 
@@ -10004,14 +10166,17 @@ final class ClientConnection implements Runnable {
             LOG.log(Level.WARNING, logPrefix + "unexpected error relaying QUIC streams", e);
             server.trackers.fire(t -> t.connectionExceptionCaught(flowContext, e));
         } finally {
-            closed = true;
-            quic.close();
-            upstream.close();
-            server.trackers.fire(t -> t.serverDisconnected(serverFlow, serverFlow.getRemoteAddress()));
-            endQuicFilters(completed);
-            recordQuicFlow(FlowRecord.Kind.QUIC, serverFlow);
-            server.trackers.fire(t -> t.clientDisconnected(flowContext, null));
-            server.unregister(this);
+            try {
+                closed = true;
+                quic.close();
+                upstream.close();
+                server.trackers.fire(t -> t.serverDisconnected(serverFlow, serverFlow.getRemoteAddress()));
+                endQuicFilters(completed);
+                recordQuicFlow(FlowRecord.Kind.QUIC, serverFlow);
+                server.trackers.fire(t -> t.clientDisconnected(flowContext, null));
+            } finally {
+                server.unregister(this);
+            }
         }
     }
 
@@ -10020,6 +10185,13 @@ final class ClientConnection implements Runnable {
      * HTTP/3, whose requests go to the server its SNI named ({@link #decideTransparentQuic}).
      */
     void serveTransparentQuic(io.github.mahmoudimus.quic.QuicConnection quic) {
+        // (With a place of its own it was charged with it.)
+        if (admission == null && !chargeMultiplexed()) {
+            quic.close(0x0107, "too many connections"); // H3_EXCESSIVE_LOAD
+            endTransparentQuic(false);
+            server.unregister(this);
+            return;
+        }
         serveHttp3(quic, false);
     }
 
@@ -10029,6 +10201,7 @@ final class ClientConnection implements Runnable {
      */
     void endTransparentQuic(boolean completed) {
         closed = true;
+        releaseAdmission();
         endQuicFilters(completed);
         QuicVerdict verdict = quicVerdict;
         if (verdict != null) {
@@ -10075,7 +10248,14 @@ final class ClientConnection implements Runnable {
      */
     boolean handleStream(ClientChannel channel, HttpRequest request) throws IOException {
         InvertingProxyListener.Connection calls = agentCalls;
-        if (calls == null) return handleRequest(channel, request);
+        if (calls == null) {
+            try {
+                return handleRequest(channel, request);
+            } finally {
+                DownstreamConnectionLimits.Permit place = channel.flowContext().tunnelPlace();
+                if (place != null) place.release();
+            }
+        }
         boolean more = calls.serve(channel, request);
         if (!more && calls.refusedTooOften()) stopAgentCalls();
         return more;

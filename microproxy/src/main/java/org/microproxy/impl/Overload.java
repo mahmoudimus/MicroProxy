@@ -148,13 +148,20 @@ final class Overload implements NotificationListener {
             if (limits.limit() <= 0) {
                 throw new IllegalStateException("the overload manager's connections monitor (connectionsMonitor,"
                         + " --overload-connections, overload.connections) weighs the client connections against their"
-                        + " limit, and none is set (withGlobalDownstreamMaxConnections,"
+                        + " limit, which is off (withGlobalDownstreamMaxConnections,"
                         + " --global-downstream-max-connections, global_downstream_max_connections)");
             }
             list.add(new Monitor(OverloadManager.CONNECTIONS, () -> {
                 var current = limits.current();
                 var limit = limits.limit();
-                return new Reading((double) current / limit, Map.of("current", current, "limit", limit));
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("current", current);
+                d.put("limit", limit);
+                if (limits.limits().bytes() > 0) {
+                    d.put("charged_bytes", limits.bytes());
+                    d.put("max_bytes", limits.limits().bytes());
+                }
+                return new Reading(limits.pressure(), d);
             }));
         }
         if (config != null && config.maxActiveRequests() > 0) {

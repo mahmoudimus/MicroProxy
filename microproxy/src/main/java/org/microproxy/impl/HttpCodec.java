@@ -122,6 +122,7 @@ final class HttpCodec {
             throw new HttpParseException(HttpResponseStatus.valueOf(505), "unsupported version");
         }
         String uri = line.substring(sp1 + 1, sp2);
+        in.head(line.length(), 0);
         HttpHeaders headers = readHeaders(in, limits.maxHeaderSize(), limits.maxHeadersCount(), false);
         try {
             return new DefaultHttpRequest(version, method, uri, headers);
@@ -183,6 +184,7 @@ final class HttpCodec {
         HttpResponseStatus malformed = lenient ? HttpResponseStatus.BAD_GATEWAY : HttpResponseStatus.BAD_REQUEST;
         String tooLargeDetails = lenient ? null : headersTooLargeDetails(1);
         long total = 0;
+        long before = in.headBytes();
         int count = 0;
         String pendingName = null;
         String pendingValue = null;
@@ -201,6 +203,7 @@ final class HttpCodec {
             if (total > maxSize + 2L) {
                 throw new HttpParseException(tooLarge, "headers too large", tooLargeDetails);
             }
+            in.head(before + total, 0);
             if (line.isEmpty()) {
                 break;
             }

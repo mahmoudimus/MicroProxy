@@ -114,6 +114,18 @@ final class Http1ClientChannel implements ClientChannel {
         this.closeConnection = closeConnection;
     }
 
+    /** What its requests' heads take beyond the connection's place. */
+    private HeadRoom headRoom;
+
+    void headRoom(HeadRoom room) {
+        headRoom = room;
+    }
+
+    /** An exchange is over: its request's head is not held any more, though the connection stays. */
+    void headDone() {
+        if (headRoom != null) headRoom.done();
+    }
+
     // ---------------------------------------------------------------------------------------
     // The connection
     // ---------------------------------------------------------------------------------------
@@ -372,6 +384,7 @@ final class Http1ClientChannel implements ClientChannel {
         try {
             EffectivePolicy policy = server.policy(1);
             // The head's deadline as reduce_timeouts makes it now.
+            in.beginHead(headRoom);
             in.beginRequestHeadDeadline(socket, server.requestHeadTimeout(), policy.requestTimeout(), started);
             return HttpCodec.readRequest(in, server.limits(1));
         } catch (HttpParseException e) {

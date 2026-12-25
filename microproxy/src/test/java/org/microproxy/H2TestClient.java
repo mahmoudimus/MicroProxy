@@ -63,6 +63,8 @@ final class H2TestClient implements AutoCloseable {
     final HpackEncoder encoder = new HpackEncoder();
     final HpackDecoder decoder = new HpackDecoder();
     final String authority;
+    /** What the server lets be sent on the connection now, as far as its frames were read. */
+    long connectionWindow = 65_535;
     /** The server's SETTINGS, once read. */
     Frame.Settings serverSettings;
     /** Frames read but not yet asked for. */
@@ -198,7 +200,10 @@ final class H2TestClient implements AutoCloseable {
         headers(streamId, request("GET", path, extra), true);
     }
 
+    /** Sends {@code data} once the connection's window has room for it, which may grow only as the server lets a request in. */
     void data(int streamId, byte[] data, boolean endStream) throws IOException {
+        while (connectionWindow < data.length) awaitFrame(f -> f instanceof Frame.WindowUpdate w && w.streamId() == 0);
+        connectionWindow -= data.length;
         writer.writeData(streamId, data, 0, data.length, endStream);
         writer.flush();
     }
@@ -221,6 +226,7 @@ final class H2TestClient implements AutoCloseable {
         while (true) {
             Frame f = reader.readFrame();
             if (f == null) throw new IOException("connection closed while waiting for a frame");
+            if (f instanceof Frame.WindowUpdate w && w.streamId() == 0) connectionWindow += w.increment();
             if (f instanceof Frame.Headers h) decoded.put(f, decoder.decode(h.streamId(), h.fieldBlock()));
             if (f instanceof Frame.Settings s && !s.ack() && serverSettings != null) {
                 writer.writeSettingsAck();

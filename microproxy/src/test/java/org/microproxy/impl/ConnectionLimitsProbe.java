@@ -1,6 +1,7 @@
 package org.microproxy.impl;
 
 import org.microproxy.HttpProxyServer;
+import org.microproxy.HttpProxyServerBootstrap;
 
 /**
  * What a running proxy's client connection limits ({@link DownstreamConnectionLimits}) count, for
@@ -13,6 +14,38 @@ public final class ConnectionLimitsProbe {
     /** The client connections {@code proxy} has admitted and not yet released. */
     public static int current(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).downstreamLimits.current();
+    }
+
+    /** The bytes its client connections are charged. */
+    public static long bytes(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).downstreamLimits.bytes();
+    }
+
+    /** The agents' connections {@code proxy} has admitted on a relay's ports and not yet released. */
+    public static int agents(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).agentLimits.current();
+    }
+
+    /** Has the servers of {@code b} hold at most {@code bytes} for their clients' connections, with the default limits on a head. */
+    public static void budget(HttpProxyServerBootstrap b, long bytes) {
+        DownstreamConnectionLimits.Limits usual = DownstreamConnectionLimits.Limits.of(-1, -1, 1L << 30, -1, 16_384);
+        ((DefaultHttpProxyServerBootstrap) b).sharedDownstreamLimits = new DownstreamConnectionLimits(
+                new DownstreamConnectionLimits.Limits(1000, 0, bytes, 0, usual.connectionBytes(), usual.multiplexedBytes(), false));
+    }
+
+    /** The client connections of {@code address} that {@code proxy} has admitted and not yet released. */
+    public static int current(HttpProxyServer proxy, String address) {
+        try {
+            return ((DefaultHttpProxyServer) proxy).downstreamLimits.current(java.net.InetAddress.getByName(address));
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }
+
+    /** Lets connections of {@code proxy} make room at once. */
+    public static void impatient(HttpProxyServer proxy) {
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
+        ((DefaultHttpProxyServer) proxy).downstreamLimits.clock = () -> now.addAndGet(DownstreamConnectionLimits.PATIENCE_NANOS);
     }
 
     /** The client addresses {@code proxy} counts connections of, for its per-client limit. */

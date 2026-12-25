@@ -177,6 +177,15 @@ final class Http2Connection extends Http2Endpoint {
     private int lastStreamId;
     /** Received bytes not yet credited back to the connection's receive window. */
     private int pendingConnectionCredit;
+    /**
+     * The connection's receive window: HTTP/2's 64 KB until a request passed authentication, then the
+     * options' if there is memory for it ({@link #requestAccepted}). Guarded by stateLock.
+     */
+    private int connectionWindow;
+    /** What a field block takes that goes on past 64 KB, until its frame was acted on; the reading thread's. */
+    private HeadRoom blockRoom;
+    /** What the open streams are charged; guarded by stateLock. */
+    private final StreamCharge charge;
     /** The tunnels with a window of their own ({@link #widen}). */
     private int wideTunnels;
     /**
@@ -258,6 +267,10 @@ final class Http2Connection extends Http2Endpoint {
             options.maxWindowUpdates(), options.maxEmptyFrames(), options.maxRapidResets(), options.maxResets()};
         this.rateWindowNanos = options.rateWindow().toNanos();
         this.streamLimit = options.maxConcurrentStreams();
+        DownstreamConnectionLimits.Permit permit = client.permit();
+        this.charge = new StreamCharge(permit);
+        this.connectionWindow = permit == null || permit.limits().bytes() == 0 ? options.connectionWindowSize()
+                : Math.min(options.connectionWindowSize(), Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE);
     }
 
     /**
@@ -447,6 +460,11 @@ final class Http2Connection extends Http2Endpoint {
         reader.setDeliverUnknownFrames(frames != null);
         int maxBlock = maxHeaderBlock(maxHeaderListSize);
         reader.setMaxHeaderBlockSize(maxBlock);
+        HeadRoom blocks = new HeadRoom(server, client::permit, FrameReader.DEFAULT_MAX_HEADER_BLOCK_SIZE);
+        blockRoom = blocks;
+        reader.setHeaderBlockGrowth(size -> {
+            if (!blocks.grow(size)) throw Http2Exception.connectionError(ErrorCode.ENHANCE_YOUR_CALM, "no room for a field block");
+        });
         decoder = new HpackDecoder();
         decoder.setMaxHeaderListSize(maxHeaderListSize);
         // Any string a block can carry (Huffman expands at most 8/5): an oversized field is then
@@ -476,7 +494,7 @@ final class Http2Connection extends Http2Endpoint {
                         .initialWindowSize(options.initialWindowSize())
                         .maxHeaderListSize(maxHeaderListSize)
                         .build();
-                int connectionIncrement = options.connectionWindowSize() - Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE;
+                int connectionIncrement = connectionWindow - Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE;
                 stateLock.lock();
                 try {
                     if (connectionIncrement > 0) flow.onWindowUpdateSent(0, connectionIncrement);
@@ -548,6 +566,8 @@ final class Http2Connection extends Http2Endpoint {
     private void readFrames() throws IOException {
         while (true) {
             Frame frame;
+            // (What the frame before took is not held any more, or was charged to its stream.)
+            blockRoom.done();
             try {
                 frame = reader.readFrame();
             } catch (Http2Exception e) {
@@ -983,6 +1003,7 @@ final class Http2Connection extends Http2Endpoint {
             openTunnelStream(id, refusal != null ? null : Http2Headers.toRequest(id, fields), endStream);
             return;
         }
+        long cost = StreamCharge.of(size(fields));
         if (refusal != null) {
             LOG.log(Level.DEBUG, logPrefix + "431 for stream " + id + ": "
                     + (tooLarge != null ? tooLarge.getMessage() : "more than " + maxHeadersCount + " header fields"));
@@ -993,23 +1014,39 @@ final class Http2Connection extends Http2Endpoint {
                     fields != null && fields.stream().noneMatch(f -> f.name().equals(":method") && f.value().equals("HEAD")));
             return;
         }
-        RequestHeaders head = Http2Headers.toRequest(id, fields);
-        // A head that ends the stream has no content: a content-length above zero is malformed (RFC
-        // 9113 section 8.1.1), as it is when DATA or trailers end a stream short.
-        if (endStream && !head.isConnect()) Http2Headers.checkContentLength(id, head.contentLength(), 0, true);
-        if ("websocket".equals(head.protocol()) && (!("http".equals(head.scheme()) || "https".equals(head.scheme()))
-                || !head.path().startsWith("/"))) {
-            throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "invalid WebSocket scheme or path");
+        // (Charged before it is made a request, which joins what repeated: a small block may stand for many fields.)
+        if (!room(id, cost)) return;
+        HttpRequest request;
+        RequestHeaders head;
+        boolean proxyRequest;
+        try {
+            head = Http2Headers.toRequest(id, fields);
+            // A head that ends the stream has no content: a content-length above zero is malformed (RFC
+            // 9113 section 8.1.1), as it is when DATA or trailers end a stream short.
+            if (endStream && !head.isConnect()) Http2Headers.checkContentLength(id, head.contentLength(), 0, true);
+            if ("websocket".equals(head.protocol()) && (!("http".equals(head.scheme()) || "https".equals(head.scheme()))
+                    || !head.path().startsWith("/"))) {
+                throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "invalid WebSocket scheme or path");
+            }
+            // A request for http:// in an intercepted TLS session is a proxy request: the client takes
+            // the intercepted server for its HTTPS proxy, and asks it for a plain-HTTP URI, which goes
+            // there in absolute-form (ClientConnection's proxy requests).
+            proxyRequest = target != null && !head.isConnect() && "http".equalsIgnoreCase(head.scheme());
+            request = toHttp1(id, head, endStream, target == null || proxyRequest);
+        } catch (Http2Exception | RuntimeException e) {
+            stateLock.lock();
+            try {
+                charge.remove(cost);
+            } finally {
+                stateLock.unlock();
+            }
+            throw e;
         }
-        // A request for http:// in an intercepted TLS session is a proxy request: the client takes
-        // the intercepted server for its HTTPS proxy, and asks it for a plain-HTTP URI, which goes
-        // there in absolute-form (ClientConnection's proxy requests).
-        boolean proxyRequest = target != null && !head.isConnect() && "http".equalsIgnoreCase(head.scheme());
-        HttpRequest request = toHttp1(id, head, endStream, target == null || proxyRequest);
         Http2StreamChannel stream = new Http2StreamChannel(this, id, streamFlow(id),
                 request, head.isConnect() ? -1 : head.contentLength(), endStream, head.protocol(), head.scheme());
         stateLock.lock();
         try {
+            stream.charged = cost;
             streams.put(id, stream);
             flow.addStream(id);
             activeStreams = streams.size();
@@ -1053,6 +1090,55 @@ final class Http2Connection extends Http2Endpoint {
             // (Not on an agent's tunnel, the relay's only way here: ClientConnection.agentTunnel.)
             goAway(ErrorCode.NO_ERROR, "overload");
             client.retire(ClientConnection.Retirement.OVERLOAD);
+        }
+    }
+
+    /** The bytes of {@code fields} as HTTP/2 counts them; 0 for none. */
+    private static long size(List<HeaderField> fields) {
+        long n = 0;
+        if (fields != null) for (HeaderField f : fields) n += f.name().length() + f.value().length() + 32;
+        return n;
+    }
+
+    /**
+     * Charges {@code cost} for stream {@code id}, which is about to open; without room for it the stream
+     * is refused, which a client may send again.
+     */
+    private boolean room(int id, long cost) throws Http2Exception {
+        stateLock.lock();
+        try {
+            if (charge.add(cost)) return true;
+        } finally {
+            stateLock.unlock();
+        }
+        // (No sign of a flood: neighbours behind the client's address may hold its share.)
+        server.requestOverflowed(client.permit());
+        if (tracked != null) openingIsTheConnections();
+        resetStream(id, ErrorCode.REFUSED_STREAM, null);
+        return false;
+    }
+
+    /**
+     * A request passed authentication: the client may have the options' window for its bodies, once,
+     * unless the memory for it is not there: then it goes on with HTTP/2's own.
+     */
+    void requestAccepted(Http2StreamChannel s) {
+        int more;
+        stateLock.lock();
+        try {
+            more = options.connectionWindowSize() - connectionWindow;
+            if (more <= 0 || s.remoteClosed || s.reset || !client.permit().takeSpare(more)) return;
+            flow.onWindowUpdateSent(0, more);
+            connectionWindow += more;
+        } catch (Http2Exception e) {
+            return; // cannot happen: the window stays the options'
+        } finally {
+            stateLock.unlock();
+        }
+        try {
+            sendWindowUpdates(0, 0, more);
+        } catch (IOException e) {
+            // the connection is failing; its reader sees it too
         }
     }
 
@@ -1217,6 +1303,22 @@ final class Http2Connection extends Http2Endpoint {
         if (tooLarge != null) throw tooLarge;
         if (!endStream) {
             throw Http2Exception.streamError(id, ErrorCode.PROTOCOL_ERROR, "trailers without END_STREAM");
+        }
+        // (Kept until the exchange is done, and charged for as long, as part of the stream's.)
+        long cost = StreamCharge.ofFields(size(fields));
+        boolean room;
+        stateLock.lock();
+        try {
+            if (s.reset || streams.get(id) != s) return;
+            room = charge.add(cost);
+            if (room) s.charged += cost;
+        } finally {
+            stateLock.unlock();
+        }
+        if (!room) {
+            server.requestOverflowed(client.permit());
+            // (Not REFUSED_STREAM: the request went on.)
+            throw Http2Exception.streamError(id, ErrorCode.ENHANCE_YOUR_CALM, "no room for the trailers");
         }
         List<HeaderField> valid = Http2Headers.validateTrailers(id, fields);
         if (valid.isEmpty()) countUsers(EMPTY_FRAME);
@@ -1487,13 +1589,16 @@ final class Http2Connection extends Http2Endpoint {
      * request), and the stream's DATA are credited back. The answer has its text only {@code
      * withText}, and otherwise no content ({@code content-length: 0}).
      */
-    private void refuseStream(int id, boolean endStream, String details, boolean withText) {
+    private void refuseStream(int id, boolean endStream, String details, boolean withText) throws Http2Exception {
+        long cost = StreamCharge.of(0);
+        if (!room(id, cost)) return;
         // A stand-in for the request no one reads; the access log shows none.
         HttpRequest placeholder = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
         Http2StreamChannel stream = new Http2StreamChannel(this, id, streamFlow(id),
                 placeholder, -1, endStream);
         stateLock.lock();
         try {
+            stream.charged = cost;
             streams.put(id, stream);
             flow.addStream(id);
             activeStreams = streams.size();
@@ -1610,6 +1715,7 @@ final class Http2Connection extends Http2Endpoint {
             }
             if (s.reset) recentlyClosed.putIfAbsent(s.id, CLOSED_HERE);
             if (streams.remove(s.id, s)) {
+                charge.remove(s.charged);
                 flow.removeStream(s.id);
                 pendingConnectionCredit += (int) s.buffered;
                 s.buffered = 0;
@@ -1677,6 +1783,11 @@ final class Http2Connection extends Http2Endpoint {
     @Override
     void unjudged(Http2Exception e) {
         resetStream(e.streamId(), e.errorCode(), e);
+    }
+
+    /** Resets {@code s}, whose request nothing was done for, so that its client may send it again. */
+    void refuse(Http2StreamChannel s) {
+        resetStream(s.id, ErrorCode.REFUSED_STREAM, null);
     }
 
     /** Resets stream {@code id} for a stream error (or refuses it), telling its exchange. */
@@ -1820,7 +1931,7 @@ final class Http2Connection extends Http2Endpoint {
             pendingConnectionCredit -= back;
         }
         int credit = pendingConnectionCredit;
-        if (credit < options.connectionWindowSize() / 2 && !(credit > 0 && activeStreams == 0)) return 0;
+        if (credit < connectionWindow / 2 && !(credit > 0 && activeStreams == 0)) return 0;
         pendingConnectionCredit = 0;
         try {
             flow.onWindowUpdateSent(0, credit);
@@ -2128,6 +2239,7 @@ final class Http2Connection extends Http2Endpoint {
             return;
         }
         if (keepaliveSilent(now)) return;
+        if (idle > 0) cutUnaccepted(now - idleNanos);
         if (activeStreams > 0) return;
         long goAway = goAwayNanos;
         if (goAway != 0) {
@@ -2148,6 +2260,26 @@ final class Http2Connection extends Http2Endpoint {
                 goAway(ErrorCode.NO_ERROR, "idle");
             });
         }
+    }
+
+    /**
+     * Resets the streams opened before {@code since} whose requests never passed authentication: a
+     * client that opens its window byte by byte would keep the refusal, and its request, for ever.
+     */
+    private void cutUnaccepted(long since) {
+        if (client.permit() == null) return;
+        List<Http2StreamChannel> late = null;
+        stateLock.lock();
+        try {
+            for (Http2StreamChannel s : streams.values()) {
+                if (s.accepted || s.agents || s.reset || s.openedNanos - since >= 0) continue;
+                if (late == null) late = new java.util.ArrayList<>();
+                late.add(s);
+            }
+        } finally {
+            stateLock.unlock();
+        }
+        if (late != null) late.forEach(this::cutStream);
     }
 
     /**

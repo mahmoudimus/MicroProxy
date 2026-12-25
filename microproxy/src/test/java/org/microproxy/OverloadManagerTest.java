@@ -622,7 +622,7 @@ class OverloadManagerTest {
 
     @Test
     void aProxyWithoutTheConnectionLimitRefusesTheConnectionsMonitor() {
-        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0)
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withGlobalDownstreamMaxConnections(0)
                 .withOverloadManager(OverloadManager.builder().connectionsMonitor().build());
         IllegalStateException e = assertThrows(IllegalStateException.class, b::start);
         assertTrue(e.getMessage().contains("global_downstream_max_connections"), e.getMessage());
@@ -651,7 +651,10 @@ class OverloadManagerTest {
 
     @Test
     void flagsConfigureTheOverloadManager() throws IOException {
-        assertNull(parse().getOverloadManager(), "none by default");
+        OverloadManager usual = parse().getOverloadManager();
+        assertTrue(usual.monitorsConnections() && !usual.monitorsHeap(), "by default the connections alone");
+        assertEquals(java.util.Map.of(OverloadAction.REDUCE_TIMEOUTS, List.of(Trigger.scaled(0.8, 0.95))), usual.actions());
+        assertNull(parse("--global-downstream-max-connections", "0").getOverloadManager(), "nothing to monitor");
         OverloadManager m = parse("--overload-heap-max", "90%", "--overload-max-active-requests", "500",
                 "--global-downstream-max-connections", "100", "--overload-connections",
                 "--overload-action", "reduce_timeouts=0.8:0.95", "--overload-action", "stop_accepting_requests=0.95@heap",

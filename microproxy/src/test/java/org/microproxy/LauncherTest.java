@@ -779,11 +779,13 @@ class LauncherTest {
     }
 
     @Test
-    void connectionLimitsAreOffByDefaultAndSetByFlags() throws IOException {
-        assertEquals(List.of(0, 0), BootstrapView.downstreamConnectionLimits(parse().bootstrap()));
+    void connectionLimitsAreWorkedOutByDefaultAndSetByFlags() throws IOException {
+        assertEquals(List.of(-1, -1), BootstrapView.downstreamConnectionLimits(parse().bootstrap()));
         assertEquals(List.of(1000, 20), BootstrapView.downstreamConnectionLimits(parse(
                 "--global-downstream-max-connections", "1000", "--max-connections-per-client", "20").bootstrap()));
-        assertEquals(List.of(0, 5), BootstrapView.downstreamConnectionLimits(parse(
+        assertEquals(List.of(0, -1), BootstrapView.downstreamConnectionLimits(parse(
+                "--global-downstream-max-connections", "0").bootstrap()));
+        assertEquals(List.of(-1, 5), BootstrapView.downstreamConnectionLimits(parse(
                 "--max-connections-per-client", "5").bootstrap()));
     }
 

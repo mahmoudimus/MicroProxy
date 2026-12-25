@@ -712,6 +712,11 @@ class StreamBytesTest {
         }
     }
 
+    /** The first request with a body that is let in brings the connection's large window, from its own thread: perhaps after a PING's answer. */
+    private static void awaitLargeWindow(H2TestClient c) throws IOException {
+        c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.WindowUpdate w && w.streamId() == 0);
+    }
+
     /** The HEADERS of a stream refused are the connection's, reported before the RST_STREAM that refuses it. */
     @Test
     void aRefusedStreamsHeadersAreReportedBeforeItsReset() throws Exception {
@@ -722,6 +727,7 @@ class StreamBytesTest {
         try (H2TestClient c = H2TestClient.cleartextOver(tap, authority).handshake()) {
             // (Stream 1 stays open, waiting for its body: the one stream allowed.)
             c.headers(1, c.request("POST", "/open"), false);
+            awaitLargeWindow(c);
             // (Everything the proxy sent so far read, up to its answer to a PING.)
             c.ping(7);
             c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Ping p && p.ack());
@@ -829,6 +835,7 @@ class StreamBytesTest {
             // (Stream 1, the last, stays open waiting for its body, so the connection stays.)
             c.headers(1, c.request("POST", "/open"), false);
             assertEquals(1, c.awaitGoAway().lastStreamId());
+            awaitLargeWindow(c);
             c.ping(7);
             c.awaitFrame(f -> f instanceof io.github.mahmoudimus.http2.Frame.Ping p && p.ack());
             TestSupport.eventually("the connection's bytes so far reported",

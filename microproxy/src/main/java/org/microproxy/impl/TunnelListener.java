@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -476,6 +476,7 @@ final class TunnelListener implements TunnelService {
     }
 
     private void accepted(Socket s) {
+        if (!server.admitAgent(s)) return;
         InetSocketAddress remote = s.getRemoteSocketAddress() instanceof InetSocketAddress a ? a : null;
         Attempts.Attempt attempt = attempts.admit(remote);
         if (attempt == null) {
@@ -519,15 +520,15 @@ final class TunnelListener implements TunnelService {
      * @param remote the client's address (a PROXY header's source when it had one), whose
      *     attempts the upgrade counts against
      * @param session the listener's TLS session with the client, or null without TLS
-     * @param open whether the connection is still to be a tunnel, asked right before the {@code
-     *     101}: false once the proxy closed it (its lifetime ended while the agent was
-     *     authenticated, say)
+     * @param claim whether the connection is still to be a tunnel, asked right before the {@code
+     *     101}, as {@link Door#claim}: -1 once the proxy closed it (its lifetime ended while the agent was
+     *     authenticated, say), 503 without a place for it
      * @return whether the registry took the connection, which the caller then must neither read,
      *     write nor close; when false, the upgrade was refused (or failed) and the connection is
      *     closed
      */
     boolean acceptUpgraded(Socket socket, HttpRequest request, boolean pipelined, InetSocketAddress remote,
-            SSLSession session, BooleanSupplier open) {
+            SSLSession session, IntSupplier claim) {
         long id = IDS.incrementAndGet();
         Attempts.Attempt attempt = attempts.admit(remote);
         if (attempt == null) {
@@ -541,7 +542,7 @@ final class TunnelListener implements TunnelService {
             Tls.closeQuietly(socket);
             return false;
         }
-        return upgrade(new ListenerDoor(socket, request, pipelined, session, open), id, remote, attempt);
+        return upgrade(new ListenerDoor(socket, request, pipelined, session, claim), id, remote, attempt);
     }
 
     /**
@@ -611,6 +612,9 @@ final class TunnelListener implements TunnelService {
 
         abstract TunnelHandshake.Head head() throws IOException;
 
+        /** The agent has its tunnel ({@link PlaceSocket#agent}). */
+        void agent() {}
+
         /** Answers with a refusal. */
         abstract void refuse(int status) throws IOException;
 
@@ -618,7 +622,8 @@ final class TunnelListener implements TunnelService {
          * Takes the connection for the tunnel, right before the attempt is given back and the tunnel
          * accepted.
          *
-         * @return 0 when it may be accepted; the status to refuse it with, a failure of its agent's;
+         * @return 0 when it may be accepted; the status to refuse it with, a failure of its agent's, or 503 if there
+         *     is no place for it;
          *     or -1 when the proxy or the agent ended it meanwhile
          */
         int claim() {
@@ -671,6 +676,11 @@ final class TunnelListener implements TunnelService {
         @Override
         void cut() {
             Tls.cut(plain);
+        }
+
+        @Override
+        void agent() {
+            PlaceSocket.agent(plain);
         }
 
         @Override
@@ -732,13 +742,13 @@ final class TunnelListener implements TunnelService {
     private final class ListenerDoor extends SocketDoor {
         private final HttpRequest request;
         private final boolean pipelined;
-        private final BooleanSupplier open;
+        private final IntSupplier claim;
 
-        ListenerDoor(Socket socket, HttpRequest request, boolean pipelined, SSLSession session, BooleanSupplier open) {
+        ListenerDoor(Socket socket, HttpRequest request, boolean pipelined, SSLSession session, IntSupplier claim) {
             super(socket);
             this.request = request;
             this.pipelined = pipelined;
-            this.open = open;
+            this.claim = claim;
             // The listener's client certificate, if it asked for one, is a user's (withAuthenticateSslClients),
             // verified against its own trust, never agentTrust: no credential of an agent's (PeerlessSession).
             this.session = PeerlessSession.of(session);
@@ -763,13 +773,14 @@ final class TunnelListener implements TunnelService {
 
         @Override
         int claim() {
-            return open.getAsBoolean() ? 0 : -1;
+            return claim.getAsInt();
         }
     }
 
     /** A stream of an HTTP/2 connection ({@link #acceptStream}). */
     private final class StreamDoor extends Door {
         private final Http2StreamChannel stream;
+        private final ClientConnection client;
         private final String path;
         private final HttpHeaders headers;
         /** The connection to the tunnel port the stream is on; null on the user listener's. */
@@ -786,6 +797,7 @@ final class TunnelListener implements TunnelService {
             this.port = port;
             this.tooLarge = tooLarge;
             this.stream = stream;
+            this.client = client;
             this.path = path;
             this.headers = headers;
             SSLSession s = client.clientSession();
@@ -820,6 +832,9 @@ final class TunnelListener implements TunnelService {
 
         @Override
         int claim() {
+            // (On the users' listener the connection has a client's place, which it keeps for its tunnels.)
+            DownstreamConnectionLimits.Permit place = port == null ? client.permit() : null;
+            if (place != null && !place.keep()) return -1;
             return stream.claimAgent();
         }
 
@@ -847,6 +862,11 @@ final class TunnelListener implements TunnelService {
         void done(Attempts.Attempt attempt, boolean adopted) {
             if (port != null) port.done(attempt, accepted, adopted);
             else attempt.done();
+        }
+
+        @Override
+        void agent() {
+            if (port != null) PlaceSocket.agent(port.plain);
         }
 
         @Override
@@ -1206,6 +1226,13 @@ final class TunnelListener implements TunnelService {
             }
             int late = door.claim();
             answered = true;
+            if (late == 503) {
+                LOG.log(Level.DEBUG, logPrefix + "upgrade refused (503): no place left for the agent's connection");
+                attempt.refund(); // the relay's limit, as above
+                charged = false;
+                door.refuse(503);
+                return false;
+            }
             if (late > 0) {
                 LOG.log(Level.DEBUG, logPrefix + "upgrade refused (" + late + "): bytes, or the end, before the answer");
                 door.refuse(late); // counted: it keeps its attempt
@@ -1226,6 +1253,7 @@ final class TunnelListener implements TunnelService {
             // the tunnel is listed, the registry closes it, with a GOAWAY and after the drain.
             registry.adopt(carrier, principal, remote, head.instance(), admission, () -> handshaking.remove(door));
             adopted = true;
+            door.agent();
             LOG.log(Level.INFO, "{0} tunnel for backend {1} from {2} (agent {3})", server.name, principal.backend(),
                     remote, principal.agentId());
         } catch (IOException | RuntimeException e) {

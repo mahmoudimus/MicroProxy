@@ -50,7 +50,7 @@ final class IdleWaits {
 
     /** Whether waits on {@code socket} can be watched here: a plain TCP socket. */
     static boolean supports(Socket socket) {
-        return socket != null && socket.getClass() == Socket.class;
+        return socket != null && PlaceSocket.tcp(socket);
     }
 
     /**
