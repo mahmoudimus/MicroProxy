@@ -586,6 +586,7 @@ final class Http2Origins {
             // (Looked at here: a stream reserved in vain would count against the connection's limits.)
             tooLate = flow != null && left.getAsLong() <= 0;
             if (flow != null && !tooLate) first = streamOn(c, false, null, flow, hostAndPort, log, headRequest);
+            c.startAge();
             late = closed;
             if (!late) {
                 index(c, key.authority());

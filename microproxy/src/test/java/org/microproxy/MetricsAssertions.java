@@ -30,11 +30,19 @@ public final class MetricsAssertions {
 
     /** Waits for the metric {@code name} to be {@code expected}. */
     public static void awaitValue(StatsRegistry r, String name, long expected) {
-        eventually(name + " = " + expected + " (is " + value(r, name) + ")", () -> value(r, name) == expected);
+        await(r, name, " = " + expected, v -> v == expected);
     }
 
     /** Waits for the metric {@code name} to be at least {@code least}. */
     public static void awaitAtLeast(StatsRegistry r, String name, long least) {
-        eventually(name + " >= " + least + " (is " + value(r, name) + ")", () -> value(r, name) >= least);
+        await(r, name, " >= " + least, v -> v >= least);
+    }
+
+    private static void await(StatsRegistry r, String name, String what, java.util.function.LongPredicate done) {
+        try {
+            eventually(name + what, () -> done.test(value(r, name)));
+        } catch (AssertionError e) {
+            throw new AssertionError(e.getMessage() + ", but it is " + value(r, name), e);
+        }
     }
 }

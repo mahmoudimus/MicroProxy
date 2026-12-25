@@ -148,7 +148,12 @@ final class H3TestOrigin implements AutoCloseable {
 
     /** An origin with a transport of its own: one that grants fewer streams, say. */
     H3TestOrigin(CertificateAuthority ca, io.github.mahmoudimus.quic.connection.TransportConfig transport) throws IOException {
-        this(ca, new InetSocketAddress(TestSupport.LOOPBACK, 0), false, 4096, 16, transport);
+        this(ca, 0, transport);
+    }
+
+    /** The same on UDP {@code port}; {@code transport} null for the default one. */
+    H3TestOrigin(CertificateAuthority ca, int port, io.github.mahmoudimus.quic.connection.TransportConfig transport) throws IOException {
+        this(ca, new InetSocketAddress(TestSupport.LOOPBACK, port), false, 4096, 16, transport);
     }
 
     private H3TestOrigin(CertificateAuthority ca, InetSocketAddress address, boolean zeroRtt, long qpackMaxTableCapacity,

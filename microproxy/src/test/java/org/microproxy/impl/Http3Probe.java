@@ -45,6 +45,17 @@ public final class Http3Probe {
         };
     }
 
+    /** Holds each HTTP/3 connection to a server that starts from now on for {@code time} before its request is sent; null for no more. */
+    public static void holdNewConnections(java.time.Duration time) {
+        Http3Origins.made = time == null ? null : c -> {
+            try {
+                Thread.sleep(time);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+    }
+
     /** How many of the proxy's HTTP/3 connections to servers are open but for the requests they have. */
     public static int replacedConnections(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).http3Origins.replacedOpen();

@@ -1942,8 +1942,8 @@ public interface HttpProxyServerBootstrap {
     /**
      * How long a connection to a server or chained proxy may live before the proxy retires it, as
      * {@link #withUpstreamMaxRequestsPerConnection} does (the cluster's {@code
-     * max_connection_duration} in Envoy). Zero, the default, for no limit. Counts {@code
-     * upstream_cx_max_duration_reached}.
+     * max_connection_duration} in Envoy). Zero, the default, for no limit. Its age is counted from
+     * when it can be used. Counts {@code upstream_cx_max_duration_reached}.
      *
      * <p>A connection is retired when it reaches the age, idle or not; an idle one closes then. An
      * HTTP/1.1 connection carries one request at a time: one in progress at that age ends first,
