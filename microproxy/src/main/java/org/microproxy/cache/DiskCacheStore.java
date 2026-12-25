@@ -103,6 +103,15 @@ public final class DiskCacheStore implements CacheStore {
                 Files.deleteIfExists(p);
             }
         }
+        // (A smaller limit than the last time's holds from now on.)
+        for (Map<String, Meta> variants : List.copyOf(index.values())) {
+            List<Meta> of = List.copyOf(variants.values()); // (Oldest first: that is the order they were read in.)
+            for (Meta m : of.subList(0, Math.max(0, of.size() - MAX_VARIANTS))) discard(m);
+        }
+        for (Meta m : List.copyOf(lru.values())) {
+            if (size <= maxSize) break;
+            discard(m);
+        }
         if (older > 0) {
             LOG.log(Level.INFO, "removed " + older + " cache entries of another format version from " + dir
                     + ": the cache starts without them");
@@ -150,7 +159,8 @@ public final class DiskCacheStore implements CacheStore {
             Map<String, Meta> variants = index.get(key);
             if (variants == null) return List.of();
             metas = new ArrayList<>(variants.values());
-            for (Meta m : metas) lru.get(m.file());
+            // (Of several, the one used is told by used().)
+            if (metas.size() == 1) lru.get(metas.getFirst().file());
         } finally {
             lock.unlock();
         }
@@ -166,6 +176,18 @@ public final class DiskCacheStore implements CacheStore {
         }
         out.sort(Comparator.comparingLong(CachedResponse::responseTime).reversed());
         return out;
+    }
+
+    @Override
+    public void used(CachedResponse response) {
+        lock.lock();
+        try {
+            Map<String, Meta> variants = index.get(response.key());
+            Meta m = variants == null ? null : variants.get(signature(response.vary()));
+            if (m != null) lru.get(m.file());
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Override
@@ -236,7 +258,7 @@ public final class DiskCacheStore implements CacheStore {
                 }
                 unindex(response.key(), signature(response.vary()));
                 index(response, file);
-                evict(response.key());
+                evict(response.key(), signature(response.vary()));
             } finally {
                 lock.unlock();
             }
@@ -311,21 +333,36 @@ public final class DiskCacheStore implements CacheStore {
         if (variants.isEmpty()) index.remove(key);
     }
 
-    /** Deletes least recently used files until the store fits, sparing {@code keep}'s variants. */
-    private void evict(String keep) {
-        if (size <= maxSize) return;
-        List<Meta> victims = new ArrayList<>();
-        long excess = size - maxSize;
+    /**
+     * Deletes the least recently used variants of {@code key} beyond {@link #MAX_VARIANTS}, then the
+     * least recently used files until the store fits: {@code key}'s own last, and never the one of
+     * {@code signature}, just stored.
+     */
+    private void evict(String key, String signature) {
+        int more = index.get(key).size() - MAX_VARIANTS;
+        if (size <= maxSize && more <= 0) return;
+        List<Meta> own = new ArrayList<>();
+        List<Meta> others = new ArrayList<>();
         for (Meta m : lru.values()) {
+            if (!m.key().equals(key)) others.add(m);
+            else if (!m.signature().equals(signature)) own.add(m);
+        }
+        List<Meta> victims = new ArrayList<>(more > 0 ? own.subList(0, more) : List.of());
+        own.removeAll(victims);
+        long excess = size - maxSize;
+        for (Meta m : victims) excess -= m.weight();
+        others.addAll(own);
+        for (Meta m : others) {
             if (excess <= 0) break;
-            if (m.key().equals(keep)) continue;
             victims.add(m);
             excess -= m.weight();
         }
-        for (Meta m : victims) {
-            unindex(m.key(), m.signature());
-            delete(m.file());
-        }
+        victims.forEach(this::discard);
+    }
+
+    private void discard(Meta m) {
+        unindex(m.key(), m.signature());
+        delete(m.file());
     }
 
     private static void delete(Path file) {

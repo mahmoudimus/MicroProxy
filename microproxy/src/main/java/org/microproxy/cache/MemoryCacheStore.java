@@ -1,6 +1,9 @@
 package org.microproxy.cache;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,6 +16,9 @@ public final class MemoryCacheStore implements CacheStore {
     private final long maxSize;
     private final ReentrantLock lock = new ReentrantLock();
     private final LinkedHashMap<String, List<CachedResponse>> entries = new LinkedHashMap<>(16, 0.75f, true);
+    /** When each variant was stored or last used, by {@link #uses}. */
+    private final Map<CachedResponse, Long> lastUse = new IdentityHashMap<>();
+    private long uses;
     private long size;
     private int count;
 
@@ -38,6 +44,30 @@ public final class MemoryCacheStore implements CacheStore {
     }
 
     @Override
+    public void used(CachedResponse response) {
+        lock.lock();
+        try {
+            lastUse.computeIfPresent(response, (r, use) -> ++uses);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Counts {@code old} out, which its URL's list has no more. Holds the lock. */
+    private void forget(CachedResponse old) {
+        lastUse.remove(old);
+        size -= old.weight();
+        count--;
+    }
+
+    /** Drops the variant that was not used for the longest time. Holds the lock. */
+    private void dropVariant(List<CachedResponse> variants) {
+        CachedResponse oldest = Collections.min(variants, Comparator.comparing(lastUse::get));
+        variants.removeIf(r -> r == oldest);
+        forget(oldest);
+    }
+
+    @Override
     public void put(CachedResponse response) {
         if (response.weight() > maxSize) return;
         lock.lock();
@@ -47,23 +77,23 @@ public final class MemoryCacheStore implements CacheStore {
                 CachedResponse old = it.next();
                 if (old.vary().equals(response.vary())) {
                     it.remove();
-                    size -= old.weight();
-                    count--;
+                    forget(old);
                 }
             }
+            if (variants.size() >= MAX_VARIANTS) dropVariant(variants);
             variants.addFirst(response);
             size += response.weight();
             count++;
+            lastUse.put(response, ++uses);
             Iterator<Map.Entry<String, List<CachedResponse>>> lru = entries.entrySet().iterator();
             while (size > maxSize && lru.hasNext()) {
                 Map.Entry<String, List<CachedResponse>> eldest = lru.next();
-                if (eldest.getKey().equals(response.key()) && entries.size() > 1) continue;
-                for (CachedResponse r : eldest.getValue()) {
-                    size -= r.weight();
-                    count--;
-                }
+                if (eldest.getKey().equals(response.key())) continue;
+                eldest.getValue().forEach(this::forget);
                 lru.remove();
             }
+            // (Its URL alone is over the limit: its other variants go, the one just stored fits.)
+            while (size > maxSize) dropVariant(variants);
         } finally {
             lock.unlock();
         }
@@ -89,8 +119,7 @@ public final class MemoryCacheStore implements CacheStore {
             CachedResponse stored = variants.stream().filter(r -> r.id() == old.id()).findFirst().orElse(null);
             if (stored == null) return false;
             variants.removeIf(r -> r == stored);
-            size -= stored.weight();
-            count--;
+            forget(stored);
             if (variants.isEmpty()) entries.remove(old.key());
             if (updated != null) put(updated, known);
             return true;
@@ -104,12 +133,7 @@ public final class MemoryCacheStore implements CacheStore {
         lock.lock();
         try {
             List<CachedResponse> variants = entries.remove(key);
-            if (variants != null) {
-                for (CachedResponse r : variants) {
-                    size -= r.weight();
-                    count--;
-                }
-            }
+            if (variants != null) variants.forEach(this::forget);
         } finally {
             lock.unlock();
         }

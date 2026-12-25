@@ -680,6 +680,7 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         private HttpResponse serve(CachedResponse stored, long now, String status) {
+            store.used(stored);
             return answer(stored.toResponse(now, head), status);
         }
 

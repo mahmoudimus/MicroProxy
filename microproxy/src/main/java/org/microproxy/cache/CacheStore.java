@@ -9,6 +9,12 @@ import java.util.List;
 public interface CacheStore {
 
     /**
+     * The most variants of one URL that the provided stores keep: clients choose the values of the
+     * fields a response varies on, and a lookup reads every variant.
+     */
+    int MAX_VARIANTS = 16;
+
+    /**
      * The stored variants for {@code key} (a URL), most recently stored first; empty if none.
      *
      * @param key the URL whose variants to retrieve
@@ -64,6 +70,14 @@ public interface CacheStore {
         if (updated != null) put(updated, known);
         return true;
     }
+
+    /**
+     * {@code response}, which {@link #get} returned, was given to a client. The provided stores drop the
+     * variants of a URL that were not used for the longest time first. Does nothing by default.
+     *
+     * @param response the variant used
+     */
+    default void used(CachedResponse response) {}
 
     /**
      * Removes every variant stored for {@code key}.

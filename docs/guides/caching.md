@@ -111,12 +111,13 @@ With `--mitm`, HTTPS sites work from the cache too when their server is down.
 - The 8 MiB limit is `cache_max_entry_mb`, or `maxEntrySize(bytes)` in Java.
 - A request can say `max-age`, `min-fresh`, `max-stale`, `no-cache` (or `Pragma: no-cache`), `no-store` and `only-if-cached`.
 - `only-if-cached` gets `504` when the cache has no answer, also for `Range` and for methods other than `GET` and `HEAD`.
-- A URL can have several responses, by `Vary`. `HEAD` is answered from a stored `GET`.
 - A `304` that says `no-store`, `private` or `Vary: *` removes the response. One that changes `Vary` makes it a response for the
   request that asked. One with another `ETag` than the stored response removes it as well.
 - A `HEAD` that goes to the server updates the response, or removes it if the status, `ETag`, `Last-Modified` or length is
   another. Other variants of the URL are asked for when they are needed.
 - What was asked for before a `POST` or the like, and is answered after it, is not stored.
+- A URL can have several responses, by `Vary`: at most 16, of which the least recently used goes first. `HEAD` is answered
+  from a stored `GET`.
 - `Age` and the time the response took count toward its age.
 - `HTTP://Example.com:80` and `http://example.com/` are one URL. Paths and queries count as they are written.
 - `POST` and the like also remove the URLs in `Location` and `Content-Location` on the same site.

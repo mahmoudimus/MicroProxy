@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.http.HttpHeaders;
 
 class CacheStoreTest {
@@ -34,7 +36,7 @@ class CacheStoreTest {
 
     @Test
     void memoryStoreKeepsVariantsAndEvictsLeastRecentlyUsed() {
-        MemoryCacheStore store = new MemoryCacheStore(3 * response("http://x/0", null, "y".repeat(100), 0).weight());
+        MemoryCacheStore store = new MemoryCacheStore(3 * response("http://x/0", "en", "y".repeat(100), 0).weight());
         store.put(response("http://x/1", "en", "a".repeat(100), 1));
         store.put(response("http://x/1", "fr", "b".repeat(100), 2));
         assertEquals(2, store.get("http://x/1").size());
@@ -54,7 +56,7 @@ class CacheStoreTest {
 
     @Test
     void diskStoreSurvivesRestartsAndEvicts(@TempDir Path dir) throws IOException {
-        long weight = response("http://x/0", null, "y".repeat(1000), 0).weight();
+        long weight = response("http://x/0", "en", "y".repeat(1000), 0).weight();
         DiskCacheStore store = new DiskCacheStore(dir, 3 * weight);
         store.put(response("http://x/1", "en", "a".repeat(1000), 1));
         store.put(response("http://x/1", "fr", "b".repeat(1000), 2));
@@ -161,5 +163,83 @@ class CacheStoreTest {
         assertEquals(List.of(), reopened.get("http://x/1"));
         assertEquals(0, reopened.count());
         assertTrue(Files.notExists(file));
+    }
+
+    /**
+     * A client asks for one URL with ever new values of a field that its response varies on: the store
+     * stays within its limit, a lookup reads a bounded number of variants, the others' entries stay,
+     * and so does the variant in use.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theVariantsOfOneUrlAreBounded(boolean onDisk, @TempDir Path dir) throws IOException {
+        long weight = response("http://x/1", "v1000", "y".repeat(1000), 0).weight();
+        long max = 40 * weight;
+        CacheStore store = onDisk ? new DiskCacheStore(dir, max) : new MemoryCacheStore(max);
+        for (int i = 0; i < 20; i++) store.put(response("http://other/" + i, null, "o".repeat(500), i));
+        store.put(response("http://x/1", "en", "a".repeat(1000), 1));
+        for (int i = 0; i < 300; i++) {
+            store.put(response("http://x/1", "v" + i, "y".repeat(1000), i));
+            // (Everybody else's: used all the time.)
+            store.used(store.get("http://x/1").stream().filter(r -> "en".equals(r.vary().get("accept-language"))).findFirst()
+                    .orElseThrow());
+            assertTrue(store.size() <= max, "within its limit: " + store.size());
+        }
+        assertEquals(CacheStore.MAX_VARIANTS, store.get("http://x/1").size());
+        assertEquals("v299", store.get("http://x/1").getFirst().vary().get("accept-language"));
+        assertEquals(20 + CacheStore.MAX_VARIANTS, store.count(), "the other URLs' entries stay");
+        if (onDisk) {
+            try (var files = Files.list(dir)) {
+                assertEquals(store.count(), files.count());
+            }
+        }
+        store.remove("http://x/1");
+        for (int i = 0; i < 20; i++) store.remove("http://other/" + i);
+        assertEquals(0, store.size());
+        assertEquals(0, store.count());
+    }
+
+    /** Large variants of a URL, fewer than the bound, stay within the limit too. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aUrlAloneStaysWithinTheLimit(boolean onDisk, @TempDir Path dir) throws IOException {
+        long weight = response("http://x/1", "v1", "y".repeat(1000), 0).weight();
+        CacheStore store = onDisk ? new DiskCacheStore(dir, 3 * weight) : new MemoryCacheStore(3 * weight);
+        for (int i = 0; i < 9; i++) store.put(response("http://x/1", "v" + i, "y".repeat(1000), i));
+        assertEquals(3, store.count());
+        assertEquals("v8", store.get("http://x/1").getFirst().vary().get("accept-language"));
+    }
+
+    /** A limit that was made smaller holds from the start, and the oldest go. */
+    @Test
+    void aSmallerLimitHoldsFromTheStart(@TempDir Path dir) throws IOException {
+        long weight = response("http://x/1", null, "y".repeat(1000), 0).weight();
+        DiskCacheStore store = new DiskCacheStore(dir, 100 * weight);
+        for (int i = 0; i < 8; i++) {
+            store.put(response("http://x/" + i, null, "y".repeat(1000), i));
+            try (var files = Files.list(dir)) {
+                // (The order is that of the files' times.)
+                for (Path p : files.toList()) {
+                    if (Files.getLastModifiedTime(p).toMillis() > 1_000_000) {
+                        Files.setLastModifiedTime(p, java.nio.file.attribute.FileTime.fromMillis(1000 * i));
+                    }
+                }
+            }
+        }
+        DiskCacheStore smaller = new DiskCacheStore(dir, 3 * weight);
+        assertEquals(3, smaller.count());
+        assertTrue(smaller.size() <= 3 * weight);
+        assertEquals(1, smaller.get("http://x/7").size());
+        assertEquals(List.of(), smaller.get("http://x/0"));
+        try (var files = Files.list(dir)) {
+            assertEquals(3, files.count());
+        }
+    }
+
+    /** The field values that a variant was asked for with take room as well. */
+    @Test
+    void theValuesOfVaryCount() {
+        long small = response("http://x/1", "v", "y", 0).weight();
+        assertEquals(small + 9_999, response("http://x/1", "v".repeat(10_000), "y", 0).weight());
     }
 }
