@@ -1,0 +1,6 @@
+**
+!LICENSE
+!NOTICE
+!docker/
+!docker/*.java
+!docker/microproxy.properties

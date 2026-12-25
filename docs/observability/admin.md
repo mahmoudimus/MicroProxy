@@ -150,6 +150,9 @@ spec:
       secret: {secretName: microproxy}
 ```
 
+This hook needs an image with a shell and curl. The [project's image](../getting-started/docker.md#kubernetes) has neither: its
+manifest waits a few seconds before the stop instead.
+
 The kubelet probes the pod's address, which is why the admin listener is on every interface here, with a token.
 
 <details markdown>

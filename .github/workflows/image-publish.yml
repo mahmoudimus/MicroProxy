@@ -1,0 +1,115 @@
+name: Publish the container image
+
+# Builds the image from a release's own -all jar, tries it, and pushes it to ghcr.io/mahmoudimus/microproxy under the
+# release's tags, with an SBOM and signed provenance. Called by release.yml for a new release; run by hand it builds the
+# image of an existing release again on the current bases (docs/PUBLISHING.md). Nothing happens unless the repository
+# variable PUBLISH_IMAGE is `true`. No event of a pull request starts it, and it takes nothing from a cache, which other
+# workflows can write to. The actions are named by commit, as these jobs may push and sign, and a tag can be moved.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag (e.g. v0.13.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One at a time, as they move the same tags; those that wait are all kept
+concurrency:
+  group: image-publish
+  cancel-in-progress: false
+  queue: max
+
+env:
+  RELEASE: ${{ inputs.tag }}
+
+jobs:
+  platform:
+    # Each platform on its own hardware, so that the layers that are pushed are the ones that were tried
+    if: vars.PUBLISH_IMAGE == 'true' && github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    environment: publish # the owner can ask for an approval here (docs/PUBLISHING.md)
+    permissions:
+      contents: read
+      packages: write
+      attestations: read # the jar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the released jar and check that the release workflow built it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/ci/docker_image.py fetch-jar --release "$RELEASE" --output "$RUNNER_TEMP/jar"
+      - name: Build the image
+        run: >-
+          python3 -I -B scripts/ci/docker_image.py build --release "$RELEASE" --jar "$RUNNER_TEMP/jar"
+          --tag microproxy:tested
+      - name: Try it
+        run: python3 -I -B scripts/ci/docker_smoke.py microproxy:tested
+      - name: Log in to the registry
+        # Only now, after the image has run
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+      - name: Push it by digest, without a tag
+        run: >-
+          python3 -I -B scripts/ci/docker_image.py push --release "$RELEASE" --jar "$RUNNER_TEMP/jar"
+          --tested microproxy:tested --digests "$RUNNER_TEMP/digests"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ runner.arch }}
+          path: ${{ runner.temp }}/digests/
+          if-no-files-found: error
+          retention-days: 1
+
+  index:
+    needs: platform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: publish
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+      - name: Join the platforms under the tag `candidate`
+        id: index
+        run: python3 -I -B scripts/ci/docker_image.py index --release "$RELEASE" --digests "$RUNNER_TEMP/digests"
+      # No tag of a release names an image before its signature is there and holds
+      - name: Sign the provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/mahmoudimus/microproxy
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+      - name: Check the signature, then set the release's tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: python3 -I -B scripts/ci/docker_image.py promote --release "$RELEASE" --digest "$DIGEST"

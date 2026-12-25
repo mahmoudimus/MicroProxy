@@ -1,0 +1,99 @@
+name: Release jars
+
+# Builds a release's jars, signs their provenance and attaches them to the GitHub release. release.yml calls it for a new
+# release. If that failed and can no longer be run again, run it by hand on the release's tag, not on a branch:
+#
+#   gh workflow run release-jars.yml --repo mahmoudimus/MicroProxy --ref v0.13.0
+#
+# What signs the jars runs nothing from the repository or the build. All actions are named by commit, as what they make is
+# signed, and a tag can be moved. Nothing comes from a cache, which other workflows can write to.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-jars-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    # Plugins and tests run here, so nothing here may write to the repository or sign
+    runs-on: ubuntu-24.04
+    env:
+      # Central refuses a runner that asks for much at once (HTTP 429): as .github/actions/maven-cache, without its cache
+      MAVEN_ARGS: >-
+        -Daether.transport.http.retryHandler.count=6
+        -Daether.transport.http.retryHandler.interval=10000
+        -Daether.transport.http.retryHandler.serviceUnavailable=429,503
+        -Daether.connector.http.retryHandler.count=6
+        -Daether.connector.http.retryHandler.interval=10000
+        -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Check that this run is of the release's own commit, which its signature will name
+        run: python3 -I -B scripts/ci/docker_image.py check-commit --release "$TAG" --commit "$GITHUB_SHA"
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: mvn --batch-mode verify
+      - name: Collect the jars and their sums
+        run: |
+          mkdir dist
+          cp zstd-decoder/target/zstd-decoder-*.jar \
+             zstd-encoder/target/zstd-encoder-*.jar \
+             http2-codec/target/http2-codec-*.jar \
+             http3-codec/target/http3-codec-*.jar \
+             quic/target/quic-*.jar \
+             microproxy/target/microproxy-*.jar \
+             microproxy-otel/target/microproxy-otel-*.jar \
+             microproxy-starlark/target/microproxy-starlark-*.jar dist/
+          rm -f dist/*-tests.jar
+          (cd dist && sha256sum ./*.jar > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-jars
+          path: dist/
+          if-no-files-found: error
+          # As long as GitHub lets a failed job be run again
+          retention-days: 30
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: publish # the owner can ask for an approval here (docs/PUBLISHING.md)
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-jars
+          path: dist
+      - name: Check the jars' sums
+        run: cd dist && sha256sum --check --strict SHA256SUMS
+      - name: Sign the jars' provenance
+        # Who can change a release's files can change SHA256SUMS too, but not sign as this workflow
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.jar
+      - name: Attach the jars to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
