@@ -79,6 +79,7 @@ public final class StickyCookie implements HttpFiltersSource {
     private final FlowFilter filter;
     private final Clock clock;
     private final boolean shared;
+    private final ServerCheck check = new ServerCheck("stickycookie");
     private final ReentrantLock lock = new ReentrantLock();
     /** Each owner's cookies; the owner seen longest ago first. Guarded by {@link #lock}, and so are the jars. */
     private final Map<Owner, Jar> jars = new LinkedHashMap<>(16, 0.75f, true);
@@ -142,6 +143,11 @@ public final class StickyCookie implements HttpFiltersSource {
      */
     public static StickyCookie of(String filterExpression) {
         return matching(FlowFilter.parse(filterExpression));
+    }
+
+    /** The requests that get remembered cookies. */
+    FlowFilter filter() {
+        return filter;
     }
 
     /** For tests: a jar that reads the time from {@code clock}. */
@@ -209,20 +215,28 @@ public final class StickyCookie implements HttpFiltersSource {
         return new AddonFilters(originalRequest, flowContext) {
             /** Whose the exchange is, judged once: the response's cookies are for whom the request's were. */
             private Owner owner;
+            /** Whether the request goes to the server it names: a cookie is that server's alone. */
+            private boolean verified;
 
             @Override
             public HttpResponse clientToProxyRequest(HttpObject httpObject) {
                 if (httpObject instanceof HttpRequest r) {
                     request = r;
                     owner = owner(ctx);
-                    if (filter == FlowFilter.ALL || filter.matches(flow(null))) addCookies(owner, r, Specs.url(r, ctx));
+                    verified = ServerCheck.verified(r, ctx);
+                    if (filter == FlowFilter.ALL || filter.forServer().matches(flow(null))) {
+                        if (verified) addCookies(owner, r, Specs.url(r, ctx));
+                        else if (owner != null) check.keptBack(r, ctx);
+                    }
                 }
                 return null;
             }
 
             @Override
             public HttpObject serverToProxyResponse(HttpObject httpObject) {
-                if (httpObject instanceof HttpResponse r) remember(owner, Specs.url(request, ctx), r);
+                if (httpObject instanceof HttpResponse r && verified && ServerCheck.verified(request, ctx)) {
+                    remember(owner, Specs.url(request, ctx), r);
+                }
                 return httpObject;
             }
         };

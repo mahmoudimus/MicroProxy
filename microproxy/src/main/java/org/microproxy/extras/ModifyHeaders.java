@@ -42,6 +42,7 @@ public final class ModifyHeaders implements HttpFiltersSource {
     private static final System.Logger LOG = System.getLogger(ModifyHeaders.class.getName());
 
     private final List<Rule> rules;
+    private final ServerCheck check = new ServerCheck("modify_headers");
 
     private ModifyHeaders(List<Rule> rules) {
         this.rules = List.copyOf(rules);
@@ -117,6 +118,11 @@ public final class ModifyHeaders implements HttpFiltersSource {
             }
         }
 
+        /** Whether it sets the header, and does not only remove it. */
+        boolean inserts() {
+            return value.get().length > 0;
+        }
+
         /** {@return the messages this rule changes} */
         public FlowFilter filter() {
             return filter;
@@ -136,23 +142,38 @@ public final class ModifyHeaders implements HttpFiltersSource {
             public HttpResponse clientToProxyRequest(HttpObject httpObject) {
                 if (httpObject instanceof HttpRequest r) {
                     request = r;
-                    apply(flow(null), r.headers());
+                    apply(flow(null), r.headers(), true);
                 }
                 return null;
             }
 
             @Override
             public HttpObject serverToProxyResponse(HttpObject httpObject) {
-                if (httpObject instanceof HttpResponse r) apply(flow(r), r.headers());
+                if (httpObject instanceof HttpResponse r) apply(flow(r), r.headers(), false);
                 return httpObject;
+            }
+
+            private void apply(FlowFilter.Flow flow, HttpHeaders headers, boolean toServer) {
+                ModifyHeaders.this.apply(flow, headers, toServer, ctx);
             }
         };
     }
 
-    private void apply(FlowFilter.Flow flow, HttpHeaders headers) {
+    private void apply(FlowFilter.Flow flow, HttpHeaders headers, boolean toServer, FlowContext ctx) {
         // Every filter sees the message as it was, before any rule changed it.
         boolean[] matched = new boolean[rules.size()];
-        for (int i = 0; i < matched.length; i++) matched[i] = rules.get(i).filter.matches(flow);
+        // What a rule for a server puts into a request is only for that server.
+        boolean[] kept = new boolean[matched.length];
+        for (int i = 0; i < matched.length; i++) {
+            Rule rule = rules.get(i);
+            if (toServer && rule.inserts()) {
+                ServerCheck.Effect effect = ServerCheck.effect(rule.filter, flow, ctx);
+                matched[i] = effect != ServerCheck.Effect.NONE;
+                kept[i] = effect == ServerCheck.Effect.REMOVE;
+            } else {
+                matched[i] = rule.filter.matches(flow);
+            }
+        }
         for (int i = 0; i < matched.length; i++) {
             if (matched[i]) headers.remove(rules.get(i).name);
         }
@@ -160,6 +181,10 @@ public final class ModifyHeaders implements HttpFiltersSource {
             if (!matched[i]) continue;
             byte[] value = rules.get(i).value.get();
             if (value.length == 0) continue;
+            if (kept[i]) {
+                check.keptBack(flow.request(), ctx);
+                continue;
+            }
             try {
                 headers.add(rules.get(i).name, new String(value, ISO_8859_1));
             } catch (IllegalArgumentException e) {

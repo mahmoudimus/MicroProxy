@@ -43,12 +43,14 @@ final class CheckMessages {
      * What the service is told of a request.
      *
      * @param path the path and query; empty for a {@code CONNECT}
+     * @param host the server that the request reaches
+     * @param requestedHost the one that it names, if that is another; else null
      * @param headers by lower-case name, the values of one name joined
      * @param size the body's length; -1 when it is not known
      * @param source the client's address, or null
      * @param destination the address the client connected to, or null
      */
-    record Request(String id, String method, String path, String host, String scheme, String protocol, long size,
+    record Request(String id, String method, String path, String host, String requestedHost, String scheme, String protocol, long size,
             Map<String, String> headers, Instant time, InetSocketAddress source, InetSocketAddress destination) {}
 
     /** The {@code CheckRequest} for {@code r}. */
@@ -67,6 +69,9 @@ final class CheckMessages {
         if (r.source() != null) attributes.message(1, peer(r.source()));
         if (r.destination() != null) attributes.message(2, peer(r.destination()));
         attributes.message(4, new Writer().message(1, time).message(2, http));
+        if (r.requestedHost() != null) {
+            attributes.message(10, new Writer().text(1, "requested_host").text(2, r.requestedHost()));
+        }
         return new Writer().message(1, attributes).bytes();
     }
 

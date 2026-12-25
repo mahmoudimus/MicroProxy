@@ -673,6 +673,10 @@ final class ClientConnection implements Runnable {
         String filtersScheme;
         /** What the flow asks for {@link FlowContext#sharedCacheUrl} while the exchange lasts. */
         java.util.function.Function<HttpRequest, String> cacheUrls;
+        /** The server the request was sent to ({@link #reachedAuthority}), once its filters have run. */
+        volatile String goesTo;
+        /** What the flow asks where a request goes while the exchange lasts. */
+        ClientFlowContext.Reached reached;
         /**
          * The authority of the reverse proxy's upstream, when the request goes there: what its target
          * names to an HTTP chained proxy, whatever the {@code Host} says. Null for other requests.
@@ -2999,6 +3003,18 @@ final class ClientConnection implements Runnable {
         HttpFilters filters = NOOP;
         if (server.filtersSource.getClass() != HttpFiltersSourceAdapter.class) {
             HttpRequest original = copy(request);
+            ex.reached = new ClientFlowContext.Reached() {
+                @Override
+                public String authority(HttpRequest r) {
+                    return reachedAuthority(ex, r);
+                }
+
+                @Override
+                public boolean verified(HttpRequest r) {
+                    return namesItsServer(ex, r);
+                }
+            };
+            ex.flow.reached(ex.reached);
             ex.flow.openFilterConfigs();
             RouteTable routes = server.routes;
             // The route as the request arrived, for the filters (a script's filter_config), looked for when asked.
@@ -3450,7 +3466,7 @@ final class ClientConnection implements Runnable {
             LOG.log(Level.WARNING, ex.log + "exchangeEnded threw", e);
         } finally {
             // (The flow may be its connection's, which goes on: it must not keep the exchange.)
-            ex.flow.forgetCacheUrls(ex.cacheUrls);
+            ex.flow.forget(ex.cacheUrls, ex.reached);
         }
         if (!ex.deferRecord) recordExchange(ex);
     }
@@ -3969,6 +3985,7 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, new ProxyFailure.BadRequest("https:// URIs need CONNECT (TLS origination is off)"),
                     true);
         }
+        ex.goesTo = hostAndPort;
         return proxyRequest(ex, hostAndPort, pinned ? !plainSession : isSecureUri(ex.request.uri()));
     }
 
@@ -4137,6 +4154,73 @@ final class ClientConnection implements Runnable {
         }
         // (One that names no server is refused, whatever is stored.)
         return server != null && this.server.destinations.admits(server) ? url : null;
+    }
+
+    /** Whether {@code request} goes where a reverse proxy's operator sends it, whatever it names. */
+    private boolean goesToOperatorsServer(Exchange ex, HttpRequest request) {
+        if (mitmHostAndPort != null || server.reverseProxy == null || ex.goesTo != null) return false;
+        String uri = request.uri();
+        return !ProxyUtils.hasHttpScheme(uri) || uri.equals(ex.originalUri) || keepsOrigin(ex, uri);
+    }
+
+    /** What {@link FlowContext#getServerAuthority} says of {@code request}, or null. */
+    private String reachedAuthority(Exchange ex, HttpRequest request) {
+        // (In a tunnel that the session's server opened, all it reaches is what that server likes.)
+        if (via != null) return null;
+        String sent = ex.goesTo;
+        if (sent != null) return ex.pinned && pinnedServer != null ? null : sent;
+        if (goesToOperatorsServer(ex, request)) {
+            return server.routes != null || server.relay != null ? null : server.reverseProxy.hostAndPort();
+        }
+        String uri = request.uri();
+        boolean chosen = ProxyUtils.hasHttpScheme(uri) && !uri.equals(ex.originalUri);
+        if (mitmHostAndPort == null && ProxyUtils.isCONNECT(request)) {
+            try {
+                return HostAndPort.parse(uri, 443).toString();
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+        }
+        if (mitmHostAndPort == null || chosen) return identifyHostAndPort(request);
+        return pinnedServer != null ? null : mitmHostAndPort;
+    }
+
+    /**
+     * What {@link FlowContext#isServerVerified} says of {@code request}: its URL, as the filters see it, and
+     * its {@code Host} both name the server it goes to.
+     */
+    private boolean namesItsServer(Exchange ex, HttpRequest request) {
+        if (goesToOperatorsServer(ex, request)) return true;
+        String authority = reachedAuthority(ex, request);
+        if (authority == null) return false;
+        String uri = request.uri();
+        if (ProxyUtils.isCONNECT(request)) {
+            // (Inside a session it goes to the session's server, which may open the tunnel wherever it likes. Its
+            // Host says nothing: the target does.)
+            try {
+                return HostConsistency.agrees(HostAndPort.parse(uri, 443).toString(), HostAndPort.parse(authority, 443), false, null);
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+        }
+        String own = ProxyUtils.hasHttpScheme(uri) ? ProxyUtils.parseHostAndPort(uri) : null;
+        List<String> hosts = request.headers().getAll(HttpHeaderNames.HOST);
+        // (Without a Host, a server answers as its default host.)
+        if (hosts.size() > 1 || own == null && (hosts.isEmpty() || hosts.getFirst().isBlank())) return false;
+        // (User information is read differently by different parsers.)
+        if (ProxyUtils.hasUserInfo(uri, hosts.isEmpty() ? null : hosts.getFirst())) return false;
+        HostAndPort target;
+        try {
+            target = HostAndPort.parse(authority, 80);
+            if (own != null && !HostConsistency.agrees(HostAndPort.parse(own, ProxyUtils.defaultPort(uri)).toString(),
+                    target, false, null)) {
+                return false;
+            }
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return hosts.isEmpty() || HostConsistency.agrees(hosts.getFirst(), target,
+                transparentSession || flowContext.isTransparentQuic(), null);
     }
 
     /** Whether {@code uri}, which a filter left, is of the server that a reverse proxy's filters were given. */

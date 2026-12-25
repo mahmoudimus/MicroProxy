@@ -204,18 +204,24 @@ public final class ConcurrencyLimiter implements HttpFiltersSource, StatsSource 
 
     /**
      * Keys requests by the host they go to, in one spelling ({@link HostNames}) and without the port: the
-     * {@code CONNECT} target, the absolute URI's host, or the {@code Host} header (inside intercepted sessions).
+     * {@code CONNECT} target, the absolute URI's host, or the {@code Host} header. Inside a session it is the
+     * session's server, whatever the {@code Host} says ({@link FlowContext#getServerAuthority}).
      *
      * @return a function extracting the destination host key
      */
     public static BiFunction<HttpRequest, FlowContext, String> byTargetHost() {
-        return (request, flow) -> targetHost(request);
+        return ConcurrencyLimiter::targetHost;
     }
 
     private static String clientIp(FlowContext flow) {
         InetSocketAddress address = flow.getClientAddress();
         if (address == null) return "unknown";
         return address.getAddress() != null ? address.getAddress().getHostAddress() : address.getHostString();
+    }
+
+    static String targetHost(HttpRequest request, FlowContext flow) {
+        String other = ServerCheck.other(request, flow);
+        return other != null ? host(other) : targetHost(request);
     }
 
     static String targetHost(HttpRequest request) {
@@ -236,6 +242,10 @@ public final class ConcurrencyLimiter implements HttpFiltersSource, StatsSource 
                 authority = request.headers().get(HttpHeaderNames.HOST, "");
             }
         }
+        return host(authority);
+    }
+
+    private static String host(String authority) {
         String host;
         if (authority.startsWith("[")) {
             int close = authority.indexOf(']');

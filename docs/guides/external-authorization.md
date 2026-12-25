@@ -81,6 +81,21 @@ Authorization: Bearer ...
 
 The last line is there because it is in `allowedRequestHeaders`. The body is never sent.
 
+**`X-Forwarded-Host` is the server that the request goes to.** A client can open a session with a server of its own by its address, and
+name another in the `Host` of the requests inside it. The service then gets:
+
+```http
+X-Forwarded-Host: 192.0.2.7:80
+MicroProxy-Requested-Host: shop.example.com
+```
+
+- `MicroProxy-Requested-Host` is what the client wrote in `Host`, and the name in its request target if that is another. It is there only if the client did not
+  name the server that it reaches. Do not decide by it.
+- `X-Forwarded-Host` is `unknown.invalid` if the proxy cannot tell the server: in a tunnel that a session's server opened, and in QUIC inside
+  a CONNECT-UDP flow. Refuse it.
+- A gRPC service gets them as `attributes.request.http.host` and as `requested_host` in `attributes.context_extensions`.
+- `X-Forwarded-Uri` has only the path and the query then, also if the client sent a whole URL.
+
 <details markdown>
 <summary>CONNECT, dot segments and the connection</summary>
 
@@ -134,8 +149,10 @@ it, after a [concurrency limiter](concurrency-limiting.md).
 .cacheTtl(Duration.ofSeconds(30))
 ```
 
-> **Cache only if the answer depends on nothing but these headers.** Requests with the same values get the same answer,
-> whatever their path. An access rule by path would be skipped.
+> **An answer is kept for the server and these headers, not for the method or the path.** `GET /mine` and `DELETE /admin` at the same server get the
+> same answer. Cache only if the service does not look at them.
+
+The server is the one that the request goes to, with its scheme and port.
 
 Set both, or neither. Refusals are kept too, and failures are not. Access that you revoke lasts until the time is up.
 

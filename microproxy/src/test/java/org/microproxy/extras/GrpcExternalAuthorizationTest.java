@@ -154,6 +154,27 @@ class GrpcExternalAuthorizationTest {
         assertEquals("HTTP/1.1", http.get(10));
     }
 
+    /** In a session with one server, for a request that names another. */
+    @Test
+    void theHostIsTheServerThatTheRequestReaches() throws Exception {
+        HttpServer origin = origin();
+        GrpcAuthzPeer service = service();
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withManInTheMiddle(new org.microproxy.tls.CertificateAuthorityMitmManager(
+                org.microproxy.tls.CertificateAuthority.generate("Authz CA"))), authz(service).build());
+        String reached = "127.0.0.1:" + origin.getAddress().getPort();
+        try (java.net.Socket s = new java.net.Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort())) {
+            TestSupport.write(s.getOutputStream(), "CONNECT " + reached + " HTTP/1.1\r\nHost: " + reached + "\r\n\r\n");
+            assertTrue(TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
+            TestSupport.write(s.getOutputStream(), "GET / HTTP/1.1\r\nHost: bank.test\r\n\r\n");
+            assertTrue(TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
+        }
+        assertEquals(2, service.calls.size());
+        assertNull(map(service.calls.get(0).request(), 1).get(10), "it names its server");
+        Map<Object, Object> attributes = map(service.calls.get(1).request(), 1);
+        assertEquals(reached, map(attributes, 4, 2).get(5));
+        assertEquals(Map.of(1, "requested_host", 2, "bank.test"), attributes.get(10));
+    }
+
     @Test
     void aConnectHasNoPath() throws Exception {
         GrpcAuthzPeer service = service();

@@ -42,6 +42,7 @@ public final class MapRemote implements HttpFiltersSource {
 
     private final List<Rule> rules;
     private final int maxBodySize;
+    private final ServerCheck check = new ServerCheck("map_remote");
 
     private MapRemote(List<Rule> rules, int maxBodySize) {
         this.rules = List.copyOf(rules);
@@ -129,7 +130,7 @@ public final class MapRemote implements HttpFiltersSource {
             if (!(httpObject instanceof HttpRequest r)) return null;
             request = r;
             for (Rule rule : rules) {
-                if (!rule.filter().matches(flow(null))) continue;
+                if (!rule.filter().forServer().matches(flow(null))) continue;
                 String url = Specs.url(r, ctx);
                 String mapped = rule.pattern().matcher(url).replaceAll(rule.replacement());
                 if (mapped.equals(url)) continue;
@@ -139,6 +140,15 @@ public final class MapRemote implements HttpFiltersSource {
                     LOG.log(Level.WARNING, "map_remote: ignoring " + HttpLogger.loggedUrl(mapped) + " (from "
                             + HttpLogger.loggedUrl(url) + "): not an absolute http(s) URL");
                     continue;
+                }
+                if (!ServerCheck.verified(r, ctx)) {
+                    // (The client may not be allowed to reach the server it names, and so not what stands in for it.)
+                    String reached = ServerCheck.serverUrl(r, ctx);
+                    if (reached == null || !rule.pattern().matcher(reached).find()
+                            || !ServerCheck.matchesServer(rule.filter().forServer(), r, ctx)) {
+                        check.keptBack(r, ctx);
+                        continue;
+                    }
                 }
                 setUrl(r, mapped);
             }

@@ -58,6 +58,11 @@ public final class RewriteRules implements HttpFiltersSource {
         this.maxBodySize = maxBodySize;
     }
 
+    /** The rules' URLs that may be another server's ({@link LooseServerRules}). */
+    List<String> looseUrls() {
+        return rules.stream().map(Rule::looseUrl).filter(java.util.Objects::nonNull).toList();
+    }
+
     /**
      * Starts a builder with the default settings.
      *
@@ -66,6 +71,8 @@ public final class RewriteRules implements HttpFiltersSource {
     public static Builder builder() {
         return new Builder();
     }
+
+    private static final ServerCheck CHECK = new ServerCheck("RewriteRules");
 
     @Override
     public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
@@ -80,7 +87,7 @@ public final class RewriteRules implements HttpFiltersSource {
                 matched.add(rule);
             }
         }
-        return matched.isEmpty() ? null : new Filters(matched, maxBodySize);
+        return matched.isEmpty() ? null : new Filters(matched, maxBodySize, flowContext);
     }
 
     /**
@@ -107,8 +114,10 @@ public final class RewriteRules implements HttpFiltersSource {
         private final List<Rule> rules;
         private final int maxBodySize;
         private final boolean editsBody;
+        private final FlowContext ctx;
 
-        Filters(List<Rule> rules, int maxBodySize) {
+        Filters(List<Rule> rules, int maxBodySize, FlowContext ctx) {
+            this.ctx = ctx;
             this.rules = rules;
             this.maxBodySize = maxBodySize;
             this.editsBody = rules.stream().anyMatch(r -> !r.bodyEdits.isEmpty());
@@ -118,7 +127,11 @@ public final class RewriteRules implements HttpFiltersSource {
         public HttpResponse clientToProxyRequest(HttpObject httpObject) {
             if (httpObject instanceof HttpRequest request) {
                 for (Rule rule : rules) {
-                    rule.requestHeaderEdits.forEach(edit -> edit.apply(request.headers()));
+                    if (rule.requestHeaderEdits.isEmpty()) continue;
+                    // What a rule for a server sets is only for that server; what it removes is removed in any case.
+                    boolean forServer = ServerCheck.verified(request, ctx) || rule.matchesServer(request, ctx);
+                    if (!forServer && rule.setsRequestHeader) CHECK.keptBack(request, ctx);
+                    rule.requestHeaderEdits.forEach(edit -> edit.apply(request.headers(), forServer));
                 }
                 if (editsBody) {
                     // Keep the server from picking a coding (dcb, ...) we could not rewrite.
@@ -164,13 +177,23 @@ public final class RewriteRules implements HttpFiltersSource {
     public static final class Rule {
         private final Pattern url;
         private boolean ignoreQuery;
+        /** What {@link #prefix(String)} was given, or null. */
+        private String prefix;
         private Set<String> methods = Set.of();
         private final List<UnaryOperator<String>> bodyEdits = new ArrayList<>();
-        private final List<HeaderEdit> requestHeaderEdits = new ArrayList<>();
+        private final List<RequestHeaderEdit> requestHeaderEdits = new ArrayList<>();
+        private boolean setsRequestHeader;
         private final List<HeaderEdit> responseHeaderEdits = new ArrayList<>();
 
         private Rule(Pattern url) {
             this.url = url;
+        }
+
+        /** Its URL, if it sets a request header, and the URL may be another server's than the one that it has. */
+        private String looseUrl() {
+            if (!setsRequestHeader) return null;
+            if (prefix != null) return prefix.indexOf('/', prefix.indexOf("://") + 3) > 0 && prefix.contains("://") ? null : prefix;
+            return ServerNames.wholeUrlHost("^" + url.pattern() + "$") ? null : url.pattern();
         }
 
         /**
@@ -190,7 +213,9 @@ public final class RewriteRules implements HttpFiltersSource {
          * @return a rule matching the literal URL prefix
          */
         public static Rule prefix(String prefix) {
-            return new Rule(Pattern.compile(Pattern.quote(prefix) + ".*"));
+            Rule rule = new Rule(Pattern.compile(Pattern.quote(prefix) + ".*"));
+            rule.prefix = prefix;
+            return rule;
         }
 
         /**
@@ -247,7 +272,11 @@ public final class RewriteRules implements HttpFiltersSource {
          * @return this rule
          */
         public Rule setRequestHeader(String name, String value) {
-            requestHeaderEdits.add(headers -> headers.set(name, value));
+            requestHeaderEdits.add((headers, forServer) -> {
+                if (forServer) headers.set(name, value);
+                else headers.remove(name);
+            });
+            setsRequestHeader = true;
             return this;
         }
 
@@ -258,7 +287,7 @@ public final class RewriteRules implements HttpFiltersSource {
          * @return this rule
          */
         public Rule removeRequestHeader(String name) {
-            requestHeaderEdits.add(headers -> headers.remove(name));
+            requestHeaderEdits.add((headers, forServer) -> headers.remove(name));
             return this;
         }
 
@@ -285,6 +314,13 @@ public final class RewriteRules implements HttpFiltersSource {
             return this;
         }
 
+        /** Whether the rule matches the request under the name of the server that it reaches. */
+        boolean matchesServer(HttpRequest request, FlowContext ctx) {
+            String url = ServerCheck.serverUrl(request, ctx);
+            return url != null && (matches(request.method(), url)
+                    || matches(request.method(), FlowFilter.normalizedUrl(url)));
+        }
+
         boolean matches(HttpMethod method, String absoluteUrl) {
             if (!methods.isEmpty() && !methods.contains(method.name())) return false;
             String candidate = absoluteUrl;
@@ -293,6 +329,12 @@ public final class RewriteRules implements HttpFiltersSource {
                 if (q >= 0) candidate = candidate.substring(0, q);
             }
             return url.matcher(candidate).matches();
+        }
+
+        /** {@code forServer}: whether the request reaches the server the rule is for. */
+        @FunctionalInterface
+        private interface RequestHeaderEdit {
+            void apply(HttpHeaders headers, boolean forServer);
         }
 
         @FunctionalInterface

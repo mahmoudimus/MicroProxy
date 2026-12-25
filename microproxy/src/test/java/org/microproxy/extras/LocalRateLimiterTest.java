@@ -79,7 +79,12 @@ class LocalRateLimiterTest {
 
     private static FlowContext flow(String ip) throws Exception {
         InetSocketAddress address = new InetSocketAddress(InetAddress.getByName(ip), 40000);
-        return new FlowContext(1, () -> address, () -> null, new ClientDetails());
+        return new FlowContext(1, () -> address, () -> null, new ClientDetails()) {
+            @Override
+            public boolean isServerVerified(HttpRequest request) {
+                return true; // (There is no session.)
+            }
+        };
     }
 
     @Test

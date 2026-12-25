@@ -156,7 +156,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `ext_authz_failure_mode_allow` | let requests through when the service times out or fails | `false` |
 | `ext_authz_allowed_headers` | client request headers sent to the service, comma-separated | none |
 | `ext_authz_allowed_upstream_headers` | headers of a `200` answer set on the request, comma-separated | none |
-| `ext_authz_cache_key_headers` | cache answers keyed by these request headers alone (needs `ext_authz_cache_ttl`) | none |
+| `ext_authz_cache_key_headers` | cache answers by server and these request headers, **not by method or path** (needs `ext_authz_cache_ttl`) | none |
 | `ext_authz_cache_ttl` | milliseconds a cached answer is used | `0` (no cache) |
 | `ext_authz_cache_max_entries` | answers cached at most | `10000` |
 | `pool_idle_timeout` | seconds before idle pooled connections close | none |

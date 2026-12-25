@@ -454,7 +454,12 @@ class ConcurrencyLimiterTest {
 
     private static FlowContext flow(long id) {
         InetSocketAddress address = new InetSocketAddress(TestSupport.LOOPBACK, 40000);
-        return new FlowContext(id, () -> address, () -> null, new ClientDetails());
+        return new FlowContext(id, () -> address, () -> null, new ClientDetails()) {
+            @Override
+            public boolean isServerVerified(HttpRequest request) {
+                return true; // (There is no session.)
+            }
+        };
     }
 
     private static Socket open(InetSocketAddress proxy) throws Exception {

@@ -407,7 +407,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         checkRoutes(b);
         checkSingleUserCache(b);
         this.otherUsers = otherUsers(b) != null;
-        this.routesBeyondUrl = routesByHeader(b)
+        this.routesBeyondUrl = routesByHeader(b) || routesByScheme(b)
                 || b.relay != null && (routesByMore(b.relay) || restrictsAccess(b.relay));
         if (b.connectUdp && (b.reverseProxy != null || b.reverseRoutes != null)) {
             throw new IllegalStateException("CONNECT-UDP (withConnectUdp, --masque, masque) is served by a forward proxy,"
@@ -799,8 +799,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " with the HTTP cache (withHttpCache), which answers before routing and from entries keyed on"
                     + " the URL: one cluster's response could answer a request for another");
         }
-        if (caches(b) && (!b.trustedProxies.all() || b.http3)
-                && b.reverseRoutes.routes().stream().anyMatch(r -> r.scheme().isPresent())) {
+        if (caches(b) && routesByScheme(b)) {
             throw new IllegalStateException("a route by scheme (ReverseRoutes.RouteBuilder.scheme, scheme: in "
                     + RouteSettings.ROUTE_NAMES + ") cannot be combined with the HTTP cache (withHttpCache) and trusted"
                     + " proxies (withTrustedProxies) or HTTP/3 (withHttp3): the cache answers before routing, and"
@@ -822,6 +821,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     : "needs the http2-codec module (io.github.mahmoudimus:http2-codec) on the class path; add its"
                             + " jar to the class path or use the microproxy-starlark -all jar, which bundles it"));
         }
+    }
+
+    /** Whether a route goes by a client's scheme that the URL the filters see does not have: a hop's word, or HTTP/3's. */
+    private static boolean routesByScheme(DefaultHttpProxyServerBootstrap b) {
+        return b.reverseRoutes != null && (!b.trustedProxies.all() || b.http3)
+                && b.reverseRoutes.routes().stream().anyMatch(r -> r.scheme().isPresent());
     }
 
     private static boolean routesByHeader(DefaultHttpProxyServerBootstrap b) {
@@ -1258,6 +1263,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " --proxy-protocol-trusted-sources (proxy_protocol_trusted_sources, withProxyProtocolTrustedSources)",
                     name, AdminServer.hostPort(boundAddress));
         }
+        for (String rule : org.microproxy.extras.LooseServerRules.of(filtersSource)) LOG.log(Level.WARNING, name + " " + rule);
         try {
             // Before the proxy is ready and accepts: a relay is not ready without its tunnel port.
             startTunnel();

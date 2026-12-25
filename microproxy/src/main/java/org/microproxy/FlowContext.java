@@ -663,6 +663,38 @@ public class FlowContext {
     }
 
     /**
+     * The server, as {@code host:port}, that {@code request}, this exchange's, goes to: in an opened
+     * session (a {@code CONNECT}, SOCKS, a transparent client) the one it was opened to, whatever the
+     * request's {@code Host} says; else the one its URL names, or a reverse proxy's upstream. A filter
+     * that gave the request an absolute URI of its own sends it to that one.
+     *
+     * <p>Empty where that is not known: inside a tunnel that a session's server opened, in QUIC inside a
+     * CONNECT-UDP flow, and for a reverse proxy that picks its server later, by routes or a relay.
+     *
+     * @param request the exchange's request, as the filters before left it
+     * @return the server, or empty if it is not known
+     */
+    public Optional<String> getServerAuthority(HttpRequest request) {
+        return root != this ? root.getServerAuthority(request) : Optional.empty();
+    }
+
+    /**
+     * Whether {@code request}, this exchange's, names the server it goes to ({@link #getServerAuthority}),
+     * in its URL and in its {@code Host}, or goes to a server that a reverse proxy's operator chose.
+     *
+     * <p>If not, a client named one server and reaches another, such as its own: it opened a session with
+     * an IP address and sends any {@code Host} it likes. What a filter knows of the named server, such as
+     * a token or a cookie, must not be sent then, and nothing the server answers be kept for that name.
+     * False, too, where it cannot be told.
+     *
+     * @param request the exchange's request, as the filters before left it
+     * @return whether the server is the one that the request names
+     */
+    public boolean isServerVerified(HttpRequest request) {
+        return root != this && root.isServerVerified(request);
+    }
+
+    /**
      * Whether the proxy may serve more people than one: it listens beyond loopback and asks for no login,
      * its login has not exactly one user, or it gets the requests of others from a relay or a load
      * balancer. What a filter keeps of one user's must not go to another then.
