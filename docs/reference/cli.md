@@ -11,7 +11,7 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 
 | Flag | Meaning | Property |
 |---|---|---|
-| `--config <file>` | properties file (docs/reference/properties.md); flags override it |  |
+| `--config <file>` | one properties file (docs/reference/properties.md); flags override it |  |
 | `--port <port>` | listen port (default 8080) | `port` |
 | `--address <host:port>` | listen address | `address` |
 | `--server` | listen on all interfaces, not just loopback | `allow_local_only=false` |

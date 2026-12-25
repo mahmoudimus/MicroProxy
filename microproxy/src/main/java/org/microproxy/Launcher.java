@@ -66,7 +66,7 @@ public final class Launcher {
     private static final String USAGE = """
             Usage: java -jar microproxy.jar [options]
 
-              --config <file>              properties file (docs/reference/properties.md); flags override it
+              --config <file>              one properties file (docs/reference/properties.md); flags override it
               --port <port>                listen port (default 8080)
               --address <host:port>        listen address
               --server                     listen on all interfaces, not just loopback
@@ -876,6 +876,7 @@ public final class Launcher {
         TunnelSettings.Sources tunnel = new TunnelSettings.Sources();
         // So are a reverse proxy's clusters and routes.
         RouteSettings routes = new RouteSettings();
+        String configFile = null;
         if (queue.contains("--config")) {
             List<String> all = List.copyOf(queue);
             int i = all.indexOf("--config");
@@ -893,7 +894,15 @@ public final class Launcher {
                     console.print(usage);
                     return null;
                 }
-                case "--config" -> value(queue, arg);
+                case "--config" -> {
+                    String file = value(queue, arg);
+                    // Either file alone would silently drop what the other sets, a login for one
+                    if (configFile != null) {
+                        throw new IllegalArgumentException("--config was given twice, " + configFile + " and " + file
+                                + ": put all settings in one file");
+                    }
+                    configFile = file;
+                }
                 case "--port" -> bootstrap.withPort(intValue(queue, arg));
                 case "--address" -> {
                     String[] parts = value(queue, arg).split(":(?=[0-9]+$)");
