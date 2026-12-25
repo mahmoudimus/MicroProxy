@@ -1723,10 +1723,10 @@ public interface HttpProxyServerBootstrap {
      * close_notify}) while its request waits for the server's response still gets that response.
      *
      * <p>Off by default. A client that exits or gives up ends its connection in the same way, and
-     * the proxy cannot tell the two apart. So once a request has waited for a second or two, the
-     * client's end also ends the request to the server, which would otherwise go on for as long as
-     * the server takes, or until the idle timeout. An answer that comes sooner is sent. Turn this on
-     * for clients that shut down their output after a request and then wait for a slow answer, such
+     * the proxy cannot tell the two apart. So once a request has waited for a second or two, for the
+     * response or for more of it, the client's end also ends the request to the server, which would
+     * otherwise go on for as long as the server takes, or until the idle timeout. An answer that comes sooner is sent. Turn this on
+     * for clients that shut down their output after a request and then wait for a slow answer, or one with pauses, such
      * as {@code printf ... | nc}. A connection that the client resets still ends its request, unless
      * it uses TLS 1.2 or older: there the proxy could write no answer once it has read the client's
      * {@code close_notify}. So with this on it does not read such clients while their requests wait,

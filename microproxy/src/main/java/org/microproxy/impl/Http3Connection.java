@@ -413,7 +413,7 @@ final class Http3Connection extends Http3Endpoint {
                 charge(stream, -n);
             }
         };
-        reader.onResetHere = () -> stream.endedByProxy = true;
+        reader.onResetHere = stream::endedHere;
         reader.onResetDone = stream::tellEnded;
         // (Not a tunnel's: its client closed it as a socket is closed, and what it sent may be on its way.)
         reader.stopCancels = () -> !stream.tunnelOpen && !stream.responseEnded();
@@ -688,7 +688,8 @@ final class Http3Connection extends Http3Endpoint {
         // A reset that ends an open tunnel is how tunnels end, not a request given up on.
         boolean tunnel = s.tunnelOpen;
         LOG.log(Level.DEBUG, s.logPrefix() + (tunnel ? "client ended the tunnel with a reset" : "client reset the stream"));
-        if (!tunnel) {
+        // (Nor is it on the record if the proxy had ended the stream, or begun to close the connection.)
+        if (!tunnel && s.endedBy() == EndedBy.Side.PEER) {
             s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_REMOTE_RESET);
             s.flowContext().defaultResponseCodeDetails("downstream_remote_reset");
         }
@@ -847,6 +848,7 @@ final class Http3Connection extends Http3Endpoint {
      * caller then closes the connection.
      */
     void drainTimedOut(String details) {
+        closingItself();
         List<Http3StreamChannel> open;
         stateLock.lock();
         try {
@@ -891,12 +893,24 @@ final class Http3Connection extends Http3Endpoint {
         }
     }
 
-    /** The proxy closes the client connection ({@link #closed()}), not the client; set before {@link #closed}. */
-    private volatile boolean byProxy;
+    private final EndedBy endedBy = new EndedBy(this::quicEndedBy);
 
-    /** Whether it was the proxy that closed the client connection: its streams ended by that. */
-    boolean byProxy() {
-        return byProxy;
+    /**
+     * Who ended the connection; null while it is open. The client, from when QUIC has received that, though this
+     * connection's threads find it only later: what the proxy does meanwhile comes after it. The proxy, if it closes
+     * the connection, or QUIC does for an error it found, the client's or its own.
+     */
+    @Override
+    EndedBy.Side endedBy() {
+        return endedBy.get();
+    }
+
+    private EndedBy.Side quicEndedBy() {
+        ConnectionError reason = quic.closeReason();
+        return reason == null ? null : switch (reason.kind()) {
+            case CONNECTION_CLOSED, APPLICATION_CLOSED, RESET, TIMED_OUT -> EndedBy.Side.PEER;
+            case TRANSPORT_ERROR, LOCALLY_CLOSED, VERSION_MISMATCH -> EndedBy.Side.PROXY;
+        };
     }
 
     /** {@link #closed()}, by the proxy. */
@@ -908,7 +922,7 @@ final class Http3Connection extends Http3Endpoint {
     /** An error of the client's too is answered by the proxy closing the connection, as over HTTP/2. */
     @Override
     void closingItself() {
-        if (!closed) byProxy = true;
+        endedBy.by(EndedBy.Side.PROXY);
     }
 
     /**
@@ -917,6 +931,8 @@ final class Http3Connection extends Http3Endpoint {
      */
     @Override
     void closed() {
+        if (endedBy() == EndedBy.Side.PEER) ClientConnection.clientEndRead();
+        closingItself(); // (if QUIC has not ended it)
         super.closed();
         if (!shutDown.compareAndSet(false, true)) return;
         udpFlowsEnded();

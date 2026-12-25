@@ -369,7 +369,7 @@ class Http2ChainedProxyConnectFailureTest {
     // -------------------------------------------------------------------------------------------
 
     @Test
-    void theProxyAbortingWhileTheConnectIsPendingStaysOther() throws Exception {
+    void theProxyAbortingWhileTheConnectIsPendingIsNoFailureOfTheChainedProxys() throws Exception {
         CountDownLatch asked = new CountDownLatch(1);
         CountDownLatch done = new CountDownLatch(1);
         Fake fake = new Fake((n, id, s, out) -> {
@@ -384,9 +384,9 @@ class Http2ChainedProxyConnectFailureTest {
         assertTrue(asked.await(10, TimeUnit.SECONDS), "the chained proxy got the CONNECT");
         // The proxy closes its connections: its doing, not the chained proxy's.
         server.abort();
-        TestSupport.eventually("the attempt to fail", () -> !proxyFailures.isEmpty());
-        Throwable cause = proxyFailures.getLast();
-        assertFalse(cause instanceof ChainedProxyConnectException, String.valueOf(cause));
-        assertEquals(Reason.OTHER, Reason.of(cause));
+        FlowRecord record = flows.await(FlowRecord.Kind.TUNNEL);
+        assertEquals("downstream_local_disconnect", record.responseCodeDetails());
+        assertTrue(record.failure().isEmpty(), String.valueOf(record.failure()));
+        assertEquals(List.of(), proxyFailures, "the chained proxy is not told");
     }
 }

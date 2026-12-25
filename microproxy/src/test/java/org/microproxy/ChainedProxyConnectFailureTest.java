@@ -1,7 +1,6 @@
 package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -244,17 +243,18 @@ class ChainedProxyConnectFailureTest {
                 proxyFailures.add(cause);
             }
         };
-        HttpProxyServer server = TestBootstrap.bootstrap().withPort(0).withChainProxyManager(always(proxy)).start();
+        HttpProxyServer server = TestBootstrap.bootstrap().withPort(0).withChainProxyManager(always(proxy))
+                .plusActivityTracker(flows).start();
         Socket client = open(server.getListenAddress());
         closeables.add(client);
         TestSupport.write(client.getOutputStream(), "CONNECT origin.test:443 HTTP/1.1\r\nHost: origin.test:443\r\n\r\n");
         assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS), "the chained proxy got the CONNECT");
         // The proxy closes the socket it is reading the answer from: its own doing, not the chained proxy's.
         server.abort();
-        TestSupport.eventually("the attempt to fail", () -> !proxyFailures.isEmpty());
-        Throwable cause = proxyFailures.getLast();
-        assertFalse(cause instanceof ChainedProxyConnectException, String.valueOf(cause));
-        assertEquals(Reason.OTHER, Reason.of(cause));
+        FlowRecord record = flows.await(FlowRecord.Kind.TUNNEL);
+        assertEquals("downstream_local_disconnect", record.responseCodeDetails());
+        assertTrue(record.failure().isEmpty(), String.valueOf(record.failure()));
+        assertEquals(List.of(), proxyFailures, "the chained proxy is not told");
     }
 
     @Test

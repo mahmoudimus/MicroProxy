@@ -151,7 +151,10 @@ public interface HttpFilters {
         return false;
     }
 
-    /** Called when the server did not respond within the idle timeout. */
+    /**
+     * Called when the server did not respond within the idle timeout. Not called if the client had
+     * left before, or the proxy had closed the client's connection.
+     */
     default void serverToProxyResponseTimedOut() {}
 
     /**
@@ -416,7 +419,8 @@ public interface HttpFilters {
     default void proxyToServerConnectionSSLHandshakeStarted() {}
 
     /**
-     * Called when an upstream connection attempt fails.
+     * Called when an upstream connection attempt fails, also when that is nobody's fault: the client
+     * has left, or the proxy stops.
      */
     default void proxyToServerConnectionFailed() {}
 

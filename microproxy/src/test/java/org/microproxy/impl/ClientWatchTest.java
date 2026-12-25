@@ -37,7 +37,7 @@ class ClientWatchTest {
         accepted = listener.accept();
         accepted.setSoTimeout(12_345);
         in = new ByteReader(accepted.getInputStream(), new BufferPool(1024, 1));
-        watch = new ClientWatch(accepted, in, false);
+        watch = new ClientWatch(accepted, in, false, new EndedBy(() -> null));
     }
 
     @AfterEach
@@ -66,6 +66,27 @@ class ClientWatchTest {
         read.set(true);
         watch.look(after + ClientWatch.AFTER_NANOS);
         assertTrue(watch.reading());
+        assertNull(watch.end());
+    }
+
+    /** The parts of a long response are waited for one by one: only a pause that is long itself has the client watched. */
+    @Test
+    void eachWaitIsTimedAnew() {
+        AtomicBoolean asked = new AtomicBoolean();
+        long first = System.nanoTime();
+        for (int i = 0; i < 5; i++) {
+            watch.begin(() -> true, () -> { });
+            assertNull(watch.end());
+        }
+        while (System.nanoTime() - first < 50_000_000) Thread.onSpinWait();
+        long last = System.nanoTime();
+        watch.begin(() -> {
+            asked.set(true);
+            return true;
+        }, () -> { });
+        // (Long enough for the first of them, but not for this one.)
+        watch.look(last + ClientWatch.AFTER_NANOS - 1);
+        if (System.nanoTime() - last < ClientWatch.AFTER_NANOS) assertFalse(asked.get(), "counted from an earlier wait");
         assertNull(watch.end());
     }
 
@@ -149,7 +170,7 @@ class ClientWatchTest {
     void anErrorInOneWaitLeavesTheOthersWatched() throws Exception {
         CountDownLatch thrown = new CountDownLatch(1);
         try (Socket other = new Socket()) {
-            ClientWatch bad = new ClientWatch(other, in, false);
+            ClientWatch bad = new ClientWatch(other, in, false, new EndedBy(() -> null));
             bad.begin(() -> {
                 thrown.countDown();
                 throw new AssertionError("a test's");
@@ -258,7 +279,7 @@ class ClientWatchTest {
     }
 
     private void meets(int i, Starts starts) throws Exception {
-        ClientWatch w = new ClientWatch(accepted, in, false);
+        ClientWatch w = new ClientWatch(accepted, in, false, new EndedBy(() -> null));
         java.util.concurrent.Semaphore gone = new java.util.concurrent.Semaphore(0);
         java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(2);
         Thread ending = Thread.ofPlatform().start(() -> {

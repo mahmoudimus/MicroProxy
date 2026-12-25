@@ -70,7 +70,9 @@ final class Http1ClientChannel implements ClientChannel {
     private DeadlineInput records;
     /** Notices that the client leaves while an exchange waits; null until one has. */
     private volatile ClientWatch watch;
-    /** The proxy closes the socket ({@link #closing()}). */
+    /** Who ended the connection, or the stream it runs in. */
+    private final EndedBy endedBy = new EndedBy(this::carrierEndedBy);
+    /** The proxy closes the socket ({@link #closing()}), whoever ended the connection. */
     private volatile boolean closing;
     private OutputStream out;
     private HttpCodec.HttpWriter writer;
@@ -403,8 +405,34 @@ final class Http1ClientChannel implements ClientChannel {
         Tls.closeSoon(socket);
     }
 
+    @Override
+    public boolean endedByProxy() {
+        return endedBy.get() == EndedBy.Side.PROXY;
+    }
+
+    private EndedBy.Side carrierEndedBy() {
+        return Tls.carrierEndedBy(socket);
+    }
+
+    @Override
+    public void clientFailing(IOException e) {
+        endedBy.by(ends(e) ? EndedBy.Side.PEER : EndedBy.Side.PROXY);
+        ClientConnection.clientEndRead();
+    }
+
+    /** Whether {@code e} is the end of the connection, not what the client sent, or did not send in time. */
+    private static boolean ends(IOException e) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof HttpParseException || t instanceof RequestDecodeException || t instanceof SocketTimeoutException) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** The proxy is about to close the socket: a read that fails for it is not the client's leaving. */
     void closing() {
+        endedBy.by(EndedBy.Side.PROXY);
         closing = true;
         ClientWatch w = watch;
         if (w != null) w.closing();
@@ -630,7 +658,9 @@ final class Http1ClientChannel implements ClientChannel {
             over = gone.await(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new InterruptedIOException("interrupted while waiting to retry");
+            // (The proxy's stop interrupts too, and may do so before the wait is told of the close.)
+            if (!closing) throw new InterruptedIOException("interrupted while waiting to retry");
+            over = true;
         } finally {
             left = watch.end();
         }
@@ -656,7 +686,7 @@ final class Http1ClientChannel implements ClientChannel {
     ClientWatch watch() {
         ClientWatch w = watch;
         if (w == null) {
-            watch = w = new ClientWatch(socket, in, server.halfClosedClients);
+            watch = w = new ClientWatch(socket, in, server.halfClosedClients, endedBy);
             if (closing) w.closing();
             StreamSocket.Stream stream = Tls.carrier(socket);
             if (stream != null) {
@@ -962,6 +992,7 @@ final class Http1ClientChannel implements ClientChannel {
 
     @Override
     public void reject(HttpResponseStatus status) {
+        endedBy.by(EndedBy.Side.PROXY); // (before the client can close for it)
         FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1, status, status.reasonPhrase());
         HttpUtil.setKeepAlive(response, false);
         try {
@@ -1005,6 +1036,7 @@ final class Http1ClientChannel implements ClientChannel {
      * @return the deadline ({@link System#nanoTime()}) by which draining must finish
      */
     long beginLingeringClose() {
+        endedBy.by(EndedBy.Side.PROXY); // (before the client can close for it)
         long lingerMillis = LINGER_MILLIS;
         java.time.Duration idle = server.getIdleConnectionTimeout();
         if (idle != null && !idle.isZero() && !idle.isNegative()) lingerMillis = Math.min(lingerMillis, idle.toMillis());

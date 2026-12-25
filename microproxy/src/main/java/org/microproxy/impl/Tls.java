@@ -449,8 +449,13 @@ final class Tls {
      * ended, or whose connection it did: what its reads fail with is not the peer's doing.
      */
     static boolean endedByProxy(Socket socket) {
+        return carrierEndedBy(socket) == EndedBy.Side.PROXY;
+    }
+
+    /** Who ended the stream {@code socket} runs in; null while nobody has, or if it runs in none. */
+    static EndedBy.Side carrierEndedBy(Socket socket) {
         StreamSocket.Stream stream = carrier(socket);
-        return stream != null && stream.endedByProxy();
+        return stream == null ? null : stream.endedBy();
     }
 
     /** The stream {@code socket} runs in, under any TLS, or null if in none. */

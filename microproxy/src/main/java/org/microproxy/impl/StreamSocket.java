@@ -52,11 +52,16 @@ final class StreamSocket extends Socket {
         void cutTunnel();
 
         /**
-         * Whether the proxy ended the stream (a reset of its own), or the connection that carries
-         * it, rather than the client. Known before reads fail for it. False where nobody asks.
+         * Who ended the stream (the proxy, by a reset of its own), or the connection that carries it. Known before
+         * reads fail for it. Null while nobody has, and where nobody asks.
          */
+        default EndedBy.Side endedBy() {
+            return null;
+        }
+
+        /** Whether that was the proxy. */
         default boolean endedByProxy() {
-            return false;
+            return endedBy() == EndedBy.Side.PROXY;
         }
 
         /**

@@ -188,8 +188,9 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         return (int) Math.min(Integer.MAX_VALUE, Math.max(1, millis));
     }
 
-    /** Marks the stream reset; holds stateLock. */
-    void markReset(IOException cause) {
+    /** Marks the stream reset, which {@code by} did; holds stateLock. */
+    void markReset(IOException cause, EndedBy.Side by) {
+        endedBy.by(by);
         reset = true;
         resetCause = cause;
         changed.signalAll();
@@ -203,18 +204,26 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         return drained;
     }
 
-    /** {@link #markReset} by the proxy, of its own accord. */
+    /** {@link #markReset} by the proxy, of its own accord, unless the connection had ended before. */
     void resetHere(IOException cause) {
-        endedByProxy = true;
-        markReset(cause);
+        markReset(cause, EndedBy.Side.PROXY);
     }
 
-    /** The proxy reset the stream, or closed its connection; set before its reads fail. */
-    private volatile boolean endedByProxy;
+    /** Who ended the stream, or its connection. */
+    final EndedBy endedBy = new EndedBy(this::connectionEndedBy);
+
+    private EndedBy.Side connectionEndedBy() {
+        return connection.endedBy();
+    }
+
+    @Override
+    public EndedBy.Side endedBy() {
+        return endedBy.get();
+    }
 
     @Override
     public boolean endedByProxy() {
-        return endedByProxy;
+        return endedBy() == EndedBy.Side.PROXY;
     }
 
     private final StreamSocket.Told told = new StreamSocket.Told();
@@ -229,7 +238,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
      * stateLock, but where the stream's own thread is done: nothing runs in the stream then.
      */
     void tellEnded() {
-        if (endedByProxy) told.tell();
+        if (endedByProxy()) told.tell();
     }
 
     /** What the exchange's waits and writes fail with once the stream is reset. */
