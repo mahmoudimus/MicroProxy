@@ -39,6 +39,9 @@ is blocked or intercepted.
 | cannot be looked up, as DNS does not answer | fails | fails |
 
 - **It never falls back to unvalidated DNS.** Removing the signatures does not make a signed zone pass as unsigned.
+- **IPv4 and IPv6 addresses are both looked up**, so that the proxy can
+  [try them all](upstream-resilience.md#names-with-several-addresses). If the IPv6 answer is bogus or missing, the IPv4
+  addresses are used. With `--no-happy-eyeballs`, IPv6 is asked for only when there is no IPv4 address.
 - **An unsigned zone is as open to forgery as before.** `builder().policy(Policy.REQUIRE_SECURE)` refuses those names, and
   many sites are not signed.
 - **It does not say who may be reached.** The owner of a signed zone can point a name at an internal address. The

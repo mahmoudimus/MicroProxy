@@ -149,7 +149,7 @@ final class TunnelAgent implements TunnelService {
         this.healthyAfterNanos = healthyAfter.toNanos();
         this.keepalive = Objects.requireNonNull(keepalive, "keepalive");
         this.pingAckTimeout = Objects.requireNonNull(pingAckTimeout, "pingAckTimeout");
-        this.dialer = new TunnelDialer(options);
+        this.dialer = new TunnelDialer(options, server.happyEyeballs.separate());
         this.relays = options.relays().stream().map(TunnelDialer.Relay::of).toList();
         // One backend: every tunnel it serves counts in that backend's stats.
         server.stats.reverseTunnels.agent(new ProtocolStats.ReverseTunnels.Live() {
@@ -382,13 +382,12 @@ final class TunnelAgent implements TunnelService {
         } catch (IllegalArgumentException e) {
             throw new UnsendableException(e.getMessage());
         }
-        // The TCP socket under the TLS one: closing it ends a dial or a handshake at once.
-        Socket[] plain = new Socket[1];
+        // The TCP sockets, one for each address tried, and under the TLS one: closing them ends a dial or a handshake at once.
+        DialingSockets plain = new DialingSockets(dialingSockets);
         Socket socket = null;
         try {
             socket = dialer.dial(relay, server.getConnectTimeout(), server.tlsHandshakeTimeout, s -> {
-                plain[0] = s;
-                dialingSockets.add(s);
+                plain.add(s);
                 if (!dialing()) Tls.closeQuietly(s); // stopped meanwhile: no new tunnel
             });
             if (!dialing()) throw new IOException("the agent is stopping");
@@ -403,7 +402,7 @@ final class TunnelAgent implements TunnelService {
                         server.name, relay);
             }
             // (In all, as over HTTP/2: an answer that comes a byte at a time has no more time.)
-            try (Tls.TimeLimit limit = new Tls.TimeLimit(plain[0], nanos)) {
+            try (Tls.TimeLimit limit = new Tls.TimeLimit(() -> plain.forEach(Tls::cut), nanos)) {
                 try {
                     TunnelHandshake.writeRequest(socket.getOutputStream(), relay.hostHeader(), relay.path(),
                             options.backend(), token, options.instance());
@@ -416,10 +415,10 @@ final class TunnelAgent implements TunnelService {
             return socket;
         } catch (IOException | RuntimeException e) {
             Tls.closeQuietly(socket);
-            Tls.closeQuietly(plain[0]);
+            plain.forEach(Tls::closeQuietly);
             throw e;
         } finally {
-            if (plain[0] != null) dialingSockets.remove(plain[0]);
+            plain.over();
         }
     }
 

@@ -55,6 +55,27 @@ class DestinationGuardTest {
         assertEquals(answers.size(), calls.get(), "every lookup was judged, none was cached");
     }
 
+    /** A name is refused by its first address, whatever the others are; those are judged as they are tried. */
+    @Test
+    void aNamesFirstAddressDecides() throws Exception {
+        java.util.Map<String, List<String>> names = java.util.Map.of("bad.example", List.of("10.0.0.1", "8.8.8.8"),
+                "good.example", List.of("8.8.8.8", "10.0.0.1"));
+        HostResolver all = new HostResolver() {
+            @Override
+            public InetSocketAddress resolve(String host, int port) {
+                return resolveAll(host, port).getFirst();
+            }
+
+            @Override
+            public List<InetSocketAddress> resolveAll(String host, int port) {
+                return names.get(host).stream().map(a -> new InetSocketAddress(ip(a), port)).toList();
+            }
+        };
+        HostResolver guarded = guard(DestinationPolicy.denyInternal()).around(all);
+        assertThrows(DestinationDeniedException.class, () -> guarded.resolveAll("bad.example", 443));
+        assertEquals(2, guarded.resolveAll("good.example", 443).size());
+    }
+
     @Test
     void theAddressConnectedToIsJudgedWhoeverChoseIt() throws Exception {
         DestinationGuard guard = guard(DestinationPolicy.denyInternal());

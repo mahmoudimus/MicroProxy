@@ -568,7 +568,7 @@ class TunnelClientCertTest {
     void aJvmDefaultContextTheApplicationSetIsNotTakenForTheSystemTrust() throws Exception {
         AgentOptions options = AgentOptions.builder().relay(URI.create("https://localhost:1")).backend("notebooks")
                 .clientKeyMaterial(agentKey("notebooks")).build();
-        assertNotNull(new TunnelDialer(options), "the JDK's own default context: its trust store");
+        assertNotNull(new TunnelDialer(options, new HappyEyeballs(250)), "the JDK's own default context: its trust store");
         // A default of the application's, made outside SslContexts, that trusts only the relay's CA.
         KeyStore anchors = KeyStore.getInstance(KeyStore.getDefaultType());
         anchors.load(null, null);
@@ -581,12 +581,12 @@ class TunnelClientCertTest {
         SSLContext.setDefault(custom);
         try {
             assertNull(SslContexts.trustManagerOf(custom), "its trust cannot be read");
-            IllegalStateException e = assertThrows(IllegalStateException.class, () -> new TunnelDialer(options));
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> new TunnelDialer(options, new HappyEyeballs(250)));
             assertTrue(e.getMessage().contains("SSLContext.setDefault"), e.getMessage());
             // One SslContexts made can be read, and is used.
             SSLContext known = SslContexts.trusting(RELAY_CA.getCertificate());
             SSLContext.setDefault(known);
-            assertNotNull(new TunnelDialer(options));
+            assertNotNull(new TunnelDialer(options, new HappyEyeballs(250)));
         } finally {
             SSLContext.setDefault(jdk);
         }

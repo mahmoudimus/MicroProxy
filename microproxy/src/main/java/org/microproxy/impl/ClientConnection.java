@@ -1246,10 +1246,10 @@ final class ClientConnection implements Runnable {
          * whether an HTTP/2 connection may be coalesced), or why resolving it failed.
          */
         private String preResolvedFor;
-        private InetSocketAddress preResolved;
+        private HappyEyeballs.Addresses preResolved;
         private UnknownHostException preResolveFailure;
 
-        void preResolve(String hostAndPort, InetSocketAddress address) {
+        void preResolve(String hostAndPort, HappyEyeballs.Addresses address) {
             preResolvedFor = hostAndPort;
             preResolved = address;
             preResolveFailure = null;
@@ -1275,7 +1275,7 @@ final class ClientConnection implements Runnable {
         }
 
         /** The address resolved ahead for {@code hostAndPort}, left for connecting; null if none. */
-        InetSocketAddress peekPreResolved(String hostAndPort) {
+        HappyEyeballs.Addresses peekPreResolved(String hostAndPort) {
             return hostAndPort.equals(preResolvedFor) ? preResolved : null;
         }
 
@@ -1284,9 +1284,9 @@ final class ClientConnection implements Runnable {
          *
          * @throws UnknownHostException if resolving it ahead failed
          */
-        InetSocketAddress takePreResolved(String hostAndPort) throws UnknownHostException {
+        HappyEyeballs.Addresses takePreResolved(String hostAndPort) throws UnknownHostException {
             boolean match = hostAndPort.equals(preResolvedFor);
-            InetSocketAddress address = match ? preResolved : null;
+            HappyEyeballs.Addresses address = match ? preResolved : null;
             UnknownHostException failure = match ? preResolveFailure : null;
             preResolved = null;
             preResolvedFor = null;
@@ -5963,9 +5963,10 @@ final class ClientConnection implements Runnable {
                     hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey + chosenKey(ex, hostAndPort),
                     hostAndPort, trust,
                     ex.flow, ex.log, ProxyUtils.isHEAD(ex.request), Http3Connection.replaySafe(ex.request, noBody),
+                    // (HTTP/3 goes to one address: the one a TCP connection last found to answer, else the first.)
                     () -> {
-                        InetSocketAddress ahead = ex.peekPreResolved(hostAndPort);
-                        return ahead != null ? ahead : resolveServer(hostAndPort, ex);
+                        HappyEyeballs.Addresses ahead = ex.peekPreResolved(hostAndPort);
+                        return server.happyEyeballs.order(ahead != null ? ahead : resolveServer(hostAndPort, ex)).getFirst();
                     }, routedCluster(ex), TimeUnit.MILLISECONDS.toNanos(streamWaitMillis(ex)), ex::durationLeft);
             if (stream == null) return null;
             if (stream.newConnection && ex.ownAddress) stream.madeToOwnAddress();
@@ -8206,7 +8207,7 @@ final class ClientConnection implements Runnable {
             UdpFlowBound.Place place) throws IOException {
         InetSocketAddress address;
         try {
-            address = resolveServer(hostAndPort, ex);
+            address = resolveServer(hostAndPort, ex).first();
         } catch (UnknownHostException e) {
             place.release();
             return respondFailure(ex, unresolved(hostAndPort, e), false);
@@ -10958,12 +10959,12 @@ final class ClientConnection implements Runnable {
      * request that goes on to connect resolves once.
      */
     private InetSocketAddress coalescingAddress(Exchange ex, String hostAndPort) throws UnknownHostException {
-        InetSocketAddress ahead = ex.peekPreResolved(hostAndPort);
-        if (ahead != null) return ahead;
+        HappyEyeballs.Addresses ahead = ex.peekPreResolved(hostAndPort);
+        if (ahead != null) return server.happyEyeballs.order(ahead).getFirst();
         try {
-            InetSocketAddress address = resolveServer(hostAndPort, ex);
-            ex.preResolve(hostAndPort, address);
-            return address;
+            HappyEyeballs.Addresses addresses = resolveServer(hostAndPort, ex);
+            ex.preResolve(hostAndPort, addresses);
+            return server.happyEyeballs.order(addresses).getFirst();
         } catch (UnknownHostException e) {
             ex.preResolveFailed(hostAndPort, e);
             throw e;
@@ -11583,14 +11584,19 @@ final class ClientConnection implements Runnable {
                 ServerConnection stream = ex.durationUp() ? null : stream(existing, ex, hostAndPort, candidate);
                 if (stream != null) return stream;
                 throw e;
+            } catch (ClientFailure e) {
+                // The client left while the proxy connected: no failure of the upstream, and no attempt after it.
+                traceAttemptEnded(ex, "downstream_disconnect");
+                if (!ex.redialing) connectionFailed(ex);
+                throw e;
             } catch (IOException e) {
                 IOException cause = unwrap(e);
                 serverFailing(ex);
                 // Its client left meanwhile, or the client connection was closed, which an abort of the proxy's
                 // does and ends the attempt with: no failure of the upstream's, not even a timeout that came
                 // later, and nobody to try the next for. (After the request's own limit, which ends it as such.)
-                gone = !(e instanceof ClientFailure) && !ex.durationUp() && clientGone(ex);
-                if (existing != null && !(e instanceof ClientFailure) && !ex.durationUp() && !gone) {
+                gone = !ex.durationUp() && clientGone(ex);
+                if (existing != null && !ex.durationUp() && !gone) {
                     // (The trace first: a tracer that throws would leave the stream. Else reported to nobody
                     // if an existing connection serves instead.)
                     traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
@@ -11621,10 +11627,10 @@ final class ClientConnection implements Runnable {
                     // (The connection to it is there, for others.)
                     proxy.connectionSucceeded();
                 }
-                // (A name that did not resolve, or a client that left, is no failure of the upstream;
+                // (A name that did not resolve is no failure of the upstream;
                 // nor is the server's TLS handshake through a chained proxy one of the proxy.)
                 if (!(cut || ex.tunnelStands || e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
-                        || e instanceof ClientFailure || serverTlsThroughProxy(proxy, e))) {
+                        || serverTlsThroughProxy(proxy, e))) {
                     if (proxy != null && ex.proxyReached) {
                         failedBeyond(ex, proxy, hostAndPort, cause);
                     } else {
@@ -12406,24 +12412,22 @@ final class ClientConnection implements Runnable {
         return null;
     }
 
-    /** Resolves a server for a direct connection, reporting it to {@code filters}. */
-    private InetSocketAddress resolveServer(String hostAndPort, Exchange ex) throws UnknownHostException {
+    /** Resolves a server for a direct connection, reporting it (its first address, which is judged) to {@code filters}. */
+    private HappyEyeballs.Addresses resolveServer(String hostAndPort, Exchange ex) throws UnknownHostException {
         HttpFilters filters = ex.filters;
         HostAndPort target = HostAndPort.parse(hostAndPort, 80);
         InetSocketAddress remote = chosenAddress(ex, hostAndPort);
         // (An address the resolver answered was judged as it was: it is behind the destination guard.)
-        boolean judged = false;
+        HappyEyeballs.Addresses found = null;
         try {
             if (remote == null) {
                 ex.flow.markFirst(ClientFlowContext.DNS_START);
-                remote = server.serverResolver.resolve(target.host(), target.port());
-                judged = true;
+                found = server.resolve(target.host(), target.port());
                 ex.flow.mark(ClientFlowContext.DNS_END);
             } else if (remote.isUnresolved()) {
                 // A filter may name another host rather than an address: resolve it the same way.
                 ex.flow.markFirst(ClientFlowContext.DNS_START);
-                remote = server.serverResolver.resolve(remote.getHostString(), remote.getPort());
-                judged = true;
+                found = server.resolve(remote.getHostString(), remote.getPort());
                 ex.flow.mark(ClientFlowContext.DNS_END);
             }
         } catch (DestinationDeniedException e) {
@@ -12434,9 +12438,9 @@ final class ClientConnection implements Runnable {
             throw e;
         }
         // An address a filter chose (or the flow's pinned server) is judged like any other.
-        if (!judged) server.destinations.checkConnect(remote, target.host());
-        filters.proxyToServerResolutionSucceeded(hostAndPort, remote);
-        return remote;
+        if (found == null) found = HappyEyeballs.Addresses.given(server.destinations.checkConnect(remote, target.host()));
+        filters.proxyToServerResolutionSucceeded(hostAndPort, found.first());
+        return found;
     }
 
     /**
@@ -12475,6 +12479,75 @@ final class ClientConnection implements Runnable {
         return ChainedProxyConnectException.reset(e);
     }
 
+    /**
+     * How an address of the server {@code host}, or of the chained proxy {@code given} (null for
+     * none), is connected to: from {@code local}, if that is not null.
+     *
+     * @param lookedUp the name whose addresses they are: another than {@code host} where a filter chose it
+     */
+    private HappyEyeballs.Dial dial(String host, String lookedUp, InetSocketAddress given, InetSocketAddress local) {
+        return new HappyEyeballs.Dial() {
+            @Override
+            public Socket open() throws IOException {
+                Socket socket = new Socket(Proxy.NO_PROXY);
+                try {
+                    server.socketBuffers.upstream(socket);
+                    if (local != null) socket.bind(local);
+                    return socket;
+                } catch (Throwable t) {
+                    Tls.closeQuietly(socket);
+                    throw t;
+                }
+            }
+
+            @Override
+            public boolean oneAtATime() {
+                return local != null && local.getPort() != 0;
+            }
+
+            @Override
+            public TimedLookups.Asker client() {
+                return server.lookups.client();
+            }
+
+            @Override
+            public void judge(InetSocketAddress address) throws DestinationDeniedException {
+                if (given != null) {
+                    server.judgeChainedProxy(given, address);
+                } else {
+                    // (As the first was: as the name's that was looked up, and right before connecting as the server's.)
+                    server.destinations.checkConnect(address, lookedUp);
+                    server.destinations.verifyConnect(address, host);
+                }
+            }
+
+            @Override
+            public Supplier<DestinationGuard.Scope> scopes() {
+                return server.destinations.carry();
+            }
+        };
+    }
+
+    /** Connects {@code race} for {@code ex}; with several addresses to try, only until the client leaves. */
+    private Socket connect(HappyEyeballs.Race race, Exchange ex) throws IOException {
+        int timeout = ex.within(connectTimeoutMillis(ex));
+        // (An HTTP/2 or HTTP/3 client's leaving is seen by clientGone.)
+        if (!race.several() || !(ex.channel instanceof Http1ClientChannel h1)) return race.connect(timeout);
+        h1.awaitingServer(() -> true, () -> {
+            try {
+                if (h1.watch().endedByProxy()) endedUnderneath();
+            } finally {
+                race.cancel();
+            }
+        });
+        try {
+            return race.connect(timeout);
+        } finally {
+            // (It notes who ended the connection, for the exchange's record.)
+            h1.serverAnswered();
+        }
+    }
+
     private ServerConnection connectVia(String hostAndPort, Exchange ex, ChainedProxy proxy, Mode mode)
             throws IOException {
         Http2Origins.Key proxyKey = http2ProxyKey(proxy, ex, mode);
@@ -12495,42 +12568,39 @@ final class ClientConnection implements Runnable {
         if (ex.durationUp()) throw new SocketTimeoutException("max_stream_duration reached");
         HttpFilters filters = ex.filters;
         HostAndPort target = HostAndPort.parse(hostAndPort, 80);
-        InetSocketAddress remote;
+        HappyEyeballs.Addresses addresses;
         // (The chained proxy's address, read once: what the socket connects to and what the connection
         // is said to go through are the same, whatever another call would answer.)
-        InetSocketAddress given = null;
+        InetSocketAddress given = proxy == null ? null : proxy.getChainedProxyAddress();
         if (proxy == null) {
-            remote = ex.takePreResolved(hostAndPort);
-            if (remote == null) {
-                remote = resolveServer(hostAndPort, ex);
+            addresses = ex.takePreResolved(hostAndPort);
+            if (addresses == null) {
+                addresses = resolveServer(hostAndPort, ex);
             }
         } else {
-            remote = proxy.getChainedProxyAddress();
-            if (remote == null) {
+            if (given == null) {
                 throw new ConnectException("chained proxy has no address");
             }
-            given = remote;
             // Through the proxy's resolver, and judged (an UpstreamProxyManager's are the operator's; others' are not)
             ex.flow.markFirst(ClientFlowContext.DNS_START);
             try {
-                remote = server.resolveChainedProxy(remote);
+                addresses = server.resolveChainedProxy(given);
             } catch (DestinationDeniedException e) {
                 throw e;
             } catch (UnknownHostException e) {
                 // The route failed, not the server's name: a ConnectFailed, not an UnresolvedHost.
-                throw new UnresolvedChainedProxy(remote, e);
+                throw new UnresolvedChainedProxy(given, e);
             }
             ex.flow.mark(ClientFlowContext.DNS_END);
         }
         ServerConnection[] holder = new ServerConnection[1];
-        FullFlowContext serverContext = new FullFlowContext(ex.flow, hostAndPort, proxy, remote, serverSession(holder));
-        ex.attempt = serverContext;
+        ex.attempt = new FullFlowContext(ex.flow, hostAndPort, proxy, addresses.first(), serverSession(holder));
         ProxyStats.ClusterStats cluster = clusterStats(ex, proxy, hostAndPort);
 
         // A real attempt starts: its failure is told to filters as its own.
         ex.connectionFailedTold = false;
         filters.proxyToServerConnectionStarted();
-        Socket plain = new Socket(Proxy.NO_PROXY);
+        Socket plain = null;
         try {
             // (What the chained proxy is, taken before the socket connects: none of its code runs
             // between connecting and the connection being made. Its getters' failures fail this
@@ -12539,26 +12609,35 @@ final class ClientConnection implements Runnable {
             // the connection is made, and authenticated, as it is said to go through.
             ChainedProxy seen = proxy == null ? null : new ProxySeen(proxy, given);
             String identity = seen == null ? "direct" : routeKey(seen, given);
-            server.socketBuffers.upstream(plain);
             InetSocketAddress local = seen != null && seen.getLocalAddress() != null
                     ? seen.getLocalAddress() : server.localAddress;
-            if (local != null) {
-                plain.bind(local);
-            }
             ex.flow.markFirst(ClientFlowContext.CONNECT_START);
             long connectStart = cluster.enabled ? ClientFlowContext.now() : 0;
             // The address connected to, not the name: judged right here (a chained proxy's was, resolved).
-            if (proxy == null) server.destinations.verifyConnect(remote, target.host());
+            if (proxy == null) server.destinations.verifyConnect(addresses.first(), target.host());
             ex.attemptBegun = ex.limitLeft() > 0;
+            HappyEyeballs.Race race = server.happyEyeballs.race(addresses,
+                    dial(target.host(), addresses.host() == null ? target.host() : addresses.host(), given, local),
+                    () -> clientGone(ex));
             try {
-                plain.connect(remote, ex.within(connectTimeoutMillis(ex)));
+                plain = connect(race, ex);
             } catch (java.net.SocketException e) {
                 // An HTTP chained proxy that accepted the connection and reset it before the
                 // CONNECT went out is the same failure as one resetting while it is written or
                 // its answer read: where it happened decides, not which exception carried it.
-                if (resetWhileConnecting(proxy, mode, e)) throw ChainedProxyConnectException.reset(e);
+                // (Of several addresses' failures, the last one's.)
+                java.net.SocketException one = e.getCause() instanceof java.net.SocketException last ? last : e;
+                if (resetWhileConnecting(proxy, mode, one)) throw ChainedProxyConnectException.reset(e);
                 throw e;
+            } finally {
+                // The address that is connected, or that failed last, is the attempt's.
+                if (!race.address().equals(addresses.first())) {
+                    ex.attempt = new FullFlowContext(ex.flow, hostAndPort, proxy, race.address(), serverSession(holder));
+                }
             }
+            InetSocketAddress remote = race.address();
+            FullFlowContext serverContext = ex.attempt;
+            if (!remote.equals(addresses.first())) cluster.cxOtherAddress.inc();
             long connectNanos = cluster.enabled ? ClientFlowContext.now() - connectStart : -1;
             ex.flow.mark(ClientFlowContext.CONNECT_END);
             try {

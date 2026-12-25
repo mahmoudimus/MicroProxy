@@ -135,6 +135,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** The connect timeout by default. */
     static final int CONNECT_TIMEOUT_MILLIS = 40_000;
     int connectTimeoutMs = CONNECT_TIMEOUT_MILLIS;
+    boolean happyEyeballs = true;
+    Duration happyEyeballsDelay = Duration.ofMillis(250);
     SocketBuffers socketBuffers = SocketBuffers.UNSET;
     Duration tlsHandshakeTimeout = Duration.ofSeconds(10);
     boolean littleProxyCompatibility;
@@ -330,6 +332,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.serverSocketsForTests = serverSocketsForTests;
         c.idleConnectionTimeout = idleConnectionTimeout;
         c.connectTimeoutMs = connectTimeoutMs;
+        c.happyEyeballs = happyEyeballs;
+        c.happyEyeballsDelay = happyEyeballsDelay;
         c.socketBuffers = socketBuffers;
         c.tlsHandshakeTimeout = tlsHandshakeTimeout;
         c.littleProxyCompatibility = littleProxyCompatibility;
@@ -523,6 +527,10 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("connect_timeout")) {
             withConnectTimeout(Integer.parseInt(p.getProperty("connect_timeout").strip()));
+        }
+        if (p.containsKey("happy_eyeballs")) withHappyEyeballs(bool(p, "happy_eyeballs"));
+        if (p.containsKey("happy_eyeballs_delay")) {
+            withHappyEyeballsDelay(Duration.ofMillis(Long.parseLong(p.getProperty("happy_eyeballs_delay").strip())));
         }
         if (p.containsKey("socket_upstream_receive_buffer")) {
             withUpstreamReceiveBufferSize(Integer.parseInt(p.getProperty("socket_upstream_receive_buffer").strip()));
@@ -1427,6 +1435,22 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withConnectTimeout(int connectTimeoutMs) {
         this.connectTimeoutMs = connectTimeoutMs;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withHappyEyeballs(boolean enabled) {
+        this.happyEyeballs = enabled;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withHappyEyeballsDelay(Duration delay) {
+        // (RFC 8305 section 5: "MUST have a lower bound", 10 ms. The most is far beyond any use.)
+        if (delay.compareTo(Duration.ofMillis(10)) < 0 || delay.compareTo(Duration.ofHours(1)) > 0) {
+            throw new IllegalArgumentException("the Happy Eyeballs delay is 10 ms to an hour, got: " + delay.toMillis() + " ms");
+        }
+        this.happyEyeballsDelay = delay;
         return this;
     }
 

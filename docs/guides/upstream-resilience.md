@@ -2,6 +2,7 @@
 
 Keep one slow or failing server from taking the proxy down with it: retry failed requests, cap the traffic each server
 gets, and stop sending to one that keeps failing. All three are off until you set them, and work as Envoy's do.
+The proxy also [tries every address of a name](#names-with-several-addresses). That is on from the start.
 
 ```sh
 java -jar microproxy.jar --port 8080 \
@@ -470,6 +471,55 @@ as long as it may take to connect: `--connect-timeout`, 40 seconds by default.
 
 </details>
 
+## Names with several addresses
+
+A name often has more than one address: IPv4 and IPv6, or one for each of several servers. When an address does not
+connect, the proxy tries the next one. A broken IPv6 network, or one dead server of three, then costs a request a moment
+instead of a `502`. This is on by default, and known as *Happy Eyeballs* (RFC 8305).
+
+```sh
+java -jar microproxy.jar --port 8080 --happy-eyeballs-delay 100
+```
+
+- **An address that fails** has the next one tried at once.
+- **An address that stays silent** has the next one tried beside it after 250 ms, or `--happy-eyeballs-delay`. The first to
+  connect is used, and the others are closed.
+- **IPv4 and IPv6 take turns**, starting with the resolver's first address. At most four addresses are tried,
+  so that a DNS answer with hundreds makes few connections.
+- **The connect timeout is for all addresses together**, as in Envoy. Keep it well above the delay.
+- **The address that worked is tried first** for the next ten minutes, while the name still has it.
+
+`--no-happy-eyeballs` tries only the first address. In Java, use `withHappyEyeballs(false)` and
+`withHappyEyeballsDelay(Duration)`.
+
+**IPv4 comes first by default**, as Java's resolver sorts addresses that way, where RFC 8305 prefers IPv6. To start with IPv6,
+run `java -Djava.net.preferIPv6Addresses=true -jar microproxy.jar`. The value `system` keeps the operating system's order.
+
+All addresses are one connection attempt. A retry policy, a circuit breaker, outlier detection and a filter see one success
+or one failure. The access log has the address that connected. The error in the debug log names each address tried.
+
+<details markdown>
+<summary>Where it applies, and what is judged</summary>
+
+- It covers servers, chained proxies given by name, the servers of a cluster and their health checks, and the relays an
+  agent dials.
+- A `strict_dns` cluster has each address as a server of its own, so one address is tried for each.
+- An address that connects but then fails, in its TLS handshake for example, is the one used: no other is tried.
+- HTTP/3 goes to one address: the one that last worked over TCP, or else the first. If its handshake fails, the request goes
+  over TCP, to any of the addresses.
+- CONNECT-UDP, transparent QUIC, request mirrors and the external authorization service use one address.
+- The [destination policy](../security.md#which-servers-clients-can-reach-ssrf) judges every address before it is tried.
+- With a fixed local port (`withNetworkInterface`, or a chained proxy's `getLocalAddress`, with a port), one address is tried after the
+  other, each with its part of the connect timeout: one connection has the port at a time.
+- Your own `HostResolver` gives one address, unless it overrides `resolveAll`.
+- `max_connections` of a circuit breaker counts one connection, though up to four sockets may be open while it is made. At
+  most 1024 attempts run beside others at a time, and 64 of them for one client (its user, else its address; 96 for an IPv6 /56, 128
+  for a /48). Past that, the next address is tried only when one fails.
+- With `max_stream_duration`, or when the client leaves, all attempts end.
+- Envoy remembers no address between connections.
+
+</details>
+
 ## See what they did
 
 | Look at | For |
@@ -477,7 +527,7 @@ as long as it may take to connect: `--connect-timeout`, 40 seconds by default.
 | the [access log](../observability/access-logs.md) | the flags `URX`, `UO` and `UH` |
 | [`/stats`](../reference/stats.md#http-listener-cluster-and-server-stats) | the counts below, for each [cluster](../observability/metrics.md#clusters-and-cardinality) |
 | `/clusters` on the [admin listener](../observability/admin.md) | each cluster's thresholds, as `direct::default_priority::max_connections::1024` |
-| `/config_dump` | `circuit_breakers`, `retry_policy` and `outlier_detection` as they are in effect |
+| `/config_dump` | `circuit_breakers`, `retry_policy`, `outlier_detection` and `happy_eyeballs` as they are in effect |
 
 | Stat, under `cluster.<cluster>.` | Counts |
 |---|---|
@@ -486,6 +536,7 @@ as long as it may take to connect: `--connect-timeout`, 40 seconds by default.
 | `upstream_rq_retry_limit_exceeded` | requests that ran out of retries |
 | `upstream_rq_retry_overflow` | retries refused by `max_retries` or the budget |
 | `upstream_cx_overflow` | connections refused by `max_connections` |
+| `upstream_cx_other_address` | connections made to another address of a name than its first: a steady rise points at a dead address |
 | `upstream_rq_pending_overflow` | requests refused by `max_pending_requests` or `max_requests` |
 | `outlier_detection.ejections_active` | upstreams out of service now |
 | `outlier_detection.ejections_enforced_total` | ejections so far |

@@ -367,6 +367,29 @@ final class DestinationGuard {
         return java.util.List.copyOf(all);
     }
 
+    /**
+     * {@return opens, on a new thread, the scopes the calling thread is in (its exchange's allowance,
+     * the operator's destination, the credential's binding), so that addresses are judged there as here}
+     */
+    java.util.function.Supplier<Scope> carry() {
+        Configured operator = operatorScope.get();
+        Boolean hop = routeHop.get();
+        DestinationPolicy.Allowance allowance = exchangeAllowance.get();
+        java.util.function.Supplier<DecisionLog.Scope> request = log.carry();
+        return () -> {
+            if (operator != null) operatorScope.set(operator);
+            if (hop != null) routeHop.set(hop);
+            if (allowance != null) exchangeAllowance.set(allowance);
+            DecisionLog.Scope serving = request.get();
+            return () -> {
+                serving.close();
+                exchangeAllowance.remove();
+                routeHop.remove();
+                operatorScope.remove();
+            };
+        };
+    }
+
     private InetSocketAddress resolve(HostResolver delegate, String host, int port) throws UnknownHostException {
         if (!active) {
             bindingAdmit(host, port);

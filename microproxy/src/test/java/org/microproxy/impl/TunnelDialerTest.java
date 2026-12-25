@@ -81,13 +81,30 @@ class TunnelDialerTest {
     private static TunnelDialer dialer(String relay, ServerSocket proxy) {
         return new TunnelDialer(AgentOptions.builder().relay(URI.create(relay)).backend("notebooks")
                 .allowPlaintextForTests(true)
-                .via(URI.create("http://agent:" + PASSWORD + "@127.0.0.1:" + proxy.getLocalPort())).build());
+                .via(URI.create("http://agent:" + PASSWORD + "@127.0.0.1:" + proxy.getLocalPort())).build(), new HappyEyeballs(250));
     }
 
     private Socket dial(TunnelDialer dialer, String relay) throws IOException {
         Socket s = dialer.dial(TunnelDialer.Relay.of(URI.create(relay)), 5000, HANDSHAKE_TIMEOUT, x -> {});
         closeAfter.add(s);
         return s;
+    }
+
+    /** A relay that listens on the last of its name's addresses only. */
+    @Test
+    void aRelayIsDialedAtEveryAddressOfItsName() throws Exception {
+        java.net.InetAddress[] all = java.net.InetAddress.getAllByName("localhost");
+        org.junit.jupiter.api.Assumptions.assumeTrue(all.length > 1, "localhost has one address here");
+        ServerSocket relay = new ServerSocket(0, 1, all[all.length - 1]);
+        closeAfter.add(relay);
+        String url = "http://localhost:" + relay.getLocalPort();
+        List<Socket> opened = new java.util.concurrent.CopyOnWriteArrayList<>();
+        TunnelDialer dialer = new TunnelDialer(AgentOptions.builder().relay(URI.create(url)).backend("notebooks")
+                .allowPlaintextForTests(true).build(), new HappyEyeballs(250));
+        Socket s = dialer.dial(TunnelDialer.Relay.of(URI.create(url)), 5000, HANDSHAKE_TIMEOUT, opened::add);
+        closeAfter.add(s);
+        assertEquals(all[all.length - 1], s.getInetAddress());
+        assertEquals(all.length, opened.size(), "a stop can close each socket");
     }
 
     static List<Arguments> refusals() {

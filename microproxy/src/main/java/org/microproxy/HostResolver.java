@@ -26,8 +26,11 @@ public interface HostResolver {
     InetSocketAddress resolve(String host, int port) throws UnknownHostException;
 
     /**
-     * Resolves a host name to all its addresses, each with the requested port. The proxy asks for them
-     * where it has to tell whether an address is one of the name's.
+     * Resolves a host name to all its addresses, each with the requested port. The proxy tries them
+     * in turn until one connects ({@link HttpProxyServerBootstrap#withHappyEyeballs}). The first
+     * decides whether the {@link DestinationPolicy} lets the name be connected to; each of the others
+     * is judged before it is tried. It also asks for them where it has to tell whether an address is one
+     * of the name's.
      *
      * <p>The default is the one address of {@link #resolve}, which is what a resolver written as a
      * lambda expression gives. Not asked where only one address is used: {@link #resolve} is.

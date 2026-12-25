@@ -147,7 +147,8 @@ class LauncherTest {
         assertNull(Launcher.start(new String[] {"--help"}, out()));
         String usage = console.toString(StandardCharsets.UTF_8);
         for (String flag : List.of("--config", "--port", "--address", "--server", "--name", "--transparent",
-                "--idle-timeout", "--connect-timeout", "--request-head-timeout", "--max-requests-per-connection",
+                "--idle-timeout", "--connect-timeout", "--no-happy-eyeballs", "--happy-eyeballs-delay",
+                "--request-head-timeout", "--max-requests-per-connection",
                 "--max-connection-duration", "--drain-timeout", "--request-timeout", "--stream-idle-timeout",
                 "--max-stream-duration", "--max-headers-count", "--max-request-headers-kb", "--headers-with-underscores",
                 "--upstream-max-requests-per-connection", "--upstream-max-connection-duration", "--upstream-drain-timeout",

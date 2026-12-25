@@ -158,22 +158,28 @@ final class HealthProbes {
     static boolean answers(DefaultHttpProxyServer server, ChainedProxy proxy, long deadline) throws IOException {
         InetSocketAddress configured = proxy.getChainedProxyAddress();
         if (configured == null) throw new ConnectException("chained proxy has no address");
-        InetSocketAddress remote = server.resolveChainedProxy(configured);
+        HappyEyeballs.Addresses addresses = server.resolveChainedProxy(configured);
         ChainedProxyType type = proxy.getChainedProxyType();
         InetSocketAddress local = proxy.getLocalAddress() != null ? proxy.getLocalAddress() : server.localAddress;
         SSLContext context = proxy.requiresEncryption() ? proxy.getSslContext() : null;
         // (As requests offer it: one that takes HTTP/2 only answers in it, which will do.)
         boolean http2 = type == ChainedProxyType.HTTP && server.http2Proxies != null && proxy.http2();
+        // (All its addresses, as for a request: it answers if one of them does.)
+        HappyEyeballs.Race race = race(server, addresses, null, configured, local);
+        Socket plain;
+        try {
+            plain = race.connect(remainingMillis(deadline));
+        } catch (IOException e) {
+            return false;
+        }
+        InetSocketAddress remote = race.address();
         byte[] question = type != ChainedProxyType.HTTP ? Socks.question(type == ChainedProxyType.SOCKS5)
                 : ("OPTIONS * HTTP/1.1\r\nHost: " + new HostAndPort(remote.getHostString(), remote.getPort())
                         + "\r\nMax-Forwards: 0\r\nUser-Agent: " + USER_AGENT + "\r\nConnection: close\r\n\r\n")
                         .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
-        Socket plain = new Socket(Proxy.NO_PROXY);
         try (Tls.TimeLimit limit = new Tls.TimeLimit(plain, Math.max(1, deadline - System.nanoTime()))) {
             Socket active = plain;
             try {
-                if (local != null) plain.bind(local);
-                plain.connect(remote, remainingMillis(deadline));
                 plain.setSoTimeout(remainingMillis(deadline));
                 if (context != null) {
                     active = Tls.clientHandshake(context, plain, remote.getHostString(), remote.getPort(), false,
@@ -201,6 +207,47 @@ final class HealthProbes {
         } finally {
             Tls.closeQuietly(plain);
         }
+    }
+
+    /**
+     * Connects to one of {@code addresses}: those of the server {@code host}, or of the chained proxy {@code
+     * configured} (null for none); from {@code local}, if that is not null.
+     */
+    private static HappyEyeballs.Race race(DefaultHttpProxyServer server, HappyEyeballs.Addresses addresses, String host,
+            InetSocketAddress configured, InetSocketAddress local) {
+        return server.happyEyeballs.race(addresses, new HappyEyeballs.Dial() {
+            @Override
+            public Socket open() throws IOException {
+                Socket socket = new Socket(Proxy.NO_PROXY);
+                try {
+                    if (local != null) socket.bind(local);
+                    return socket;
+                } catch (IOException | RuntimeException e) {
+                    Tls.closeQuietly(socket);
+                    throw e;
+                }
+            }
+
+            @Override
+            public boolean oneAtATime() {
+                return local != null && local.getPort() != 0;
+            }
+
+            @Override
+            public void judge(InetSocketAddress address) throws DestinationDeniedException {
+                if (configured != null) {
+                    server.judgeChainedProxy(configured, address);
+                } else {
+                    server.destinations.checkConnect(address, host);
+                    server.destinations.verifyConnect(address, host);
+                }
+            }
+
+            @Override
+            public Supplier<DestinationGuard.Scope> scopes() {
+                return server.destinations.carry();
+            }
+        }, () -> false);
     }
 
     private static int http(DefaultHttpProxyServer server, Dial dial, String path, String host, long deadline,
@@ -438,26 +485,26 @@ final class HealthProbes {
     private static Socket openIn(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
             boolean tunnel, boolean h2Only) throws IOException {
         ReverseProxyMode target = dial.connect();
-        InetSocketAddress remote;
+        HappyEyeballs.Addresses addresses;
+        InetSocketAddress configured = proxy == null ? null : proxy.getChainedProxyAddress();
         if (proxy == null) {
-            remote = lookup(server, dial, false, target.host(), target.port(), deadline,
-                    () -> server.serverResolver.resolve(target.host(), target.port()));
+            addresses = lookup(server, dial, false, target.host(), target.port(), deadline,
+                    () -> server.resolve(target.host(), target.port()));
         } else {
             // The chained proxy resolves the server: its name and literal are judged here.
             server.destinations.checkDestination(target.hostAndPort(), true);
-            InetSocketAddress configured = proxy.getChainedProxyAddress();
             if (configured == null) throw new ConnectException("chained proxy has no address");
-            remote = !configured.isUnresolved() ? server.resolveChainedProxy(configured)
+            addresses = !configured.isUnresolved() ? server.resolveChainedProxy(configured)
                     : lookup(server, dial, true, configured.getHostString(), configured.getPort(), deadline,
                             () -> server.resolveChainedProxy(configured));
         }
-        Socket plain = new Socket(Proxy.NO_PROXY);
+        InetSocketAddress local = proxy != null && proxy.getLocalAddress() != null ? proxy.getLocalAddress()
+                : server.localAddress;
+        if (proxy == null) server.destinations.verifyConnect(addresses.first(), target.host());
+        HappyEyeballs.Race race = race(server, addresses, target.host(), configured, local);
+        Socket plain = race.connect(remainingMillis(deadline));
+        InetSocketAddress remote = race.address();
         try {
-            InetSocketAddress local = proxy != null && proxy.getLocalAddress() != null ? proxy.getLocalAddress()
-                    : server.localAddress;
-            if (local != null) plain.bind(local);
-            if (proxy == null) server.destinations.verifyConnect(remote, target.host());
-            plain.connect(remote, remainingMillis(deadline));
             plain.setTcpNoDelay(true);
             plain.setSoTimeout(remainingMillis(deadline));
             limit.on(plain, deadline);
@@ -511,7 +558,7 @@ final class HealthProbes {
      * What {@code lookup} finds for {@code host}: made here for a literal address, which nothing is
      * waited for, and else by {@link HealthLookups}, in the operator's scope of this thread.
      */
-    private static InetSocketAddress lookup(DefaultHttpProxyServer server, Dial dial, boolean chainedProxy, String host,
+    private static HappyEyeballs.Addresses lookup(DefaultHttpProxyServer server, Dial dial, boolean chainedProxy, String host,
             int port, long deadline, HealthLookups.Lookup lookup) throws IOException {
         if (DestinationPolicy.parseLiteral(host) != null) return lookup.run();
         // (The operator's scope is the server's, by its port and by its name or address: a chained proxy on
