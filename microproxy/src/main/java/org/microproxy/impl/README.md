@@ -57,8 +57,9 @@ The channel owns:
   takes longer has the output of the TCP connection shut down under it, so that the write fails and an
   answer sent before can still be read (`answerBeforeStall`); without one it is a `ServerTimeout`.
 - **Waiting.** `awaitUnlessClientLeaves` is the chained-proxy backoff wait, which stops early if
-  the client disconnects. For HTTP/1, so does the wait for the server's response
-  (`readResponseHead`, from `awaitingServer` to `serverAnswered`): nobody reads the client then, so
+  the client disconnects. For HTTP/1, so does the wait for the server's response, its head
+  (`readResponseHead`, from `awaitingServer` to `serverAnswered`) and each read of its body
+  (`WatchedBody`): nobody reads the client then, so
   after a second or two a `ClientWatch` does, on a virtual thread of its own. The client's end closes
   the server connection, which ends the wait; the exchange fails as the client's (`ClientFailure`), not
   the server's: no retry, no outlier. What the client sends meanwhile stays in its `ByteReader` for the
@@ -71,8 +72,15 @@ The channel owns:
   kept, nor the TLS 1.2 clients below.
   With `withHalfClosedClients` only a reset is the client's leaving, and TLS 1.2 clients are not watched:
   the JDK ends its own output as it reads their `close_notify`. Not watched either: a `CONNECT`'s wait
-  (the server may speak first in its tunnel), and the rest of a response once its head came, where a
-  client that left is noticed as the proxy writes to it.
+  (the server may speak first in its tunnel).
+- **Who ended it.** `endedByProxy` says whether the proxy ended the exchange's stream or connection before the
+  client did; `clientFailed` records `downstream_local_disconnect` then, else `downstream_remote_disconnect`.
+  What the client did counts from when it was received: once a read or a write of its connection has found the end (for
+  HTTP/3, once QUIC has), whatever the proxy resets or closes comes after it, though no exchange may know yet
+  (`EndedBy`: decided once for each connection and each stream, by whoever is first to find the client's end or to
+  begin a close, before a GOAWAY or a refusal tells the client; what ends with its carrier has the carrier's answer). An error that QUIC finds, the client's or its
+  own, is the proxy's end, as a protocol error is over HTTP/2 and HTTP/3. An end that is still in the socket, unread, as the proxy closes is not known: the
+  proxy ended it then. So it is for an HTTP/3 stream's reset until the stream's reader has it.
 - **The exchange's `ClientFlowContext`** (timings, upstream status). For HTTP/1 it is the
   connection's single one; each HTTP/2 or HTTP/3 stream has its own (`FlowContext.getStreamId()`,
   `getHttpVersion()`).

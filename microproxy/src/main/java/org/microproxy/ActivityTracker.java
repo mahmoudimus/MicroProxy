@@ -248,7 +248,9 @@ public interface ActivityTracker {
      * reported to {@link #connectionExceptionCaught}, as the client connection closes too).
      * {@code serverContext} names the server or chained proxy; its remote address is {@code null}
      * when the name did not resolve. A keep-alive connection that turned out to be closed, and is
-     * retried transparently, is not reported.
+     * retried transparently, is not reported, nor is what a server does (or does not do in time) once
+     * its client has left or the proxy has closed the client's connection; an attempt to connect that
+     * fails then is.
      *
      * @param serverContext the server connection context
      * @param cause the failure that triggered this event

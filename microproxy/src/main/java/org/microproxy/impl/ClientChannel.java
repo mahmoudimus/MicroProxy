@@ -108,6 +108,20 @@ interface ClientChannel {
     default void clientFailed(IOException e) {
     }
 
+    /**
+     * Whether the proxy ended the exchange's stream, or the connection it runs on, before the client
+     * did: what the exchange fails with then is not the client's leaving. Known before anything fails for it.
+     */
+    boolean endedByProxy();
+
+    /**
+     * A read or a write of the client's failed with {@code e}: what ends the connection from here on, the proxy's
+     * close of it too, comes after the client's end ({@link #endedByProxy}), unless the proxy had ended it already.
+     * If {@code e} is about what the client sent, or did not send in time, the proxy ends the connection for it.
+     * (A stream of HTTP/2 or HTTP/3 knows who ended it first.)
+     */
+    default void clientFailing(IOException e) {}
+
     // ---------------------------------------------------------------------------------------
     // The request
     // ---------------------------------------------------------------------------------------

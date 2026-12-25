@@ -40,12 +40,17 @@ final class ClientWatch {
 
     /** How long a wait lasts before the client is watched (up to a sweep more). */
     static final long AFTER_NANOS = TimeUnit.SECONDS.toNanos(1);
+    /** That, for tests, with {@link Tls#TEST_HOOKS}. */
+    static volatile long watchedAfter = AFTER_NANOS;
     /** The read timeout of the watching thread. */
     static final int TICK_MILLIS = 1000;
     /** That timeout once the client has sent something, which may be its next request, whole. */
     static final int KEPT_TICK_MILLIS = 100;
 
-    /** The waits not watched yet. */
+    /**
+     * Those whose waits may have to be watched. One stays here when its wait is over, until {@link #SWEEPER}
+     * finds it without one: a long response is a wait for each of its parts, which come one after another.
+     */
     private static final Set<ClientWatch> WAITS = ConcurrentHashMap.newKeySet();
     /** Whether {@link #SWEEPER} sleeps until a wait begins. */
     private static volatile boolean resting;
@@ -65,6 +70,8 @@ final class ClientWatch {
     private final boolean halfCloses;
     /** False if reading the client's end would keep the response from being written. */
     private final boolean watchable;
+    /** Who ended the connection: this may be the first to find that the client did. */
+    private final EndedBy endedBy;
     /** The proxy closes the connection: reads fail by that. (A reset has TLS sockets closed as well.) */
     private volatile boolean closing;
 
@@ -76,6 +83,8 @@ final class ClientWatch {
     private long wait;
     /** The wait the watching thread reads for. */
     private long watched;
+    /** Whether {@link #WAITS} has it. */
+    private boolean listed;
     /** What ends the wait in progress; null without one. */
     private Runnable gone;
     /** Whether the wait's exchange reads no more of the client's request. */
@@ -83,7 +92,7 @@ final class ClientWatch {
     private long since;
     /** When the wait ends by itself, if {@link #ends}. */
     private long until;
-    private boolean ends;
+    boolean ends;
     /** How the client left; null while it has not. */
     private IOException left;
     /** That was the proxy's doing: it ended the stream the client's connection runs in ({@link Tls#endedByProxy}). */
@@ -97,7 +106,8 @@ final class ClientWatch {
     /** Whether bytes of the client's were buffered when that thread last looked. */
     private volatile boolean kept;
 
-    ClientWatch(Socket socket, ByteReader in, boolean halfCloses) {
+    ClientWatch(Socket socket, ByteReader in, boolean halfCloses, EndedBy endedBy) {
+        this.endedBy = endedBy;
         this.socket = socket;
         this.in = in;
         this.records = Tls.records(socket);
@@ -132,18 +142,31 @@ final class ClientWatch {
         lock.lock();
         try {
             // (What the client did first counts, and the close of its connection is no end underneath.)
-            if (closing || left != null) return;
+            if (closing || left != null || endedBy.by(EndedBy.Side.PROXY) != EndedBy.Side.PROXY) return;
             left = new EOFException("the stream of the client's connection was ended");
             byProxy = true;
             // (A request still being read fails by itself, or the wait ends once it is looked at.)
             if (gone == null || !requestRead.getAsBoolean() || endWait() == null) return;
             // (No thread can be started, and it may not run here: the sweeper runs it.)
             ended = false;
-            WAITS.add(this);
+            list();
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Has {@link #SWEEPER} look at the wait. Holds the lock. */
+    private void list() {
+        if (listed) return;
+        listed = true;
+        WAITS.add(this);
         if (resting) LockSupport.unpark(SWEEPER);
+    }
+
+    /** {@link #SWEEPER} looks at it no more. Holds the lock. */
+    private void unlist() {
+        listed = false;
+        WAITS.remove(this);
     }
 
     /**
@@ -165,13 +188,12 @@ final class ClientWatch {
             ends = false;
             ended = false;
             since = System.nanoTime();
-            WAITS.add(this);
+            list();
             if (byProxy && requestRead.getAsBoolean()) here = endWait();
         } finally {
             lock.unlock();
         }
         if (here != null) here.run();
-        if (resting) LockSupport.unpark(SWEEPER);
         if (Tls.TEST_HOOKS) begun.accept(this);
     }
 
@@ -207,7 +229,6 @@ final class ClientWatch {
     IOException end() {
         lock.lock();
         try {
-            WAITS.remove(this);
             gone = null;
             requestRead = null;
             return ended && !byProxy ? left : null;
@@ -315,12 +336,16 @@ final class ClientWatch {
         Runnable here;
         lock.lock();
         try {
-            if (gone == null || now - since < AFTER_NANOS || !requestRead.getAsBoolean()) return;
-            WAITS.remove(this);
+            if (gone == null) {
+                unlist();
+                return;
+            }
+            if (now - since < (Tls.TEST_HOOKS ? watchedAfter : AFTER_NANOS) || !requestRead.getAsBoolean()) return;
+            unlist();
             here = watch();
         } catch (Throwable t) {
             // (With the lock held: the wait removed is this one, not one that begins now.)
-            WAITS.remove(this);
+            unlist();
             throw t;
         } finally {
             lock.unlock();
@@ -372,6 +397,7 @@ final class ClientWatch {
 
     private void read() {
         IOException end = null;
+        boolean proxys = false; // (decided at once: the proxy may end it too, a moment later)
         boolean has = true;
         try {
             while (true) {
@@ -387,6 +413,7 @@ final class ClientWatch {
                 if (n < 0) {
                     // (Closing TLS may end the read like the client's end.)
                     if (!closing && (!halfCloses || Tls.endedByProxy(socket))) {
+                        proxys = ended() == EndedBy.Side.PROXY;
                         end = new EOFException("client disconnected while its request waited");
                     }
                     return;
@@ -394,11 +421,19 @@ final class ClientWatch {
                 if (n > 0) kept = true;
             }
         } catch (IOException e) {
-            if (!closing) end = e;
+            if (!closing) {
+                proxys = ended() == EndedBy.Side.PROXY;
+                end = e;
+            }
         } finally {
-            Runnable here = has ? giveBack(end) : null;
+            Runnable here = has ? giveBack(end, proxys) : null;
             if (here != null) here.run();
         }
+    }
+
+    /** A read found the connection ended: by the client, unless the proxy ended it before, or the stream it runs in. */
+    private EndedBy.Side ended() {
+        return endedBy.by(EndedBy.Side.PEER);
     }
 
     /** How long the next read may last; 0 for none, the reader given back: the wait is over, or enough is kept. */
@@ -409,7 +444,7 @@ final class ClientWatch {
             // (Decided and given back at once: a wait that begins now finds a watch that goes on, or none.)
             if (gone == null || watched != wait || remaining <= 0
                     || in.buffered() >= Http1ClientChannel.MAX_KEPT_WHILE_WAITING) {
-                giveBack(null);
+                giveBack(null, false);
                 return 0;
             }
             int most = kept ? KEPT_TICK_MILLIS : TICK_MILLIS;
@@ -420,10 +455,10 @@ final class ClientWatch {
     }
 
     /**
-     * The watching thread is done with the reader. The client left with {@code end}, unless null.
+     * The watching thread is done with the reader. The client left with {@code end}, unless null, or its stream was ended by the proxy ({@code proxys}).
      * Returns what is to be run without the lock, or null ({@link #endWait}).
      */
-    private Runnable giveBack(IOException end) {
+    private Runnable giveBack(IOException end, boolean proxys) {
         Runnable here = null;
         lock.lock();
         if (records != null) records.unbounded();
@@ -437,7 +472,7 @@ final class ClientWatch {
                 returned.signalAll();
                 if (end != null) {
                     left = end;
-                    byProxy = Tls.endedByProxy(socket);
+                    byProxy = proxys;
                     // (Another wait, whose request may still be read, ends once it is looked at.)
                     if (watched == wait) here = endWait();
                 }

@@ -214,9 +214,13 @@ class ConcurrencyLimiterTest {
                 (request, flow) -> blocker)));
         HttpClient client = client(proxy);
 
+        // (The client has its response before the exchange ends, which gives the permit back: one more
+        // request at once, on another connection, may find it taken.)
         for (int i = 0; i < 3; i++) {
             assertEquals(502, get(client, "http://127.0.0.1:" + refusedPort + "/").statusCode());
+            eventually("the failed exchange's permit to come back", () -> limiter.snapshot().keys().isEmpty());
             assertEquals(403, get(client, TestSupport.url(origin, "/blocked")).statusCode());
+            eventually("the refused exchange's permit to come back", () -> limiter.snapshot().keys().isEmpty());
         }
 
         // A client that hangs up while its request is at the server.

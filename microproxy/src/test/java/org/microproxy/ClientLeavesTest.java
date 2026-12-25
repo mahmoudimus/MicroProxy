@@ -356,7 +356,7 @@ class ClientLeavesTest {
         closing.add(origin);
         start(bootstrap().withReverseProxy("h2c://127.0.0.1:" + origin.port()));
         Socket client = client(Via.PLAIN);
-        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait();
+        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait(proxy);
         write(client.getOutputStream(), "POST /slow HTTP/1.1\r\nHost: x\r\nContent-Length: 65536\r\n\r\n");
         client.getOutputStream().write(new byte[65_536]);
         H2TestOrigin.Stream stream = streams.poll(30, TimeUnit.SECONDS);
@@ -378,7 +378,7 @@ class ClientLeavesTest {
         HttpProxyServerBootstrap b = via(Via.TLS_IN_AN_HTTP2_STREAM);
         start(b);
         Socket client = client(Via.TLS_IN_AN_HTTP2_STREAM);
-        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait();
+        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait(proxy);
         write(client.getOutputStream(), request(Via.TLS_IN_AN_HTTP2_STREAM, "GET", "/slow"));
         Arrived slow = arrival();
         assertTrue(wait.look());
@@ -404,7 +404,7 @@ class ClientLeavesTest {
     void aConnectionThatCannotBeWrittenToIsTheClientsLeaving(boolean lost) throws Exception {
         start(via(Via.TLS_IN_AN_HTTP2_STREAM));
         Socket client = client(Via.TLS_IN_AN_HTTP2_STREAM);
-        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait();
+        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait(proxy);
         write(client.getOutputStream(), request(Via.TLS_IN_AN_HTTP2_STREAM, "GET", "/slow"));
         Arrived slow = arrival();
         assertTrue(wait.look());
@@ -431,7 +431,7 @@ class ClientLeavesTest {
         closing.add(h3);
         H3TestClient.Tunnel tunnel = h3.open(H3TestClient.connect("localhost:" + originPort));
         Socket client = tls(tunnel.asSocket(), "TLSv1.3");
-        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait();
+        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait(proxy);
         write(client.getOutputStream(), request(Via.TLS_IN_AN_HTTP2_STREAM, "GET", "/slow"));
         Arrived slow = arrival();
         assertTrue(wait.look());
@@ -491,7 +491,7 @@ class ClientLeavesTest {
     private Arrived unread(boolean http3, Unread unread) throws Exception {
         Socket stream = outer(http3, unread == Unread.TLS12_HALF_CLOSED).open();
         Socket client = tls(stream, unread == Unread.TLS12_HALF_CLOSED ? "TLSv1.2" : "TLSv1.3");
-        wait = ClientWatchProbe.nextWait();
+        wait = ClientWatchProbe.nextWait(proxy);
         write(client.getOutputStream(), request(Via.TLS_IN_AN_HTTP2_STREAM, "GET", "/slow"));
         Arrived slow = arrival();
         assertEquals(unread == Unread.ENOUGH_KEPT, wait.look());
@@ -522,12 +522,13 @@ class ClientLeavesTest {
         "false, TLS12_HALF_CLOSED, DRAIN", "false, TLS12_HALF_CLOSED, CONNECTION", "false, TLS12_HALF_CLOSED, STREAM",
         "false, TLS12_HALF_CLOSED, STREAM_ERROR", "true, ENOUGH_KEPT, DRAIN", "true, ENOUGH_KEPT, CONNECTION", "true, ENOUGH_KEPT, STREAM",
         "true, TLS12_HALF_CLOSED, DRAIN", "true, TLS12_HALF_CLOSED, CONNECTION", "true, TLS12_HALF_CLOSED, STREAM",
-        "true, TLS12_HALF_CLOSED, STREAM_ERROR"})
+        "true, TLS12_HALF_CLOSED, STREAM_ERROR", "true, ENOUGH_KEPT, QUIC_ERROR", "true, TLS12_HALF_CLOSED, QUIC_ERROR"})
     void theEndOfAStreamEndsTheRequestOfAClientNotRead(boolean http3, Unread unread, ProxyEnds end) throws Exception {
         boolean drained = end == ProxyEnds.DRAIN;
         Arrived slow = unread(http3, unread);
         System.gc(); // (The stream holds the wait weakly: its thread must hold it.)
         switch (end) {
+            case QUIC_ERROR -> ClientWatchProbe.quicFails(proxy);
             case DRAIN -> ClientWatchProbe.drainTimeout(proxy);
             case CONNECTION -> ClientWatchProbe.closeClients(proxy);
             case STREAM -> wait.closeStream();
@@ -561,7 +562,7 @@ class ClientLeavesTest {
             else client.close();
         }
         assertEquals(tunnels, sockets.size());
-        ClientWatchProbe.nextWait(); // (no more of them)
+        ClientWatchProbe.nextWait(proxy); // (no more of them)
         eventually("all collected", () -> {
             flows.records.clear(); // (A record has its connection.)
             System.gc();
@@ -569,7 +570,7 @@ class ClientLeavesTest {
         });
     }
 
-    private enum ProxyEnds { DRAIN, CONNECTION, STREAM, STREAM_ERROR }
+    private enum ProxyEnds { DRAIN, CONNECTION, STREAM, STREAM_ERROR, QUIC_ERROR }
 
     /**
      * The client's own reset of such a stream is not the proxy's end of it: it goes unnoticed until the
@@ -595,21 +596,44 @@ class ClientLeavesTest {
         start(via(via).withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX).numRetries(1)
                 .backoff(RetryBackoff.fixed(Duration.ofMinutes(10)).unbudgeted()).build()));
         Socket client = client(via);
-        ClientWatchProbe.Wait server = ClientWatchProbe.nextWait();
+        ClientWatchProbe.Wait server = ClientWatchProbe.nextWait(proxy);
         write(client.getOutputStream(), request(via, "GET", "/slow"));
         Arrived slow = arrival();
         server.begins();
-        ClientWatchProbe.Wait backoff = ClientWatchProbe.nextWait();
+        ClientWatchProbe.Wait backoff = ClientWatchProbe.nextRetryWait(proxy);
         slow.answer("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
         backoff.begins();
         if (drained) ClientWatchProbe.drainTimeout(proxy);
         else proxy.abort();
         FlowRecord r = flows.await("/slow", x -> x.request() != null && x.request().uri().endsWith("/slow"));
-        // As a wait in which the client leaves, but for a drain, which says so.
-        assertEquals(drained ? "max_requests_per_connection_reached" : "downstream_remote_disconnect", r.responseCodeDetails());
+        assertEquals(drained ? "max_requests_per_connection_reached" : "downstream_local_disconnect", r.responseCodeDetails());
         assertEquals(drained ? Set.of(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION, ResponseFlag.DURATION_TIMEOUT)
                 : Set.of(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION), Set.copyOf(r.responseFlags()));
         assertTrue(arrivals.isEmpty(), "tried again");
+    }
+
+    /** The request of an exchange that an abort ends while the server is waited for, or its response's body relayed. */
+    @ParameterizedTest
+    @CsvSource({"PLAIN, false", "PLAIN, true", "TLS_IN_AN_HTTP2_STREAM, false"})
+    void anAbortIsNoFailureOfTheServers(Via via, boolean answering) throws Exception {
+        start(via(via).withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build())
+                .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX, RetryPolicy.RetryOn.RESET)
+                        .numRetries(1).build()));
+        Socket client = client(via);
+        ClientWatchProbe.Wait server = ClientWatchProbe.nextWait(proxy);
+        write(client.getOutputStream(), request(via, "GET", "/slow"));
+        Arrived slow = arrival();
+        server.begins();
+        if (answering) {
+            slow.answer("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf");
+            assertTrue(readUntil(client.getInputStream(), "half").endsWith("half"));
+        }
+        proxy.abort();
+        FlowRecord r = flows.await("/slow", x -> x.request() != null && x.request().uri().endsWith("/slow"));
+        assertEquals("downstream_local_disconnect", r.responseCodeDetails());
+        assertEquals(EnumSet.of(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION), r.responseFlags());
+        assertTrue(arrivals.isEmpty(), "tried again");
+        assertFalse(OutlierDetectionProbe.ejected(proxy, null, "localhost:" + originPort), "the server's fault");
     }
 
     // ---- clients that end their output, and stay ----------------------------------------------------
@@ -648,7 +672,7 @@ class ClientLeavesTest {
     void withTheOptionATls12ClientIsNotWatched() throws Exception {
         start(via(Via.TLS12).withHalfClosedClients(true));
         SSLSocket client = (SSLSocket) client(Via.TLS12);
-        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait();
+        ClientWatchProbe.Wait wait = ClientWatchProbe.nextWait(proxy);
         write(client.getOutputStream(), request(Via.TLS12, "GET", "/slow"));
         Arrived slow = arrival();
         assertFalse(wait.look());

@@ -2031,8 +2031,17 @@ final class ClientConnection implements Runnable {
 
     // (Each step on its own: one that throws leaves neither the socket nor a server connection open.)
 
+    /** Run, with {@link Tls#TEST_HOOKS}, once a connection's close has begun, before its sockets are closed. */
+    static volatile Runnable closeBegun;
+
     /** The first part of {@link #close}: nothing more is served. Returns what its steps threw, or null. */
     private Throwable beginClose() {
+        // (First: an exchange that finds the connection closed, or whose reads fail for it, asks who closed it.)
+        if (!handedOff) http1.closing();
+        Http2Connection over2 = http2;
+        if (over2 != null) over2.closingItself();
+        Http3Connection over3 = http3;
+        if (over3 != null) over3.closingItself();
         closed = true;
         for (java.util.concurrent.ScheduledFuture<?> timer : new java.util.concurrent.ScheduledFuture<?>[] {durationTimer, drainTimer}) {
             if (timer != null) timer.cancel(false);
@@ -2045,10 +2054,13 @@ final class ClientConnection implements Runnable {
             Http3Connection h3 = http3;
             if (h3 != null) h3.closedByProxy();
         });
-        return ServerConnection.step(failed, () -> {
+        failed = ServerConnection.step(failed, () -> {
             QuicSession streams = quicSession;
             if (streams != null) streams.close();
         });
+        Runnable hook = closeBegun;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+        return failed;
     }
 
     /** The second: the sockets, which may wait for the client, for a bounded time. */
@@ -3662,6 +3674,8 @@ final class ClientConnection implements Runnable {
      */
     private static void clientFailed(Exchange ex, IOException e) {
         if (ex.completed) return;
+        Runnable hook = clientFailing;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
         ex.channel.clientFailed(e);
         if (ex.flow.hasResponseFlag(ResponseFlag.DOWNSTREAM_REMOTE_RESET)) return;
         // (So has one that the proxy reset at its connection's drain_timeout: DT.)
@@ -3673,7 +3687,14 @@ final class ClientConnection implements Runnable {
             timedOut = t instanceof SocketTimeoutException;
         }
         ex.flow.addResponseFlag(timedOut ? ResponseFlag.STREAM_IDLE_TIMEOUT : ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION);
-        ex.flow.defaultResponseCodeDetails(timedOut ? "stream_idle_timeout" : "downstream_remote_disconnect");
+        // (One that the proxy ended at its connection's drain_timeout has that as its details already.)
+        ex.flow.defaultResponseCodeDetails(timedOut ? "stream_idle_timeout"
+                : disconnected(ex));
+    }
+
+    /** The response code details of {@code ex}, which ended with its client's connection or stream: by whom that was ended. */
+    private static String disconnected(Exchange ex) {
+        return ex.channel.endedByProxy() ? "downstream_local_disconnect" : "downstream_remote_disconnect";
     }
 
     /** Records the response sent to the client for {@code ex}, and tells the trackers. */
@@ -3707,7 +3728,7 @@ final class ClientConnection implements Runnable {
         if (!ex.completed && !flow.hasResponseFlags() && flow.failureOrNull() == null) {
             // Abandoned without a reason of its own: the client side ended it.
             flow.addResponseFlag(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION);
-            flow.defaultResponseCodeDetails("downstream_remote_disconnect");
+            flow.defaultResponseCodeDetails(disconnected(ex));
         }
         countExchange(ex);
         try {
@@ -6138,7 +6159,7 @@ final class ClientConnection implements Runnable {
         if (ex.body.declaredLength() > maxBytes) return true;
         HttpRequest request = ex.request;
         if (HttpUtil.is100ContinueExpected(request)) {
-            ex.channel.writeContinue();
+            writeToClient(ex.channel, ex.channel::writeContinue);
         }
         request.headers().remove(HttpHeaderNames.EXPECT);
         List<HttpContent> read = new ArrayList<>();
@@ -6149,6 +6170,7 @@ final class ClientConnection implements Runnable {
             try {
                 content = ex.body.next();
             } catch (IOException e) {
+                ex.channel.clientFailing(e);
                 // A deadline (request_timeout, stream_idle_timeout, max_stream_duration) is not the
                 // client leaving: handleRequest answers it 408 and counts it, as it does when the
                 // filters buffer the body.
@@ -6423,7 +6445,7 @@ final class ClientConnection implements Runnable {
                     early = conn.takesExpect() && awaitServerData(conn, CONTINUE_TIMEOUT_MS)
                             ? readResponseHead(ex, conn, true, retryAllowed, true, null, false) : null;
                     if (early == null || early.status().code() == 100) {
-                        writeToClient(ex.channel::writeContinue);
+                        writeToClient(ex.channel, ex.channel::writeContinue);
                         continueSent = true;
                         early = null;
                     }
@@ -6509,8 +6531,14 @@ final class ClientConnection implements Runnable {
             }
             return relayResponse(ex, conn, response);
         } catch (ServerTimeout e) {
+            serverFailing(ex);
             if (ex.durationUp()) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
+            if (clientGone(ex)) {
+                // Its client left, or the proxy closed the client connection, before: nobody waited any more.
+                conn.close();
+                throw goneFailure();
+            }
             boolean idled = e.getCause() instanceof Http3UpstreamConnection.Idled;
             if (idled && clientPaused(ex)) {
                 conn.close();
@@ -6544,17 +6572,23 @@ final class ClientConnection implements Runnable {
             if (ex.durationUp()) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             IOException reason = e.reason();
-            if (pump != null && reason instanceof SocketTimeoutException timeout && (pump.clientSilentFor(conn.readTimeoutMillis())
-                    || reason instanceof Http3UpstreamConnection.Idled && clientPaused(ex))) {
-                // Both are silent amid the response: what the proxy waits for first is the rest of the request.
-                pump.clientStalled(timeout);
-                return clientLeft(ex, conn, pump);
-            }
             if (ex.channel.cancelled()) {
                 // The client reset its stream, or the proxy ended it for the client's side, which closed the
                 // server's: no failure of the server's, to retry or count, and no result for outlier detection.
                 conn.close();
                 throw new ClientFailure(reason);
+            }
+            if (closedByProxy()) {
+                // The client connection was closed, for the client's leaving or as the proxy stops, and the
+                // server's with it.
+                conn.close();
+                throw goneFailure();
+            }
+            if (pump != null && reason instanceof SocketTimeoutException timeout && (pump.clientSilentFor(conn.readTimeoutMillis())
+                    || reason instanceof Http3UpstreamConnection.Idled && clientPaused(ex))) {
+                // Both are silent amid the response: what the proxy waits for first is the rest of the request.
+                pump.clientStalled(timeout);
+                return clientLeft(ex, conn, pump);
             }
             LOG.log(Level.DEBUG, ex.log + "server failure on " + conn, e);
             // (Outlier detection counts a reset before the response head as a 503, unless the
@@ -6883,6 +6917,8 @@ final class ClientConnection implements Runnable {
                     ex.channel.close();
                 }
             }
+            Runnable hook = uploadGivenUp;
+            if (Tls.TEST_HOOKS && hook != null) hook.run();
             try {
                 thread.join();
             } catch (InterruptedException e) {
@@ -6971,6 +7007,7 @@ final class ClientConnection implements Runnable {
             try {
                 content = ex.body.next();
             } catch (IOException e) {
+                ex.channel.clientFailing(e);
                 throw new ClientFailure(e);
             }
             if (content == null) {
@@ -7048,13 +7085,7 @@ final class ClientConnection implements Runnable {
             return awaitResponseHead(ex, conn, stopAtContinue, retryAllowed, misdirectedRetry, pump, continueSent);
         }
         // (Its body read is not enough: until the pump is done, it asks the client's stream for the end.)
-        h1.awaitingServer(() -> pump == null || pump.isDone(), () -> {
-            try {
-                if (h1.watch().endedByProxy()) endedUnderneath();
-            } finally {
-                conn.close();
-            }
-        });
+        awaitingServer(h1, conn, pump);
         HttpResponse response = null;
         IOException failure = null;
         IOException left;
@@ -7069,6 +7100,94 @@ final class ClientConnection implements Runnable {
         if (left != null) throw new ClientFailure(left);
         if (failure != null) throw failure;
         return response;
+    }
+
+    /** {@code h1}'s exchange waits for {@code conn}'s server: a client that leaves meanwhile closes {@code conn}. */
+    private void awaitingServer(Http1ClientChannel h1, ServerConnection conn, RequestPump pump) {
+        h1.awaitingServer(() -> pump == null || pump.isDone(), () -> {
+            try {
+                if (h1.watch().endedByProxy()) endedUnderneath();
+            } finally {
+                conn.close();
+            }
+        });
+    }
+
+    /**
+     * The body of a response to an HTTP/1 client, each read of which may wait for the server: the client
+     * may leave then as while the head is waited for ({@link #readResponseHead}), and nothing else
+     * would tell of it. (An HTTP/2 or HTTP/3 client's stream closes the server connection as it ends.)
+     */
+    private final class WatchedBody implements MessageBody {
+        private final MessageBody body;
+        private final Http1ClientChannel client;
+        private final ServerConnection conn;
+        private final RequestPump pump;
+
+        WatchedBody(MessageBody body, Http1ClientChannel client, ServerConnection conn, RequestPump pump) {
+            this.body = body;
+            this.client = client;
+            this.conn = conn;
+            this.pump = pump;
+        }
+
+        private interface Read<T> {
+            T read() throws IOException;
+        }
+
+        private <T> T watched(Read<T> read) throws IOException {
+            // (A body of known length is handed on as it came. Of a chunked one, a part of a size may be buffered.)
+            if (body.isDone() || (body.declaredLength() >= 0 && body.hasBufferedInput())) return read.read();
+            awaitingServer(client, conn, pump);
+            T result = null;
+            IOException failure = null;
+            IOException left;
+            try {
+                result = read.read();
+            } catch (IOException e) {
+                failure = e;
+            } finally {
+                left = client.serverAnswered();
+            }
+            if (left != null) throw new ClientFailure(left);
+            if (failure != null) throw failure;
+            return result;
+        }
+
+        @Override
+        public boolean hasBody() {
+            return body.hasBody();
+        }
+
+        @Override
+        public long declaredLength() {
+            return body.declaredLength();
+        }
+
+        @Override
+        public boolean isDone() {
+            return body.isDone();
+        }
+
+        @Override
+        public HttpContent next() throws IOException {
+            return watched(body::next);
+        }
+
+        @Override
+        public int read(byte[] dst, int off, int len) throws IOException {
+            return watched(() -> body.read(dst, off, len));
+        }
+
+        @Override
+        public HttpHeaders trailers() {
+            return body.trailers();
+        }
+
+        @Override
+        public boolean hasBufferedInput() {
+            return body.hasBufferedInput();
+        }
     }
 
     /** {@link ClientChannel#awaitUnlessClientLeaves} for {@code ex}, which also ends as the proxy ends its connection. */
@@ -7156,7 +7275,7 @@ final class ClientConnection implements Runnable {
                 // (Its Connection field is about the connection to the server, as a final response's is.)
                 applyConnectionTokens(response);
                 if (!server.transparent) ProxyUtils.stripHopByHopHeaders(response.headers());
-                writeToClient(() -> ex.channel.writeInformational(response));
+                writeToClient(ex.channel, () -> ex.channel.writeInformational(response));
                 continue;
             }
             return response;
@@ -7223,6 +7342,9 @@ final class ClientConnection implements Runnable {
         String upgrade = response.headers().get(HttpHeaderNames.UPGRADE);
 
         MessageBody body = switching ? null : conn.responseBody(framing, server.limits);
+        if (body != null && body.hasBody() && ex.channel instanceof Http1ClientChannel h1) {
+            body = new WatchedBody(body, h1, conn, pump);
+        }
         // (Ahead of the filters, the cache among them, as the server had sent it so.)
         if (ex.routed != null) {
             RouteTable.change(response.headers(), ex.routed.responseHeadersToRemove(), ex.routed.responseHeadersToAdd());
@@ -7316,7 +7438,7 @@ final class ClientConnection implements Runnable {
             // origin now, rather than entering a relay that can never become a WebSocket.
             if (!ex.startResponse()) return durationReached(ex, conn);
             boolean rejectionBody = Framing.responseMayHaveBody(finalResponse, request.method());
-            writeToClient(() -> ex.channel.writeComplete(finalResponse, rejectionBody));
+            writeToClient(ex.channel, () -> ex.channel.writeComplete(finalResponse, rejectionBody));
             countFull(ex, finalResponse, rejectionBody);
             ResponseSource rejectedSource = source(ResponseSource.SERVER, head, upstreamStatus, provenance);
             sent(ex, finalResponse, rejectedSource);
@@ -7344,7 +7466,7 @@ final class ClientConnection implements Runnable {
             // Nothing more to read from the server, and the head may end the response.
             releaseBeforeEnd(ex, conn, keepAlive);
         }
-        writeToClient(() -> ex.channel.writeHead(finalResponse, writeBody, bodyFollows));
+        writeToClient(ex.channel, () -> ex.channel.writeHead(finalResponse, writeBody, bodyFollows));
         ResponseSource source = source(ResponseSource.SERVER, head, upstreamStatus, provenance);
         sent(ex, finalResponse, source);
 
@@ -7359,6 +7481,8 @@ final class ClientConnection implements Runnable {
                 HttpContent content;
                 try {
                     content = prefetched.isEmpty() ? body.next() : prefetched.poll();
+                } catch (ClientFailure e) {
+                    throw e;
                 } catch (IOException e) {
                     throw new ServerFailure("reading response body failed", e);
                 }
@@ -7377,7 +7501,7 @@ final class ClientConnection implements Runnable {
                     releaseBeforeEnd(ex, conn, keepAlive);
                 }
                 if (o instanceof HttpContent piece && !lastWritten) {
-                    writeToClient(() -> ex.channel.writeContent(piece));
+                    writeToClient(ex.channel, () -> ex.channel.writeContent(piece));
                     ex.flow.addBytesSent(piece.contentLength());
                     lastWritten = piece instanceof LastHttpContent;
                     if (piece instanceof LastHttpContent last && !last.trailingHeaders().isEmpty()) {
@@ -7386,7 +7510,7 @@ final class ClientConnection implements Runnable {
                 }
             }
             if (!lastWritten) {
-                writeToClient(() -> ex.channel.writeContent(LastHttpContent.empty()));
+                writeToClient(ex.channel, () -> ex.channel.writeContent(LastHttpContent.empty()));
             }
         }
         boolean uploadComplete = pump == null || pump.finishIfSent();
@@ -7551,12 +7675,14 @@ final class ClientConnection implements Runnable {
             int n;
             try {
                 n = body.read(buf, 0, buf.length);
+            } catch (ClientFailure e) {
+                throw e;
             } catch (IOException e) {
                 throw new ServerFailure("reading response body failed", e);
             }
             if (n < 0) break;
             boolean flush = !body.hasBufferedInput();
-            writeToClient(() -> {
+            writeToClient(ex.channel, () -> {
                 client.writeData(buf, 0, n);
                 if (flush) client.flush();
             });
@@ -7564,7 +7690,7 @@ final class ClientConnection implements Runnable {
         }
         HttpHeaders trailers = body.trailers();
         read.run();
-        writeToClient(() -> client.writeEnd(trailers));
+        writeToClient(ex.channel, () -> client.writeEnd(trailers));
         if (trailers != null && !trailers.isEmpty()) ex.sentTrailers = trailers;
     }
 
@@ -7592,6 +7718,7 @@ final class ClientConnection implements Runnable {
                 try {
                     n = ex.body.read(buf, 0, max);
                 } catch (IOException e) {
+                    ex.channel.clientFailing(e);
                     throw new ClientFailure(e);
                 }
                 if (n < 0) {
@@ -7652,6 +7779,9 @@ final class ClientConnection implements Runnable {
             try {
                 n = ex.body.read(buf, 0, buf.length);
             } catch (IOException e) {
+                Runnable hook = uploadFailed;
+                if (Tls.TEST_HOOKS && pump != null && hook != null) hook.run();
+                ex.channel.clientFailing(e);
                 if (pump != null && pump.abandoned) return false;
                 throw new ClientFailure(e);
             } finally {
@@ -7710,10 +7840,11 @@ final class ClientConnection implements Runnable {
         }
     }
 
-    private static void writeToClient(ClientWrite write) throws ClientFailure {
+    private static void writeToClient(ClientChannel client, ClientWrite write) throws ClientFailure {
         try {
             write.run();
         } catch (IOException e) {
+            client.clientFailing(e);
             throw new ClientFailure(e);
         }
     }
@@ -8157,13 +8288,13 @@ final class ClientConnection implements Runnable {
                 server.stats.masque.rejectedPolicy.inc();
                 client.detach(flow);
                 place.release();
-                writeToClient(() -> ex.channel.writeComplete(response, true));
+                writeToClient(ex.channel, () -> ex.channel.writeComplete(response, true));
                 countFull(ex, response, true);
                 sent(ex, response, source);
                 completed(ex, response, source);
                 return true;
             }
-            writeToClient(() -> {
+            writeToClient(ex.channel, () -> {
                 ex.channel.writeHead(response, false);
                 // Now: the client sends its capsules once it has the answer.
                 ex.channel.flush();
@@ -8338,10 +8469,10 @@ final class ClientConnection implements Runnable {
             // The SOCKS client's request succeeded: the server is connected (or will be, by the session).
             // Counted first, so that a client that has its reply finds it counted.
             server.stats.socks.reply(Socks.REPLY_SUCCEEDED);
-            writeToClient(() -> http1.writeRaw(SocksHandshake.reply(ex.socks, Socks.REPLY_SUCCEEDED)));
+            writeToClient(ex.channel, () -> http1.writeRaw(SocksHandshake.reply(ex.socks, Socks.REPLY_SUCCEEDED)));
             sent(ex, response, source);
         } else if (!ex.implicit) {
-            writeToClient(() -> ex.channel.writeHead(response, response.status().code() / 100 != 2));
+            writeToClient(ex.channel, () -> ex.channel.writeHead(response, response.status().code() / 100 != 2));
             sent(ex, response, source);
         }
         if (mitm && response.status().code() / 100 == 2) {
@@ -9399,7 +9530,7 @@ final class ClientConnection implements Runnable {
             }
             applyConnectionTokens(response);
             ex.responseStarted = true;
-            writeToClient(() -> ex.channel.writeHead(response, response.status().code() / 100 != 2));
+            writeToClient(ex.channel, () -> ex.channel.writeHead(response, response.status().code() / 100 != 2));
             ResponseSource source = source(ResponseSource.SERVER, established, established.status().code(), response);
             sent(ex, response, source);
             ex.filters.serverToProxyResponseReceived();
@@ -11331,6 +11462,8 @@ final class ClientConnection implements Runnable {
         ex.exhaustedFrom = null;
         // Whether the duration limit ended the attempts: the retries were not used up.
         boolean durationCut = false;
+        // Whether they ended since the client was gone.
+        boolean gone = false;
         if (handedOver != null) {
             // One taken out of the route ({@link #withoutExhausted}): the first tried takes over from it.
             connecting = true;
@@ -11338,6 +11471,8 @@ final class ClientConnection implements Runnable {
         }
         for (ChainedProxy candidate : route) {
             ChainedProxy proxy = candidate == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? null : candidate;
+            gone = clientGone(ex);
+            if (gone) break;
             ConnectException exhausted = exhaustion(ex, proxy);
             if (exhausted != null) {
                 // A chained proxy that left as many of the exchange's streams unprocessed as it
@@ -11450,7 +11585,12 @@ final class ClientConnection implements Runnable {
                 throw e;
             } catch (IOException e) {
                 IOException cause = unwrap(e);
-                if (existing != null && !(e instanceof ClientFailure) && !ex.durationUp()) {
+                serverFailing(ex);
+                // Its client left meanwhile, or the client connection was closed, which an abort of the proxy's
+                // does and ends the attempt with: no failure of the upstream's, not even a timeout that came
+                // later, and nobody to try the next for. (After the request's own limit, which ends it as such.)
+                gone = !(e instanceof ClientFailure) && !ex.durationUp() && clientGone(ex);
+                if (existing != null && !(e instanceof ClientFailure) && !ex.durationUp() && !gone) {
                     // (The trace first: a tracer that throws would leave the stream. Else reported to nobody
                     // if an existing connection serves instead.)
                     traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
@@ -11473,8 +11613,8 @@ final class ClientConnection implements Runnable {
                 durationCut = ex.durationUp();
                 // A name that did not resolve never got as far as connecting.
                 connecting |= !(e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy);
-                // (Told of its own failures only: a client's short limit is none of them.)
-                boolean cut = durationCut && !ex.failedToTheEnd;
+                // (Told of its own failures only: a client's short limit is none of them, nor its leaving.)
+                boolean cut = gone || (durationCut && !ex.failedToTheEnd);
                 if (proxy != null && !cut) {
                     proxy.connectionFailed(cause);
                 } else if (proxy != null && e instanceof Http2Origins.TooLate) {
@@ -11494,8 +11634,8 @@ final class ClientConnection implements Runnable {
                 FullFlowContext failed = ex.attempt != null ? ex.attempt
                         : new FullFlowContext(ex.flow, hostAndPort, proxy, proxy == null ? null : proxy.getChainedProxyAddress());
                 reportServerFailure(failed, cause);
-                traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
-                if (durationCut) break;
+                traceAttemptEnded(ex, gone ? "downstream_disconnect" : ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
+                if (durationCut || gone) break;
             }
             } finally {
                 if (!slotHeld) connectionSlot.release();
@@ -11504,6 +11644,7 @@ final class ClientConnection implements Runnable {
         if (connecting && !ex.redialing) {
             connectionFailed(ex);
         }
+        if (gone) throw goneFailure();
         if (failures > 1 && !durationCut) {
             // Every candidate was tried, with backoff between them: the retries are exhausted.
             ex.flow.addResponseFlag(ResponseFlag.UPSTREAM_RETRY_LIMIT_EXCEEDED);
@@ -11642,6 +11783,63 @@ final class ClientConnection implements Runnable {
      */
     private boolean closedByProxy() {
         return closed || owner.closed;
+    }
+
+    /**
+     * Run, with {@link Tls#TEST_HOOKS}, as an exchange's wait for its server, or an attempt to connect to
+     * it, has failed, and before anybody is told of it or it is counted: told whether the client is gone.
+     */
+    static volatile java.util.function.Consumer<java.util.function.BooleanSupplier> serverFailing;
+    /** Run, with {@link Tls#TEST_HOOKS}, as an exchange that its client's end ended is about to be recorded. */
+    static volatile Runnable clientFailing;
+
+    /** Run, with {@link Tls#TEST_HOOKS}, as a read or a write has found an HTTP/2 connection ended, before that is noted. */
+    static volatile Runnable clientEndFound;
+    /** Run, with {@link Tls#TEST_HOOKS}, as an HTTP/2 connection has said why it closes, before it does. */
+    static volatile Runnable lastWordSaid;
+
+    static void lastWordSaid() {
+        Runnable hook = lastWordSaid;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+    }
+
+    /** Run, with {@link Tls#TEST_HOOKS}, as an HTTP/2 connection that closes has ended one of its streams. */
+    static volatile Runnable streamEnded;
+
+    static void clientEndFound() {
+        Runnable hook = clientEndFound;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+    }
+
+    static void streamEnded() {
+        Runnable hook = streamEnded;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+    }
+
+    /**
+     * Run, with {@link Tls#TEST_HOOKS}, as the end of a client's connection has been read and noted, before anything
+     * is made of it: what the proxy does from here on comes after it.
+     */
+    static volatile Runnable clientEndRead;
+
+    static void clientEndRead() {
+        Runnable hook = clientEndRead;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+    }
+
+    /** Run, with {@link Tls#TEST_HOOKS}, by a {@link RequestPump} whose read of the client has failed, before it says so. */
+    static volatile Runnable uploadFailed;
+    /** Run, with {@link Tls#TEST_HOOKS}, as an exchange has given up its {@link RequestPump}, before it waits for it. */
+    static volatile Runnable uploadGivenUp;
+
+    private void serverFailing(Exchange ex) {
+        var hook = serverFailing;
+        if (Tls.TEST_HOOKS && hook != null) hook.accept(() -> clientGone(ex));
+    }
+
+    /** What an exchange fails with whose client was gone ({@link #clientGone}) before anything else failed. */
+    private static ClientFailure goneFailure() {
+        return new ClientFailure(new java.net.SocketException("the client connection was closed"));
     }
 
     /** Whether nobody is there any more to answer {@code ex}: its stream has ended, or the client connection is closed. */
@@ -13433,7 +13631,7 @@ final class ClientConnection implements Runnable {
             return null;
         }
         if (ex.body.hasBody() && HttpUtil.is100ContinueExpected(request)) {
-            ex.channel.writeContinue();
+            writeToClient(ex.channel, ex.channel::writeContinue);
         }
         request.headers().remove(HttpHeaderNames.EXPECT);
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -13446,6 +13644,11 @@ final class ClientConnection implements Runnable {
                 if (!HeaderNameRules.refused(ex.body)) throw e;
                 refuseTrailers(ex);
                 return null;
+            } catch (SocketTimeoutException | RequestDecodeException e) {
+                throw e; // (answered: the client has not left)
+            } catch (IOException e) {
+                ex.channel.clientFailing(e);
+                throw new ClientFailure(e);
             }
             if (content == null) break;
             if (buffer.size() + content.contentLength() > maxBytes) {
@@ -13487,6 +13690,8 @@ final class ClientConnection implements Runnable {
                 content = body.next();
             } catch (SocketTimeoutException e) {
                 throw new ServerTimeout(e);
+            } catch (ClientFailure e) {
+                throw e;
             } catch (IOException e) {
                 throw new ServerFailure("reading response body failed", e);
             }
@@ -13588,7 +13793,7 @@ final class ClientConnection implements Runnable {
         // (A CONNECT's limit ends with any answer: its timer cuts none.)
         if (ProxyUtils.isCONNECT(ex.request) && !ex.answerConnect() || !ex.startResponse()) return durationReached(ex, null);
         HttpResponse written = res;
-        writeToClient(() -> ex.channel.writeComplete(written, bodyAllowed));
+        writeToClient(ex.channel, () -> ex.channel.writeComplete(written, bodyAllowed));
         countFull(ex, res, bodyAllowed);
         ResponseSource sent = source(source, response, status, res);
         sent(ex, res, sent);

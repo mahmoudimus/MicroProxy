@@ -128,7 +128,12 @@ final class Http3StreamReader {
     private IOException failure;
     private boolean ended;
     private boolean aborted;
-    private boolean resetByPeer;
+    /** Who ended the stream, or its connection. */
+    final EndedBy endedBy = new EndedBy(this::connectionEndedBy);
+
+    private EndedBy.Side connectionEndedBy() {
+        return endpoint.endedBy();
+    }
     /** The tunnel's reader closed it, as a socket is closed: reads fail. */
     private boolean inputClosed;
 
@@ -358,7 +363,8 @@ final class Http3StreamReader {
             stopping(Stopping.HANDLED);
             lock.lock();
             try {
-                resetByPeer = !aborted;
+                // (A reset of what this endpoint asked no more of answers that, and ends nothing.)
+                if (!aborted || cancels) endedBy.by(EndedBy.Side.PEER);
             } finally {
                 lock.unlock();
             }
@@ -664,16 +670,6 @@ final class Http3StreamReader {
         lock.lock();
         try {
             return ended;
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    /** Whether the peer reset the stream. */
-    boolean resetByPeer() {
-        lock.lock();
-        try {
-            return resetByPeer;
         } finally {
             lock.unlock();
         }

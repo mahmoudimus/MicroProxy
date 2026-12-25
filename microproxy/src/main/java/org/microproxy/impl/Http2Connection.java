@@ -344,7 +344,7 @@ final class Http2Connection extends Http2Endpoint {
     void writeFailed() {
         // The client is lost, though the reader has not seen it yet; but not if the proxy closes the
         // connection, which sets closed before it cuts a write.
-        if (!closed && !Tls.endedByProxy(socket)) endedByClient = true;
+        clientEnded();
         client.close();
     }
 
@@ -477,7 +477,6 @@ final class Http2Connection extends Http2Endpoint {
         // (Closed meanwhile, before there was one to cancel: it would keep the connection for good.)
         if (closing.get()) ticking.cancel(false);
         LOG.log(Level.DEBUG, logPrefix + "serving HTTP/2 (" + (target != null ? "ALPN h2" : "prior knowledge") + ")");
-        boolean ended = false;
         try {
             int idle = server.idleTimeoutMillis();
             socket.setSoTimeout(idle > 0 ? idle : (int) options.settingsAckTimeout().toMillis());
@@ -532,11 +531,12 @@ final class Http2Connection extends Http2Endpoint {
             lastFrameNanos = System.nanoTime();
             onFrame(settings);
             readFrames();
-            ended = true;
+            clientEnded();
             udpFlowsEnded();
             finishAnswers();
         } catch (Http2Exception e) {
             LOG.log(Level.DEBUG, logPrefix + "HTTP/2 " + e.getMessage());
+            closingItself(); // (for the client's error, but the client would have gone on)
             // Before the draining, which may wait for the client.
             udpFlowsEnded();
             goAway(e.errorCode(), e.getMessage());
@@ -545,7 +545,7 @@ final class Http2Connection extends Http2Endpoint {
         } catch (SocketTimeoutException e) {
             LOG.log(Level.DEBUG, logPrefix + "no HTTP/2 preface from the client in time");
         } catch (IOException e) {
-            ended = true;
+            clientEnded();
             if (!closed) LOG.log(Level.DEBUG, logPrefix + "HTTP/2 connection failed: " + e);
         } finally {
             // (What no frame took: a frame cut short or that failed to decode, and what was drained.)
@@ -555,7 +555,6 @@ final class Http2Connection extends Http2Endpoint {
             if (until == 0) awaitHanded();
             else awaitHanded(until - System.nanoTime());
             reading = null;
-            if (ended && !closed && !Tls.endedByProxy(socket)) endedByClient = true;
             closed();
         }
     }
@@ -1464,11 +1463,12 @@ final class Http2Connection extends Http2Endpoint {
                 early = !s.responseEnded && !s.tunnelOpen;
                 // (The client may have read END_STREAM before the stream's thread says that it was sent.)
                 rapid = early && !s.localClosed;
-                if (early) {
+                // (Not if the proxy has begun to close the connection: then that ended the stream.)
+                if (s.endedBy.by(EndedBy.Side.PEER) == EndedBy.Side.PEER && early) {
                     s.flowContext().addResponseFlag(org.microproxy.ResponseFlag.DOWNSTREAM_REMOTE_RESET);
                     s.flowContext().defaultResponseCodeDetails("downstream_remote_reset");
                 }
-                s.markReset(new IOException("stream " + id + " reset by the client (" + rst.error() + ")"));
+                s.markReset(new IOException("stream " + id + " reset by the client (" + rst.error() + ")"), EndedBy.Side.PEER);
                 s.rstWritten = true;
                 serverConnection = s.cancelServer();
                 windowOpened.signalAll();
@@ -2039,6 +2039,7 @@ final class Http2Connection extends Http2Endpoint {
      * @return whether tunnels go on
      */
     boolean drainTimedOut(String details) {
+        if (!agentTunnels()) closingItself(); // (else each stream ends by itself)
         leaveGoAway(ErrorCode.NO_ERROR, "drain_timeout");
         long until = lastWritesFromNow();
         List<Http2StreamChannel> open;
@@ -2059,6 +2060,15 @@ final class Http2Connection extends Http2Endpoint {
         if (!tunnels) lastWriteDeadline = until;
         awaitHanded(until - System.nanoTime());
         return tunnels;
+    }
+
+    private boolean agentTunnels() {
+        stateLock.lock();
+        try {
+            return streams.values().stream().anyMatch(s -> s.agentTunnel);
+        } finally {
+            stateLock.unlock();
+        }
     }
 
     /**
@@ -2106,15 +2116,15 @@ final class Http2Connection extends Http2Endpoint {
         ScheduledFuture<?> w = watchdog;
         if (w != null) w.cancel(false);
         List<Http2StreamChannel> open;
-        boolean byClient = endedByClient; // (one answer for all)
+        EndedBy.Side by = endedBy.get(); // (decided by endWrites, or before)
         stateLock.lock();
         try {
             open = new ArrayList<>(streams.values());
             for (Http2StreamChannel s : open) {
                 if (s.reset) continue;
                 IOException cause = new IOException("HTTP/2 connection closed");
-                if (byClient) s.markReset(cause);
-                else s.resetHere(cause);
+                s.markReset(cause, by);
+                ClientConnection.streamEnded();
             }
             windowOpened.signalAll();
         } finally {
@@ -2128,8 +2138,34 @@ final class Http2Connection extends Http2Endpoint {
         return true;
     }
 
-    /** The client ended the connection, or it was lost: the reader, or a write that failed, says so before {@link #closed()}. */
-    private volatile boolean endedByClient;
+    /**
+     * Who ended the connection: the client, from when a read or a write has found its end, or the proxy, from when it
+     * begins to close. A stream that has not ended by itself asks this too.
+     */
+    private final EndedBy endedBy = new EndedBy(this::carrierEndedBy);
+
+    private EndedBy.Side carrierEndedBy() {
+        return Tls.carrierEndedBy(socket);
+    }
+
+    EndedBy.Side endedBy() {
+        return endedBy.get();
+    }
+
+    /** A read or a write found the connection ended: by the client, unless the proxy had begun to close it. */
+    private void clientEnded() {
+        ClientConnection.clientEndFound();
+        endedBy.by(EndedBy.Side.PEER);
+        ClientConnection.clientEndRead();
+    }
+
+    /**
+     * The proxy is about to close the connection, before anything sees it closed, or reads why it will be. Not for a
+     * GOAWAY after which the streams go on: a client that leaves then has left.
+     */
+    void closingItself() {
+        endedBy.by(EndedBy.Side.PROXY);
+    }
 
     /** {@link #closed()} has run, or runs. */
     private final AtomicBoolean closing = new AtomicBoolean();
@@ -2157,6 +2193,7 @@ final class Http2Connection extends Http2Endpoint {
      */
     void endWrites() {
         if (closed) return;
+        closingItself(); // (before a read or a write fails for it)
         lastWritesUntil();
         closed = true;
     }
@@ -2232,8 +2269,10 @@ final class Http2Connection extends Http2Endpoint {
         if (sent != 0 && now - sent > options.settingsAckTimeout().toNanos()) {
             settingsSentNanos = 0;
             stats.settingsTimeout.inc();
+            closingItself();
             Thread.ofVirtual().start(() -> {
                 goAway(ErrorCode.SETTINGS_TIMEOUT, "SETTINGS not acknowledged in time");
+                ClientConnection.lastWordSaid();
                 client.close();
             });
             return;
@@ -2316,6 +2355,7 @@ final class Http2Connection extends Http2Endpoint {
 
     /** Closes the client connection on a thread of its own: closing runs trackers and pool code. */
     private void closeAsync() {
+        closingItself();
         Thread.ofVirtual().start(client::close);
     }
 

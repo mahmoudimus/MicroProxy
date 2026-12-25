@@ -90,8 +90,9 @@ public final class Launcher {
               --allow-chunked-length       accept HTTP/1.1 requests with both Transfer-Encoding and
                                            Content-Length (dropped; the connection then closes)
               --half-closed-clients        keep the request of an HTTP/1 client that ended its output
-                                           while waiting for a slow answer (by default it counts as
-                                           gone after a second or two, and its request ends);
+                                           while waiting for a slow answer, or for more of it
+                                           (by default it counts as gone after a second or two,
+                                           and its request ends);
                                            over TLS 1.2 a client's reset goes unnoticed then too
               --no-originate-tls           refuse https:// requests sent without CONNECT (absolute
                                            URIs over plain HTTP, :scheme https on h2c) instead of

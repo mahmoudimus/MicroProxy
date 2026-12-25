@@ -87,7 +87,11 @@ public interface ChainedProxy extends SslContextSource {
     /**
      * Called when connecting fails; the proxy then tries the next chained proxy, if any. Not called
      * for an attempt that the request's own duration limit ({@link
-     * ProtocolPolicy#maxStreamDuration()}) cut short, which is no failure of this proxy's.
+     * ProtocolPolicy#maxStreamDuration()}) cut short, nor for one that fails when the client has
+     * left already or the proxy has closed the client's connection (as it does when it stops, which
+     * also ends the attempt): neither is a failure of this proxy's. So an attempt may end without
+     * this call or {@link #connectionSucceeded}; count attempts with {@link
+     * HttpFilters#proxyToServerConnectionFailed} instead.
      *
      * @param cause the failure that triggered this event
      */

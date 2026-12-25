@@ -669,6 +669,11 @@ abstract class Http3Endpoint {
     /** This endpoint is about to close the connection, before anything sees it: not the peer. */
     void closingItself() {}
 
+    /** Who ended the connection; null while it is open, and where nobody asks. */
+    EndedBy.Side endedBy() {
+        return null;
+    }
+
     /** Closes the connection with an HTTP/3 error code: CONNECTION_CLOSE, and every stream fails. */
     void connectionError(Http3ErrorCode code, String reason) {
         if (closed || !failed.compareAndSet(false, true)) return;
