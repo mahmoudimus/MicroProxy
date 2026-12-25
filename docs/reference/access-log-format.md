@@ -20,8 +20,8 @@ Nested objects, numbers and booleans in the dictionary are written as they are.
 | operator | value |
 |---|---|
 | `%START_TIME%`, `%START_TIME(fmt)%` | when the request started, UTC; default `2026-10-08T12:34:56.789Z`. `fmt` takes `%Y %y %C %m %d %e %j %H %I %M %S %p %b %B %a %A %u %w %z %Z %s %T %F %D %R`, and `%f` or `%1f`..`%9f` for fractions of a second |
-| `%REQ(X?Y):N%`, `%REQUEST_HEADER(...)%` | the request header `X`, else `Y`; pseudo-headers `:method`, `:path` (no scheme or authority), `:authority`, `:scheme`, `:protocol`. The request as the client sent it, but a full URL's host replaces its `Host` |
-| `%PATH(X:Y)%` | the path, with the query for `X` = `WQ` (the default) or without for `NQ`. `Y` says which: `ORIG_OR_PATH`, the default, is the client's; `PATH` is the one a reverse proxy's route [rewrote](../guides/reverse-proxy.md#change-requests-on-their-way) it to, or the client's if none did; `ORIG` is the client's if a route rewrote it, else `-` |
+| `%REQ(X?Y):N%`, `%REQUEST_HEADER(...)%` | the request header `X`, else `Y`; pseudo-headers `:method`, `:path` (no scheme or authority), `:authority`, `:scheme`, `:protocol`. Values in the query of `:path`, and of headers that hold a URL such as `referer`, are `██` ([below](#queries)). The request as the client sent it, but a full URL's host replaces its `Host` |
+| `%PATH(X:Y)%` | the path, with the query for `X` = `WQ` (the default) or without for `NQ`. `Y` says which: `ORIG_OR_PATH`, the default, is the client's; `PATH` is the one a reverse proxy's route [rewrote](../guides/reverse-proxy.md#change-requests-on-their-way) it to, or the client's if none did; `ORIG` is the client's if a route rewrote it, else `-`. Values in the query are `██` ([below](#queries)) |
 | `%RESP(X?Y):N%`, `%RESPONSE_HEADER(...)%` | the response header (`:status` too) |
 | `%TRAILER(X?Y):N%`, `%RESPONSE_TRAILER(...)%` | the response trailer |
 | `%PROTOCOL%` | `HTTP/1.1`, `HTTP/1.0`, `HTTP/2` or `HTTP/3`: the client's |
@@ -57,7 +57,7 @@ Nested objects, numbers and booleans in the dictionary are written as they are.
 | `%MP_EARLY_DATA%`, `%MP_TRANSPARENT_QUIC%` | whether the request came as 0-RTT data; whether the client came to the transparent QUIC listener |
 | `%MP_CHUNKED_LENGTH%` | whether the request had both `Transfer-Encoding: chunked` and `Content-Length`, accepted with `--allow-chunked-length` (its `Content-Length` dropped) |
 | `%MP_SOCKS_VERSION%`, `%MP_FORWARDED_VIA%` | the SOCKS version; the client's own proxy the request went through |
-| `%MP_USER%`, `%MP_URL%`, `%MP_UPSTREAM_STATUS%` | the authenticated user; the absolute URL; the status the server sent (before a filter changed it) |
+| `%MP_USER%`, `%MP_URL%`, `%MP_UPSTREAM_STATUS%` | the authenticated user; the absolute URL ([without its query's values](#queries)); the status the server sent (before a filter changed it) |
 | `%MP_SERVER_HANDSHAKE%` | `DEFERRED` or `EAGER`: when the proxy ran its TLS handshake with the server of an intercepted `CONNECT`, as resolved for it (filters, protocol policy, the MITM manager's preference; see [Server TLS failures](../guides/mitm.md#server-tls-failures)), on the tunnel's record and on those of the requests inside its session (`FlowRecord.serverHandshake()`); `-` when the flow was not intercepted |
 | `%MP_UPSTREAM_PROTOCOL%` | the protocol spoken to `%UPSTREAM_CLUSTER%`: to a chained proxy `HTTP/1.1` or `HTTP/2` (for a tunnel, that of its `CONNECT`), `SOCKS4` or `SOCKS5`; else to the server `HTTP/1.1`, `HTTP/2` or `HTTP/3`; `-` for a tunnel straight to the server |
 | `%MP_TIMING(phase)%` | `dns`, `connect`, `tls`, `client_tls`, `ttfb` or `total`, in milliseconds with three decimals |
@@ -65,6 +65,19 @@ Nested objects, numbers and booleans in the dictionary are written as they are.
 | `%MP_SCRIPT_STEPS%`, `%MP_SCRIPT_ALLOC%` | the interpreter steps those calls ran, and about how many bytes of values they created (an estimate) |
 | `%MP_TUNNEL_BACKEND%` | on a [relay](../guides/reverse-tunnels.md), the backend routing picked for the request (also when no agent took it); on an agent, its backend, for requests from its tunnels (`FlowContext.tunnelBackend()`) |
 | `%MP_TUNNEL_AGENT%` | on a relay, the agent whose tunnel took the request, as its authenticator named it (`tunnel-tokens#2`, a certificate's subject); on an agent, the tunnel that carried it, `tunnel-<n>@<relay URI>` (`FlowContext.tunnelAgent()`) |
+
+## Queries
+
+Tokens travel in URLs. So the log shows the names in a query and not the values: `/reset?token=██&page=██`. This holds for
+every preset and for formats of your own.
+
+- What may be a value itself is `██` too: a parameter without `=` or with nothing after it, and a name of over 32 characters
+  or with others than letters, digits and `-._~[]:$`. After 50 parameters comes one `██`.
+- A fragment, which can hold a token too, and `user:password@` are left out.
+- The mark is `██` in UTF-8. A log in another encoding may have `??` for it.
+- `--log-query-values` (`log_query_values`) shows the values, in all logs. In Java it is
+  `ActivityLogger.builder().showQueryValues(true)`.
+- Filters on the log see the whole request.
 
 ## Filters
 

@@ -232,14 +232,15 @@ public final class TunnelSettings {
          *
          * @param config the properties file
          * @param routes takes the file's clusters and routes, to apply with those of the flags
+         * @param logQueryValues whether the file's loggers show the values in URLs' queries, whatever it says
          * @return a bootstrap with the file's other settings
          * @throws IOException if the file cannot be read
          */
-        public HttpProxyServerBootstrap load(Path config, RouteSettings routes) throws IOException {
+        public HttpProxyServerBootstrap load(Path config, RouteSettings routes, boolean logQueryValues) throws IOException {
             return DefaultHttpProxyServerBootstrap.fromProperties(config, (m, s) -> {
                 fileMode = m;
                 file.putAll(s);
-            }, routes);
+            }, routes, logQueryValues);
         }
 
         /**

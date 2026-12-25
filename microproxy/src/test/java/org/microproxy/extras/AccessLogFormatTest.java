@@ -171,8 +171,8 @@ class AccessLogFormatTest {
                 Arguments.of("%REQ(X-MISSING)%", "-"),
                 Arguments.of("%REQ(USER-AGENT):4%", "curl"),
                 Arguments.of("%REQUEST_HEADER(:METHOD)%", "GET"),
-                Arguments.of("%REQ(:PATH)%", "/a/b?c=d"),
-                Arguments.of("%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%", "/a/b?c=d"),
+                Arguments.of("%REQ(:PATH)%", "/a/b?c=██"),
+                Arguments.of("%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%", "/a/b?c=██"),
                 Arguments.of("%REQ(:AUTHORITY)%", "example.test:8080"),
                 Arguments.of("%REQ(:SCHEME)%", "http"),
                 Arguments.of("%RESP(CONTENT-TYPE)%", "text/plain"),
@@ -241,7 +241,7 @@ class AccessLogFormatTest {
                 Arguments.of("%MP_FORWARDED_VIA%", "corp.test:3128"),
                 Arguments.of("%MP_FLOW%", "h1"),
                 Arguments.of("%MP_USER%", "alice"),
-                Arguments.of("%MP_URL%", "http://example.test:8080/a/b?c=d"),
+                Arguments.of("%MP_URL%", "http://example.test:8080/a/b?c=██"),
                 Arguments.of("%MP_UPSTREAM_STATUS%", "503"),
                 Arguments.of("%MP_SERVER_HANDSHAKE%", "DEFERRED"),
                 Arguments.of("%MP_TIMING(dns)% %MP_TIMING(connect)% %MP_TIMING(tls)% %MP_TIMING(client_tls)%"
@@ -336,9 +336,9 @@ class AccessLogFormatTest {
     @Test
     void originFormRequestsGetTheirUrlFromHost() {
         HttpHeaders headers = new HttpHeaders().set("Host", "example.test");
-        DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/x?y", headers);
+        DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/x?y=z", headers);
         FlowRecord r = builder(new Context(null, new Session("TLSv1.3", "X", clientCert))).request(request).build();
-        assertEquals("/x?y https https://example.test/x?y", render("%REQ(:PATH)% %REQ(:SCHEME)% %MP_URL%", r));
+        assertEquals("/x?y=██ https https://example.test/x?y=██", render("%REQ(:PATH)% %REQ(:SCHEME)% %MP_URL%", r));
         DefaultHttpRequest ws = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "wss://other.test/w", headers);
         assertEquals("wss://other.test/w", render("%MP_URL%", builder(new Context(null, null)).request(ws).build()));
         assertEquals("/", AccessLogFormat.Operators.path("http://example.test"));
@@ -347,7 +347,7 @@ class AccessLogFormatTest {
 
     @Test
     void envoysDefaultFormatRenders() {
-        String expected = "[2026-10-08T12:34:56.789Z] \"GET /a/b?c=d HTTP/1.1\" 200 UF,URX 11 22 25 - \"-\" \"curl/8.0\""
+        String expected = "[2026-10-08T12:34:56.789Z] \"GET /a/b?c=██ HTTP/1.1\" 200 UF,URX 11 22 25 - \"-\" \"curl/8.0\""
                 + " \"req-1\" \"example.test:8080\" \"192.0.2.1:443\"";
         assertEquals(expected, AccessLogFormat.envoy(AccessLogFormat.ENVOY_DEFAULT).format(record()));
         assertEquals(expected, LogFormat.ENVOY.formatter().format(record()));
@@ -471,8 +471,9 @@ class AccessLogFormatTest {
             format.formatTo(r, sb);
         }
         long perLine = (threads.getCurrentThreadAllocatedBytes() - before) / n;
-        // Addresses and the flags make a few small strings; parsing, regex or copies would be far more.
-        assertTrue(perLine < 512, perLine + " bytes allocated per line");
+        // Addresses, the flags and the query without its values make a few small strings; parsing, regex or
+        // copies would be far more.
+        assertTrue(perLine < 768, perLine + " bytes allocated per line");
     }
 
     // -------------------------------------------------------------------------------------------

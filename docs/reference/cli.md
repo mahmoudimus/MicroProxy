@@ -292,6 +292,7 @@ See [Access logs](../observability/access-logs.md), [Request/response logging](.
 |---|---|---|
 | `--activity-log-format <fmt>` | access log to the System.Logger: CLF, ELF, JSON, JSON_EXTENDED, SQUID, W3C, LTSV, CSV, HAPROXY, ENVOY | `activity_log_format` |
 | `--access-log <path|->` | write an access log line per exchange or flow to a file, or - for standard output (Envoy's default format unless --access-log-format or -json says) | `access_log` |
+| `--log-query-values` | show the values in URLs' queries in the access log, `--log-http` and OpenTelemetry; without it only the names are there ([Queries](access-log-format.md#queries)); logs a warning | `log_query_values` |
 | `--access-log-format <fmt>` | a preset name, or an Envoy format string such as '%START_TIME% %REQ(:METHOD)% %RESPONSE_CODE% %RESPONSE_FLAGS%' | `access_log_format` |
 | `--access-log-json <dict>` | a JSON object of keys and Envoy format strings, one JSON line per exchange | `access_log_json` |
 | `--access-log-filter <expr>` | log only what passes, e.g. 'status>=500 \|\| response_flag' (repeatable: all must pass) | `access_log_filter` |

@@ -63,6 +63,8 @@ class ActivityLoggerTest {
         for (LogFormat format : LogFormat.values()) {
             assertEquals(1, lines.get(format).size(), format + ": " + lines.get(format));
         }
+        // (Without the query's value: that is on request.)
+        target = target.replace("%22x%22", "██");
         String request = "\"GET " + Pattern.quote(target) + " HTTP/1.1\"";
         assertMatches("127\\.0\\.0\\.1 - - \\[" + CLF_DATE + "\\] " + request + " 200 5", lines.get(LogFormat.CLF).get(0));
         assertMatches("127\\.0\\.0\\.1 - - \\[" + CLF_DATE + "\\] " + request + " 200 5 \"-\" \"Java-http-client/.*\"",
@@ -80,7 +82,7 @@ class ActivityLoggerTest {
                 lines.get(LogFormat.SQUID).get(0));
         assertMatches("127\\.0\\.0\\.1 \\[\\d\\d/[A-Z][a-z]{2}/\\d{4}:\\d\\d:\\d\\d:\\d\\d\\.\\d{3}\\] " + request
                 + " 200 5 \\d+", lines.get(LogFormat.HAPROXY).get(0));
-        assertMatches("\\[\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z\\] \"GET /path\\?q=%22x%22 HTTP/1\\.1\" 200 - 0 5"
+        assertMatches("\\[\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z\\] \"GET /path\\?q=██ HTTP/1\\.1\" 200 - 0 5"
                 + " \\d+ - \"-\" \"Java-http-client/[^\"]+\" \"-\" \"127\\.0\\.0\\.1:\\d+\" \"127\\.0\\.0\\.1:\\d+\"",
                 lines.get(LogFormat.ENVOY).get(0));
     }

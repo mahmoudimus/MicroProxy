@@ -23,6 +23,18 @@ the same exchange logic concurrently, is described in
 The JMH benchmarks against LittleProxy are a separate module built only with `-Pbench`; see
 [Benchmarks against LittleProxy](benchmarks.md).
 
+## Adding an option
+
+The defaults are the safe ones, and a proxy warns at start of each setting that takes a protection away
+([Settings that weaken a protection](../security.md#settings-that-weaken-a-protection)). So each option of the launcher is
+judged when it is added. `LauncherOptionsJudgedTest` fails, with the option's name, until it is in one of three lists there:
+
+| List | For an option |
+|---|---|
+| `weakening()` | with a value that takes a protection away: a check, a limit, a login. `SecurityWarnings` has to warn of that value, and the table in the security page to name it. |
+| `BY_PURPOSE` | that opens, records or passes on something because that is what it is for. Its documentation says what. |
+| `HARMLESS` | that adds a protection, or changes nothing an attacker gains by. |
+
 ## Releases
 
 Releases are cut by [release-please](https://github.com/googleapis/release-please). It reads

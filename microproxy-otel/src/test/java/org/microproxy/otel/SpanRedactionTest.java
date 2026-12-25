@@ -144,14 +144,25 @@ class SpanRedactionTest {
 
     @ParameterizedTest
     @EnumSource(Way.class)
-    void byDefaultSpansCarryTheQueryAndTheUserAgent(Way way) throws Exception {
-        request(way, telemetry());
+    void byDefaultSpansCarryTheQuerysNamesAndTheUserAgent(Way way) throws Exception {
+        request(way, telemetry().logs(true));
+        String query = "Token=" + MASK + "&page=" + MASK + "&" + MASK;
         TestCollector.Span server = server();
-        assertEquals(QUERY, server.attr("url.query"));
+        assertEquals(query, server.attr("url.query"));
+        assertFalse(exported().contains("s3cret-1"), "nor in the log records");
         assertEquals(way == Way.HTTP3 ? "h3-test-client" : AGENT, server.attr("user_agent.original"));
         if (way == Way.HTTP1 || way == Way.HTTP1_CHAINED) {
-            assertEquals(TestSupport.url(origin, "/items?" + QUERY), server.attr("url.full"));
+            assertEquals(TestSupport.url(origin, "/items?" + query), server.attr("url.full"));
         }
+        assertTrue(client(server).attr("url.full").toString().endsWith("/items?" + query));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Way.class)
+    void valuesAreShownOnRequest(Way way) throws Exception {
+        request(way, telemetry().showQueryValues(true));
+        TestCollector.Span server = server();
+        assertEquals(QUERY, server.attr("url.query"));
         assertTrue(client(server).attr("url.full").toString().endsWith("/items?" + QUERY));
     }
 
@@ -173,7 +184,7 @@ class SpanRedactionTest {
     @ParameterizedTest
     @EnumSource(Way.class)
     void namedParametersCanBeRedacted(Way way) throws Exception {
-        request(way, telemetry().redactQueryParams("TOKEN", "absent"));
+        request(way, telemetry().logs(true).showQueryValues(true).redactQueryParams("TOKEN", "absent"));
         String redacted = "Token=" + MASK + "&page=2&flag";
         TestCollector.Span server = server();
         assertEquals(redacted, server.attr("url.query"));

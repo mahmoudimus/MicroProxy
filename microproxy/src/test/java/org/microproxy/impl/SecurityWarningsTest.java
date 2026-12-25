@@ -175,6 +175,10 @@ class SecurityWarningsTest {
         warnsOf("fault_header_control", b -> b.withFiltersSource(FaultInjection.builder().headerControl(true).build()));
         warnsOf("ext_authz_failure_mode_allow", b -> b.withFiltersSource(ExternalAuthorization.builder()
                 .set("service", "http://127.0.0.1:9").failureModeAllow(true).build()));
+        warnsOf("log_query_values", b -> ((DefaultHttpProxyServerBootstrap) b).logQueryValues(true));
+        warnsOf("log_query_values", b -> b.withFiltersSource(org.microproxy.extras.HttpLogger.builder().showQueryValues(true).build()));
+        warnsOf("log_query_values",
+                b -> b.plusActivityTracker(org.microproxy.extras.ActivityLogger.builder().showQueryValues(true).build()));
         warnsOf("normalize_path", b -> b.withReverseProxy("http://origin.test").withNormalizePath(false));
         warnsOf("merge_slashes", b -> b.withReverseProxy("http://origin.test").withMergeSlashes(false));
         warnsOf("path_with_escaped_slashes_action", b -> b.withReverseProxy("http://origin.test")

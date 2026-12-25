@@ -177,7 +177,7 @@ public interface ContentView {
 
         /** The path and query of a request target, which may be in absolute form. */
         private static String pathOf(String uri) {
-            if (uri == null) return null;
+            if (uri == null || uri.startsWith("/")) return uri;
             int scheme = uri.indexOf("://");
             if (scheme > 0 && scheme < 8) {
                 int slash = uri.indexOf('/', scheme + 3);

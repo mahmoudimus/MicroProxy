@@ -252,6 +252,12 @@ final class SecurityWarnings {
                     "--idle-timeout 70"));
         }
         if (b.servesOwnOrigins()) paths(b, out);
+        if (b.logsQueryValues() || any(b.filtersSource, s -> s instanceof org.microproxy.extras.HttpLogger l && l.showsQueryValues()
+                && !l.redactsNothing()) || b.activityTrackers.stream().anyMatch(t -> t instanceof org.microproxy.extras.ActivityLogger l
+                        && l.showsQueryValues())) {
+            out.add(new Warning("log_query_values", "whoever can read the logs or traces can use the tokens and passwords that"
+                    + " clients send in URLs", "leave out --log-query-values (showQueryValues(true))"));
+        }
         policies(b, out);
         connections(b, out);
         limits(b, out);

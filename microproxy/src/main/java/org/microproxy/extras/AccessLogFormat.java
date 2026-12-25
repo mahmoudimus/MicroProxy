@@ -17,7 +17,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.function.UnaryOperator;
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIServerName;
@@ -78,11 +80,57 @@ public final class AccessLogFormat {
     private final Node json;
     private final Escape escape;
 
-    private AccessLogFormat(String source, Part[] parts, Node json, Escape escape) {
+    /** A text format's string, or a JSON one's dictionary: what {@link #withQueryValues} parses again. */
+    private final String text;
+    private final Map<?, ?> dictionary;
+
+    private final boolean showsQueryValues;
+
+    private AccessLogFormat(String source, String text, Map<?, ?> dictionary, Escape escape, UnaryOperator<String> urls) {
+        this(source, text, dictionary, escape, urls, false);
+    }
+
+    private AccessLogFormat(String source, String text, Map<?, ?> dictionary, Escape escape, UnaryOperator<String> urls,
+            boolean showsQueryValues) {
+        this.showsQueryValues = showsQueryValues;
         this.source = source;
-        this.parts = parts;
-        this.json = json;
+        this.text = text;
+        this.dictionary = dictionary;
+        this.parts = text == null ? null : parse(text, urls);
+        this.json = dictionary == null ? null : node(dictionary, urls);
         this.escape = escape;
+    }
+
+    /**
+     * This format with the values in URLs' queries shown or hidden. They are hidden by default,
+     * since tokens and names travel in them: {@code ?id=██&page=██} ({@link
+     * HttpLogger#hideQueryValues}). This holds for {@code %REQ(:PATH)%}, {@code %MP_URL%} and the
+     * headers that hold a URL, such as {@code Referer} and {@code Location}, in presets and in
+     * formats of your own.
+     *
+     * @param show whether to show the values
+     * @return the format
+     */
+    public AccessLogFormat withQueryValues(boolean show) {
+        return withQueryValues(show, Set.of());
+    }
+
+    /**
+     * This format with the values in URLs' queries shown, but for those of some parameters, or all hidden.
+     *
+     * @param show whether to show the values
+     * @param redacted the query parameters, in lower case, whose values stay hidden where the others are shown
+     * @return the format
+     */
+    public AccessLogFormat withQueryValues(boolean show, Set<String> redacted) {
+        Set<String> names = Set.copyOf(redacted);
+        return new AccessLogFormat(source, text, dictionary, escape, !show ? HttpLogger::hideQueryValues
+                : url -> url == null ? null : HttpLogger.redactQueryParams(url, names), show);
+    }
+
+    /** {@return whether this format shows the values in URLs' queries ({@link #withQueryValues})} */
+    public boolean showsQueryValues() {
+        return showsQueryValues;
     }
 
     /**
@@ -99,7 +147,7 @@ public final class AccessLogFormat {
     static AccessLogFormat envoy(String format, Escape escape) {
         Objects.requireNonNull(format);
         String text = format.endsWith("\n") ? format.substring(0, format.length() - 1) : format;
-        return new AccessLogFormat(format, parse(text), null, escape);
+        return new AccessLogFormat(format, text, null, escape, HttpLogger::hideQueryValues);
     }
 
     /**
@@ -111,7 +159,7 @@ public final class AccessLogFormat {
      * @return the format
      */
     public static AccessLogFormat envoyJson(Map<String, ?> dictionary) {
-        return new AccessLogFormat(String.valueOf(dictionary), null, node(dictionary), Escape.TEXT);
+        return new AccessLogFormat(String.valueOf(dictionary), null, dictionary, Escape.TEXT, HttpLogger::hideQueryValues);
     }
 
     /**
@@ -129,7 +177,7 @@ public final class AccessLogFormat {
         }
         Map<String, Object> keys = new LinkedHashMap<>();
         map.forEach((k, v) -> keys.put(String.valueOf(k), v));
-        return new AccessLogFormat(dictionary, null, node(keys), Escape.TEXT);
+        return new AccessLogFormat(dictionary, null, keys, Escape.TEXT, HttpLogger::hideQueryValues);
     }
 
     /** {@return whether this is a JSON format} */
@@ -198,7 +246,7 @@ public final class AccessLogFormat {
         }
     }
 
-    private static Part[] parse(String format) {
+    private static Part[] parse(String format, UnaryOperator<String> urls) {
         List<Part> parts = new ArrayList<>();
         StringBuilder literal = new StringBuilder();
         int i = 0;
@@ -224,7 +272,7 @@ public final class AccessLogFormat {
                 parts.add(new Literal(literal.toString()));
                 literal.setLength(0);
             }
-            parts.add(operation(format.substring(i + 1, end)));
+            parts.add(operation(format.substring(i + 1, end), urls));
             i = end + 1;
         }
         if (!literal.isEmpty()) parts.add(new Literal(literal.toString()));
@@ -258,7 +306,7 @@ public final class AccessLogFormat {
     }
 
     /** {@code text} is what is between the {@code %}s: {@code NAME}, {@code NAME(args)}, with {@code :N} or not. */
-    private static Operation operation(String text) {
+    private static Operation operation(String text, UnaryOperator<String> urls) {
         int maxLength = -1;
         int close = text.lastIndexOf(')');
         int colon = text.indexOf(':', close < 0 ? 0 : close);
@@ -274,7 +322,7 @@ public final class AccessLogFormat {
             name = head.substring(0, open);
             arg = head.substring(open + 1, head.length() - 1);
         }
-        return new Operation(Operators.of(name, arg), maxLength);
+        return new Operation(Operators.of(name, arg, urls), maxLength);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -406,18 +454,18 @@ public final class AccessLogFormat {
         }
     }
 
-    private static Node node(Object value) {
+    private static Node node(Object value, UnaryOperator<String> urls) {
         if (value instanceof Map<?, ?> map) {
             String[] keys = new String[map.size()];
             Node[] values = new Node[map.size()];
             int i = 0;
             for (Map.Entry<?, ?> e : map.entrySet()) {
                 keys[i] = "\"" + Json.escape(String.valueOf(e.getKey())) + "\"";
-                values[i++] = node(e.getValue());
+                values[i++] = node(e.getValue(), urls);
             }
             return new ObjectNode(keys, values);
         }
-        if (value instanceof String s) return new TemplateNode(parse(s));
+        if (value instanceof String s) return new TemplateNode(parse(s, urls));
         if (value == null) return new RawNode("null");
         if (value instanceof Number || value instanceof Boolean) return new RawNode(String.valueOf(value));
         throw new IllegalArgumentException("an access-log JSON value must be a format string, a map, a number, a"
@@ -515,13 +563,13 @@ public final class AccessLogFormat {
 
         private Operators() {}
 
-        static Operator of(String name, String arg) {
+        static Operator of(String name, String arg, UnaryOperator<String> urls) {
             return switch (name) {
                 case "START_TIME" -> startTime(arg);
-                case "REQ", "REQUEST_HEADER" -> header(arg, Operators::requestHeader);
-                case "PATH" -> originalOrRewritten(arg);
-                case "RESP", "RESPONSE_HEADER" -> header(arg, Operators::responseHeader);
-                case "TRAILER", "RESPONSE_TRAILER" -> header(arg, (r, h) -> r.trailers() == null ? null : r.trailers().get(h));
+                case "REQ", "REQUEST_HEADER" -> header(arg, Operators::requestHeader, urls);
+                case "PATH" -> originalOrRewritten(arg, urls);
+                case "RESP", "RESPONSE_HEADER" -> header(arg, Operators::responseHeader, urls);
+                case "TRAILER", "RESPONSE_TRAILER" -> header(arg, (r, h) -> r.trailers() == null ? null : r.trailers().get(h), urls);
                 case "PROTOCOL" -> text(Operators::protocol);
                 case "RESPONSE_CODE" -> number(FlowRecord::responseCode);
                 case "RESPONSE_CODE_DETAILS" -> text(FlowRecord::responseCodeDetails);
@@ -603,7 +651,7 @@ public final class AccessLogFormat {
                 case "MP_FORWARDED_VIA" -> text(r -> r.context().forwardedVia().orElse(null));
                 case "MP_FLOW" -> text(r -> r.kind().label());
                 case "MP_USER" -> text(r -> r.context().getClientDetails().getUserName());
-                case "MP_URL" -> text(Operators::url);
+                case "MP_URL" -> text(r -> urls.apply(HttpLogger.withoutUserInformation(url(r))));
                 case "MP_UPSTREAM_STATUS" -> number(r -> r.context().upstreamStatus().orElse(-1));
                 case "MP_UPSTREAM_PROTOCOL" -> text(FlowRecord::upstreamProtocol);
                 case "MP_SERVER_HANDSHAKE" -> text(r -> r.serverHandshake().map(Enum::name).orElse(null));
@@ -635,8 +683,16 @@ public final class AccessLogFormat {
             };
         }
 
-        /** A header operator: {@code NAME} or {@code NAME?ALTERNATIVE}. */
-        private static Operator header(String arg, java.util.function.BiFunction<FlowRecord, String, String> lookup) {
+        /**
+         * A header operator: {@code NAME} or {@code NAME?ALTERNATIVE}. All that read a field by its name
+         * come through here, so that {@code urls} takes the values out of each field that holds a URL.
+         */
+        private static Operator header(String arg, java.util.function.BiFunction<FlowRecord, String, String> read,
+                UnaryOperator<String> urls) {
+            java.util.function.BiFunction<FlowRecord, String, String> lookup = (r, name) -> {
+                String value = read.apply(r, name);
+                return name.equals(":path") || HttpLogger.URL_HEADERS.contains(name) ? urls.apply(value) : value;
+            };
             if (arg == null || arg.isEmpty()) return UNKNOWN;
             int q = arg.indexOf('?');
             String first = (q < 0 ? arg : arg.substring(0, q)).strip().toLowerCase(Locale.ROOT);
@@ -648,7 +704,7 @@ public final class AccessLogFormat {
         }
 
         /** Envoy's {@code PATH(X:Y)}: with or without the query, and before or after a route rewrote it. */
-        private static Operator originalOrRewritten(String arg) {
+        private static Operator originalOrRewritten(String arg, UnaryOperator<String> urls) {
             String[] parts = (arg == null ? "" : arg).split(":", -1);
             String query = parts[0].isEmpty() ? "WQ" : parts[0];
             String which = parts.length < 2 || parts[1].isEmpty() ? "ORIG_OR_PATH" : parts[1];
@@ -661,7 +717,8 @@ public final class AccessLogFormat {
                 String path = which.equals("PATH") && rewritten != null ? rewritten
                         : which.equals("ORIG") && rewritten == null ? null : requestHeader(r, ":path");
                 int q = path == null || query.equals("WQ") ? -1 : path.indexOf('?');
-                return q < 0 ? path : path.substring(0, q);
+                if (q >= 0) return path.substring(0, q);
+                return urls.apply(path);
             });
         }
 
@@ -680,7 +737,7 @@ public final class AccessLogFormat {
                     yield target != null ? target : request.headers().get(HttpHeaderNames.HOST);
                 }
                 case ":scheme" -> {
-                    int colon = uri.indexOf("://");
+                    int colon = uri.startsWith("/") ? -1 : uri.indexOf("://");
                     if (colon > 0) yield uri.substring(0, colon).toLowerCase(Locale.ROOT);
                     if (HttpMethod.CONNECT.equals(request.method())) yield null;
                     yield record.context().getClientSslSession() != null ? "https" : "http";

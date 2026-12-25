@@ -147,6 +147,7 @@ public final class Telemetry implements FlowTracer {
     final WhenStripped whenStripped;
     final boolean trustIncoming;
     private final boolean redactQuery;
+    private final boolean showQueryValues;
     private final Set<String> redactedQueryParams;
     final boolean redactUserAgent;
     final boolean traces;
@@ -185,12 +186,13 @@ public final class Telemetry implements FlowTracer {
         this.whenStripped = b.whenStripped;
         this.trustIncoming = b.trustIncoming;
         this.redactQuery = b.redactQuery;
+        this.showQueryValues = b.showQueryValues;
         this.redactedQueryParams = Set.copyOf(b.redactedQueryParams);
         this.redactUserAgent = b.redactUserAgent;
         this.traces = b.enabled && b.traces;
         this.metrics = b.enabled && b.metrics;
         this.logs = b.enabled && b.logs;
-        this.logFormat = b.logFormat;
+        this.logFormat = b.showQueryValues ? b.logFormat.withQueryValues(!b.redactQuery, redactedQueryParams) : b.logFormat;
         this.metricPrefix = b.metricPrefix;
         this.metricInterval = b.metricInterval;
         this.exportTimeout = b.timeout;
@@ -526,9 +528,11 @@ public final class Telemetry implements FlowTracer {
         return found;
     }
 
-    /** {@code target} without its query, or without the values of parameters of it, as configured. */
+    /** {@code target} without its query, or without the values of all or some of its parameters, as configured. */
     String redactQuery(String target) {
-        if (!redactQuery) return HttpLogger.redactQueryParams(target, redactedQueryParams);
+        if (!redactQuery) {
+            return showQueryValues ? HttpLogger.redactQueryParams(target, redactedQueryParams) : HttpLogger.hideQueryValues(target);
+        }
         int query = target.indexOf('?');
         return query < 0 ? target : target.substring(0, query);
     }
@@ -813,6 +817,7 @@ public final class Telemetry implements FlowTracer {
         WhenStripped whenStripped = WhenStripped.OWN;
         boolean trustIncoming = true;
         boolean redactQuery;
+        boolean showQueryValues;
         final Set<String> redactedQueryParams = new LinkedHashSet<>();
         boolean redactUserAgent;
         AccessLogFormat logFormat = AccessLogFormat.envoy(AccessLogFormat.ENVOY_DEFAULT);
@@ -1031,9 +1036,10 @@ public final class Telemetry implements FlowTracer {
 
         /**
          * Whether to leave the query of requests' URLs out of the spans, and of the log records'
-         * attributes ({@code url.full}, {@code url.query}); false by default. User information
+         * attributes ({@code url.full}, {@code url.query}); false by default, which leaves out the
+         * values in it only ({@link #showQueryValues}). User information
          * ({@code user:password@}) is never in them. The body of log records is what {@link
-         * #logFormat} says, and what filters and scripts add to spans is kept as it is.
+         * #logFormat} says, without the values in a query, and what filters and scripts add to spans is kept as it is.
          *
          * @param redact whether to leave the whole query out
          * @return this builder
@@ -1044,9 +1050,22 @@ public final class Telemetry implements FlowTracer {
         }
 
         /**
-         * Replaces the values of these query parameters (any case) with {@value HttpLogger#REDACTED}
+         * Shows the values in the queries of requests' URLs, in spans and log records. They are
+         * hidden by default ({@link HttpLogger#hideQueryValues}).
+         *
+         * @param show whether to show the values
+         * @return this builder
+         */
+        public Builder showQueryValues(boolean show) {
+            this.showQueryValues = show;
+            return this;
+        }
+
+        /**
+         * With {@link #showQueryValues}, replaces the values of these query parameters (any case) with {@value HttpLogger#REDACTED}
          * where {@link #redactQuery} would leave out the query, as {@link
-         * HttpLogger.Builder#redactQueryParams} does in logged URLs; none by default.
+         * HttpLogger.Builder#redactQueryParams} does in logged URLs; none by default. Without {@link
+         * #showQueryValues} every value is hidden anyway, and this changes nothing.
          *
          * @param names the query parameter names whose values to redact, besides those named before
          * @return this builder

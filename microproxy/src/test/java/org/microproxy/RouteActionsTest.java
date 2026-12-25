@@ -200,10 +200,10 @@ class RouteActionsTest {
         assertEquals(List.of("/api/1?q", "/v2/1?q"), uris);
         FlowRecord record = flows.await("the record", r -> r.responseCode() == 200);
         assertEquals("/api/1?q", record.request().uri());
-        assertEquals("/api/1?q /v2/1 /api/1 /api/1?q", AccessLogFormat.envoy(
+        assertEquals("/api/1?\u2588\u2588 /v2/1 /api/1 /api/1?\u2588\u2588", AccessLogFormat.envoy(
                 "%REQ(:PATH)% %PATH(NQ:PATH)% %PATH(NQ)% %PATH(WQ:ORIG)%").format(record));
         exchange(start(MicroProxy.bootstrap(), "any -> direct_response:404"), "/x?q", "h");
-        assertEquals("/x?q - /x?q -", AccessLogFormat.envoy("%PATH(WQ:PATH)% %PATH(WQ:ORIG)% %PATH()% %PATH(XX)%")
+        assertEquals("/x?\u2588\u2588 - /x?\u2588\u2588 -", AccessLogFormat.envoy("%PATH(WQ:PATH)% %PATH(WQ:ORIG)% %PATH()% %PATH(XX)%")
                 .format(flows.await("the other", r -> r.responseCode() == 404)));
     }
 

@@ -428,7 +428,7 @@ class ReverseTunnelTracingTest {
         assertEquals("8080", relayClient.attr("microproxy.tunnel.backend"));
         assertEquals("harness#1", relayClient.attr("microproxy.tunnel.agent"));
 
-        assertEquals("http://tunnel:8080/items?id=7", agentClient.attr("url.full"));
+        assertEquals("http://tunnel:8080/items?id=██", agentClient.attr("url.full"));
         URI parsed = URI.create((String) agentClient.attr("url.full")).parseServerAuthority();
         assertEquals("tunnel", parsed.getHost());
         assertEquals(8080, parsed.getPort());
@@ -491,7 +491,7 @@ class ReverseTunnelTracingTest {
             assertEquals(ReverseTunnelHarness.BACKEND, relayClient.attr("microproxy.tunnel.backend"));
             assertEquals("harness#1", relayClient.attr("microproxy.tunnel.agent"));
 
-            assertEquals("http://127.0.0.1:" + wsOrigin.raw().port() + "/chat?room=1", agentClient.attr("url.full"));
+            assertEquals("http://127.0.0.1:" + wsOrigin.raw().port() + "/chat?room=██", agentClient.attr("url.full"));
             assertEquals("127.0.0.1", agentClient.attr("server.address"));
             assertEquals((long) wsOrigin.raw().port(), agentClient.attr("server.port"));
         }

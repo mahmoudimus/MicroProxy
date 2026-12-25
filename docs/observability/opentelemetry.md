@@ -239,7 +239,7 @@ The scheme in a CLIENT span's `url.full` is `https` when the proxy itself speaks
 
 ## Keep secrets out
 
-**Spans show the whole URL**, its query included, and the `User-Agent`. A query can hold tokens. To leave them out:
+**Spans show the names in a URL's query, not the values**: `?token=██&page=██`. They show the `User-Agent`. To leave out more:
 
 <div class="mp-tabs" markdown>
 
@@ -247,14 +247,14 @@ The scheme in a CLIENT span's `url.full` is `https` when the proxy itself speaks
 
 ```sh
 java -jar microproxy.jar --port 8080 --otel \
-    --otel-redact-query-params token,api_key --otel-redact-user-agent
+    --otel-redact-query --otel-redact-user-agent
 ```
 
 **Java**
 
 ```java
 Telemetry otel = Telemetry.fromEnvironment()
-        .redactQueryParams("token", "api_key")
+        .redactQuery(true)
         .redactUserAgent(true)
         .build();
 ```
@@ -263,8 +263,9 @@ Telemetry otel = Telemetry.fromEnvironment()
 
 | Flag | Java | What it does |
 |---|---|---|
-| `--otel-redact-query-params <list>` | `redactQueryParams(names...)` | writes `██` for the values of these parameters, in any case |
-| `--otel-redact-query` | `redactQuery(true)` | leaves out the whole query |
+| `--otel-redact-query` | `redactQuery(true)` | leaves out the whole query, names too |
+| `--log-query-values` | `showQueryValues(true)` | shows the values, in all other logs too; logs a [warning](../security.md#settings-that-weaken-a-protection) |
+| `--otel-redact-query-params <list>` | `redactQueryParams(names...)` | with the option above, writes `██` for the values of these parameters, in any case |
 | `--otel-redact-user-agent` | `redactUserAgent(true)` | leaves out `user_agent.original` |
 
 They cover every span, and the attributes of log records.
@@ -275,7 +276,7 @@ a refused target is ambiguous, all up to its last `@` is left out.
 **These are still sent:**
 
 - The path, `url.path`, as it is. In `//user:password@host/x`, sent as a path, that is all of it.
-- The text of log records. By default it has the query, the `User-Agent` and the `Host`, with a name and password in
+- The text of log records. By default it has the query's names, the `User-Agent` and the `Host`, with a name and password in
   it. Choose another with `--otel-log-format`, such as `'%REQ(:METHOD)% %RESPONSE_CODE% %DURATION%'`, or send no logs with
   `--otel-signals traces,metrics`.
 - What your filters and scripts add to spans, and the message of a script's error.

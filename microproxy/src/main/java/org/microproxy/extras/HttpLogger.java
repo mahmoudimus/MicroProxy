@@ -61,7 +61,7 @@ import org.microproxy.impl.ProxyUtils;
  * <pre>{@code
  * HttpLogger logger = HttpLogger.builder()
  *         .level(HttpLogger.Level.HEADERS)
- *         .redactQueryParams("token", "api_key")
+ *         .redact("X-Api-Key")
  *         .build();
  * MicroProxy.bootstrap().plusFiltersSource(logger).start();
  * }</pre>
@@ -119,6 +119,13 @@ public final class HttpLogger implements HttpFiltersSource {
     /** Headers redacted unless {@link Builder#redactNothing()} is called. */
     public static final List<String> DEFAULT_REDACTED_HEADERS =
             List.of("Authorization", "Cookie", "Set-Cookie", "Proxy-Authorization");
+    /** Headers whose value is a URL, or its path and query, in lower case. */
+    static final Set<String> URL_HEADERS = Set.of("referer", "location", "content-location", "link", "refresh", "destination", "x-envoy-original-path",
+            "x-forwarded-uri", "x-original-url", "x-original-uri", "x-rewrite-url");
+    /** The longest name of a query parameter that is shown where values are not. */
+    private static final int MAX_PARAM_NAME = 32;
+    /** How many query parameters are shown where values are not. */
+    private static final int MAX_PARAMS = 50;
     /** The default for {@link Builder#maxBodyBytes}. */
     public static final int DEFAULT_MAX_BODY_BYTES = 4096;
 
@@ -129,6 +136,8 @@ public final class HttpLogger implements HttpFiltersSource {
     private final Format format;
     private final Set<String> redactedHeaders;
     private final Set<String> redactedQueryParams;
+    private final boolean showQueryValues;
+    private final boolean redactsNothing;
     private final int maxBodyBytes;
     private final BiPredicate<HttpRequest, FlowContext> only;
     private final Consumer<String> sink;
@@ -137,7 +146,6 @@ public final class HttpLogger implements HttpFiltersSource {
     private final String view;
     private final AtomicBoolean sinkFailed = new AtomicBoolean();
     private final AtomicBoolean loggerFailed = new AtomicBoolean();
-    private final boolean redactsNothing;
     /** The number of requests seen on each client connection. */
     private final Map<FlowContext, AtomicLong> sequences = Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -147,6 +155,7 @@ public final class HttpLogger implements HttpFiltersSource {
         format = b.format;
         redactedHeaders = lowerCase(b.redactedHeaders);
         redactedQueryParams = lowerCase(b.redactedQueryParams);
+        showQueryValues = b.showQueryValues;
         maxBodyBytes = b.maxBodyBytes;
         only = b.only;
         sink = b.sink;
@@ -900,12 +909,75 @@ public final class HttpLogger implements HttpFiltersSource {
     }
 
     private String redactHeader(Header h) {
-        return redactedHeaders.contains(h.name.toLowerCase(Locale.ROOT)) ? REDACTED : h.value;
+        String name = h.name.toLowerCase(Locale.ROOT);
+        if (redactedHeaders.contains(name)) return REDACTED;
+        return URL_HEADERS.contains(name) ? redactUri(h.value) : h.value;
     }
 
-    /** {@code uri} with the values of redacted query parameters replaced. */
+    /** {@code uri} with the values of its query parameters replaced, or of the redacted ones if values are shown. */
     String redactUri(String uri) {
-        return redactQueryParams(uri, redactedQueryParams);
+        return showQueryValues ? redactQueryParams(withoutUserInformation(uri), redactedQueryParams) : hideQueryValues(uri);
+    }
+
+    /**
+     * {@code uri} without the user information in its authority, if it is a URL with some; {@code
+     * ***} for all after the scheme if its host may be part of a password, as its port is no number.
+     */
+    static String withoutUserInformation(String uri) {
+        if (uri == null || uri.indexOf('@') < 0) return uri;
+        int start = authorityStart(uri);
+        if (start < 0) return uri;
+        int end = indexOfAny(uri, "/?#", start);
+        int at = uri.lastIndexOf('@', end - 1);
+        if (at >= start) return uri.substring(0, start) + uri.substring(at + 1);
+        // (An IPv6 address ends in ]; after a real port an @ is of the path, as in /@scope/name.)
+        int colon = uri.lastIndexOf(':', end - 1);
+        boolean port = colon < start || uri.charAt(end - 1) == ']' || uri.substring(colon + 1, end).chars().allMatch(c -> c >= '0' && c <= '9');
+        return port || !hidesHost(uri) ? uri : uri.substring(0, start) + "***";
+    }
+
+    /**
+     * {@code uri} with every value in its query replaced with {@value #REDACTED}: {@code
+     * /search?q=██&page=██}. The names stay, which tell requests apart. What may be a value itself is
+     * replaced whole: a parameter without {@code =} or with nothing after it, and one whose name is
+     * over 32 characters or has others than letters, digits and {@code -._~[]:$}. Parameters after
+     * the first 50 become one {@value #REDACTED}. A fragment is left out, with or without a query,
+     * as tokens are in it too, and so is the user information of a URL.
+     *
+     * @param uri a URL or a request target, or null
+     * @return the URI without the values; null for null
+     */
+    public static String hideQueryValues(String uri) {
+        if (uri == null) return null;
+        uri = withoutUserInformation(uri);
+        int hash = uri.indexOf('#');
+        int end = hash < 0 ? uri.length() : hash;
+        int q = uri.indexOf('?');
+        if (q < 0 || q > end) return uri.substring(0, end);
+        StringBuilder sb = new StringBuilder(q + 32).append(uri, 0, q + 1);
+        int shown = 0;
+        for (int from = q + 1; from < end; shown++) {
+            if (shown > 0) sb.append('&');
+            if (shown == MAX_PARAMS) return sb.append(REDACTED).toString();
+            int to = uri.indexOf('&', from);
+            if (to < 0 || to > end) to = end;
+            // (In this one alone: a search through all the rest, for each, would take its time with a long query.)
+            int eq = from;
+            while (eq < to && uri.charAt(eq) != '=') eq++;
+            if (eq > from && eq < to - 1 && uri.charAt(eq + 1) != '=' && isParamName(uri, from, eq)) sb.append(uri, from, eq + 1);
+            if (to > from) sb.append(REDACTED);
+            from = to + 1;
+        }
+        return sb.toString();
+    }
+
+    private static boolean isParamName(String s, int from, int to) {
+        if (to - from > MAX_PARAM_NAME) return false;
+        for (int i = from; i < to; i++) {
+            char c = s.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || "-._~[]:$".indexOf(c) >= 0)) return false;
+        }
+        return true;
     }
 
     /**
@@ -1084,6 +1156,11 @@ public final class HttpLogger implements HttpFiltersSource {
         return Json.array(pairs);
     }
 
+    /** {@return whether the values in URLs' queries show in what it logs ({@link Builder#showQueryValues})} */
+    public boolean showsQueryValues() {
+        return showQueryValues;
+    }
+
     /** {@return whether logins show in what it logs, as after {@link Builder#redactNothing()}} */
     public boolean redactsNothing() {
         return redactsNothing;
@@ -1095,6 +1172,7 @@ public final class HttpLogger implements HttpFiltersSource {
         private Format format = Format.TEXT;
         private final Set<String> redactedHeaders = new LinkedHashSet<>(DEFAULT_REDACTED_HEADERS);
         private final Set<String> redactedQueryParams = new LinkedHashSet<>();
+        private boolean showQueryValues;
         private int maxBodyBytes = DEFAULT_MAX_BODY_BYTES;
         private BiPredicate<HttpRequest, FlowContext> only;
         private Consumer<String> sink;
@@ -1139,7 +1217,21 @@ public final class HttpLogger implements HttpFiltersSource {
         }
 
         /**
-         * Also replaces the values of these query parameters (any case) in logged URLs.
+         * Shows the values in the queries of logged URLs. They are hidden by default ({@link
+         * HttpLogger#hideQueryValues}), since tokens and names travel in them.
+         *
+         * @param show whether to show the values
+         * @return this builder
+         */
+        public Builder showQueryValues(boolean show) {
+            showQueryValues = show;
+            return this;
+        }
+
+        /**
+         * Replaces the values of these query parameters (any case) in logged URLs also where values
+         * are shown ({@link #showQueryValues}). Without that every value is hidden anyway, and this changes
+         * nothing.
          *
          * @param names the query parameter names whose values to redact
          * @return this builder
@@ -1150,13 +1242,15 @@ public final class HttpLogger implements HttpFiltersSource {
         }
 
         /**
-         * Redacts nothing, not even the default headers; later {@code redact} calls add to that.
+         * Redacts nothing, not even the default headers and the values in queries; later {@code
+         * redact} calls add to that.
          *
          * @return this builder
          */
         public Builder redactNothing() {
             redactedHeaders.clear();
             redactedQueryParams.clear();
+            showQueryValues = true;
             return this;
         }
 

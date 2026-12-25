@@ -102,6 +102,7 @@ It does not touch the table below, except where that says so.
 | The admin interface is new, and off | On an address that is not loopback it refuses to start without a token | Set `--admin-token`. `--admin-insecure` starts it open to anyone who can reach it, with a warning |
 | A chained proxy manager is asked for every request | One that picks a new proxy each time closes the kept connection | [Return the same proxy](guides/chained-proxies.md) while it is fine |
 | Slow or huge request heads are refused | `408` after 30 seconds, `431` over 100 headers | Raise `--request-head-timeout` or `--max-headers-count`; 0 removes a protection against slow or huge requests. `--littleproxy-compat` lifts only the count |
+| Logs do not show the values in a URL's query | `/reset?token=██` in the access log, in every format | `--log-query-values`, or `showQueryValues(true)` on the logger, for logs that nobody else can read |
 | Loops are detected | A request whose `Via` already names this proxy gets `508` | Give each proxy in a chain its own `--proxy-alias` |
 
 > **What you allow is open to every client.** A range allowed for a chained proxy also lets clients reach any address in it,
