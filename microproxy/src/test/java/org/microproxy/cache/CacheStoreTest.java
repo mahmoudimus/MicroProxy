@@ -85,13 +85,81 @@ class CacheStoreTest {
         store.put(response("http://x/1", null, "a", 1));
         try (var files = Files.list(dir)) {
             Path file = files.findFirst().orElseThrow();
-            Files.write(file, new byte[] {1, 2, 3});
+            byte[] entry = Files.readAllBytes(file);
+            Files.write(file, java.util.Arrays.copyOf(entry, 20));
+            // (Left by a crash: half written, just marked, and not even that.)
+            Files.write(dir.resolve(file.getFileName() + ".7.tmp"), java.util.Arrays.copyOf(entry, 10));
+            Files.write(dir.resolve(file.getFileName() + ".8.tmp"), java.util.Arrays.copyOf(entry, 4));
+            Files.write(dir.resolve(file.getFileName() + ".9.tmp"), new byte[0]);
         }
-        Files.write(dir.resolve("leftover.entry.7.tmp"), new byte[] {1});
         DiskCacheStore reopened = new DiskCacheStore(dir, 1 << 20);
         assertEquals(0, reopened.count());
         try (var files = Files.list(dir)) {
             assertEquals(0, files.count());
         }
+    }
+
+    /** A directory of somebody's files is given by mistake: whatever is not the cache's own stays as it is. */
+    @Test
+    void filesOfOthersAreLeftAlone(@TempDir Path dir) throws IOException {
+        String own = "0123456789abcdef0123456789abcdef01234567";
+        Map<String, String> files = Map.of("report.entry", "mine", "draft.tmp", "mine", "MPC1.entry", "MPC1 by its mark only",
+                own + ".entry", "by its name only", own + ".entry.7.tmp", "mine", own + ".entry.bak", "MPC1");
+        for (Map.Entry<String, String> f : files.entrySet()) Files.writeString(dir.resolve(f.getKey()), f.getValue());
+        Files.createDirectory(dir.resolve(own.replace('0', '1') + ".entry"));
+        DiskCacheStore store = new DiskCacheStore(dir, 1 << 20);
+        store.put(response("http://x/1", null, "a", 1));
+        assertEquals(1, new DiskCacheStore(dir, 1 << 20).count());
+        for (Map.Entry<String, String> f : files.entrySet()) {
+            assertEquals(f.getValue(), Files.readString(dir.resolve(f.getKey())), f.getKey());
+        }
+        assertTrue(Files.isDirectory(dir.resolve(own.replace('0', '1') + ".entry")));
+    }
+
+    /** Nor is a file of others written over, though it has the name of an entry or of one being written. */
+    @Test
+    void storingWritesOverNoFileOfOthers(@TempDir Path dir, @TempDir Path names) throws IOException {
+        CachedResponse r = response("http://x/1", null, "a", 1);
+        new DiskCacheStore(names, 1 << 20).put(r);
+        String name;
+        try (var files = Files.list(names)) {
+            name = files.findFirst().orElseThrow().getFileName().toString();
+        }
+        String temporary = name + "." + Thread.currentThread().threadId() + ".tmp";
+        Files.writeString(dir.resolve(temporary), "mine");
+        DiskCacheStore store = new DiskCacheStore(dir, 1 << 20);
+        store.put(r);
+        assertEquals(1, store.get("http://x/1").size());
+        assertEquals("mine", Files.readString(dir.resolve(temporary)));
+
+        store.remove("http://x/1");
+        Files.writeString(dir.resolve(name), "mine too");
+        store.put(r);
+        assertEquals("mine too", Files.readString(dir.resolve(name)));
+        assertEquals(List.of(), store.get("http://x/1"));
+        assertEquals(0, store.count());
+        assertEquals(0, store.size());
+        try (var files = Files.list(dir)) {
+            assertEquals(2, files.count(), "nothing is left of the attempt");
+        }
+    }
+
+    /** Entries that were stored under older, laxer rules are not served any more. */
+    @Test
+    void entriesOfAnotherFormatVersionAreRemoved(@TempDir Path dir) throws IOException {
+        DiskCacheStore store = new DiskCacheStore(dir, 1 << 20);
+        store.put(response("http://x/1", null, "a", 1));
+        Path file;
+        try (var files = Files.list(dir)) {
+            file = files.findFirst().orElseThrow();
+        }
+        byte[] entry = Files.readAllBytes(file);
+        assertEquals(1, new DiskCacheStore(dir, 1 << 20).count(), "its own are kept");
+        entry[3] = '1';
+        Files.write(file, entry);
+        DiskCacheStore reopened = new DiskCacheStore(dir, 1 << 20);
+        assertEquals(List.of(), reopened.get("http://x/1"));
+        assertEquals(0, reopened.count());
+        assertTrue(Files.notExists(file));
     }
 }

@@ -61,6 +61,14 @@ class ServerConnection {
     void refreshFlow(FullFlowContext context) {
         flowContext = context;
     }
+    /** A filter chose the address it goes to: what comes from it answers no other request for the URL. */
+    volatile boolean ownAddress;
+
+    /** Whether {@link #ownAddress} holds of the connection, or of the one it is a stream on. */
+    boolean toOwnAddress() {
+        return ownAddress;
+    }
+
     /** Removes the connection from its current owner when it closes. */
     volatile Runnable onDetach;
     /** The pool counting this connection, if any. */

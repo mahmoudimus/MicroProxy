@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
+import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpVersion;
 
 /** Information about the client side of a proxied flow. */
@@ -633,6 +634,63 @@ public class FlowContext {
      */
     public DestinationPolicy.Allowance getDestinationAllowance() {
         return root != this ? root.getDestinationAllowance() : DestinationPolicy.Allowance.NONE;
+    }
+
+    /**
+     * The URL that a response to {@code request}, this exchange's, may be kept under and given to other
+     * clients, as the key of a shared cache. Where the request itself does not say which server
+     * answers, the proxy does: inside an intercepted session it is the session's server, whatever port
+     * the {@code Host} names.
+     *
+     * <p>Empty where the server that answers is not known to be the one the request names, so that
+     * nothing may be kept for that name, looked up, or removed: in a session with an IP address and a
+     * {@code Host} that is another name; for a request sent to the session's server as to a proxy; and
+     * in a tunnel that the session's server opened.
+     *
+     * <p>Empty, too, where the exchange may not reach the server: by the {@link DestinationPolicy} or
+     * its credential's {@link CredentialBinding}, as far as the name and the port tell, or once a
+     * destination of its was refused; and for a credential bound to addresses, as other clients'
+     * responses may be from another address of the name. The name is not looked up for this.
+     *
+     * @param request the exchange's request, as the filters before left it
+     * @return the URL, or empty if the exchange shares no response with others
+     */
+    public Optional<String> sharedCacheUrl(HttpRequest request) {
+        return root != this ? root.sharedCacheUrl(request) : Optional.of(ownUrl(request));
+    }
+
+    /**
+     * Whether the proxy may serve more people than one: it listens beyond loopback and asks for no login,
+     * its login has not exactly one user, or it gets the requests of others from a relay or a load
+     * balancer. What a filter keeps of one user's must not go to another then.
+     *
+     * @return whether the proxy may have other users than this one
+     */
+    public boolean mayHaveOtherUsers() {
+        return root != this && root.mayHaveOtherUsers();
+    }
+
+    /**
+     * Whether the exchange's filters gave it something of its own that its URL does not tell: the
+     * server's address ({@link HttpFilters#proxyToServerResolutionStarted}), the identity its TLS is set
+     * up with ({@link HttpFilters#proxyToServerTlsIdentity}), or another path or {@code Host} right before
+     * it was sent ({@link HttpFilters#proxyToServerRequest}); or it was sent on a connection that was made
+     * to such an address. Its response is no answer to others who ask for the URL. Known once the
+     * server's response is there.
+     *
+     * @return whether the response is the exchange's own
+     */
+    public boolean hasOwnUpstream() {
+        return root != this && root.hasOwnUpstream();
+    }
+
+    /** The URL {@code request} names itself, with the scheme of the client's connection. */
+    protected String ownUrl(HttpRequest request) {
+        String uri = request.uri();
+        String lower = uri.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("http://") || lower.startsWith("https://")) return uri;
+        String host = request.headers().get(org.microproxy.http.HttpHeaderNames.HOST, "");
+        return (getClientSslSession() != null ? "https" : "http") + "://" + host + (uri.startsWith("/") ? uri : "/" + uri);
     }
 
     /**

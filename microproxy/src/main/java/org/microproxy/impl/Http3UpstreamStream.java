@@ -318,6 +318,16 @@ final class Http3UpstreamStream extends ServerConnection {
     }
 
     @Override
+    boolean toOwnAddress() {
+        return connection.ownAddress;
+    }
+
+    /** A filter chose the address of the connection, which was made for this stream. */
+    void madeToOwnAddress() {
+        connection.ownAddress = true;
+    }
+
+    @Override
     MessageBody responseBody(Framing framing, HttpCodec.Limits limits) {
         MessageBody body = reader.body();
         return new MessageBody() {

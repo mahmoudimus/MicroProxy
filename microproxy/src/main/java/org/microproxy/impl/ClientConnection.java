@@ -610,6 +610,8 @@ final class ClientConnection implements Runnable {
         String filtersHost;
         /** The scheme of the URL the filters saw for it: https when the client's connection is TLS. */
         String filtersScheme;
+        /** What the flow asks for {@link FlowContext#sharedCacheUrl} while the exchange lasts. */
+        java.util.function.Function<HttpRequest, String> cacheUrls;
         /**
          * The authority of the reverse proxy's upstream, when the request goes there: what its target
          * names to an HTTP chained proxy, whatever the {@code Host} says. Null for other requests.
@@ -733,6 +735,8 @@ final class ClientConnection implements Runnable {
          * for the connection it made ({@link ServerConnection#tlsContext}).
          */
         SSLContext serverTlsContext;
+        /** A filter chose the address of its server. */
+        boolean ownAddress;
         /** The server ({@code host:port}) the filters were last asked for a TLS identity for; null before. */
         String tlsIdentityFor;
         /** Their answer for {@link #tlsIdentityFor} ({@link HttpFilters#proxyToServerTlsIdentity}); null for the default. */
@@ -3383,6 +3387,9 @@ final class ClientConnection implements Runnable {
             ex.filters.exchangeEnded(ex.completed);
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, ex.log + "exchangeEnded threw", e);
+        } finally {
+            // (The flow may be its connection's, which goes on: it must not keep the exchange.)
+            ex.flow.forgetCacheUrls(ex.cacheUrls);
         }
         if (!ex.deferRecord) recordExchange(ex);
     }
@@ -3697,6 +3704,7 @@ final class ClientConnection implements Runnable {
      * chained proxy (or server) it goes to, the protocol spoken to that one, and its TLS session.
      */
     private static void recordUpstream(Exchange ex, ServerConnection conn) {
+        if (conn.toOwnAddress()) ex.flow.ownUpstream();
         Socket socket = conn.socket;
         InetSocketAddress local = null;
         SSLSession session = null;
@@ -3768,6 +3776,9 @@ final class ClientConnection implements Runnable {
         }
         if (sent != null) ex.framing = RouteFraming.after(sent, ex.request.headers());
 
+        ex.cacheUrls = r -> cacheUrl(ex, r);
+        ex.flow.sharedCacheUrls(ex.cacheUrls);
+        ex.flow.otherUsers(server.otherUsers);
         boolean asterisk = ex.request.uri().equals("*");
         HttpResponse shortCircuit = requestHook(ex.filters, ex.request, false);
         if (shortCircuit != null) {
@@ -3923,10 +3934,7 @@ final class ClientConnection implements Runnable {
     private static void keepPathRewrite(Exchange ex) {
         String uri = ex.request.uri();
         if (!redirected(ex)) return;
-        // (No Host is an empty one, as in the filters' URL.)
-        String host = ex.filtersHost == null ? "" : ex.filtersHost;
-        if (!ProxyUtils.startsWithOrigin(uri, ex.filtersScheme, host)
-                && !ProxyUtils.sameOrigin(uri, ex.filtersScheme, host)) {
+        if (!keepsOrigin(ex, uri)) {
             // Anything else a filter wrote names another server, so the request goes there; unless it
             // names none, or none validly (an IPv6 address without brackets, as http://::1:80/).
             String authority = ProxyUtils.parseHostAndPort(uri);
@@ -4041,6 +4049,74 @@ final class ClientConnection implements Runnable {
             if (!HostConsistency.agrees(host, target, anyPort, alternate)) return host;
         }
         return null;
+    }
+
+    /**
+     * What {@link FlowContext#sharedCacheUrl} says: null, too, where the exchange may not reach the
+     * server, as far as its name and port tell. A request that a cache does not answer for that is
+     * refused where every other is.
+     */
+    private String cacheUrl(Exchange ex, HttpRequest request) {
+        org.microproxy.CredentialBinding binding = server.destinations.binding();
+        // (The start refuses a cache with such routes, but does not see one within another's filter source.)
+        if (mitmHostAndPort == null && server.routesBeyondUrl) return null;
+        // (Another client's answer may be from an address of the name that this credential may not reach.)
+        if (binding != null && binding.upstream().hasAddresses()) return null;
+        String url = mitmHostAndPort != null ? sessionCacheUrl(ex, request) : ex.flow.ownUrl(request);
+        if (url == null) return null;
+        String uri = request.uri();
+        boolean redirected = ProxyUtils.hasHttpScheme(uri) && !uri.equals(ex.originalUri);
+        String server;
+        if (mitmHostAndPort != null) {
+            server = redirected ? identifyHostAndPort(request) : mitmHostAndPort;
+        } else if (this.server.reverseProxy != null && (!redirected || keepsOrigin(ex, uri))) {
+            return url; // (The operator's own, whatever the client calls it.)
+        } else {
+            server = identifyHostAndPort(request);
+        }
+        // (One that names no server is refused, whatever is stored.)
+        return server != null && this.server.destinations.admits(server) ? url : null;
+    }
+
+    /** Whether {@code uri}, which a filter left, is of the server that a reverse proxy's filters were given. */
+    private static boolean keepsOrigin(Exchange ex, String uri) {
+        // (No Host is an empty one, as in the filters' URL.)
+        String host = ex.filtersHost == null ? "" : ex.filtersHost;
+        return ProxyUtils.startsWithOrigin(uri, ex.filtersScheme, host) || ProxyUtils.sameOrigin(uri, ex.filtersScheme, host);
+    }
+
+    /**
+     * The URL a shared cache may keep a response to {@code request} under, inside a session: of the
+     * session's server, which answers it, and not as the {@code Host} has it. Null where the client
+     * could have its own server answer for another's name ({@link FlowContext#sharedCacheUrl}).
+     */
+    private String sessionCacheUrl(Exchange ex, HttpRequest request) {
+        // (In a tunnel through the session's server, that server may be any server it likes; and one of a
+        // CONNECT-UDP flow is at the address that the client named for the flow.)
+        if (via != null || pinnedServer != null) return null;
+        String uri = request.uri();
+        if (ProxyUtils.isAbsoluteUri(uri)) {
+            // A filter's own choice of server; the client's is a proxy request for the session's server.
+            return ProxyUtils.hasHttpScheme(uri) && !uri.equals(ex.originalUri) ? uri : null;
+        }
+        HostAndPort target;
+        try {
+            target = HostAndPort.parse(mitmHostAndPort, plainSession ? 80 : 443);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        // The server answers for the Host it is sent: the session's own, or its response is another's. (Without
+        // one, its default host's; and hostOutsideSession lets any name pass for an IP address.)
+        List<String> named = request.headers().getAll(HttpHeaderNames.HOST);
+        if (named.size() != 1 || named.getFirst().isBlank()
+                || !HostConsistency.agrees(named.getFirst(), target, false, null)) {
+            return null;
+        }
+        String host = target.host().toLowerCase(java.util.Locale.ROOT);
+        int port = target.port();
+        String authority = new HostAndPort(host, port).toString();
+        if (port == (plainSession ? 80 : 443)) authority = authority.substring(0, authority.lastIndexOf(':'));
+        return (plainSession ? "http://" : "https://") + authority + (uri.startsWith("/") ? uri : "/" + uri);
     }
 
     /** Where a session's host mismatch is counted: by how the session's server was chosen. */
@@ -4645,6 +4721,8 @@ final class ClientConnection implements Runnable {
             }
         }
 
+        String uriBefore = ex.request.uri();
+        String hostBefore = ex.request.headers().get(HttpHeaderNames.HOST);
         HttpResponse shortCircuit;
         try {
             shortCircuit = requestHook(ex.filters, ex.request, true);
@@ -4656,6 +4734,11 @@ final class ClientConnection implements Runnable {
         if (shortCircuit != null) {
             giveBack(conn);
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
+        }
+        // (After a cache looked: it keeps the response under the URL from before.)
+        if (!uriBefore.equals(ex.request.uri())
+                || !Objects.equals(hostBefore, ex.request.headers().get(HttpHeaderNames.HOST))) {
+            ex.flow.ownUpstream();
         }
         // A relay's MicroProxy-User is its own, whatever proxyToServerRequest filters set.
         if (ex.tunnelBackend != null) TunnelIdentity.toTunnel(ex.request, ex.flow.getClientDetails().getUserName());
@@ -5494,6 +5577,7 @@ final class ClientConnection implements Runnable {
                     ex.flow, ex.log, ProxyUtils.isHEAD(ex.request), Http3Connection.replaySafe(ex.request, noBody),
                     () -> resolveServer(hostAndPort, ex), routedCluster(ex), ex::durationLeft);
             if (stream == null) return null;
+            if (stream.newConnection && ex.ownAddress) stream.madeToOwnAddress();
             if (stream.newConnection) connected(ex, stream);
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, ex.log + "new stream on the HTTP/3 connection to " + hostAndPort);
             Http3UpstreamStream made = stream;
@@ -11313,6 +11397,10 @@ final class ClientConnection implements Runnable {
         HttpFilters filters = ex.filters;
         HostAndPort target = HostAndPort.parse(hostAndPort, 80);
         InetSocketAddress remote = filters.proxyToServerResolutionStarted(hostAndPort);
+        if (remote != null) {
+            ex.ownAddress = true;
+            ex.flow.ownUpstream();
+        }
         InetSocketAddress pinned = pinnedServer;
         if (remote == null && pinned != null && hostAndPort.equalsIgnoreCase(mitmHostAndPort)) {
             // QUIC intercepted inside a CONNECT-UDP flow: its server is where the flow went.
@@ -11613,6 +11701,7 @@ final class ClientConnection implements Runnable {
                     active, reader, output, remote, serverContext, server.trackers);
             ServerConnection created = holder[0];
             member(ex, created);
+            created.ownAddress = proxy == null && ex.ownAddress;
             created.outlierKey = OutlierDetector.key(seen, hostAndPort);
             created.outlierCluster = server.stats.cluster(seen, hostAndPort);
             created.transport = plain;
@@ -12136,7 +12225,8 @@ final class ClientConnection implements Runnable {
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, ex.log + "proxyToServerTlsIdentity threw; using the default identity", e);
             }
-            if (identity == null) identity = memberIdentity(ex, hostAndPort);
+            if (identity != null) ex.flow.ownUpstream();
+            else identity = memberIdentity(ex, hostAndPort);
             ex.tlsIdentity = identity;
             ex.tlsIdentityFor = hostAndPort;
         }

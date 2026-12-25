@@ -889,7 +889,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             throw new IllegalArgumentException("compress_responses_codings needs compress_responses=true");
         }
         if (p.containsKey("cache_dir") || p.containsKey("cache_memory_mb") || bool(p, "offline")) {
-            HttpCache.Builder cache = HttpCache.builder().offline(bool(p, "offline"));
+            HttpCache.Builder cache = HttpCache.builder().offline(bool(p, "offline")).shared(!bool(p, "cache_single_user"));
             if (p.containsKey("cache_dir")) {
                 long mb = Long.parseLong(p.getProperty("cache_max_mb", "1024").strip());
                 try {
@@ -906,6 +906,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
                 cache.maxEntrySize(Integer.parseInt(p.getProperty("cache_max_entry_mb").strip()) << 20);
             }
             withHttpCache(cache.build());
+        } else if (bool(p, "cache_single_user")) {
+            throw new IllegalArgumentException("cache_single_user needs cache_dir or cache_memory_mb");
         }
         if (p.containsKey("drain_time")) withDrainTime(Duration.ofSeconds(Long.parseLong(p.getProperty("drain_time").strip())));
         if (p.containsKey("drain_strategy")) withDrainStrategy(DrainStrategy.parse(p.getProperty("drain_strategy")));

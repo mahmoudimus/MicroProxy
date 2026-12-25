@@ -160,7 +160,7 @@ class LauncherTest {
                 "--dnssec", "--dnssec-resolver", "--activity-log-format", "--access-log", "--access-log-format",
                 "--access-log-json", "--access-log-filter", "--metrics", "--statsd", "--dogstatsd", "--stats-prefix",
                 "--stats-max-clusters", "--stats-cluster-lru", "--stats-per-host", "--log-http", "--log-http-json",
-                "--log-http-view", "--proto-descriptors", "--shared-pool", "--max-concurrent-per-client", "--cache-dir", "--cache-size", "--cache-memory", "--offline", "--warc-dir", "--mitm", "--mitm-ca",
+                "--log-http-view", "--proto-descriptors", "--shared-pool", "--max-concurrent-per-client", "--cache-dir", "--cache-size", "--cache-memory", "--offline", "--cache-single-user", "--warc-dir", "--mitm", "--mitm-ca",
                 "--mitm-ca-password", "--mitm-ca-password-file", "--mitm-trust-all", "--http2", "--http2-upstream", "--http2-cleartext",
                 "--http2-max-streams", "--http3", "--http3-upstream", "--http3-upstream-hosts", "--http3-max-streams",
                 "--no-http3-alt-svc", "--http3-retry", "--http3-0rtt", "--no-http3-upstream-0rtt", "--quic-without-proxy-protocol", "--quic-congestion",

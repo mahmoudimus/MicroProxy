@@ -35,10 +35,55 @@ The response header `Cache-Status` tells what happened: `MicroProxy; hit; ttl=42
 Complete `GET` responses up to 8 MiB that a cache for several users may keep. These are not stored:
 
 - `no-store`, `private` and `Vary: *`;
-- answers to requests with `Authorization`, unless marked `public`, `s-maxage` or `must-revalidate`;
+- answers to requests with `Cookie`, unless marked `public` or `s-maxage`, and to requests with `Authorization`, unless marked
+  one of these or `must-revalidate`. Such requests are not answered from the cache either, on the same terms;
 - responses that set cookies, unless `public`;
+- responses that say nothing of caching: no `max-age` or `Expires`, no `Last-Modified` and no `ETag`;
 - what was fetched with a [destination allowance](../security.md#which-servers-clients-can-reach-ssrf), because others may not be
-  allowed to reach that server.
+  allowed to reach that server;
+- what a filter sent somewhere of its own: to an address it chose (`resolveWith`), with a TLS identity it chose, or with a path
+  or `Host` it changed in `proxyToServerRequest`.
+
+### One person's cache
+
+`--cache-single-user` (`cache_single_user`, or `shared(false)` in Java) is for a proxy that only you use, for example to read
+sites offline. It also keeps pages that belong to a login or a cookie. **Every client of the proxy gets them.**
+
+The proxy does not start with it when it listens beyond loopback without a login, when its login has several users, as an agent
+of a relay, or with `--accept-proxy-protocol`. The log has a warning at start. A shared cache in the same directory does not
+see these pages.
+
+**Loopback serves every account of the machine.** On a machine with several, give the proxy a login too.
+
+```bash
+java -jar microproxy.jar --mitm --cache-dir ~/.microproxy-cache --cache-single-user
+```
+
+### Whose answer it is
+
+The cache keeps a response for the server that sent it. Inside an opened session that is the server the client connected to,
+with its port, whatever the `Host` says. Where the proxy cannot tell, the request goes past the cache:
+
+- the client connected to an IP address, and the `Host` is another name;
+- the request has no `Host`, or an empty one;
+- the client sent the server a request as to a proxy (`GET http://...`), or opened a tunnel through it.
+
+Such a request finds nothing in the cache, adds nothing and removes nothing. Its response says
+`Cache-Status: MicroProxy; fwd=bypass; detail=not-shared`. Clients that look up names themselves, such as SOCKS clients
+with `socks5://`, are not served from the cache for this reason. `socks5h://` leaves the lookup to the proxy.
+
+A `--cache-dir` from a version without this rule starts empty: its entries are removed at start, with a line in the log.
+Files in the directory that are not the cache's stay as they are.
+
+### Who may have it
+
+A client gets nothing from the cache that it could not fetch. The [destination policy](../security.md#which-servers-clients-can-reach-ssrf)
+and the [credential's binding](../security.md#credential-binding) are asked first, about the server's name and port.
+
+- A credential bound to addresses (`upstream=203.0.113.0/24`) goes past the cache with every request. What others fetched may
+  be from another address of the name.
+- **The cache looks up no names.** If you block an address with `--deny-destination`, delete an older `--cache-dir`: a page
+  stored from there is served as long as it is fresh.
 
 ## How long it is used
 
@@ -47,8 +92,9 @@ the proxy asks the server whether it changed. On `304` the client gets the store
 
 | When | The client gets |
 |---|---|
-| the server cannot be reached | the old response, unless it says `must-revalidate`, `proxy-revalidate`, `no-cache` or `s-maxage` |
-| the server answers `5xx` | the old response, only within `stale-if-error` |
+| no connection to the server can be made | the old response, unless it says `must-revalidate`, `proxy-revalidate`, `no-cache` or `s-maxage`, or has only an `ETag` |
+| the server hangs up or is too slow | the error: this request may be why |
+| the server answers `5xx` | the old response, only within `stale-if-error`, and with the same exceptions |
 | `--offline` is on | whatever is stored, however old, else `504` |
 | after a `POST`, `PUT` or `DELETE` that worked | a new response: the stored one is removed |
 
@@ -62,6 +108,7 @@ With `--mitm`, HTTPS sites work from the cache too when their server is down.
 - `only-if-cached` gets `504` when the cache has no answer, also for `Range` and for methods other than `GET` and `HEAD`.
 - A URL can have several responses, by `Vary`. `HEAD` is answered from a stored `GET`.
 - `Age` and the time the response took count toward its age.
+- `HTTP://Example.com:80` and `http://example.com/` are one URL. Paths and queries count as they are written.
 - `POST` and the like also remove the URLs in `Location` and `Content-Location` on the same site.
 - An entry with a weak `ETag` keeps it after a `304`, and takes no `Digest`, `Content-MD5` or `Accept-Ranges` from it. The proxy may
   have compressed the entry.
@@ -77,6 +124,12 @@ The cache runs after all filters and scripts. They see each request first, and t
   `MicroProxy; fwd=bypass; detail=route-compression`.
 - A [relay](reverse-tunnels.md#routing) whose routes look at a header cannot have a cache: responses are stored by URL, which does
   not name the backend.
+- **What picks the answer must be in the URL.** The cache cannot tell when a chained proxy manager, or a request field that
+  a filter adds (such as the user's name), makes the server answer differently. Have the server send `private` or `Vary`, or
+  have the filter set `Cache-Control: no-store, no-cache` on the request.
+- **The cache answers before an address is looked up.** A page that is still fresh is served also to a request that
+  `resolveWith` or `proxyToServerTlsIdentity` would send elsewhere. For such requests, have a filter set
+  `Cache-Control: no-store, no-cache` on the request in `clientToProxyRequest`.
 - `HttpCache.stats()` counts hits, misses, stores, revalidations and old responses served.
 
 Not included: `stale-while-revalidate`, and caching of `Range` requests and `POST` responses.

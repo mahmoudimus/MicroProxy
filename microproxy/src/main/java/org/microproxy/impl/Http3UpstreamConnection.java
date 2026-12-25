@@ -55,6 +55,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     }
 
     final Http3Origins origins;
+    /** As {@link ServerConnection#ownAddress}. */
+    volatile boolean ownAddress;
     /** The key the connection is shared under. */
     final String key;
     final String hostAndPort;

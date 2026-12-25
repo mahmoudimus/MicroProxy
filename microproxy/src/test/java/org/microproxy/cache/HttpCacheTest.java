@@ -320,6 +320,26 @@ class HttpCacheTest {
         assertEquals(3, store.count());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "HTTP://Bank.TEST:80/a?b=C, http://bank.test/a?b=C",
+            "https://bank.test:443, https://bank.test/",
+            "https://bank.test:0443/, https://bank.test/",
+            "https://bank.test:80/A/../b, https://bank.test:80/A/../b",
+            "http://bank.test:/x, http://bank.test/x",
+            "http://bank.test?q, http://bank.test/?q",
+            "http://bank.test./x, http://bank.test./x",
+            "http://b\u00fccher.test/x, http://xn--bcher-kva.test/x",
+            "http://[2001:DB8::1]:80/x, http://[2001:db8:0:0:0:0:0:1]/x",
+            "http://[2001:db8:0:0::1]:81/x, http://[2001:db8:0:0:0:0:0:1]:81/x",
+            "http://bank.test:x/, http://bank.test:x/",
+            "http://bank.test/%41, http://bank.test/%41",
+            "http:///x, http:///x"})
+    void aResourceHasOneKey(String url, String key) {
+        assertEquals(key, HttpCache.canonicalUrl(url));
+        assertEquals(key, HttpCache.canonicalUrl(key), "the canonical form stays");
+    }
+
     @Test
     void unsafeRequestsInvalidate() {
         fetch("/fresh");

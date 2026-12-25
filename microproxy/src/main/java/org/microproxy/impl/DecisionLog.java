@@ -174,6 +174,12 @@ final class DecisionLog {
         };
     }
 
+    /** The request this thread serves was refused a destination. */
+    void destinationDenied() {
+        Current c = CURRENT.get();
+        if (c != null && c.log() == this) c.flow().destinationDenied();
+    }
+
     /** {@return the binding of the credential the request this thread serves authenticated with, or null for none} */
     CredentialBinding binding() {
         Current c = CURRENT.get();

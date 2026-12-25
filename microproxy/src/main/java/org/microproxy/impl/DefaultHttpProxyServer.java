@@ -141,6 +141,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * the {@link #destinations} guard, so that what it answers is judged each time it is asked.
      */
     final HostResolver serverResolver;
+    /** Whether it may serve more people than one. */
+    final boolean otherUsers;
+    /** Whether more than a request's URL decides where it goes, or who may have the answer: no cache can tell. */
+    final boolean routesBeyondUrl;
     /** Runs the lookups of {@link #serverResolver}, each for a limited time and so many at once. */
     final TimedLookups lookups;
     /** Enforces the destination policy ({@link org.microproxy.DestinationPolicy}) where connections are opened. */
@@ -397,6 +401,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " transparent mode or a tcp:// reverse proxy");
         }
         checkRoutes(b);
+        checkSingleUserCache(b);
+        this.otherUsers = otherUsers(b) != null;
+        this.routesBeyondUrl = routesByHeader(b)
+                || b.relay != null && (routesByMore(b.relay) || restrictsAccess(b.relay));
         if (b.connectUdp && (b.reverseProxy != null || b.reverseRoutes != null)) {
             throw new IllegalStateException("CONNECT-UDP (withConnectUdp, --masque, masque) is served by a forward proxy,"
                     + " not a reverse proxy" + (b.reverseRoutes == null ? "" : " with routes (withReverseRoutes, "
@@ -724,6 +732,43 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 && chain.sources().stream().anyMatch(org.microproxy.cache.HttpCache.class::isInstance);
     }
 
+    /**
+     * Refuses a cache that keeps one user's pages ({@link org.microproxy.cache.HttpCache.Builder#shared}
+     * false) where the proxy may have more: it gives them to every client.
+     */
+    private static void checkSingleUserCache(DefaultHttpProxyServerBootstrap b) {
+        java.util.stream.Stream<HttpFiltersSource> sources = b.filtersSource instanceof HttpFiltersChain chain
+                ? chain.sources().stream() : java.util.stream.Stream.of(b.filtersSource);
+        if ((b.httpCache == null || b.httpCache.isShared()) && sources.noneMatch(
+                s -> s instanceof org.microproxy.cache.HttpCache cache && !cache.isShared())) {
+            return;
+        }
+        String others = otherUsers(b);
+        if (others == null) return;
+        throw new IllegalStateException("a cache for a single user (--cache-single-user, cache_single_user,"
+                + " HttpCache.Builder.shared(false)) gives the pages behind one client's login or cookie to every client. "
+                + others);
+    }
+
+    /** Why the proxy may serve more people than one; null if it does not. */
+    private static String otherUsers(DefaultHttpProxyServerBootstrap b) {
+        // (HTTP/3 and transparent QUIC listen on the main listener's address; these two bring others' requests.)
+        if (b.agent != null) return "An agent's requests come from its relay's users: leave the option out";
+        if (b.proxyProtocolMode != ProxyProtocolMode.OFF) {
+            return "A proxy that takes PROXY headers has a load balancer's clients: leave the option out";
+        }
+        if (b.proxyAuthenticator == null) {
+            InetSocketAddress address = b.address();
+            return address.getAddress() != null && address.getAddress().isLoopbackAddress() ? null
+                    : "This proxy listens beyond loopback and asks for no login: listen on loopback, or give it a login with"
+                            + " one user (--proxy-auth-file)";
+        }
+        int users = b.proxyAuthenticator.credentials().size();
+        if (users == 1) return null;
+        return (users == 0 ? "This proxy's authenticator does not say who its users are (ProxyAuthenticator.credentials)"
+                : "This proxy's login has " + users + " users") + ": leave the option out, or have one user";
+    }
+
     /** The host a client that names none is taken to want: the first a route names, else the first endpoint's. */
     private static String firstHost(org.microproxy.ReverseRoutes routes) {
         return routes.routes().stream().flatMap(r -> r.host().stream()).findFirst()
@@ -741,7 +786,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             throw new IllegalStateException("reverse proxy routes (withReverseRoutes, " + RouteSettings.ROUTE_NAMES
                     + ") cannot be combined with " + other);
         }
-        if (caches(b) && b.reverseRoutes.routes().stream().anyMatch(r -> !r.headers().isEmpty())) {
+        if (caches(b) && routesByHeader(b)) {
             throw new IllegalStateException("a route by header (ReverseRoutes.RouteBuilder.header, header: in "
                     + RouteSettings.ROUTE_NAMES + ") cannot be combined"
                     + " with the HTTP cache (withHttpCache), which answers before routing and from entries keyed on"
@@ -772,6 +817,20 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
     }
 
+    private static boolean routesByHeader(DefaultHttpProxyServerBootstrap b) {
+        return b.reverseRoutes != null && b.reverseRoutes.routes().stream().anyMatch(r -> !r.headers().isEmpty());
+    }
+
+    private static boolean restrictsAccess(RelayOptions relay) {
+        return relay.userAuthenticator() != null
+                || relay.backendAccess().values().stream().anyMatch(a -> !(a instanceof RelayOptions.Access.Public));
+    }
+
+    private static boolean routesByMore(RelayOptions relay) {
+        return relay.routes().stream().anyMatch(r -> r instanceof RelayOptions.Route.Header
+                || r instanceof RelayOptions.Route.Flow);
+    }
+
     private static void checkTunnels(DefaultHttpProxyServerBootstrap b) {
         if (b.relay == null && b.agent == null) return;
         if (b.relay != null && b.agent != null) {
@@ -800,16 +859,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                         + " with withProxyAuthenticator, which challenges every backend before routing with 407;"
                         + " use RelayOptions.Builder.userAuthenticator alone for per-backend authentication");
             }
-            boolean restrictedAccess = relay.userAuthenticator() != null
-                    || relay.backendAccess().values().stream().anyMatch(a -> !(a instanceof RelayOptions.Access.Public));
-            if (restrictedAccess && caches(b)) {
+            if (restrictsAccess(relay) && caches(b)) {
                 throw new IllegalStateException("a relay's per-backend user authentication or access rules run after"
                         + " routing, while the HTTP cache (withHttpCache, --cache-dir, --cache-memory) answers before"
                         + " routing and would serve cached responses without checking access; drop the cache or"
                         + " authenticate every request before routing with withProxyAuthenticator");
             }
-            if (relay.routes().stream().anyMatch(r -> r instanceof RelayOptions.Route.Header
-                    || r instanceof RelayOptions.Route.Flow) && caches(b)) {
+            if (routesByMore(relay) && caches(b)) {
                 // The cache keys its entries on the request's URL (Host and path), which host and path
                 // routes route by; a header or flow route picks a backend the key does not name.
                 throw new IllegalStateException("a relay's header route or flow route (RelayOptions.Route.header"

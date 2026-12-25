@@ -303,6 +303,11 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
     }
 
     @Override
+    boolean toOwnAddress() {
+        return connection.carrier.toOwnAddress();
+    }
+
+    @Override
     MessageBody responseBody(Framing framing, HttpCodec.Limits limits) {
         return connection.body(state);
     }
