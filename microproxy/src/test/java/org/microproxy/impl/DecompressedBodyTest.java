@@ -98,6 +98,9 @@ class DecompressedBodyTest {
         }
 
         @Override
+        public void awaitInput() {}
+
+        @Override
         public HttpHeaders trailers() {
             HttpHeaders trailers = new HttpHeaders();
             if (at == data.length) trailers.add("x-trailer", "1");

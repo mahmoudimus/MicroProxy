@@ -108,19 +108,21 @@ class ClientMemoryLimitsTest {
         ConnectionLimitsProbe.budget(b, CONNECTION + PIECE);
         proxy = b.start();
         H2TestClient client = http2(target);
-        // Each is charged 5 KB and its head half as much again: four fit in the connection's and one more piece.
-        for (int i = 0; i < 4; i++) client.get(1 + 2 * i, "/slow", "x-a", HEAD);
-        eventually("at the origin", () -> arrived.get() == 4);
-        client.get(9, "/slow", "x-a", HEAD);
-        assertEquals(ErrorCode.REFUSED_STREAM.code(), client.awaitReset(9).errorCode());
+        // Each is charged 12 KB and its head half as much again: two fit in the connection's and one more piece.
+        for (int i = 0; i < 2; i++) client.get(1 + 2 * i, "/slow", "x-a", HEAD);
+        eventually("at the origin", () -> arrived.get() == 2);
+        client.get(5, "/slow", "x-a", HEAD);
+        assertEquals(ErrorCode.REFUSED_STREAM.code(), client.awaitReset(5).errorCode());
         awaitValue(proxy.getStats(), "http.MicroProxy.downstream_rq_memory_overflow", 1);
-        assertEquals(4, arrived.get());
+        assertEquals(2, arrived.get());
         assertEquals(CONNECTION + PIECE, ConnectionLimitsProbe.bytes(proxy));
         // The connection goes on, and has its room again once the others are done.
         release.countDown();
-        for (int i = 0; i < 4; i++) assertEquals(200, client.response(1 + 2 * i).status());
-        client.get(11, "/", "x-a", HEAD);
-        assertEquals(200, client.response(11).status());
+        for (int i = 0; i < 2; i++) assertEquals(200, client.response(1 + 2 * i).status());
+        // (A stream gives back its room just after its answer has gone out.)
+        eventually("room", () -> ConnectionLimitsProbe.idle(proxy));
+        client.get(7, "/", "x-a", HEAD);
+        assertEquals(200, client.response(7).status());
         client.close();
         eventually("all is given back", () -> ConnectionLimitsProbe.bytes(proxy) == 0 && ConnectionLimitsProbe.current(proxy) == 0);
     }
@@ -141,8 +143,8 @@ class ClientMemoryLimitsTest {
         }
         for (int i = 0; i < 10; i++) client.get(1 + 2 * i, "/", many);
         client.get(21, "/", "x-a", "b");
-        // Six fit in what the connection was charged; those after are refused in order.
-        assertEquals(ErrorCode.REFUSED_STREAM.code(), client.awaitReset(13).errorCode());
+        // Two fit in what the connection was charged; those after are refused in order.
+        assertEquals(ErrorCode.REFUSED_STREAM.code(), client.awaitReset(5).errorCode());
         assertEquals(ErrorCode.REFUSED_STREAM.code(), client.awaitReset(21).errorCode());
         assertEquals(CONNECTION, ConnectionLimitsProbe.bytes(proxy));
     }
@@ -158,14 +160,14 @@ class ClientMemoryLimitsTest {
         H3TestClient client = H3TestClient.connect(address, "localhost", tls.getCertificate());
         closeables.add(client);
         List<QuicStream> streams = new ArrayList<>();
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 2; i++) {
             streams.add(client.send(client.head("GET", "/slow", List.of(new HeaderField("x-a", HEAD))), true));
         }
-        eventually("at the origin", () -> arrived.get() == 4);
+        eventually("at the origin", () -> arrived.get() == 2);
         QuicStreamException e = org.junit.jupiter.api.Assertions.assertThrows(QuicStreamException.class,
                 () -> client.readResponse(client.send(client.head("GET", "/slow", List.of(new HeaderField("x-a", HEAD))), true)));
         assertEquals(Http3ErrorCode.H3_REQUEST_REJECTED.code(), e.errorCode());
-        assertEquals(4, arrived.get());
+        assertEquals(2, arrived.get());
         release.countDown();
         for (QuicStream s : streams) assertEquals(200, client.readResponse(s).status());
         assertEquals(200, client.get("/").status());

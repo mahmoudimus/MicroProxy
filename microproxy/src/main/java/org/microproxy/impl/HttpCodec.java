@@ -372,41 +372,63 @@ final class HttpCodec {
                         done = true;
                         yield -1;
                     }
-                    int n = in.read(dst, off, (int) Math.min(len, remaining));
+                    int n = in.readBody(dst, off, (int) Math.min(len, remaining));
                     if (n < 0) throw new EOFException("connection closed before end of body");
                     remaining -= n;
                     if (remaining == 0) done = true;
                     yield n;
                 }
                 case UNTIL_CLOSE -> {
-                    int n = in.read(dst, off, len);
+                    int n = in.readBody(dst, off, len);
                     if (n < 0) done = true;
                     yield n;
                 }
                 case CHUNKED -> {
-                    if (chunkRemaining <= 0) {
-                        if (chunkRemaining == 0) {
-                            String crlf = in.readLine(2, HttpResponseStatus.BAD_REQUEST);
-                            if (crlf == null || !crlf.isEmpty()) {
-                                throw new HttpParseException("missing CRLF after chunk data");
-                            }
-                        }
-                        String sizeLine = in.readLine(1024, HttpResponseStatus.BAD_REQUEST);
-                        if (sizeLine == null) throw new EOFException("connection closed before last chunk");
-                        long size = parseChunkSize(sizeLine);
-                        if (size == 0) {
-                            trailers = readHeaders(in, limits.maxHeaderSize(), true);
-                            done = true;
-                            yield -1;
-                        }
-                        chunkRemaining = size;
-                    }
-                    int n = in.read(dst, off, (int) Math.min(len, chunkRemaining));
+                    if (chunkRemaining <= 0 && !nextChunk()) yield -1;
+                    int n = in.readBody(dst, off, (int) Math.min(len, chunkRemaining));
                     if (n < 0) throw new EOFException("connection closed mid-chunk");
                     chunkRemaining -= n;
                     yield n;
                 }
             };
+        }
+
+        /** Reads up to the data of the next chunk; false, with the trailers read, if that was the last one. */
+        private boolean nextChunk() throws IOException {
+            in.awaitInput();
+            if (chunkRemaining == 0) {
+                String crlf = in.readLine(2, HttpResponseStatus.BAD_REQUEST);
+                if (crlf == null || !crlf.isEmpty()) {
+                    throw new HttpParseException("missing CRLF after chunk data");
+                }
+                chunkRemaining = -1;
+                in.awaitInput();
+            }
+            String sizeLine = in.readLine(1024, HttpResponseStatus.BAD_REQUEST);
+            if (sizeLine == null) throw new EOFException("connection closed before last chunk");
+            long size = parseChunkSize(sizeLine);
+            if (size == 0) {
+                trailers = readHeaders(in, limits.maxHeaderSize(), true);
+                done = true;
+                return false;
+            }
+            chunkRemaining = size;
+            return true;
+        }
+
+        @Override
+        public void awaitInput() throws IOException {
+            if (done) return;
+            switch (framing.kind()) {
+                case NONE -> { }
+                case LENGTH -> {
+                    if (remaining > 0) in.awaitInput();
+                }
+                case UNTIL_CLOSE -> in.awaitInput();
+                case CHUNKED -> {
+                    if (chunkRemaining > 0 || nextChunk()) in.awaitInput();
+                }
+            }
         }
 
         /** The trailer fields of a chunked body, once {@link #read} has returned -1. */
@@ -452,8 +474,9 @@ final class HttpCodec {
         }
 
         private byte[] readSome(int max) throws IOException {
+            in.awaitInput();
             byte[] tmp = new byte[max];
-            int n = in.read(tmp, 0, max);
+            int n = in.readBody(tmp, 0, max);
             if (n < 0) return null;
             return n == max ? tmp : Arrays.copyOf(tmp, n);
         }

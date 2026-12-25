@@ -1002,7 +1002,7 @@ final class Http2Connection extends Http2Endpoint {
             openTunnelStream(id, refusal != null ? null : Http2Headers.toRequest(id, fields), endStream);
             return;
         }
-        long cost = StreamCharge.of(size(fields));
+        long cost = StreamCharge.of(size(fields)) + (endStream ? 0 : StreamCharge.BODY);
         if (refusal != null) {
             LOG.log(Level.DEBUG, logPrefix + "431 for stream " + id + ": "
                     + (tooLarge != null ? tooLarge.getMessage() : "more than " + maxHeadersCount + " header fields"));
@@ -1046,6 +1046,7 @@ final class Http2Connection extends Http2Endpoint {
         stateLock.lock();
         try {
             stream.charged = cost;
+            stream.bodyCharged = !endStream;
             streams.put(id, stream);
             flow.addStream(id);
             activeStreams = streams.size();
@@ -1097,6 +1098,21 @@ final class Http2Connection extends Http2Endpoint {
         long n = 0;
         if (fields != null) for (HeaderField f : fields) n += f.name().length() + f.value().length() + 32;
         return n;
+    }
+
+    /**
+     * {@code s}'s response is a long one, which is charged as a body is, once. Without room it goes on all the same: its
+     * request may have been processed, and a client would send one refused again.
+     */
+    void longResponse(Http2StreamChannel s) {
+        stateLock.lock();
+        try {
+            if (s.bodyCharged || streams.get(s.id) != s || !charge.add(StreamCharge.BODY)) return;
+            s.charged += StreamCharge.BODY;
+            s.bodyCharged = true;
+        } finally {
+            stateLock.unlock();
+        }
     }
 
     /**

@@ -48,6 +48,11 @@ final class CountedBody implements MessageBody {
     }
 
     @Override
+    public void awaitInput() throws IOException {
+        body.awaitInput();
+    }
+
+    @Override
     public HttpHeaders trailers() {
         return body.trailers();
     }

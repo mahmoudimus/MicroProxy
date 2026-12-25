@@ -193,6 +193,11 @@ final class HeaderNameRules {
         }
 
         @Override
+        public void awaitInput() throws IOException {
+            body.awaitInput();
+        }
+
+        @Override
         public HttpHeaders trailers() {
             return body.trailers();
         }

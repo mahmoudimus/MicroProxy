@@ -36,6 +36,11 @@ public final class ConnectionLimitsProbe {
         return ((DefaultHttpProxyServer) proxy).connections.stream().filter(c -> c.permit() == null).count();
     }
 
+    /** Whether none of its clients' connections has a request in progress. */
+    public static boolean idle(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).connections.stream().allMatch(ClientConnection::isIdle);
+    }
+
     /** The agents' connections {@code proxy} has admitted on a relay's ports and not yet released. */
     public static int agents(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).agentLimits.current();

@@ -350,7 +350,8 @@ class StreamBytesTest {
         };
         H2TestOrigin.Options options = new H2TestOrigin.Options();
         options.cleartext = true;
-        // (It answers the first DATA frame: one that is larger than the proxy's buffer goes out before any flush.)
+        // (It answers the first DATA frame. The first two pieces of the body, 4 KB and the rest of a frame, wait in the proxy's
+        // buffer; the third is as large as that, so all of them go out before any flush.)
         try (H2TestOrigin origin = new H2TestOrigin(null, options, stream -> {
             if (stream.header(":method").equals("POST")) stream.read();
             stream.respond(200, false);
@@ -363,9 +364,10 @@ class StreamBytesTest {
                 c.get(1, "/");
                 assertEquals(200, c.response(1).status());
                 order.warm.await();
-                order.holdWrites(true, body ? 1 : 0);
+                order.holdWrites(true, body ? 3 : 0);
                 if (body) {
                     c.headers(3, c.request("POST", "/"), false);
+                    c.data(3, new byte[16_384], false);
                     c.data(3, new byte[16_384], false);
                     c.data(3, new byte[10], true);
                 } else {

@@ -7267,6 +7267,8 @@ final class ClientConnection implements Runnable {
         private final Http1ClientChannel client;
         private final ServerConnection conn;
         private final RequestPump pump;
+        /** The next read finds something without waiting, as {@link #awaitInput} has waited for it. */
+        private boolean waited;
 
         WatchedBody(MessageBody body, Http1ClientChannel client, ServerConnection conn, RequestPump pump) {
             this.body = body;
@@ -7315,12 +7317,23 @@ final class ClientConnection implements Runnable {
 
         @Override
         public HttpContent next() throws IOException {
+            waited = false;
             return watched(body::next);
         }
 
         @Override
         public int read(byte[] dst, int off, int len) throws IOException {
-            return watched(() -> body.read(dst, off, len));
+            if (!waited) return watched(() -> body.read(dst, off, len));
+            waited = false;
+            return body.read(dst, off, len);
+        }
+
+        @Override
+        public void awaitInput() throws IOException {
+            waited = watched(() -> {
+                body.awaitInput();
+                return true;
+            });
         }
 
         @Override
@@ -7817,38 +7830,38 @@ final class ClientConnection implements Runnable {
 
     /**
      * Copies a response body straight from the server to the client, without message objects: no
-     * filter needs its pieces.
+     * filter needs its pieces. {@code read} is run once it has been read in full, before its end goes out.
      */
     private void relayResponseBody(Exchange ex, MessageBody body, Runnable read) throws IOException {
-        byte[] buf = server.relayBuffers.take();
-        try {
-            relayResponseBody(ex, body, read, buf);
-        } finally {
-            server.relayBuffers.give(buf);
-        }
-    }
-
-    /** Copies {@code body}, then runs {@code read} once it has been read in full, before its end goes out. */
-    private static void relayResponseBody(Exchange ex, MessageBody body, Runnable read, byte[] buf)
-            throws IOException {
         ClientChannel client = ex.channel;
         ClientFlowContext flow = ex.flow;
+        DownstreamConnectionLimits.Permit permit = permit();
+        boolean more = false;
         while (true) {
-            int n;
+            byte[] buf = null;
             try {
-                n = body.read(buf, 0, buf.length);
-            } catch (ClientFailure e) {
-                throw e;
-            } catch (IOException e) {
-                throw new ServerFailure("reading response body failed", e);
+                int n;
+                try {
+                    body.awaitInput();
+                    buf = server.relayBuffers.take(more, permit);
+                    n = body.read(buf, 0, buf.length);
+                    more = RelayBuffers.more(n);
+                } catch (ClientFailure e) {
+                    throw e;
+                } catch (IOException e) {
+                    throw new ServerFailure("reading response body failed", e);
+                }
+                if (n < 0) break;
+                boolean flush = !body.hasBufferedInput();
+                byte[] piece = buf;
+                writeToClient(ex.channel, () -> {
+                    client.writeData(piece, 0, n);
+                    if (flush) client.flush();
+                });
+                flow.addBytesSent(n);
+            } finally {
+                server.relayBuffers.give(buf, permit);
             }
-            if (n < 0) break;
-            boolean flush = !body.hasBufferedInput();
-            writeToClient(ex.channel, () -> {
-                client.writeData(buf, 0, n);
-                if (flush) client.flush();
-            });
-            flow.addBytesSent(n);
         }
         HttpHeaders trailers = body.trailers();
         read.run();
@@ -7869,7 +7882,7 @@ final class ClientConnection implements Runnable {
      */
     private boolean drainBufferedRequestBody(Exchange ex, ServerConnection conn) throws IOException {
         if (!ex.body.hasBufferedInput() && !ex.body.isDone()) return false;
-        byte[] buf = server.relayBuffers.take();
+        byte[] buf = server.relayBuffers.take(false, null);
         try {
             int drained = 0;
             boolean eof = false;
@@ -7913,7 +7926,7 @@ final class ClientConnection implements Runnable {
             }
             return false;
         } finally {
-            server.relayBuffers.give(buf);
+            server.relayBuffers.give(buf, null);
         }
     }
 
@@ -7923,46 +7936,46 @@ final class ClientConnection implements Runnable {
 
     /** Relays the request body; returns false if {@code pump} was abandoned mid-upload. */
     private boolean relayRequestBody(Exchange ex, ServerConnection conn, RequestPump pump) throws IOException {
-        byte[] buf = server.relayBuffers.take();
-        try {
-            return relayRequestBody(ex, conn, buf, pump);
-        } finally {
-            server.relayBuffers.give(buf);
-        }
-    }
-
-    private boolean relayRequestBody(Exchange ex, ServerConnection conn, byte[] buf, RequestPump pump)
-            throws IOException {
         UploadTurns turns = ex.turns;
+        DownstreamConnectionLimits.Permit permit = permit();
+        boolean more = false;
         while (true) {
             if (pump != null && pump.abandoned) return false;
-            int n;
-            turns.clients(System.nanoTime());
+            byte[] buf = null;
             try {
-                n = ex.body.read(buf, 0, buf.length);
-            } catch (IOException e) {
-                Runnable hook = uploadFailed;
-                if (Tls.TEST_HOOKS && pump != null && hook != null) hook.run();
-                ex.channel.clientFailing(e);
+                int n;
+                turns.clients(System.nanoTime());
+                try {
+                    ex.body.awaitInput();
+                    buf = server.relayBuffers.take(more, permit);
+                    n = ex.body.read(buf, 0, buf.length);
+                    more = RelayBuffers.more(n);
+                } catch (IOException e) {
+                    Runnable hook = uploadFailed;
+                    if (Tls.TEST_HOOKS && pump != null && hook != null) hook.run();
+                    ex.channel.clientFailing(e);
+                    if (pump != null && pump.abandoned) return false;
+                    throw new ClientFailure(e);
+                } finally {
+                    turns.servers(System.nanoTime());
+                }
                 if (pump != null && pump.abandoned) return false;
-                throw new ClientFailure(e);
+                if (n < 0) break;
+                if (pump != null && ex.body.isDone()) {
+                    // Mark bodyRead before flushing the final bytes of a fixed-length body so a fast
+                    // origin reply sees bodyRead == true immediately.
+                    pump.bodyRead = true;
+                }
+                try {
+                    conn.writeData(buf, 0, n);
+                    if (!ex.body.hasBufferedInput()) conn.flush();
+                    turns.servers(System.nanoTime());
+                } catch (IOException e) {
+                    if (pump != null && pump.abandoned) return false;
+                    throw new ServerWriteFailure(e);
+                }
             } finally {
-                turns.servers(System.nanoTime());
-            }
-            if (pump != null && pump.abandoned) return false;
-            if (n < 0) break;
-            if (pump != null && ex.body.isDone()) {
-                // Mark bodyRead before flushing the final bytes of a fixed-length body so a fast
-                // origin reply sees bodyRead == true immediately.
-                pump.bodyRead = true;
-            }
-            try {
-                conn.writeData(buf, 0, n);
-                if (!ex.body.hasBufferedInput()) conn.flush();
-                turns.servers(System.nanoTime());
-            } catch (IOException e) {
-                if (pump != null && pump.abandoned) return false;
-                throw new ServerWriteFailure(e);
+                server.relayBuffers.give(buf, permit);
             }
         }
         if (pump != null) {
@@ -9382,11 +9395,11 @@ final class ClientConnection implements Runnable {
         Supplier<FullFlowContext> context = () -> conn.flowContext;
         if (conn.overHttp2Stream()) {
             // (The HTTP/2 connection whose stream the tunnel is throttles it and counts it in the cluster.)
-            conn.layerTls(tls, new ByteReader(trackedInput(tls.getInputStream(), context), server.ioBuffers)
+            conn.layerTls(tls, new ByteReader(trackedInput(tls.getInputStream(), context), server.headBuffers)
                             .records(Tls.records(tls)),
                     new PooledOutputStream(trackedOutput(tls.getOutputStream(), context), server.ioBuffers));
         } else {
-            conn.layerTls(tls, new ByteReader(serverInput(tls, context, conn.cluster), server.ioBuffers)
+            conn.layerTls(tls, new ByteReader(serverInput(tls, context, conn.cluster), server.headBuffers)
                             .records(Tls.records(tls)),
                     new PooledOutputStream(serverOutput(tls, context, conn.cluster), server.ioBuffers));
         }
@@ -12915,7 +12928,7 @@ final class ClientConnection implements Runnable {
 
             Supplier<FullFlowContext> currentContext =
                     () -> holder[0] != null ? holder[0].flowContext : serverContext;
-            ByteReader reader = new ByteReader(serverInput(active, currentContext, cluster), server.ioBuffers)
+            ByteReader reader = new ByteReader(serverInput(active, currentContext, cluster), server.headBuffers)
                     .idleWaitsOn(active).records(Tls.records(active));
             OutputStream output = new PooledOutputStream(serverOutput(active, currentContext, cluster), server.ioBuffers);
             InputStream rawIn = active.getInputStream();
@@ -12999,7 +13012,7 @@ final class ClientConnection implements Runnable {
                     throw new ProtocolException("unexpected data from server before TLS handshake");
                 }
                 active = loopServerTls(ex, active, target, hostAndPort, serverContext);
-                reader = new ByteReader(serverInput(active, currentContext, cluster), server.ioBuffers)
+                reader = new ByteReader(serverInput(active, currentContext, cluster), server.headBuffers)
                         .records(Tls.records(active));
                 output = new PooledOutputStream(serverOutput(active, currentContext, cluster), server.ioBuffers);
             }
@@ -13385,7 +13398,7 @@ final class ClientConnection implements Runnable {
                 HostAndPort target = HostAndPort.parse(hostAndPort, 80);
                 active = loopServerTls(ex, tunnel, target, hostAndPort, serverContext);
             }
-            ByteReader reader = new ByteReader(trackedInput(active.getInputStream(), currentContext), server.ioBuffers)
+            ByteReader reader = new ByteReader(trackedInput(active.getInputStream(), currentContext), server.headBuffers)
                     .records(Tls.records(active));
             OutputStream output = new PooledOutputStream(trackedOutput(active.getOutputStream(), currentContext),
                     server.ioBuffers);

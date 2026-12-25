@@ -191,6 +191,10 @@ final class DecompressedBody implements MessageBody {
         return body.trailers();
     }
 
+    /** Waits for nothing, as {@link #hasBufferedInput()} says why: a read may wait with its buffer in hand. */
+    @Override
+    public void awaitInput() {}
+
     /** Always false: whether more comes without waiting for the client is not known before it is decoded. */
     @Override
     public boolean hasBufferedInput() {

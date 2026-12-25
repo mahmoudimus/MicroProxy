@@ -98,6 +98,10 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     private int headOffset;
     /** What the stream is charged to its connection's memory ({@link StreamCharge}). */
     long charged;
+    /** That is as for a request with a body, or with a long response; written with the connection's stateLock. */
+    volatile boolean bodyCharged;
+    /** The bytes of the response's body so far. */
+    private long sent;
     /** The request passed authentication, or needed none. */
     volatile boolean accepted;
     final long openedNanos = System.nanoTime();
@@ -444,6 +448,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
             return;
         }
         sendHead(response, false);
+        sending(content.length);
         sendData(content, 0, content.length, trailing.isEmpty(), true);
         if (!trailing.isEmpty()) sendTrailers(trailing);
     }
@@ -456,6 +461,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         HttpHeaders trailing = last ? ((LastHttpContent) content).trailingHeaders() : null;
         boolean endWithData = last && trailing.isEmpty();
         if (data.length > 0 || endWithData) {
+            sending(data.length);
             sendData(data, 0, data.length, endWithData, true);
         }
         if (last && !trailing.isEmpty()) sendTrailers(trailing);
@@ -464,6 +470,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     @Override
     public void writeData(byte[] data, int off, int len) throws IOException {
         if (!bodyAllowed || responseEnded || len == 0) return;
+        sending(len);
         sendData(data, off, len, false, false);
     }
 
@@ -840,6 +847,11 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         if (endStream) responseEnded = true;
     }
 
+    /** {@code n} bytes more of the response's body go out: what a client that takes none of a long one has the proxy hold is charged. */
+    private void sending(int n) {
+        if (!bodyCharged && (sent += n) >= RelayBuffers.SMALL) connection.longResponse(this);
+    }
+
     private void sendData(byte[] data, int off, int len, boolean endStream, boolean flush) throws IOException {
         connection.writeData(this, data, off, len, endStream, flush);
         if (endStream) responseEnded = true;
@@ -993,6 +1005,17 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new InterruptedIOException("interrupted reading the request body");
+            }
+        }
+
+        @Override
+        public void awaitInput() throws IOException {
+            if (done) return;
+            connection.stateLock.lock();
+            try {
+                awaitChunk();
+            } finally {
+                connection.stateLock.unlock();
             }
         }
 

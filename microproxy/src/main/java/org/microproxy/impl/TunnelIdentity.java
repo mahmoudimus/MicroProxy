@@ -147,6 +147,11 @@ final class TunnelIdentity {
         }
 
         @Override
+        public void awaitInput() throws IOException {
+            body.awaitInput();
+        }
+
+        @Override
         public HttpHeaders trailers() {
             HttpHeaders trailers = body.trailers();
             if (!needsStripping(trailers)) return trailers;

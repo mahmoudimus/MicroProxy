@@ -150,6 +150,10 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
 
     /** What the stream is charged to its connection's memory ({@link StreamCharge}). */
     long charged;
+    /** That is as for a request with a body, or with a long response; written with the connection's stateLock. */
+    volatile boolean bodyCharged;
+    /** The bytes of the response's body so far. */
+    private long sent;
 
     @Override
     public String tunnelProtocol() {
@@ -307,6 +311,7 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
             return;
         }
         sendHead(response, false);
+        sending(content.length);
         writer.data(content, 0, content.length, trailing.isEmpty());
         if (!trailing.isEmpty()) writer.headers(Http3Messages.trailerFields(trailing), true);
     }
@@ -318,6 +323,7 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
         boolean last = content instanceof LastHttpContent;
         HttpHeaders trailing = last ? ((LastHttpContent) content).trailingHeaders() : null;
         boolean endWithData = last && trailing.isEmpty();
+        sending(data.length);
         if (data.length > 0 || endWithData) writer.data(data, 0, data.length, endWithData);
         if (last && !trailing.isEmpty()) writer.headers(Http3Messages.trailerFields(trailing), true);
     }
@@ -325,7 +331,13 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
     @Override
     public void writeData(byte[] data, int off, int len) throws IOException {
         if (!bodyAllowed || writer.ended() || len == 0) return;
+        sending(len);
         writer.data(data, off, len, false);
+    }
+
+    /** {@code n} bytes more of the response's body go out: what a client that takes none of a long one has the proxy hold is charged. */
+    private void sending(int n) {
+        if (!bodyCharged && (sent += n) >= RelayBuffers.SMALL) connection.longResponse(this);
     }
 
     @Override

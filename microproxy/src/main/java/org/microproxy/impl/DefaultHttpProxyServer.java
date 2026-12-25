@@ -135,8 +135,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final FailureResponder failureResponder;
     /** Socket read/write buffers, lent to connections only while bytes are moving. */
     final BufferPool ioBuffers = new BufferPool(16384, 512);
+    /**
+     * What is read from servers besides bodies: heads, and the framing of chunks. What comes of a body with a head waits
+     * there for as long as the client reads nothing, so they are small.
+     */
+    final BufferPool headBuffers = new BufferPool(4096, 512);
     /** Buffers for relaying bodies no filter inspects, lent per body. */
-    final BufferPool relayBuffers = new BufferPool(65536, 64);
+    final RelayBuffers relayBuffers = new RelayBuffers();
     /**
      * Resolves server names for every connection to a server: the configured resolver, behind
      * the {@link #destinations} guard, so that what it answers is judged each time it is asked.
