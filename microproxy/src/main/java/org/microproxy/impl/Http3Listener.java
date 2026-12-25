@@ -2,6 +2,7 @@ package org.microproxy.impl;
 
 import io.github.mahmoudimus.quic.QuicConnection;
 import io.github.mahmoudimus.quic.QuicServer;
+import io.github.mahmoudimus.quic.connection.EndpointConfig;
 import io.github.mahmoudimus.quic.connection.ServerConfig;
 import io.github.mahmoudimus.quic.connection.TransportConfig;
 import io.github.mahmoudimus.quic.tls.CertifiedKey;
@@ -51,9 +52,13 @@ final class Http3Listener implements AutoCloseable {
     /** {@link #close} was called. While a drain refuses connections the loop goes on, to refuse them. */
     private volatile boolean closed;
 
-    private Http3Listener(DefaultHttpProxyServer server, QuicServer quic) {
+    /** Gives the connections their places, from their first datagram. */
+    final QuicAdmissions admissions;
+
+    private Http3Listener(DefaultHttpProxyServer server, QuicServer quic, QuicAdmissions admissions) {
         this.server = server;
         this.quic = quic;
+        this.admissions = admissions;
         // (Started once the proxy goes live, as its TCP listener's acceptor is: see startAccepting.)
         this.accepts = new AcceptLoop<>(server.name + " HTTP/3 listener", () -> !closed, server::acceptFailed);
         this.acceptor = Thread.ofVirtual().name(server.name + "-h3-acceptor").unstarted(this::acceptLoop);
@@ -94,11 +99,14 @@ final class Http3Listener implements AutoCloseable {
     static Http3Listener start(DefaultHttpProxyServer server, InetSocketAddress address, Function<String, KeyMaterial> keys)
             throws IOException {
         // A forward proxy's clients may send UDP payloads in QUIC DATAGRAM frames (RFC 9297).
-        QuicServer quic = QuicServer.bind(address,
-                serverConfig(server, keys, server.reverseProxy == null, server.http3ClientTrust,
-                        server.sslContextSource instanceof CertificateFiles files ? files : null));
-        QuicStats.of(server, QuicStats.DOWNSTREAM).observe(quic);
-        return new Http3Listener(server, quic);
+        CertificateFiles files = server.sslContextSource instanceof CertificateFiles f ? f : null;
+        QuicAdmissions admissions = new QuicAdmissions(server, (window, retry) ->
+                serverConfig(server, keys, server.reverseProxy == null, server.http3ClientTrust, files,
+                        window, retry));
+        QuicServer quic = QuicServer.bind(address, admissions.config(), EndpointConfig.defaults(), admissions);
+        QuicStats.of(server, QuicStats.DOWNSTREAM).observe(server, quic, admissions);
+        admissions.start(quic);
+        return new Http3Listener(server, quic, admissions);
     }
 
     /** The QUIC congestion controller the options choose, for connections to clients and to servers. */
@@ -119,11 +127,13 @@ final class Http3Listener implements AutoCloseable {
      * congestion controller, the proxy's idle timeout, and Retry if the options ask for it.
      */
     static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys) {
-        return serverConfig(server, keys, false, null, null);
+        return serverConfig(server, keys, false, null, null, server.http3Options.connectionReceiveWindow(),
+                server.http3Options.retry());
     }
 
     /**
-     * {@link #serverConfig(DefaultHttpProxyServer, Function)}, accepting QUIC DATAGRAM frames (RFC
+     * {@link #serverConfig(DefaultHttpProxyServer, Function)}, with a connection's receive window and
+     * whether to ask for Retry in place of the options', accepting QUIC DATAGRAM frames (RFC
      * 9221, the {@code max_datagram_frame_size} transport parameter) when {@code datagrams}: only
      * where HTTP Datagrams have a use (CONNECT-UDP), since nothing else reads them.
      *
@@ -132,8 +142,8 @@ final class Http3Listener implements AutoCloseable {
      * @param files the certificates to choose from by what the client can check, in place of {@code
      *     keys}; null for none
      */
-    private static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys,
-            boolean datagrams, X509TrustManager clientTrust, CertificateFiles files) {
+    static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys,
+            boolean datagrams, X509TrustManager clientTrust, CertificateFiles files, long window, boolean retry) {
         Http3Options options = server.http3Options;
         TlsConfig.Builder tls = TlsConfig.builder()
                 .alpnProtocols("h3")
@@ -154,12 +164,22 @@ final class Http3Listener implements AutoCloseable {
                 .maxConcurrentBidiStreams(options.maxConcurrentStreams())
                 .maxConcurrentUniStreams(MAX_UNI_STREAMS)
                 .streamReceiveWindow(options.streamReceiveWindow())
-                .receiveWindow(options.connectionReceiveWindow())
+                .receiveWindow(window)
                 .datagramReceiveBufferSize(datagrams ? DATAGRAM_BUFFER : 0)
                 .congestionControl(congestionControl(options))
                 .qlog(QlogWriter.sink(server, true))
                 .build();
-        return ServerConfig.builder(tls.build()).transport(transport).retry(options.retry()).build();
+        return ServerConfig.builder(tls.build()).transport(transport).retry(retry).maxConnections(maxConnections(server))
+                .build();
+    }
+
+    /**
+     * The most connections a QUIC server's endpoint holds: those the limits on client connections
+     * allow, and as many as may be closing, which its peers may still ask about.
+     */
+    static int maxConnections(DefaultHttpProxyServer server) {
+        int limit = server.downstreamLimits.limit();
+        return limit == 0 ? Integer.MAX_VALUE : (int) Math.min(Integer.MAX_VALUE, limit + 4096L);
     }
 
     /** The proxy's ticket key, which rotates every few hours; made on first use. */
@@ -216,7 +236,7 @@ final class Http3Listener implements AutoCloseable {
                 if (server.refusesNewConnections()) {
                     connection.close(0x0100, "the proxy is stopping");
                 } else {
-                    server.acceptHttp3(connection);
+                    server.acceptHttp3(connection, admissions.accepted(connection));
                 }
             }
 

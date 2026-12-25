@@ -134,11 +134,15 @@ final class QuicStats implements QuicConnection.Observer {
         return total;
     }
 
-    /** Counts {@code server}'s connections here, and its endpoint's own answers. */
-    void observe(QuicServer server) {
-        if (!enabled && qlog == null) return;
+    /**
+     * Counts {@code server}'s connections here, and its endpoint's own answers; tells {@code others} of
+     * the connections too; and holds their handshakes to {@code proxy}'s time for one.
+     */
+    void observe(DefaultHttpProxyServer proxy, QuicServer server, QuicConnection.Observer... others) {
+        List<QuicConnection.Observer> all = new java.util.ArrayList<>(List.of(others));
+        if (enabled || qlog != null) all.add(this);
         if (enabled) servers.add(server);
-        server.observe(this);
+        server.observe(QuicAdmissions.deadline(proxy, all));
     }
 
     /** Counts {@code client}'s connections here. */

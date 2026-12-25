@@ -632,8 +632,9 @@ public final class Http3Options {
 
         /**
          * Whether the HTTP/3 listener answers a client's first packet with a QUIC Retry, so that
-         * only clients that can receive at their address cost it a handshake (default off: it
-         * costs every client a round trip). The transparent QUIC listener sends Retry only to the
+         * only clients that can receive at their address cost it a handshake. Off, the default, it does
+         * so only while many handshakes are under way, 64 or a sixteenth of the limit on client
+         * connections, as it costs every client a round trip. The transparent QUIC listener sends Retry only to the
          * clients it intercepts: a relayed client's server would refuse the token.
          *
          * @param retry whether to send Retry
