@@ -86,6 +86,9 @@ jobs:
           -Dgrpc.interop.python=python -Dgrpc.interop.required=true
           -Dinverting.proxy.agent=${{ runner.temp }}/inverting-proxy/inverting-proxy-agent -Dinverting.proxy.required=true
           -Dmicroproxy.dns.live=true
+      - name: Start the -all jar with HTTP/3
+        # Its manifest allows the native calls: a later Java is to refuse them otherwise.
+        run: python -I -B scripts/ci/jar_smoke.py microproxy-starlark/target
       - name: Check that no virtual thread waited holding one of MicroProxy's monitors
         # Recorded by the tests before JDK 24, where such a thread keeps its carrier.
         if: ${{ matrix.java == '21' && !cancelled() }}
