@@ -9344,33 +9344,53 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Reads the final answer to a {@code CONNECT} just written to {@code conn}. It has the idle timeout
+     * How long a chained proxy has at least to answer {@code CONNECT} or SOCKS, whatever the connect
+     * timeout: it connects to the server before it answers, and if that is silent, says so once its own
+     * timeout is up, a minute in some. Sooner, it would be taken for failed. Replaceable by tests.
+     */
+    static volatile int leastTunnelAnswerMillis = DefaultHttpProxyServerBootstrap.IDLE_TIMEOUT_MILLIS;
+
+    /**
+     * How long a chained proxy may take in all to open a tunnel for {@code ex}, its answers to {@code
+     * CONNECT} or SOCKS: as long as connecting, though not for less than {@link
+     * #leastTunnelAnswerMillis}, and no longer than the idle timeout.
+     */
+    private int tunnelAnswerMillis(Exchange ex) {
+        return ex.within(tunnelAnswerMillis(connectTimeoutMillis(ex), server.idleTimeoutMillis()));
+    }
+
+    static int tunnelAnswerMillis(int connect, int idle) {
+        int most = Math.max(connect, leastTunnelAnswerMillis);
+        return idle > 0 ? Math.min(idle, most) : most;
+    }
+
+    /** Whether {@code reply} to a {@code CONNECT} is to be followed by another: not {@code 101}, which ends it, as a refusal. */
+    private static boolean interim(HttpResponse reply) {
+        return reply != null && reply.status().code() / 100 == 1 && reply.status().code() != 101;
+    }
+
+    /**
+     * Reads the final answer to a {@code CONNECT} just written to {@code conn}. It has {@code within}
      * in all, however many interim (1xx) answers come before it: nobody but this waits for those.
      *
-     * @param idle the idle timeout in milliseconds, 0 for none
+     * @param within how long it may take, in milliseconds
      * @return the answer, or null if the connection ended without one
      * @throws SocketTimeoutException if it did not come in time
      */
-    static HttpResponse connectAnswer(ServerConnection conn, int idle, HttpCodec.Limits limits) throws IOException {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idle);
+    static HttpResponse connectAnswer(ServerConnection conn, int within, HttpCodec.Limits limits) throws IOException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(within);
         // (A throttled read's wait counts against it too, the first byte's included.)
-        try (RateLimiter.Bound bound = idle > 0 ? RateLimiter.bound(deadline) : null) {
+        try (RateLimiter.Bound bound = RateLimiter.bound(deadline)) {
             while (true) {
-                HttpResponse reply;
-                if (idle <= 0) {
-                    conn.awaitResponseHead();
-                    reply = conn.readResponse(limits);
-                } else {
-                    // (Looked at before each: an interim answer may be there whenever the last was read.)
-                    long left = deadline - System.nanoTime();
-                    if (left <= 0 || !conn.awaitResponse((int) TimeUnit.NANOSECONDS.toMillis(left - 1) + 1)) {
-                        throw new SocketTimeoutException("no final answer to CONNECT within " + idle + " ms");
-                    }
-                    // (On a stream, an answer that comes before this thread woke at the deadline is taken: it
-                    // is there whole, and that late at most.)
-                    reply = conn.readResponseBy(limits, deadline);
+                // (Looked at before each: an interim answer may be there whenever the last was read.)
+                long left = deadline - System.nanoTime();
+                if (left <= 0 || !conn.awaitResponse((int) TimeUnit.NANOSECONDS.toMillis(left - 1) + 1)) {
+                    throw new SocketTimeoutException("no final answer to CONNECT within " + within + " ms");
                 }
-                if (reply == null || reply.status().code() / 100 != 1) return reply;
+                // (On a stream, an answer that comes before this thread woke at the deadline is taken: it
+                // is there whole, and that late at most.)
+                HttpResponse reply = conn.readResponseBy(limits, deadline);
+                if (!interim(reply)) return reply;
             }
         }
     }
@@ -9395,7 +9415,7 @@ final class ClientConnection implements Runnable {
             stripRequestHeaders(connect.headers());
             traceUpstream(ex, connect.headers());
             tunnel.writeRequestHead(connect, false, false);
-            reply = connectAnswer(tunnel, ex.within(server.idleTimeoutMillis()), server.limits);
+            reply = connectAnswer(tunnel, tunnelAnswerMillis(ex), server.limits);
             if (reply == null) throw new EOFException(hop.proxy + " closed the connection");
         } catch (IOException | RuntimeException | Error e) {
             tunnel.close();
@@ -11992,9 +12012,9 @@ final class ClientConnection implements Runnable {
                         hostAndPort, type, remote);
             }
             if (socks) {
-                // (Its replies have the idle timeout in all, however their bytes come.)
+                // (Its replies have this long in all, however their bytes come.)
                 try (Tls.TimeLimit limit = new Tls.TimeLimit(plain,
-                        TimeUnit.MILLISECONDS.toNanos(ex.within(server.idleTimeoutMillis())))) {
+                        TimeUnit.MILLISECONDS.toNanos(tunnelAnswerMillis(ex)))) {
                     String late = "the SOCKS proxy did not answer in time";
                     try {
                         if (type == ChainedProxyType.SOCKS4) {
@@ -12017,14 +12037,15 @@ final class ClientConnection implements Runnable {
                 HttpResponse reply;
                 try {
                     new HttpCodec.HttpWriter(output).writeHead(connectRequest, false);
-                    // (The answer has the idle timeout in all, however its bytes come.)
+                    // (The answer has this long in all, however its bytes come.)
                     // (A throttled read's wait counts against it too.)
-                    int idle = ex.within(server.idleTimeoutMillis());
-                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idle);
-                    if (idle > 0) reader.beginResponseDeadline(active, deadline);
-                    try (RateLimiter.Bound bound = idle > 0 ? RateLimiter.bound(deadline) : null) {
-                        reply = HttpCodec.readResponse(reader, server.limits);
-                        reader.checkRequestHeadDeadline();
+                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(tunnelAnswerMillis(ex));
+                    reader.beginResponseDeadline(active, deadline);
+                    try (RateLimiter.Bound bound = RateLimiter.bound(deadline)) {
+                        do {
+                            reply = HttpCodec.readResponse(reader, server.limits);
+                            reader.checkRequestHeadDeadline();
+                        } while (interim(reply));
                     } finally {
                         reader.endDeadline();
                     }
@@ -12408,7 +12429,7 @@ final class ClientConnection implements Runnable {
             ex.attemptBegun = ex.limitLeft() > 0;
             try {
                 stream.writeRequestHead(connect, false, false);
-                reply = connectAnswer(stream, ex.within(server.idleTimeoutMillis()), server.limits);
+                reply = connectAnswer(stream, tunnelAnswerMillis(ex), server.limits);
             } catch (Http2UpstreamConnection.Unprocessed e) {
                 throw e; // sent again on another connection (connectViaHttp2)
             } catch (IOException e) {

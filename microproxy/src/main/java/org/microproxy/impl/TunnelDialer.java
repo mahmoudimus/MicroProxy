@@ -231,7 +231,7 @@ final class TunnelDialer {
      * @param relay the relay
      * @param connectTimeoutMillis how long the TCP connection may take; 0 for no limit
      * @param handshakeTimeout how long each TLS handshake may take; zero for no limit. It also
-     *     bounds the proxy's answer to {@code CONNECT} ({@code connectTimeoutMillis} when zero)
+     *     bounds the proxy's answer to {@code CONNECT} ({@link #answerNanos})
      * @param opening given the TCP socket before it connects, so that a stop can close it meanwhile
      * @return the connection, TLS for {@code https}, ready for the upgrade
      * @throws ProxyRefusedException if the proxy answers {@code CONNECT} with a status other than
@@ -301,10 +301,14 @@ final class TunnelDialer {
         return socket;
     }
 
-    /** How long an answer may take: {@code handshakeTimeout}, or without one {@code connectTimeoutMillis}; 0 for no limit. */
+    /**
+     * How long an answer may take: {@code handshakeTimeout}, or without one {@code
+     * connectTimeoutMillis}, or without either as long as connecting does by default.
+     */
     static long answerNanos(Duration handshakeTimeout, int connectTimeoutMillis) {
         return handshakeTimeout.isPositive() ? ByteReader.nanos(handshakeTimeout)
-                : TimeUnit.MILLISECONDS.toNanos(Math.max(0, connectTimeoutMillis));
+                : TimeUnit.MILLISECONDS.toNanos(connectTimeoutMillis > 0 ? connectTimeoutMillis
+                        : DefaultHttpProxyServerBootstrap.CONNECT_TIMEOUT_MILLIS);
     }
 
     /** {@code nanos} as a socket's timeout, rounded up: less than a millisecond is not none. */

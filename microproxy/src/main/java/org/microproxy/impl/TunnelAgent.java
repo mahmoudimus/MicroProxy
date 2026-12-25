@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.System.Logger.Level;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -13,10 +12,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.IntFunction;
@@ -426,31 +423,29 @@ final class TunnelAgent implements TunnelService {
         }
     }
 
+    /** Run as a relay has answered over HTTP/2, before the tunnel is taken as there, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable streamOpened = () -> { };
+
     /**
      * Opens the tunnel on a stream of {@code tls}, which negotiated HTTP/2 ({@link TunnelHttp2}),
      * all of it within {@code timeout} ms (0 for no limit): a relay that sends a frame now and then
      * but no answer holds the dial no longer than a silent one.
      */
     private Socket openStream(TunnelDialer.Relay relay, SSLSocket tls, String token, int timeout) throws IOException {
-        AtomicBoolean late = new AtomicBoolean();
         java.util.concurrent.atomic.AtomicReference<String> awaited = new java.util.concurrent.atomic.AtomicReference<>();
-        ScheduledFuture<?> deadline = timeout <= 0 ? null : Http2Endpoint.TIMERS.schedule(() -> {
-            late.set(true);
-            Tls.cut(tls);
-        }, timeout, TimeUnit.MILLISECONDS);
-        try {
-            tls.setSoTimeout(0);
-            Http2Options windows = server.http2Options;
-            Socket tunnel = TunnelHttp2.open(tls, relay, options.backend(), token, options.instance(),
-                    windows.initialWindowSize(), windows.connectionWindowSize(), awaited::set);
-            if (deadline == null || deadline.cancel(false)) return tunnel;
-            throw new IOException("closed");
-        } catch (IOException e) {
-            if (!late.get()) throw e;
-            throw new SocketTimeoutException("the relay did not answer within " + timeout + " ms: still waiting for "
-                    + awaited.get());
-        } finally {
-            if (deadline != null) deadline.cancel(false);
+        String late = "the relay did not answer within " + timeout + " ms";
+        try (Tls.TimeLimit limit = new Tls.TimeLimit(() -> Tls.cut(tls), TimeUnit.MILLISECONDS.toNanos(timeout))) {
+            try {
+                tls.setSoTimeout(0);
+                Http2Options windows = server.http2Options;
+                Socket tunnel = TunnelHttp2.open(tls, relay, options.backend(), token, options.instance(),
+                        windows.initialWindowSize(), windows.connectionWindowSize(), awaited::set);
+                if (Tls.TEST_HOOKS) streamOpened.run();
+                limit.kept(late);
+                return tunnel;
+            } catch (IOException e) {
+                throw limit.failure(e, late + ": still waiting for " + awaited.get());
+            }
         }
     }
 
