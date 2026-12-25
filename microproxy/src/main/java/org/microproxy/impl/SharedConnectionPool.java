@@ -195,6 +195,16 @@ final class SharedConnectionPool {
         }
     }
 
+    /** {@return one of the idle connections, which stays in the pool; null for none} For tests. */
+    ServerConnection anyIdle() {
+        lock.lock();
+        try {
+            return idleSince.keySet().stream().findAny().orElse(null);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** Returns a leased connection; closed or unusable connections are discarded instead. */
     void release(ServerConnection connection) {
         connection.onDetach = null;
