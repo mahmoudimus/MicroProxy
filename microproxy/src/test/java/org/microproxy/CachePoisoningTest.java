@@ -382,4 +382,22 @@ class CachePoisoningTest {
         assertTrue(cache.store().get("https://bank.test/login").isEmpty(), "kept as the server on port 443");
         assertEquals(1, cache.store().get("https://bank.test:" + evil + "/login").size());
     }
+
+    /** A stream ends by itself, whatever its length: unlike a connection's end, that says that the page is whole. */
+    @Test
+    void aStreamWithoutALengthIsKept() throws Exception {
+        AtomicInteger asked = new AtomicInteger();
+        H2TestOrigin origin = new H2TestOrigin(ORIGIN_CA.serverContext("streams.test"), stream -> {
+            stream.respond(200, false, "cache-control", KEPT);
+            stream.data(("page " + asked.incrementAndGet()).getBytes(java.nio.charset.StandardCharsets.UTF_8), true);
+        });
+        closing.add(origin);
+        String url = "https://streams.test:" + origin.address().getPort() + "/";
+        // (On one connection: the second request is served when the first one is over, and with it what is stored.)
+        Socket client = client();
+        for (int i = 0; i < 2; i++) {
+            assertEquals("page 1", RawProxyClient.exchange(client, get(url, java.net.URI.create(url).getAuthority())).body());
+        }
+        assertEquals(1, asked.get());
+    }
 }

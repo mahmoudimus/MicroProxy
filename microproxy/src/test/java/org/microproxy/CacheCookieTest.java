@@ -103,6 +103,21 @@ class CacheCookieTest {
         assertEquals("page of ALICE", get("Cookie: BOB").body());
     }
 
+    /** One that says neither how long it lasts nor what it is could only cover for a server that fails: for whom, nobody knows. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"'', 0", "'ETag: \"1\"', 1", "'Last-Modified: Mon, 01 Jan 2024 00:00:00 GMT', 1", "'Cache-Control: max-age=600', 1"})
+    void aResponseThatSaysNothingIsNotStored(String field, int stored) throws Exception {
+        fields = field.isEmpty() ? "" : field + "\r\n";
+        start(HttpCache.builder());
+        // (On one connection: the second request is served when the first one is over, and with it what is stored.)
+        try (Socket s = RawProxyClient.open(proxy.getListenAddress())) {
+            String request = "GET " + url + " HTTP/1.1\r\nHost: " + java.net.URI.create(url).getAuthority() + "\r\n";
+            assertEquals("page of null", RawProxyClient.exchange(s, request + "\r\n").body());
+            RawProxyClient.exchange(s, request + "Fail: 1\r\n\r\n"); // (whose answer is not stored)
+        }
+        assertEquals(stored, cache.stats().stores());
+    }
+
     /** A key in a field of the server's own invention: the cache cannot know it, so it keeps nothing it is not told to. */
     @ParameterizedTest
     @ValueSource(strings = {"", "ETag: \"1\"\r\n", "Cache-Control: no-cache\r\nETag: \"1\"\r\n", "Cache-Control: max-age=0\r\n"})
