@@ -55,6 +55,8 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |
 | `425 Too Early` for a request in 0-RTT data | none | `too_early` |
 | [path normalization](../guides/reverse-proxy.md#path-normalization) refused the request (`400`) or redirected it (`307`) | none | `path_normalization_failed` |
+| a reverse proxy's route [answered it](../guides/reverse-proxy.md#answer-without-a-server), with a redirect or a fixed response | none | `direct_response` |
+| a route's redirect led back to the same URL (`508`) | none | `redirect_loop` |
 | served from the cache, or by a filter's short-circuit, or from a replay | none | `cache`, `filter`, `replay` |
 | the server's response, relayed | none | `via_upstream` |
 | a transparent QUIC flow | none (`UAEX` when the authenticator refused it) | `quic_relayed`, `quic_dropped`, `quic_streams` |

@@ -8,10 +8,14 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 import org.microproxy.ReverseRoutes;
 import org.microproxy.ReverseRoutes.HeaderMatch;
+import org.microproxy.ReverseRoutes.HeaderValue;
+import org.microproxy.ReverseRoutes.PathRewrite;
+import org.microproxy.ReverseRoutes.Redirect;
 import org.microproxy.ReverseRoutes.Route;
 import org.microproxy.ReverseRoutes.WeightedCluster;
 import org.microproxy.UpstreamCluster;
 import org.microproxy.http.HttpHeaderNames;
+import org.microproxy.http.HttpHeaders;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpRequest;
 
@@ -33,8 +37,20 @@ final class RouteTable {
      *
      * @param cluster the cluster drawn from the route's
      * @param route the route that matched, for its own settings
+     * @param rewritten the target the route gave the request, when it rewrites paths; null when not
      */
-    record Matched(ClusterBalancer cluster, Route route) implements Decision {}
+    record Matched(ClusterBalancer cluster, Route route, String rewritten) implements Decision {}
+
+    /**
+     * The route answers the request itself.
+     *
+     * @param route the route that matched
+     * @param location where its redirect leads; null for a fixed response
+     */
+    record Answered(Route route, String location) implements Decision {}
+
+    /** The route's redirect leads back to the very URL the client asked for: {@code 508}. */
+    record Loop() implements Decision {}
 
     /** No route matched: {@code 502}. */
     record NoRoute() implements Decision {}
@@ -60,8 +76,11 @@ final class RouteTable {
     /** How many characters of a path a route's regular expression may look at before the request is refused. */
     static final int REGEX_BUDGET = 1_000_000;
 
+    /** Where the server finds the path a route rewrote, as Envoy names it. */
+    static final String ORIGINAL_PATH = "x-envoy-original-path";
+
     /** A path expression gave up: too much backtracking. */
-    private static final class TooCostly extends RuntimeException {
+    static final class TooCostly extends RuntimeException {
         TooCostly() {
             super(null, null, false, false);
         }
@@ -76,9 +95,15 @@ final class RouteTable {
     private final ClusterBalancer.Random random;
     /** Whether a route has settings of its own: a retry policy or a duration limit. */
     private final boolean ownSettings;
+    /** Whether a route only sends its requests to https ({@link #redirectToHttps}). */
+    private final boolean toHttps;
+    /** The configured path normalization, for the paths routes make; null for none. */
+    private final PathNormalizer normalizer;
 
-    RouteTable(ReverseRoutes options, ClusterBalancer.Random random) {
+    RouteTable(ReverseRoutes options, ClusterBalancer.Random random, PathNormalizer normalizer) {
         this.routes = options.routes();
+        this.normalizer = normalizer;
+        this.toHttps = routes.stream().anyMatch(RouteTable::isToHttps);
         this.random = random;
         this.ownSettings = routes.stream().anyMatch(r -> r.retryPolicy().isPresent() || r.maxStreamDuration().isPresent());
         Map<UpstreamCluster, ClusterBalancer> balancers = new HashMap<>();
@@ -89,7 +114,8 @@ final class RouteTable {
                 to.add(balancers.computeIfAbsent(c.cluster(), k -> new ClusterBalancer(k, random)));
             }
             clusters.add(List.copyOf(to));
-            paths |= route.path().isPresent() || route.pathPrefix().isPresent() || route.pathRegex().isPresent();
+            paths |= route.path().isPresent() || route.pathPrefix().isPresent() || route.pathRegex().isPresent()
+                    || route.pathRewrite().isPresent() || route.redirect().isPresent();
         }
         this.pathRoutes = paths;
         this.balancers = clusters.stream().flatMap(List::stream).distinct().toList();
@@ -145,11 +171,12 @@ final class RouteTable {
      * clientToProxyRequest} filters, which see it in full, and so ahead of {@link #route}, which
      * sees the request as they leave it.
      *
+     * @param scheme the scheme the client used
      * @param retries whether a retry policy other than the routes' may apply to it
      */
-    Early early(HttpRequest request, boolean retries) {
+    Early early(HttpRequest request, String scheme, boolean retries) {
         if (!(ownSettings || retries) || ProxyUtils.isCONNECT(request)) return Early.NONE;
-        int match = decide(request, request.uri());
+        int match = decide(request, scheme, request.uri());
         if (match == REFUSED) return Early.REFUSED;
         return match < 0 ? Early.NONE : new Early(routes.get(match), false);
     }
@@ -159,9 +186,9 @@ final class RouteTable {
      * routes' settings: none for no route, a {@code CONNECT}, or one the routes refuse, which is
      * marked refused.
      */
-    Arrival arriving(HttpRequest request) {
+    Arrival arriving(HttpRequest request, String scheme) {
         if (ProxyUtils.isCONNECT(request)) return Arrival.NONE;
-        int match = decide(request, request.uri());
+        int match = decide(request, scheme, request.uri());
         if (match == REFUSED) return Arrival.REFUSED;
         return match < 0 ? Arrival.NONE : new Arrival(routes.get(match), false);
     }
@@ -184,13 +211,15 @@ final class RouteTable {
      * The index of the route {@code request} with the target {@code uri} takes, -1 for none, or
      * {@link #REFUSED}: as {@link #route} decides, without changing the request.
      */
-    private int decide(HttpRequest request, String uri) {
+    private int decide(HttpRequest request, String scheme, String uri) {
         if (ProxyUtils.pathRefusal(request) != null || TunnelRouter.ambiguousHost(request)) return REFUSED;
         String host = TunnelRouter.host(request.headers().get(HttpHeaderNames.HOST));
         RoutePath path = pathRoutes ? RoutePath.of(uri) : null;
         try {
-            int match = match(request, host, path == null ? null : path.path());
-            if (path != null && path.lenient() != null && match != match(request, host, path.lenient())) return REFUSED;
+            int match = match(request, scheme, host, path == null ? null : path.path());
+            if (path != null && path.lenient() != null && match != match(request, scheme, host, path.lenient())) {
+                return REFUSED;
+            }
             return match;
         } catch (TooCostly | StackOverflowError e) {
             return REFUSED;
@@ -209,8 +238,14 @@ final class RouteTable {
      * would pass by the routes that look at paths, and may name another host than the one they see,
      * while a server may read a path or a host out of it ({@code ftp://host/admin}, {@code admin},
      * {@code /admin#x}).
+     *
+     * <p>What the route changes in the request it sends on is changed here, but for its {@code
+     * Host}: its path, with the one before in {@value #ORIGINAL_PATH}, which never comes from the
+     * client, and its header fields.
+     *
+     * @param scheme the scheme the client used
      */
-    Decision route(HttpRequest request) {
+    Decision route(HttpRequest request, String scheme) {
         String uri = request.uri();
         String refusal = ProxyUtils.pathRefusal(request);
         if (refusal != null) return new Refused(refusal);
@@ -219,8 +254,8 @@ final class RouteTable {
         RoutePath path = pathRoutes ? RoutePath.of(uri) : null;
         int match;
         try {
-            match = match(request, host, path == null ? null : path.path());
-            if (path != null && path.lenient() != null && match != match(request, host, path.lenient())) {
+            match = match(request, scheme, host, path == null ? null : path.path());
+            if (path != null && path.lenient() != null && match != match(request, scheme, host, path.lenient())) {
                 return new Refused("an escaped slash or backslash in the path makes its route ambiguous");
             }
         } catch (TooCostly | StackOverflowError e) {
@@ -231,18 +266,77 @@ final class RouteTable {
             String target = path.path() + path.query();
             if (!target.equals(uri)) request.setUri(target);
         }
-        return new Matched(draw(routes.get(match).clusters(), clusters.get(match)), routes.get(match));
+        Route route = routes.get(match);
+        if (route.directResponse().isPresent()) return new Answered(route, null);
+        String to = null;
+        PathRewrite rewrite = route.redirect().map(Redirect::pathRewrite).or(route::pathRewrite).orElse(null);
+        if (path != null && rewrite != null) {
+            try {
+                to = RouteRewrite.path(rewrite, route, path, normalizer, new int[] {REGEX_BUDGET});
+            } catch (TooCostly | StackOverflowError e) {
+                return new Refused("the path is too costly to rewrite");
+            }
+            if (to == null) return new Refused("the route's rewrite makes no valid path of the path");
+        }
+        if (route.redirect().isPresent()) return redirect(route, request, scheme, path, to);
+        HttpHeaders headers = request.headers();
+        headers.remove(ORIGINAL_PATH);
+        if (to != null) {
+            headers.set(ORIGINAL_PATH, request.uri());
+            request.setUri(to + path.query());
+        }
+        change(headers, route.requestHeadersToRemove(), route.requestHeadersToAdd());
+        return new Matched(draw(route.clusters(), clusters.get(match)), route, to == null ? null : request.uri());
+    }
+
+    /**
+     * The redirect of a request that came over http and whose route does nothing but send it to the
+     * same URL over https, perhaps at another port: nothing need be known of the client for that. Null for any other request.
+     */
+    Answered redirectToHttps(HttpRequest request, String scheme) {
+        if (!toHttps || !scheme.equals("http") || ProxyUtils.isCONNECT(request)) return null;
+        int match = decide(request, scheme, request.uri());
+        if (match < 0 || !isToHttps(routes.get(match))) return null;
+        return route(request, scheme) instanceof Answered a ? a : null;
+    }
+
+    private static boolean isToHttps(Route route) {
+        Redirect r = route.redirect().orElse(null);
+        return r != null && "https".equals(r.scheme()) && r.host() == null && r.path() == null && r.pathRewrite() == null
+                && !r.stripQuery();
+    }
+
+    /** The answer of a route that redirects; {@code to} is the rewritten path, null for none. */
+    private static Decision redirect(Route route, HttpRequest request, String scheme, RoutePath path, String to) {
+        if (path == null) return new Refused("the request has no path to redirect");
+        Redirect redirect = route.redirect().get();
+        String host = request.headers().get(HttpHeaderNames.HOST);
+        String location = RouteRewrite.location(redirect, scheme, host, to == null ? path.path() : to, path.query());
+        if (location == null) return new Refused("the redirect needs a valid Host");
+        // (What the client asked for, written the same way.)
+        String own = RouteRewrite.location(ReverseRoutes.redirect(), scheme, host, path.path(), path.query());
+        return location.equals(own) ? new Loop() : new Answered(route, location);
+    }
+
+    /** Takes the fields named {@code remove} from {@code headers}, and those {@code add} replaces, then adds {@code add}. */
+    static void change(HttpHeaders headers, List<String> remove, List<HeaderValue> add) {
+        for (String name : remove) headers.remove(name);
+        for (HeaderValue h : add) {
+            if (!h.append()) headers.remove(h.name());
+        }
+        for (HeaderValue h : add) headers.add(h.name(), h.value());
     }
 
     /** The index of the first route that matches, or -1. */
-    private int match(HttpRequest request, String host, String path) {
+    private int match(HttpRequest request, String scheme, String host, String path) {
         for (int i = 0; i < routes.size(); i++) {
-            if (matches(routes.get(i), request, host, path)) return i;
+            if (matches(routes.get(i), request, scheme, host, path)) return i;
         }
         return -1;
     }
 
-    private static boolean matches(Route route, HttpRequest request, String host, String path) {
+    private static boolean matches(Route route, HttpRequest request, String scheme, String host, String path) {
+        if (route.scheme().isPresent() && !route.scheme().get().equals(scheme)) return false;
         if (route.host().isPresent() && !route.host().get().equals(host)) return false;
         if (route.path().isPresent() && !route.path().get().equals(path)) return false;
         if (route.pathPrefix().isPresent()) {
@@ -277,7 +371,7 @@ final class RouteTable {
     }
 
     /** A path that counts the characters a match looks at, and gives up past the budget it shares with its parts. */
-    private record Metered(String text, int[] left) implements CharSequence {
+    record Metered(String text, int[] left) implements CharSequence {
         Metered {
             Objects.requireNonNull(text);
         }

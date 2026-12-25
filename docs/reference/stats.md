@@ -31,6 +31,7 @@ tunnel's backend, bounded as clusters are (`--stats-max-clusters`; past it, `oth
 | `http.<name>.downstream_rq_headers_with_underscores_dropped`, `_rejected` | counter | request header and trailer fields with an underscore in the name removed, one per field (`drop_header`) / requests answered `400` for one (`reject_request`) |
 | `http.<name>.downstream_rq_failed_path_normalization` | counter | requests [path normalization](../guides/reverse-proxy.md#path-normalization) answered `400`: a target with `#`, an escaped slash with `reject`, or with `normalize_path` a target with no path or a path with `%00` |
 | `http.<name>.downstream_rq_redirected_with_normalized_path` | counter | requests answered `307` to their path with its escaped slashes unescaped (`redirect`) |
+| `http.<name>.rq_direct_response` | counter | requests a reverse proxy's route [answered itself](../guides/reverse-proxy.md#answer-without-a-server), with a redirect or a fixed response |
 | `http.<name>.downstream_rq_loop_detected` | counter | MicroProxy's: requests answered `508` because their `Via` already named this proxy ([Security](../security.md#loops-trace-and-max-forwards)) |
 | `http.<name>.downstream_rq_trace_refused` | counter | MicroProxy's: `TRACE` requests answered `405` because `allow_trace` is off |
 | `http.<name>.downstream_rq_max_forwards_answered` | counter | MicroProxy's: `TRACE` and `OPTIONS` requests with `Max-Forwards: 0` that the proxy answered itself |

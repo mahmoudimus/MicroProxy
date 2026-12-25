@@ -83,6 +83,7 @@ public final class FlowRecord {
     private final InetSocketAddress downstreamLocalAddress;
     private final String upstreamCluster;
     private final String upstreamProtocol;
+    private final String rewrittenPath;
     private final SSLSession upstreamSslSession;
     private final String upstreamTransportFailureReason;
     private final MitmServerHandshake serverHandshake;
@@ -111,6 +112,7 @@ public final class FlowRecord {
         this.downstreamLocalAddress = b.downstreamLocalAddress;
         this.upstreamCluster = b.upstreamCluster;
         this.upstreamProtocol = b.upstreamProtocol;
+        this.rewrittenPath = b.rewrittenPath;
         this.upstreamSslSession = b.upstreamSslSession;
         this.upstreamTransportFailureReason = b.upstreamTransportFailureReason;
         this.serverHandshake = b.serverHandshake;
@@ -268,6 +270,16 @@ public final class FlowRecord {
         return upstreamProtocol;
     }
 
+    /**
+     * The path and query a reverse proxy's route gave the request ({@link
+     * ReverseRoutes.RouteBuilder#pathRewrite}); {@link #request()} has the client's.
+     *
+     * @return the path and query, or {@code null} when no route rewrote the path
+     */
+    public String rewrittenPath() {
+        return rewrittenPath;
+    }
+
     /** {@return the TLS session with the server (or a TLS chained proxy), or {@code null}} */
     public SSLSession upstreamSslSession() {
         return upstreamSslSession;
@@ -371,6 +383,7 @@ public final class FlowRecord {
         private InetSocketAddress downstreamLocalAddress;
         private String upstreamCluster;
         private String upstreamProtocol;
+        private String rewrittenPath;
         private SSLSession upstreamSslSession;
         private String upstreamTransportFailureReason;
         private MitmServerHandshake serverHandshake;
@@ -497,6 +510,17 @@ public final class FlowRecord {
          */
         public Builder upstreamProtocol(String protocol) {
             this.upstreamProtocol = protocol;
+            return this;
+        }
+
+        /**
+         * Sets the path and query a route gave the request ({@link FlowRecord#rewrittenPath()}).
+         *
+         * @param path the path and query, or {@code null}
+         * @return this builder
+         */
+        public Builder rewrittenPath(String path) {
+            this.rewrittenPath = path;
             return this;
         }
 

@@ -166,6 +166,7 @@ A route may have several conditions, and all must hold:
 | `/api` and all below it, but not `/apis` | `prefix:/api` | `pathPrefix("/api")` |
 | one whole path | `path:/status` | `path("/status")` |
 | a whole path, by a Java regular expression | `regex:/users/[0-9]++` | `pathRegex("/users/[0-9]++")` |
+| the scheme the client used, `http` or `https` ([more](#send-http-to-https)) | `scheme:http` | `scheme("http")` |
 | one header with this value | `header:X-Env=canary` | `header("X-Env", "canary")` |
 | a header with any value | `header:X-Env` | `header("X-Env")` |
 | everything | `any`, alone | no condition |
@@ -199,6 +200,189 @@ What else to know:
 - `OPTIONS *`, also written `OPTIONS http://host`, takes the first matching route that looks at no path.
 - Filters see the client's `Host`. It becomes the server's once one is picked, unless `--keep-host-header` is set.
 - What `proxyToServerRequest` and later hooks change is not routed again.
+
+</details>
+
+## Answer without a server
+
+A route can answer by itself: with a redirect, or with a fixed response. It then names no cluster.
+
+### Send http to https
+
+Put this route first. What came over `https` goes on to the next one:
+
+<div class="mp-tabs" markdown>
+
+**Command line**
+
+```bash
+java -jar microproxy.jar --port 80 \
+    --trusted-proxies 10.0.0.0/8 \
+    --reverse-cluster 'web=http://10.0.0.1:8080' \
+    --reverse-route 'scheme:http -> https_redirect:true' \
+    --reverse-route 'any -> web'
+```
+
+**Java**
+
+```java
+MicroProxy.bootstrap().withPort(80)
+        .withTrustedProxies("10.0.0.0/8")
+        .withReverseRoutes(ReverseRoutes.of(
+                ReverseRoutes.route().scheme("http")
+                        .redirect(ReverseRoutes.redirect().withScheme("https")),
+                ReverseRoutes.route().to(web)))
+        .start();
+```
+
+</div>
+
+```console
+$ curl -i http://127.0.0.1/a?b=c -H 'Host: www.example.com'
+HTTP/1.1 301 Moved Permanently
+Location: https://www.example.com/a?b=c
+```
+
+- **Behind a load balancer that ends TLS**, every request arrives as `http`. Name it with
+  [`--trusted-proxies`](../security.md#who-the-client-is), as here. Its `X-Forwarded-Proto` then says what the client
+  used, or its `Forwarded` with `--trusted-proxy-header forwarded`. **It must write that header itself.** The last
+  value counts. If it only passes headers on, that is the client's own, and any client can say `https`.
+- **On a plain listener**, with TLS on another proxy, leave `--trusted-proxies` out. Everything is `http`, and
+  `X-Forwarded-Proto` is ignored: anyone can send it.
+- **A login is not asked for first.** A redirect that changes only the scheme, and perhaps the port, is sent before
+  any password, filter or limit. Over `http` a password would be in clear.
+- **A trusted proxy that sends no scheme** leaves it to its connection to you: `https` over TLS, else `http`. All its
+  requests are then redirected on a plain listener. A scheme that cannot be read counts as `http`.
+- **Without `scheme:http`** the route also redirects what came over `https`. A redirect to the same URL gets `508`.
+
+### Redirects
+
+| Setting | Changes in the URL the client asked for |
+|---|---|
+| `https_redirect:true`, or `scheme_redirect:<scheme>` | the scheme |
+| `host_redirect:<host>` | the host |
+| `port_redirect:<port>` | the port |
+| `path_redirect:/new` | the path; with a query of its own, `/new?a=b`, that too |
+| `prefix_rewrite:`, or `regex_rewrite:` and `substitution:` | the path, as [below](#change-requests-on-their-way) |
+| `strip_query:true` | removes the query |
+| `response_code:308` | nothing: the status, `301` unless you say `302`, `303`, `307` or `308` |
+
+```bash
+java -jar microproxy.jar \
+    --reverse-route 'host:old.example.com -> host_redirect:www.example.com' \
+    --reverse-route 'prefix:/v1 -> prefix_rewrite:/v2 response_code:308' \
+    --reverse-route 'path:/robots.txt -> direct_response:200 body:"User-agent: *"' \
+    --reverse-route 'any -> direct_response:404'
+```
+
+**The host is the client's** unless you give one. A client can send any `Host`, and gets it back. If a shared cache is
+in front, use `host:` or `host_redirect:`.
+
+### Fixed responses
+
+`direct_response:<status>` answers with that status, and `body:<text>` with a plain text of at most 4096 bytes. In
+Java it is `directResponse(200, "text")`.
+
+<details markdown>
+<summary>What runs before the answer, ports, gRPC, and differences from Envoy</summary>
+
+- **Before any other answer run** the overload manager, the health check path, path normalization, authentication, and
+  the `clientToProxyRequest` filters: [external authorization](external-authorization.md), [rate
+  limits](rate-limiting.md), concurrency limits, block lists, the [cache](caching.md) and scripts. A request one of
+  them refuses is not redirected.
+- **The port** of the request stays while the scheme does. With another scheme or host it is dropped: `http://a:8080`
+  goes to `https://a`. Use `port_redirect` for another one. Envoy keeps a port that is not 80 or 443.
+- **gRPC and WebSocket clients** get the same answer as others.
+- `OPTIONS *` has no path, and gets `400` from a redirect. So does a request without a valid `Host`, if the redirect
+  needs it.
+- These answers count in `rq_direct_response`, and have the [details](../reference/response-flags.md)
+  `direct_response`.
+- `scheme:` does not work with the cache when there are trusted proxies or HTTP/3. The cache answers before the
+  routes.
+
+</details>
+
+## Change requests on their way
+
+After the clusters, say what changes. This sends `/api/users` to the server as `/v2/users`:
+
+<div class="mp-tabs" markdown>
+
+**Command line**
+
+```bash
+java -jar microproxy.jar \
+    --reverse-cluster 'api=http://10.0.0.1:8080' \
+    --reverse-route 'prefix:/api -> api prefix_rewrite:/v2'
+```
+
+**Java**
+
+```java
+ReverseRoutes.route().pathPrefix("/api").to(api)
+        .pathRewrite(ReverseRoutes.PathRewrite.prefix("/v2"));
+```
+
+</div>
+
+| Setting | Java | What it does |
+|---|---|---|
+| `prefix_rewrite:/v2` | `pathRewrite(PathRewrite.prefix("/v2"))` | replaces the route's `prefix:`, or its whole `path:` or `regex:` |
+| `regex_rewrite:<regex> substitution:<text>` | `pathRewrite(PathRewrite.regex(...))` | replaces every match in the path; `\1` to `\9` are the groups, `\0` the match |
+| `host_rewrite_literal:app.internal` | `hostRewriteLiteral(...)` | sends this `Host` |
+| `auto_host_rewrite:true` or `false` | `autoHostRewrite(...)` | sends the server's own name as `Host`, or the client's, whatever `--keep-host-header` says |
+| `request_headers_to_add:X-Env=blue` | `requestHeadersToAdd(...)` | sends this header in place of the client's |
+| `request_headers_to_append:X-Env=blue` | `requestHeadersToAppend(...)` | sends it after the client's |
+| `request_headers_to_remove:X-Env` | `requestHeadersToRemove(...)` | removes it |
+| the same with `response_` | `responseHeaders...` | for responses, also the route's own |
+
+This makes `/service/foo/v1/api` into `/v1/api/instance/foo`:
+
+```bash
+--reverse-route 'any -> api regex_rewrite:^/service/([^/]+)(/.*)$ substitution:\2/instance/\1'
+```
+
+- **The query stays** as it is.
+- **The server finds the path before** in `x-envoy-original-path`. A client cannot send that header: routes always
+  remove it.
+- **Who sees which path:** the server, mirrors, retries and `proxyToServerRequest` hooks see the new one. Everything
+  before sees the client's: `clientToProxyRequest` filters, scripts, external authorization, rate limits, the cache,
+  access logs and traces.
+- **A rewritten path is not routed again.** With `substitution:/\1` a client may reach any path of that cluster, also
+  one that another route is for.
+
+<details markdown>
+<summary>Refused paths, headers, and differences from Envoy</summary>
+
+**A path gets `400`** when the rewrite gives it dot segments, `//` at its start, an escaped slash it did not have, or
+something [path normalization](#path-normalization) would change, or a `%` without two hex digits. So does one that
+would become another path if its `%2F` or `%5C` were slashes. The limits of
+[`regex:`](#send-requests-to-different-servers) hold for `regex_rewrite` too, and the new path has at most 65536
+characters.
+
+**Prefixes** are whole segments, as in the condition. `prefix:/api` with `prefix_rewrite:/` makes `/api/users` into
+`/users`. Envoy, which replaces characters, makes it `//users` for such a prefix. A route without a condition on the
+path gets the new prefix in front.
+
+**Headers**
+
+- `request_headers_to_add` replaces, unlike in Envoy, which appends unless told otherwise. Many servers read the first
+  header of a name: that would be the client's.
+- The value is sent as it is: there are no `%...%` variables. Put one with spaces in quotes:
+  `request_headers_to_add:"X-Note=a b"`.
+- Values are never shown, as they may be secrets. `/config_dump` has `[redacted]`, and errors stop before them.
+- A route cannot change `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade` or other headers about
+  the connection. No `Connection` header can remove what a route adds.
+
+**Host.** `auto_host_rewrite:true` also sends the address of a server that is given by its address. Envoy does so only
+for names.
+
+**Logs.** `%REQ(:PATH)%` and `%PATH(WQ:ORIG)%` are the path as the client wrote it, so that a log shows an attempt.
+[`%PATH(WQ:PATH)%`](../reference/access-log-format.md) is what the server got. In Envoy the first is the rewritten
+path, and the second the normalized one. `x-envoy-original-path` is normalized here too.
+
+**Not there:** `host_rewrite_header`, `host_rewrite_path_regex`, `append_x_forwarded_host`, `x-envoy-original-host`
+and path templates. Regular expressions are Java's, not RE2's.
 
 </details>
 
@@ -594,7 +778,8 @@ spaces. Every server needs a port. An IPv6 address goes in brackets: `[fd00::2]:
 | `health_check:<check>`, `healthy_panic_threshold:<percent>` | [Check that servers are up](#active-health-checks) |
 | `connect_timeout_ms:<ms>` | [When a server fails](#when-a-server-fails) |
 
-**A route** is its conditions, ` -> `, its clusters with their weights, and its settings. A value with spaces goes in
+**A route** is its conditions, ` -> `, its clusters with their weights or [its own answer](#answer-without-a-server),
+and its settings. A value with spaces goes in
 double quotes, with each quote in it doubled: `header:X-Note="say ""hi"" -> now"`.
 
 ### Settings of one route
@@ -607,6 +792,8 @@ After the clusters, a route can have its own settings: `'prefix:/slow -> api ret
 | `num_retries:2`, `per_try_timeout_ms:500`, `retriable_status_codes:409,429` | `retryPolicy(...)` | details of that policy; they need `retry_on` |
 | `max_stream_duration_ms:30000` | `maxStreamDuration(...)` | how long an exchange may last; `0` for no limit |
 | `hash_policy:<policy>` | `hashPolicy(...)` | what [balancing by hash](#balancing-by-hash) looks at |
+
+A route may also [change what it sends on](#change-requests-on-their-way).
 
 For no retries on a route, use `retry_on` with `num_retries:0`. A filter's or script's own `retryPolicy()` and
 `maxStreamDuration()` come first.
@@ -633,7 +820,7 @@ For no retries on a route, use `retry_on` with `num_retries:0`. A filter's or sc
 - **Routes make the proxy a reverse proxy**: no `--mode` is needed. It does not start with a single `--reverse` server,
   a relay, an agent, SOCKS, CONNECT-UDP or transparent QUIC as well.
 - **With the [cache](caching.md)**, a response from one of a route's clusters answers for all of them. Routes by header
-  do not start with a cache, as it knows only URLs.
+  do not start with a cache, as it knows only URLs. It knows the client's, not rewritten ones.
 - **With `--config`**, a `--reverse-cluster` replaces the file's cluster of that name. Any `--reverse-route` replaces
   all the file's routes.
 

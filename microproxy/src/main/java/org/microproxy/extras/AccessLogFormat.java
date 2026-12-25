@@ -515,6 +515,7 @@ public final class AccessLogFormat {
             return switch (name) {
                 case "START_TIME" -> startTime(arg);
                 case "REQ", "REQUEST_HEADER" -> header(arg, Operators::requestHeader);
+                case "PATH" -> originalOrRewritten(arg);
                 case "RESP", "RESPONSE_HEADER" -> header(arg, Operators::responseHeader);
                 case "TRAILER", "RESPONSE_TRAILER" -> header(arg, (r, h) -> r.trailers() == null ? null : r.trailers().get(h));
                 case "PROTOCOL" -> text(Operators::protocol);
@@ -637,6 +638,24 @@ public final class AccessLogFormat {
             return text(r -> {
                 String v = lookup.apply(r, first);
                 return v != null || second == null ? v : lookup.apply(r, second);
+            });
+        }
+
+        /** Envoy's {@code PATH(X:Y)}: with or without the query, and before or after a route rewrote it. */
+        private static Operator originalOrRewritten(String arg) {
+            String[] parts = (arg == null ? "" : arg).split(":", -1);
+            String query = parts[0].isEmpty() ? "WQ" : parts[0];
+            String which = parts.length < 2 || parts[1].isEmpty() ? "ORIG_OR_PATH" : parts[1];
+            if (parts.length > 2 || !List.of("WQ", "NQ").contains(query)
+                    || !List.of("ORIG", "PATH", "ORIG_OR_PATH").contains(which)) {
+                return UNKNOWN;
+            }
+            return text(r -> {
+                String rewritten = r.rewrittenPath();
+                String path = which.equals("PATH") && rewritten != null ? rewritten
+                        : which.equals("ORIG") && rewritten == null ? null : requestHeader(r, ":path");
+                int q = path == null || query.equals("WQ") ? -1 : path.indexOf('?');
+                return q < 0 ? path : path.substring(0, q);
             });
         }
 

@@ -34,7 +34,7 @@ class RouteTableTest {
     }
 
     private RouteTable table(RouteBuilder... routes) {
-        return new RouteTable(ReverseRoutes.of(routes), bound -> numbers.remove());
+        return new RouteTable(ReverseRoutes.of(routes), bound -> numbers.remove(), null);
     }
 
     private static HttpRequest request(String uri, String host, String... headers) {
@@ -46,10 +46,12 @@ class RouteTableTest {
 
     /** The cluster a request goes to, {@code -} for no route, {@code 400} when refused. */
     private static String to(RouteTable table, HttpRequest request) {
-        return switch (table.route(request)) {
+        return switch (table.route(request, "http")) {
             case RouteTable.Matched m -> m.cluster().name();
             case RouteTable.NoRoute n -> "-";
             case RouteTable.Refused r -> "400";
+            case RouteTable.Answered a -> a.location();
+            case RouteTable.Loop l -> "508";
         };
     }
 
@@ -184,9 +186,9 @@ class RouteTableTest {
     void weightsMayAddUpPastAnInt() {
         RouteBuilder route = on();
         for (int i = 0; i < 2_200; i++) route.to(cluster("c" + i), UpstreamCluster.MAX_WEIGHT);
-        RouteTable t = new RouteTable(ReverseRoutes.of(route), bound -> bound - 1);
+        RouteTable t = new RouteTable(ReverseRoutes.of(route), bound -> bound - 1, null);
         assertEquals("c2199", to(t, request("/", "x")));
-        t = new RouteTable(ReverseRoutes.of(route), bound -> bound / 2);
+        t = new RouteTable(ReverseRoutes.of(route), bound -> bound / 2, null);
         assertEquals("c1100", to(t, request("/", "x")));
     }
 
@@ -203,8 +205,8 @@ class RouteTableTest {
     void routesToOneClusterShareItsTurns() {
         UpstreamCluster two = UpstreamCluster.builder("two", "http").endpoint("e0", 80).endpoint("e1", 80).build();
         RouteTable t = table(on().host("x").to(two), on().to(two));
-        RouteTable.Matched x = assertInstanceOf(RouteTable.Matched.class, t.route(request("/", "x")));
-        RouteTable.Matched y = assertInstanceOf(RouteTable.Matched.class, t.route(request("/", "y")));
+        RouteTable.Matched x = assertInstanceOf(RouteTable.Matched.class, t.route(request("/", "x"), "http"));
+        RouteTable.Matched y = assertInstanceOf(RouteTable.Matched.class, t.route(request("/", "y"), "http"));
         assertTrue(x.cluster() == y.cluster());
     }
 }

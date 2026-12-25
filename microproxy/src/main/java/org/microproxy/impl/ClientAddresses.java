@@ -78,6 +78,33 @@ final class ClientAddresses {
         return current;
     }
 
+    /**
+     * The scheme a trusted hop says its client used: the last value of {@code X-Forwarded-Proto},
+     * or, where the hops write {@code Forwarded}, the {@code proto=} of its last element. The ones
+     * before may be the client's own. {@code wss} is {@code https}, and {@code ws} is {@code http}.
+     * What cannot be read is {@code http}: nobody is taken to have used TLS on a guess.
+     *
+     * @return {@code http} or {@code https}, or null when the hop does not say: no such field, or no {@code proto=}
+     */
+    static String scheme(Header header, List<String> forwardedProto, List<String> forwarded) {
+        List<String> values = header == Header.FORWARDED ? forwarded : forwardedProto;
+        if (values.isEmpty()) return null;
+        String last = splitOutsideQuotes(values.getLast(), ',').getLast().strip();
+        if (header == Header.FORWARDED) {
+            String found = null;
+            for (String pair : splitOutsideQuotes(last, ';')) {
+                int eq = pair.indexOf('=');
+                if (!(eq < 0 ? pair : pair.substring(0, eq)).strip().equalsIgnoreCase("proto")) continue;
+                if (found != null) return "http";
+                String value = eq < 0 ? null : unquote(pair.substring(eq + 1).strip());
+                found = value == null ? "" : value;
+            }
+            if (found == null) return null;
+            last = found;
+        }
+        return last.equalsIgnoreCase("https") || last.equalsIgnoreCase("wss") ? "https" : "http";
+    }
+
     // ---------------------------------------------------------------------------------------
     // X-Forwarded-For
     // ---------------------------------------------------------------------------------------

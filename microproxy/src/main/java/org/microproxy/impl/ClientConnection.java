@@ -836,6 +836,12 @@ final class ClientConnection implements Runnable {
         ServerConnection routeMatchedOn;
         /** The {@code Set-Cookie} the server's response gets for a cookie a hash policy made ({@link RequestHash}); null for none. */
         String hashCookie;
+        /** The scheme a reverse proxy's client used ({@link ClientConnection#clientScheme}), for its routes; null without routes. */
+        String clientScheme;
+        /** The route that sent the request to its cluster, while it is there, for what it changes in the response. */
+        org.microproxy.ReverseRoutes.Route routed;
+        /** Whether the request keeps the {@code Host} it has, the client's or the route's, whichever endpoint it goes to. */
+        boolean keepsHost;
         /** A relay's request's hash by its backend's policies, which picks the agent its streams go to. */
         RequestHash tunnelHash = RequestHash.NONE;
         /** What the access log calls this exchange, or the tunnel or flow it opens. */
@@ -2799,6 +2805,7 @@ final class ClientConnection implements Runnable {
             String badHost = ProxyUtils.reverseHostRefusal(request);
             if (badHost != null) return refuseTarget(ex, badHost);
             reverseProxyTarget(request);
+            if (server.routes != null) ex.clientScheme = clientScheme(ex);
             ex.originalUri = request.uri();
             ex.filtersHost = request.headers().get(HttpHeaderNames.HOST);
             // (As the filters' URL has it: RewriteRules makes it.)
@@ -2838,6 +2845,18 @@ final class ClientConnection implements Runnable {
         if (tcp != null && ProxyUtils.isCONNECT(request)) {
             // The relay names the backend: the agent's filters see the host the port is opened on.
             tcp.resolve(request);
+        }
+
+        // Before a login is asked for, by the proxy or by a filter: over http its password would be in clear.
+        RouteTable.Answered secure = ex.clientScheme == null ? null : server.routes.redirectToHttps(request, ex.clientScheme);
+        if (secure != null) {
+            requestStarted(ex);
+            try {
+                return answerByRoute(ex, secure.route(), secure.location());
+            } finally {
+                // Answered before its filters were made: no exchangeEnded, but a record.
+                recordExchange(ex);
+            }
         }
 
         // (A stream's user is known from here: the bytes it carried so far are reported as its. On a
@@ -2917,7 +2936,8 @@ final class ClientConnection implements Runnable {
             // The route as the request arrived, for the filters (a script's filter_config), looked for when asked.
             if (routes != null) {
                 HttpRequest arrived = copy(request);
-                ex.flow.arrivingRoute(() -> routes.arriving(arrived));
+                String scheme = ex.clientScheme;
+                ex.flow.arrivingRoute(() -> routes.arriving(arrived, scheme));
             }
             filters = server.filtersSource.filterRequest(original, ex.flow);
             // Built filters that a source (such as a lambda) returned as they are still get the
@@ -3437,6 +3457,7 @@ final class ClientConnection implements Runnable {
                 .upstream(flow.upstreamAddress(), flow.upstreamLocalAddress(), flow.upstreamCluster(),
                         flow.upstreamSslSession())
                 .upstreamProtocol(flow.upstreamProtocol())
+                .rewrittenPath(flow.rewrittenPath())
                 .upstreamTransportFailureReason(flow.transportFailure())
                 .serverHandshake(serverHandshake(ex))
                 .downstreamLocalAddress(flow.localAddress())
@@ -3700,7 +3721,7 @@ final class ClientConnection implements Runnable {
         // The route the request takes as it comes, for its body read ahead (replayBytes): its
         // duration limit counts over that read already.
         RouteTable.Early early = server.routes == null ? RouteTable.Early.NONE
-                : server.routes.early(ex.request, ex.retryPolicy != null);
+                : server.routes.early(ex.request, ex.clientScheme, ex.retryPolicy != null);
         ex.earlyRoute = early.route();
         ex.earlyRefused = early.refused();
         if (ex.earlyRoute != null && !ex.ownMaxDuration && ex.earlyRoute.maxStreamDuration().isPresent()) {
@@ -4055,7 +4076,7 @@ final class ClientConnection implements Runnable {
         // (On the framing fields the client sent, where the filters kept those the read ahead made.)
         List<String> restore = ex.framing == null ? List.of() : ex.framing.asSent(ex.request.headers());
         try {
-            decision = server.routes.route(ex.request);
+            decision = server.routes.route(ex.request, ex.clientScheme);
         } finally {
             if (ex.framing != null) ex.framing.restore(ex.request.headers(), restore);
         }
@@ -4064,6 +4085,16 @@ final class ClientConnection implements Runnable {
                 cluster = m.cluster();
                 routeSettings(ex, m.route());
                 hashPolicies = m.route().hashPolicies();
+                ex.routed = m.route();
+                ex.flow.rewrittenPath(m.rewritten());
+            }
+            case RouteTable.Answered a -> {
+                return answerByRoute(ex, a.route(), a.location());
+            }
+            case RouteTable.Loop l -> {
+                ex.flow.setResponseCodeDetails("redirect_loop");
+                return respondDirect(ex, errorResponse(ex, HttpResponseStatus.valueOf(508, "Loop Detected"),
+                        "Loop Detected: the route redirects this URL to itself"), true, ResponseSource.PROXY);
             }
             case RouteTable.NoRoute n -> {
                 return respondFailure(ex, new ProxyFailure.NoRoute(null), false);
@@ -4089,7 +4120,10 @@ final class ClientConnection implements Runnable {
             if (LOG.isLoggable(Level.DEBUG)) {
                 LOG.log(Level.DEBUG, ex.log + "routed to " + endpoint.hostAndPort() + " of the cluster " + cluster.name());
             }
-            if (!server.keepHostHeader || !ex.request.headers().contains(HttpHeaderNames.HOST)) {
+            String literal = ex.routed.hostRewriteLiteral().orElse(null);
+            if (literal != null) ex.request.headers().set(HttpHeaderNames.HOST, literal);
+            ex.keepsHost = literal != null || !ex.routed.autoHostRewrite().orElse(!server.keepHostHeader);
+            if (!ex.keepsHost || !ex.request.headers().contains(HttpHeaderNames.HOST)) {
                 // (A member a name was looked up to is asked for by that name.)
                 ex.request.headers().set(HttpHeaderNames.HOST, target.member().named().hostHeader());
                 ex.clusterHostSupplied = true;
@@ -4098,7 +4132,37 @@ final class ClientConnection implements Runnable {
         } finally {
             ex.clusterTarget = null;
             ex.hashCookie = null;
+            ex.routed = null;
         }
+    }
+
+    /**
+     * The scheme {@code ex}'s client used, as routes match it and redirects keep it: {@code https}
+     * on TLS and over HTTP/3, or what a trusted proxy in front says ({@link ClientAddresses#scheme}).
+     * The connection's when it does not say, and for whom is not trusted, whatever that one sends.
+     */
+    private String clientScheme(Exchange ex) {
+        if (derivesClientAddress() && server.trustedProxies.trusts(ex.flow.connectionClientAddress())) {
+            HttpHeaders headers = ex.request.headers();
+            String said = ClientAddresses.scheme(server.trustedProxyHeader, headers.getAll("X-Forwarded-Proto"),
+                    headers.getAll("Forwarded"));
+            if (said != null) return said;
+        }
+        return ex.flow.getClientSslSession() != null || ex.channel instanceof Http3StreamChannel ? "https" : "http";
+    }
+
+    /** Answers {@code ex} as its route says: a redirect to {@code location}, or, without one, its fixed response. */
+    private boolean answerByRoute(Exchange ex, org.microproxy.ReverseRoutes.Route route, String location)
+            throws IOException {
+        server.stats.http.rqDirectResponse.inc();
+        ex.flow.setResponseCodeDetails("direct_response");
+        int status = location != null ? route.redirect().get().responseCode() : route.directResponse().get().status();
+        FullHttpResponse answer = errorResponse(ex, HttpResponseStatus.valueOf(status),
+                location != null ? "" : route.directResponse().get().body());
+        if (location != null) answer.headers().set(HttpHeaderNames.LOCATION, location);
+        if (status == 204) answer.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
+        RouteTable.change(answer.headers(), route.responseHeadersToRemove(), route.responseHeadersToAdd());
+        return respondDirect(ex, answer, true, ResponseSource.PROXY);
     }
 
     /**
@@ -4113,6 +4177,8 @@ final class ClientConnection implements Runnable {
     private int replayBytes(Exchange ex) {
         // (A request the routes refuse gets its 400 without waiting for its body.)
         if (ex.earlyRefused) return -1;
+        // (Nor does one its route answers itself wait.)
+        if (ex.earlyRoute != null && ex.earlyRoute.clusters().isEmpty()) return -1;
         org.microproxy.RetryPolicy policy = ex.retryPolicy;
         if (!ex.ownRetryPolicy && ex.earlyRoute != null && ex.earlyRoute.retryPolicy().isPresent()) {
             policy = ex.earlyRoute.retryPolicy().get();
@@ -4185,8 +4251,8 @@ final class ClientConnection implements Runnable {
 
     /**
      * Moves a request the retry policy sends again to another endpoint of its cluster, one not
-     * tried yet if any is in service. Its {@code Host} follows, unless it is the client's
-     * ({@code keepHostHeader}) or a filter's, as does an absolute-form target (for an HTTP chained
+     * tried yet if any is in service. Its {@code Host} follows, unless it is the client's or the
+     * route's ({@link Exchange#keepsHost}) or a filter's, as does an absolute-form target (for an HTTP chained
      * proxy).
      *
      * @return whether an endpoint is in service
@@ -4202,7 +4268,7 @@ final class ClientConnection implements Runnable {
         // (The same address, which another name answers now, is asked for by that name.)
         if (endpoint.equals(before) && java.util.Objects.equals(target.member().name(), beforeName)) return true;
         // (The proxy's own Host for the endpoint, unless a filter changed it; never the client's kept one.)
-        if ((!server.keepHostHeader || ex.clusterHostSupplied)
+        if ((!ex.keepsHost || ex.clusterHostSupplied)
                 && beforeHost.equals(ex.request.headers().get(HttpHeaderNames.HOST))) {
             ex.request.headers().set(HttpHeaderNames.HOST, target.member().named().hostHeader());
         }
@@ -6603,6 +6669,10 @@ final class ClientConnection implements Runnable {
         String upgrade = response.headers().get(HttpHeaderNames.UPGRADE);
 
         MessageBody body = switching ? null : conn.responseBody(framing, server.limits);
+        // (Ahead of the filters, the cache among them, as the server had sent it so.)
+        if (ex.routed != null) {
+            RouteTable.change(response.headers(), ex.routed.responseHeadersToRemove(), ex.routed.responseHeadersToAdd());
+        }
         HttpObject head = response;
         ArrayDeque<HttpContent> prefetched = new ArrayDeque<>();
         int maxBuffer = server.filtersSource.getMaximumResponseBufferSizeInBytes();
@@ -12273,13 +12343,13 @@ final class ClientConnection implements Runnable {
      * Whether the tokens of a message's {@code Connection} field act as it arrives ({@link
      * ProxyUtils#applyConnectionTokens}), and those a filter writes once the last filter is done. Not in
      * a proxy that leaves headers alone ({@code --transparent}) and has nothing that could add a
-     * field, which the next hop would then be told to remove: no filters, tracer, chained proxies
-     * or tunnels.
+     * field, which the next hop would then be told to remove: no filters, tracer, chained proxies,
+     * tunnels or routes.
      */
     private boolean appliesConnectionTokens() {
         return !server.transparent || server.filtersSource.getClass() != HttpFiltersSourceAdapter.class
                 || server.tracer != FlowTracer.NOOP || server.chainProxyManager != null || server.relay != null
-                || server.agent != null;
+                || server.agent != null || server.routes != null;
     }
 
     private void applyConnectionTokens(HttpRequest request) {
@@ -12572,6 +12642,10 @@ final class ClientConnection implements Runnable {
             AltSvc.stripHttp3(res.headers());
         }
         ex.channel.setKeepAlive(res, keepAlive);
+        if (ex.channel.tunnelProtocol() != null && res.status().code() / 100 == 2) {
+            // To an extended CONNECT (RFC 8441, RFC 9220) any 2xx says that its tunnel is open: this one is not.
+            res = errorResponse(ex, HttpResponseStatus.valueOf(501), "Not Implemented: no tunnel is opened here");
+        }
         boolean bodyAllowed = Framing.responseMayHaveBody(res, ex.request.method());
         // (A CONNECT's limit ends with any answer: its timer cuts none.)
         if (ProxyUtils.isCONNECT(ex.request) && !ex.answerConnect() || !ex.startResponse()) return durationReached(ex, null);

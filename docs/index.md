@@ -72,7 +72,7 @@ A Java 21 proxy for HTTP/1, HTTP/2, HTTP/3 and SOCKS that can look inside TLS. I
 | Feature | What you get | Turn it on |
 |---|---|---|
 | [Forward proxy](guides/forward-proxy.md) | Clients name the proxy in their settings. | the default |
-| [Reverse proxy](guides/reverse-proxy.md) | One server, or groups of them with routes and load balancing. | `--mode reverse:https://host` |
+| [Reverse proxy](guides/reverse-proxy.md) | One server, or groups of them with routes, load balancing, rewrites and redirects. | `--mode reverse:https://host` |
 | [Transparent proxy](guides/transparent-mode.md) | Traffic a firewall redirects, routed by the name in the TLS handshake. | `--mode transparent` |
 | [Reverse tunnels](guides/reverse-tunnels.md) | Serve a machine that accepts no inbound connections: an agent there dials out to a relay. | `--mode relay`, `--mode agent:<uri>` |
 | [Chained proxies](guides/chained-proxies.md) | Go through other HTTP, HTTPS or SOCKS proxies, with failover. | `--upstream-proxy <url>` |

@@ -131,7 +131,19 @@ public final class Launcher {
                                            for those that balance by hash: header=<name>,
                                            cookie=<name>[;ttl_ms=<ms>][;path=<path>], source_ip or
                                            query_parameter=<name>, each with ;terminal last if
-                                           terminal (repeatable; the first that matches decides)
+                                           terminal (repeatable; the first that matches decides).
+                                           scheme:http|https matches what the client used. Rewrites:
+                                           prefix_rewrite:<path>, regex_rewrite:<regex>
+                                           substitution:<text>, host_rewrite_literal:<host>,
+                                           auto_host_rewrite:true|false,
+                                           request_headers_to_add:<name>=<value> (in place of the
+                                           client's), request_headers_to_append:<name>=<value>,
+                                           request_headers_to_remove:<name>, and the same for
+                                           response_headers_. In place of clusters, an
+                                           answer: https_redirect:true, scheme_redirect:,
+                                           host_redirect:, port_redirect:, path_redirect:,
+                                           response_code:, strip_query:true; or
+                                           direct_response:<status> body:<text>
               --keep-host-header           in reverse mode, keep the client's Host
               --normalize-path             remove dot segments from request paths (/a/../b is /b)
                                            before routing, filters and scripts see them

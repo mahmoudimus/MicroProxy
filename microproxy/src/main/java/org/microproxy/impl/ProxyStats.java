@@ -392,6 +392,7 @@ final class ProxyStats {
         final Counter rqFailedPathNormalization;
         final Counter rqRedirectedWithNormalizedPath;
         final Counter rqLoopDetected;
+        final Counter rqDirectResponse;
         final Counter rqTraceRefused;
         final Counter rqMaxForwardsAnswered;
         final Counter rqProtectedHeaderKept;
@@ -456,6 +457,8 @@ final class ProxyStats {
                     "Requests answered 400 by path normalization");
             rqRedirectedWithNormalizedPath = registry.counter(prefix + "downstream_rq_redirected_with_normalized_path",
                     "Requests answered 307 with their path's escaped slashes unescaped");
+            rqDirectResponse = registry.counter(prefix + "rq_direct_response",
+                    "Requests a reverse proxy's route answered itself, with a redirect or a fixed response");
             rqLoopDetected = registry.counter(prefix + "downstream_rq_loop_detected",
                     "Requests answered 508 because their Via already named this proxy");
             rqTraceRefused = registry.counter(prefix + "downstream_rq_trace_refused",
