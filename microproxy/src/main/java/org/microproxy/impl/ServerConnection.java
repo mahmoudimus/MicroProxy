@@ -88,6 +88,11 @@ class ServerConnection {
      */
     volatile String routeIdentity;
     /**
+     * For a direct connection, the address the filters of the exchange it was made for chose, as
+     * keys have it (ClientConnection#chosenKey): empty if they chose none.
+     */
+    volatile String chosenKey = "";
+    /**
      * The chained proxy as its getters answered when the connection was made (an HTTP/2 proxy's
      * connection, whose streams' {@code CONNECT}s authenticate with it); null if not recorded.
      */

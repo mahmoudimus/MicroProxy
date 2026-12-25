@@ -204,7 +204,8 @@ public final class HttpFiltersBuilder {
     }
 
     /**
-     * Chooses the server address for {@code host:port}; {@code null} resolves as usual.
+     * Chooses the server address for {@code host:port}, for each request ({@link
+     * HttpFilters#proxyToServerResolutionStarted}); {@code null} resolves as usual.
      *
      * @param resolver the function selecting a destination address
      * @return this builder

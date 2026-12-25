@@ -810,6 +810,10 @@ final class ClientConnection implements Runnable {
         String tlsIdentityFor;
         /** Their answer for {@link #tlsIdentityFor} ({@link HttpFilters#proxyToServerTlsIdentity}); null for the default. */
         TlsServerIdentity tlsIdentity;
+        /** The server ({@code host:port}) the filters were last asked for an address of; null before. */
+        String chosenFor;
+        /** Where {@link #chosenFor} is reached, if not where its name resolves to ({@link #chosenAddress}); else null. */
+        InetSocketAddress chosen;
         /** Extra destination CIDR blocks for this exchange ({@link HttpFilters#destinationAllowance()}). */
         DestinationPolicy.Allowance destinationAllowance = DestinationPolicy.Allowance.NONE;
         /**
@@ -1251,6 +1255,18 @@ final class ClientConnection implements Runnable {
             preResolveFailure = failure;
         }
 
+        /**
+         * Forgets where the exchange goes: the filters are asked again, and what was resolved ahead for
+         * their former answer (or why that failed) is used no more.
+         */
+        void chooseAgain() {
+            chosenFor = null;
+            chosen = null;
+            preResolvedFor = null;
+            preResolved = null;
+            preResolveFailure = null;
+        }
+
         /** The address resolved ahead for {@code hostAndPort}, left for connecting; null if none. */
         InetSocketAddress peekPreResolved(String hostAndPort) {
             return hostAndPort.equals(preResolvedFor) ? preResolved : null;
@@ -1293,6 +1309,8 @@ final class ClientConnection implements Runnable {
         final boolean tls;
         /** How {@link #proxy} itself is reached: through another hop, or null for the usual routes. */
         final Hop parent;
+        /** The address {@link #proxy}'s session has for it ({@link #sessionAddress}). */
+        final InetSocketAddress proxyAddress;
         /**
          * The {@code CONNECT} as it was forwarded, but for what was done to it for the chained proxy
          * it went through: the fields every tunnel is opened with, whatever its way.
@@ -1303,8 +1321,9 @@ final class ClientConnection implements Runnable {
         /** The client connection whose session runs through this hop: it closes the hop's HTTP/2 connections. */
         volatile ClientConnection consumer;
 
-        Hop(String proxy, boolean tls, Hop parent, HttpRequest connect) {
+        Hop(String proxy, InetSocketAddress proxyAddress, boolean tls, Hop parent, HttpRequest connect) {
             this.proxy = proxy;
+            this.proxyAddress = proxyAddress;
             this.tls = tls;
             this.parent = parent;
             this.connect = copy(connect);
@@ -1506,6 +1525,11 @@ final class ClientConnection implements Runnable {
      * {@link #mitmHostAndPort} (the SNI's name, when the flow named an IP address); null for others.
      */
     private volatile InetSocketAddress pinnedServer;
+    /**
+     * The address the filters of the {@code CONNECT} that opened the session chose for {@link
+     * #mitmHostAndPort}; null if they chose none.
+     */
+    private InetSocketAddress sessionAddress;
     /** That CONNECT is a SOCKS client's request ({@link Exchange#socks}): its SOCKS version, 0 for none. */
     private int socksConnect;
     /**
@@ -4673,31 +4697,7 @@ final class ClientConnection implements Runnable {
         // particular to one client (no tunnel through a hop, no PROXY header), and not for a
         // proxy request. A WebSocket needs the server's extended CONNECT (RFC 9220).
         boolean http3 = mayUseHttp3(ex, mode, hostAndPort);
-        // A server known to speak HTTP/3 gets the exchange over it, even when a TCP connection to
-        // it is at hand (the one an intercepted CONNECT made, say), which stays for later.
         ServerConnection conn = null;
-        // The HTTP/3 stream taken before proxyToServerRequest, or null.
-        ServerConnection earlyHttp3 = null;
-        if (http3 && server.http3Origins.http3Port(hostAndPort) >= 0 && directRoute(ex, hostAndPort)) {
-            // Dialed only if the server's breakers (and its cluster's) admit the request: its
-            // max_pending_requests slot is held while it waits for its stream. A refusal is not
-            // answered here: the request goes on as over TCP, where its route's candidates are
-            // admitted after proxyToServerRequest, and a refusal counted and answered (503 UO).
-            // Once the stream is had, or not, nothing stays held (a slot of a refused charge
-            // neither): the request is charged after proxyToServerRequest, as on any connection
-            // at hand. (No slot is held before: proxyRequest gave back every one.)
-            try {
-                if (chargeUpstream(ex, null, hostAndPort, true, true, false) == null) {
-                    conn = http3Stream(ex, hostAndPort);
-                }
-            } finally {
-                releasePending(ex);
-                releaseRequest(ex);
-            }
-            // (Its time went in the wait for HTTP/3: it does not go over TCP.)
-            if (conn == null && ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
-            earlyHttp3 = conn;
-        }
         // The chained proxy manager is asked on every request, whatever connection is at hand (a
         // kept-alive one, an HTTP/2 client's stream-owned one, an intercepted or pinned session's),
         // once (lookupFor), and before any connection is taken: no connection is held while it
@@ -4705,8 +4705,8 @@ final class ClientConnection implements Runnable {
         // proxy of the hop reached by the usual routes (a hop through another hop is reached by that
         // hop), once for every tunnel to it the request may open (hopRoute). (A pinned session's
         // request is asked about as the session's CONNECT was, by its target and port: not by the
-        // Host the client sends.) (An HTTP/3 stream taken was its direct route's: directRoute.)
-        boolean askFirst = conn == null && ex.tunnelBackend == null && server.chainProxyManager != null
+        // Host the client sends.)
+        boolean askFirst = ex.tunnelBackend == null && server.chainProxyManager != null
                 && !(pooled && leasesPerRequest(mode));
         List<ChainedProxy> asked = null;
         Map<String, ChainedProxy> askedIdentities = null;
@@ -4722,7 +4722,7 @@ final class ClientConnection implements Runnable {
         }
         // Per-request leases always come fresh from the pool; otherwise reuse this client's own.
         // (A relay's request takes a new tunnel stream, below.)
-        if (conn == null && ex.tunnelBackend == null) {
+        if (ex.tunnelBackend == null) {
             conn = pooled && leasesPerRequest(mode) ? null
                     : multiplexed ? takeStreamConnection(key, ex, hostAndPort) : serverConnections.get(key);
         }
@@ -4804,6 +4804,9 @@ final class ClientConnection implements Runnable {
             // (A new connection in its place, should it be stale, goes the same way; through a hop,
             // the tunnel opened in its place goes the way hopRoute gave.)
             if (via == null) route = asked;
+        }
+        if (conn != null && ex.policy.resolveBeforeProxyToServerRequest()) {
+            conn = unlessElsewhere(ex, conn, key, hostAndPort);
         }
         boolean nextHopOrigin;
         if (conn != null) {
@@ -4901,6 +4904,40 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, unreached.failure(), false);
         }
 
+        if (conn != null && !ex.policy.resolveBeforeProxyToServerRequest()) {
+            // (Its filters are asked here, once they have seen the request, as they are for a new connection.)
+            conn = unlessElsewhere(ex, conn, key, hostAndPort);
+        }
+        // A server known to speak HTTP/3 gets the exchange over it, even when a TCP connection to
+        // it is at hand (the one an intercepted CONNECT made, say), which stays for later.
+        ServerConnection earlyHttp3 = null;
+        if (http3 && server.http3Origins.http3Port(hostAndPort) >= 0) {
+            // Dialed only if the server's breakers (and its cluster's) admit the request: its
+            // max_pending_requests slot is held while it waits for its stream. A refusal is not
+            // answered here: the request goes on as over TCP, where its route's candidates are
+            // admitted, and a refusal counted and answered (503 UO). Once the stream is had, or not,
+            // nothing stays held (a slot of a refused charge neither): the request is charged below,
+            // as on any connection at hand. (No slot is held before: proxyRequest gave back every one.)
+            try {
+                if (directRoute(ex, hostAndPort) && chargeUpstream(ex, null, hostAndPort, true, true, false) == null) {
+                    earlyHttp3 = http3Stream(ex, hostAndPort);
+                }
+            } catch (RuntimeException | Error e) {
+                giveBack(conn);
+                throw e;
+            } finally {
+                releasePending(ex);
+                releaseRequest(ex);
+            }
+            if (earlyHttp3 != null) {
+                if (conn != null) giveBackForTheRoute(ex, conn);
+                conn = earlyHttp3;
+            } else if (ex.durationUp() && !ex.durationHandled) {
+                // (Its time went in the wait for HTTP/3: it does not go over TCP.)
+                giveBack(conn);
+                return durationReachedUnsent(ex);
+            }
+        }
         // A connection at hand decides the upstream; otherwise the route does, as it is tried (admitRoute).
         if (conn != null) {
             // The connection at hand is only the first of the route's candidates when there are
@@ -4990,6 +5027,7 @@ final class ClientConnection implements Runnable {
                 retrying = false;
                 // (A retry is routed again: the manager is asked again, and may give another route.)
                 ex.looked = false;
+                ex.chooseAgain();
                 ex.hopAskedFor = null;
                 ex.hopRoute = null;
                 try {
@@ -5024,6 +5062,7 @@ final class ClientConnection implements Runnable {
                     boolean renamed = !java.util.Objects.equals(ex.clusterTarget.member().name(), nameBefore);
                     if (!next.equals(hostAndPort) || renamed) {
                         ex.tlsIdentityFor = null;
+                        ex.chooseAgain();
                         // (The chained proxy lookup was for the other name's request: asked again.)
                         if (renamed) ex.looked = false;
                         // Everything that depends on the server's address is of the new endpoint from here
@@ -5358,6 +5397,20 @@ final class ClientConnection implements Runnable {
     /** The key {@code ex}'s connections to {@code hostAndPort} are kept under for this client. */
     private String connectionKey(Exchange ex, Mode mode, String hostAndPort) {
         return mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey;
+    }
+
+    /**
+     * Whether {@code chosen}, where a request for {@code hostAndPort} goes (null: where the name resolves
+     * to), is what the name is known to speak HTTP/3 at: no address a filter chose is, as the server
+     * there may be another, on this port or on the one the name's own server advertised. The address
+     * of a client's own QUIC flow is, at the flow's port.
+     */
+    private boolean speaksHttp3(String hostAndPort, InetSocketAddress chosen) {
+        if (chosen == null) return true;
+        InetSocketAddress pinned = pinnedServer;
+        return pinned != null && hostAndPort.equalsIgnoreCase(mitmHostAndPort) && !chosen.isUnresolved()
+                && chosen.getAddress().equals(pinned.getAddress())
+                && chosen.getPort() == server.http3Origins.http3Port(hostAndPort);
     }
 
     /** Whether {@code ex}'s request may go to {@code hostAndPort} over HTTP/3, if the server is known to speak it. */
@@ -5707,10 +5760,13 @@ final class ClientConnection implements Runnable {
     /**
      * A stream on the HTTP/3 connection to {@code hostAndPort} for {@code ex}, made if needed, when
      * the server is known to speak HTTP/3 ({@link Http3Origins}); null to go over TCP: the server
-     * is not known to, its QUIC handshake failed or timed out (now or recently), or the MITM
-     * manager validates servers in a way QUIC cannot ({@link MitmManager#serverTrustManager}).
+     * is not known to, its QUIC handshake failed or timed out (now or recently), the MITM
+     * manager validates servers in a way QUIC cannot ({@link MitmManager#serverTrustManager}), or
+     * {@code ex}'s filters chose another server than the one that is known to ({@link #speaksHttp3}).
      */
     private ServerConnection http3Stream(Exchange ex, String hostAndPort) throws TimedLookups.TooManyLookups {
+        // (Outside of what makes it go over TCP: a filter that throws has not said where it goes.)
+        if (!speaksHttp3(hostAndPort, chosenAddress(ex, hostAndPort))) return null;
         // (Asked for again as the request goes on, and by each retry.)
         if (hostAndPort.equals(ex.waitedForHttp3)) return null;
         javax.net.ssl.X509TrustManager trust = null;
@@ -5726,14 +5782,18 @@ final class ClientConnection implements Runnable {
             boolean noBody = !(ex.request instanceof FullHttpRequest full && full.content().length > 0)
                     && (ex.body == null || !ex.body.hasBody());
             stream = server.http3Origins.stream(
-                    hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey, hostAndPort, trust,
+                    hostAndPort + mitmPoolKey(Mode.TLS) + ex.destinationAllowanceKey + chosenKey(ex, hostAndPort),
+                    hostAndPort, trust,
                     ex.flow, ex.log, ProxyUtils.isHEAD(ex.request), Http3Connection.replaySafe(ex.request, noBody),
-                    () -> resolveServer(hostAndPort, ex), routedCluster(ex),
-                    TimeUnit.MILLISECONDS.toNanos(streamWaitMillis(ex)), ex::durationLeft);
+                    () -> {
+                        InetSocketAddress ahead = ex.peekPreResolved(hostAndPort);
+                        return ahead != null ? ahead : resolveServer(hostAndPort, ex);
+                    }, routedCluster(ex), TimeUnit.MILLISECONDS.toNanos(streamWaitMillis(ex)), ex::durationLeft);
             if (stream == null) return null;
             if (stream.newConnection && ex.ownAddress) stream.madeToOwnAddress();
             if (stream.newConnection) connected(ex, stream);
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, ex.log + "new stream on the HTTP/3 connection to " + hostAndPort);
+            stream.chosenKey = chosenKey(ex, hostAndPort);
             Http3UpstreamStream made = stream;
             stream = null;
             return made;
@@ -9007,6 +9067,7 @@ final class ClientConnection implements Runnable {
         releaseHttp2Claim(ex);
         completeConnect(ex);
         mitmHostAndPort = hostAndPort;
+        sessionAddress = chosenBefore(ex, hostAndPort);
         plainSession = true;
         // (Only while the session keeps it: the client's teardown may have given it up already.)
         if (conn != null && serverConnections.remove(conn.key, conn)) {
@@ -9081,7 +9142,7 @@ final class ClientConnection implements Runnable {
         // is only what the client says.)
         // An HTTP/2 stream's CONNECT reaches an HTTP/1.1 proxy as HTTP/1.1.
         request.setProtocolVersion(HttpVersion.HTTP_1_1);
-        Hop hop = new Hop(mitmHostAndPort, !plainSession, via, request);
+        Hop hop = new Hop(mitmHostAndPort, sessionAddress, !plainSession, via, request);
         ex.forwarding = hop;
         LOG.log(Level.DEBUG, ex.log + "forwarding CONNECT " + hostAndPort + " to " + hop.proxy);
         for (int attempt = 0; ; attempt++) {
@@ -9262,7 +9323,8 @@ final class ClientConnection implements Runnable {
                     // (One whose tunnels cannot be followed stays.)
                     match = held == null || comparedIdentities == null ? null
                             : comparedIdentities.get(held.routeIdentity);
-                    routed = match != null || held == null && hop.parent != null;
+                    routed = (match != null || held == null && hop.parent != null)
+                            && (hop.parent != null || goesWhereSent(ex, idle, hop.proxy));
                 }
                 // (Not one that hands an HTTP chained proxy its requests: the CONNECT is the proxy's.)
                 if (idle != null && routed && idle.isOpen() && idle.nextHopIsOrigin()
@@ -9506,6 +9568,7 @@ final class ClientConnection implements Runnable {
         }
 
         mitmHostAndPort = hostAndPort;
+        sessionAddress = chosenBefore(ex, hostAndPort);
         sessionServerHandshake = ex.serverHandshake;
         String raw = rawSessionReason(conn, tls, target);
         if (raw != null) {
@@ -10258,6 +10321,7 @@ final class ClientConnection implements Runnable {
         String routeKey = null;
         ChainedProxy chosen = null;
         String chosenIdentity = null;
+        String addressKey = "";
         try {
             // A pooled connection to an upstream outlier detection ejected is not reused either.
             List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
@@ -10277,13 +10341,14 @@ final class ClientConnection implements Runnable {
                 chosen = chained(route.getFirst());
                 // (The same proxy object's: its identity is its route key.)
                 chosenIdentity = via == null ? routeKey : null;
+                if (via == null && chosen == null) addressKey = chosenKey(ex, hostAndPort);
             }
         } catch (Throwable t) {
             // (A reservation handed over is never left, whatever threw before the connect takes it.)
             if (reserved) server.pool.cancel(hostKey);
             throw t;
         }
-        String poolKey = madeFor + "|" + routeKey + managerKey;
+        String poolKey = madeFor + "|" + routeKey + managerKey + addressKey;
         int wait = Math.max(1000, server.getConnectTimeout());
         ServerConnection conn = null;
         // (With a tired connection to take a stream on instead, it does not wait for a place.)
@@ -10345,7 +10410,7 @@ final class ClientConnection implements Runnable {
                         ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION : conn.chainedProxy;
                 // (What it went through as it was made: the proxy's getters are not asked again.)
                 String actualKey = conn.routeIdentity != null ? conn.routeIdentity : routeKey(actual);
-                server.pool.register(conn, madeFor + "|" + actualKey + managerKey, hostKey);
+                server.pool.register(conn, madeFor + "|" + actualKey + managerKey + conn.chosenKey, hostKey);
                 held = true;
             } finally {
                 if (!held) {
@@ -10488,7 +10553,8 @@ final class ClientConnection implements Runnable {
      */
     private Http2Origins.Key http2Key(Exchange ex, Mode mode, String hostAndPort, ChainedProxy route, Hop via,
             boolean proxyForm) {
-        return http2Key(ex, mode, hostAndPort, via != null ? null : routeKey(route), via, proxyForm);
+        return http2Key(ex, mode, hostAndPort, via != null ? null : routeKey(route),
+                via == null && chained(route) == null ? chosenKey(ex, hostAndPort) : "", via, proxyForm);
     }
 
     /**
@@ -10503,18 +10569,21 @@ final class ClientConnection implements Runnable {
             identity = routeKey(carrier.chainedProxy == null ? ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION
                     : carrier.chainedProxy);
         }
-        return http2Key(ex, mode, hostAndPort, identity, via, proxyForm);
+        return http2Key(ex, mode, hostAndPort, identity, carrier.chosenKey, via, proxyForm);
     }
 
-    /** {@link #http2Key(Exchange, Mode, String, ChainedProxy, Hop, boolean)} by the route's key ({@link #routeKey}). */
-    private Http2Origins.Key http2Key(Exchange ex, Mode mode, String hostAndPort, String routeKey, Hop via,
-            boolean proxyForm) {
+    /**
+     * {@link #http2Key(Exchange, Mode, String, ChainedProxy, Hop, boolean)} by the route's key ({@link
+     * #routeKey}) and that of the address the filters chose ({@link #chosenKey}).
+     */
+    private Http2Origins.Key http2Key(Exchange ex, Mode mode, String hostAndPort, String routeKey, String chosenKey,
+            Hop via, boolean proxyForm) {
         String isolation = via != null ? mode + "|via" + via.id + mitmPoolKey(mode)
                 : mode + "|" + routeKey + mitmPoolKey(mode)
                         + (proxyForm ? "|proxy" : "")
                         + (http2Owner(mode, null, proxyForm) == null ? "" : "|conn" + owner.id);
         return new Http2Origins.Key(
-                isolation + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey, hostAndPort);
+                isolation + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey + chosenKey, hostAndPort);
     }
 
     /**
@@ -11753,20 +11822,78 @@ final class ClientConnection implements Runnable {
         return System.nanoTime() - start;
     }
 
+    /**
+     * Where {@code ex}'s direct connections to {@code hostAndPort} go, if not where its name resolves
+     * to: the address its filters chose ({@link HttpFilters#proxyToServerResolutionStarted}), asked
+     * once per exchange and server, and again for a retry; else, for the session's server, where the
+     * session's {@code CONNECT} went; else null.
+     */
+    private InetSocketAddress chosenAddress(Exchange ex, String hostAndPort) {
+        if (!hostAndPort.equals(ex.chosenFor)) {
+            InetSocketAddress chosen = ex.filters.proxyToServerResolutionStarted(hostAndPort);
+            InetSocketAddress pinned = pinnedServer;
+            boolean ofFlow = false;
+            if (chosen == null && pinned != null && hostAndPort.equalsIgnoreCase(mitmHostAndPort)) {
+                // QUIC intercepted inside a CONNECT-UDP flow: its server is where the flow went.
+                chosen = new InetSocketAddress(pinned.getAddress(), HostAndPort.parse(hostAndPort, 80).port());
+                ofFlow = true;
+            } else if (chosen == null) {
+                chosen = hostAndPort.equalsIgnoreCase(mitmHostAndPort) ? sessionAddress : null;
+                for (Hop hop = via; chosen == null && hop != null; hop = hop.parent) {
+                    if (hostAndPort.equalsIgnoreCase(hop.proxy)) chosen = hop.proxyAddress;
+                }
+            }
+            ex.ownAddress = chosen != null && !ofFlow;
+            if (ex.ownAddress) ex.flow.ownUpstream();
+            ex.chosen = chosen;
+            ex.chosenFor = hostAndPort;
+        }
+        return ex.chosen;
+    }
+
+    /** {@link #chosenAddress} if {@code ex}'s filters were asked for it; else null. */
+    private static InetSocketAddress chosenBefore(Exchange ex, String hostAndPort) {
+        return hostAndPort.equals(ex.chosenFor) ? ex.chosen : null;
+    }
+
+    /**
+     * The part of the keys of {@code ex}'s direct connections to {@code hostAndPort} that keeps those
+     * to an address the filters chose apart from those to others: empty for where the name resolves to.
+     */
+    private String chosenKey(Exchange ex, String hostAndPort) {
+        InetSocketAddress chosen = chosenAddress(ex, hostAndPort);
+        return chosen == null ? "" : "|to=" + numeric(chosen).toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /**
+     * Whether {@code conn}, kept from an exchange before, goes where {@code ex}'s filters send the
+     * request. Through a chained proxy or a hop they do not say.
+     */
+    private boolean goesWhereSent(Exchange ex, ServerConnection conn, String hostAndPort) {
+        return conn.chainedProxy != null || conn.through != null || conn.chosenKey.equals(chosenKey(ex, hostAndPort));
+    }
+
+    /** {@code conn}, at hand for {@code ex}'s request under {@code key}; or null, closed, if it does not go where that is sent. */
+    private ServerConnection unlessElsewhere(Exchange ex, ServerConnection conn, String key, String hostAndPort) {
+        try {
+            if (goesWhereSent(ex, conn, hostAndPort)) return conn;
+        } catch (RuntimeException | Error e) {
+            giveBack(conn);
+            throw e;
+        }
+        LOG.log(Level.DEBUG, ex.log + "not using " + conn + ": the filters chose another address");
+        serverConnections.remove(key, conn);
+        StreamServerConnections streams = streamConnections;
+        if (streams != null) streams.remove(conn);
+        conn.close();
+        return null;
+    }
+
     /** Resolves a server for a direct connection, reporting it to {@code filters}. */
     private InetSocketAddress resolveServer(String hostAndPort, Exchange ex) throws UnknownHostException {
         HttpFilters filters = ex.filters;
         HostAndPort target = HostAndPort.parse(hostAndPort, 80);
-        InetSocketAddress remote = filters.proxyToServerResolutionStarted(hostAndPort);
-        if (remote != null) {
-            ex.ownAddress = true;
-            ex.flow.ownUpstream();
-        }
-        InetSocketAddress pinned = pinnedServer;
-        if (remote == null && pinned != null && hostAndPort.equalsIgnoreCase(mitmHostAndPort)) {
-            // QUIC intercepted inside a CONNECT-UDP flow: its server is where the flow went.
-            remote = new InetSocketAddress(pinned.getAddress(), target.port());
-        }
+        InetSocketAddress remote = chosenAddress(ex, hostAndPort);
         // (An address the resolver answered was judged as it was: it is behind the destination guard.)
         boolean judged = false;
         try {
@@ -12066,6 +12193,7 @@ final class ClientConnection implements Runnable {
             created.outlierKey = OutlierDetector.key(seen, hostAndPort);
             created.outlierCluster = server.stats.cluster(seen, hostAndPort);
             created.transport = plain;
+            if (proxy == null) created.chosenKey = chosenKey(ex, hostAndPort);
             created.tlsPending = deferTls;
             if (mode == Mode.TLS && !deferTls) created.tlsContext = ex.serverTlsContext;
             created.http2 = mode == Mode.TLS && active instanceof SSLSocket tls && "h2".equals(tls.getApplicationProtocol());

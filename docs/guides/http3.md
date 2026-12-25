@@ -216,13 +216,14 @@ java -jar microproxy.jar --port 8080 --mitm --http3-upstream \
 ```
 
 - **It falls back to TCP** when QUIC does not connect within a second, and stays there for five minutes.
-- **One connection per server** is shared by all clients.
+- **One connection per server** is shared by all clients with the same trust manager. If your MITM manager makes a new
+  `SSLContext` for each call, each request gets a connection: return the same one.
 - **Many cancelled requests:** some servers close a connection for them. So after 50 requests on a connection were
   cancelled before their response ended, in 30 seconds, new ones go to a new connection. The old one keeps its requests
   and closes when they are done. It goes on instead if no new one can be made, or if two such old ones are still open.
 - **Certificates are checked** as for TLS: with the MITM manager's trust, or the JDK's without one.
 - **Only direct connections** use HTTP/3. Requests through chained proxies, or with a PROXY protocol header, stay on
-  TCP.
+  TCP. So do requests for which a filter [chose the address](filters.md).
 - **Client certificates** are not sent over HTTP/3.
 
 <details markdown>
@@ -367,7 +368,8 @@ With `--http3-upstream`, the proxy sends its own first request to a known server
 <details markdown>
 <summary>Tickets, and what happens when a server refuses</summary>
 
-- The proxy keeps servers' tickets per server name, for as long as it runs. The ticket must allow early data.
+- The proxy keeps servers' tickets per server name and trust manager, for as long as it runs. A resumed session shows no
+  certificate, so no other trust manager uses it. The ticket must allow early data.
 - Other requests wait for the handshake.
 - A server that rejects the early data gets it again after the handshake. So does one that answers `425 Too Early`.
 - If the request itself arrived early (`Early-Data: 1`), its client gets the `425`.

@@ -667,7 +667,7 @@ class MaxStreamDurationSetupTest {
         assertEquals(0, MetricsAssertions.value(proxy.getStats(), "http3.upstream.tcp_fallback"));
         assertEquals(1, proxy.getServerConnectionPoolMetrics().idleConnections());
         assertEquals(1, connections.get());
-        assertEquals(asked, toServer.get(), "a filter was asked about it after its limit");
+        assertEquals(asked + 1, toServer.get(), "a filter is asked about it once, before the connection is made");
     }
 
     /** What is throttled in the setup, at a byte a second: the sleep for it ends at the limit too. */

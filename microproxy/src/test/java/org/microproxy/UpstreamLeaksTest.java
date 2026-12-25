@@ -341,10 +341,16 @@ class UpstreamLeaksTest {
         }
     }
 
-    /** A stream of an HTTP/3 connection ends when its request does not go out on it. */
+    /**
+     * A request that a filter keeps from its server leaves nothing of HTTP/3: no connection if it ends
+     * in {@code proxyToServerRequest}, which comes before one is made, else no stream. The breakers admit
+     * one request at a time: another gets through after it, on the connection there is.
+     */
     @ParameterizedTest
-    @ValueSource(strings = {"answers", "PROXY_TO_SERVER_REQUEST", "CONNECTION_SUCCEEDED", "error"})
-    void anHttp3StreamIsNotLeft(String how) throws Exception {
+    @org.junit.jupiter.params.provider.CsvSource({"answers,false", "answers,true", "PROXY_TO_SERVER_REQUEST,false",
+            "PROXY_TO_SERVER_REQUEST,true", "CONNECTION_SUCCEEDED,false", "CONNECTION_SUCCEEDED,true", "error,false",
+            "REQUEST_SENDING,false", "REQUEST_SENDING,true"})
+    void anHttp3StreamIsNotLeft(String how, boolean resolvesFirst) throws Exception {
         AtomicBoolean on = new AtomicBoolean(true);
         StatsRegistry stats = StatsRegistry.create();
         HttpFiltersSource filters = how.equals("answers") ? new HttpFiltersSourceAdapter() {
@@ -353,26 +359,47 @@ class UpstreamLeaksTest {
                 return new HttpFiltersAdapter(original, flow) {
                     @Override
                     public HttpResponse proxyToServerRequest(HttpObject object) {
-                        return original.method().name().equals("CONNECT") ? null : new DefaultFullHttpResponse(
+                        return !on.get() ? null : new DefaultFullHttpResponse(
                                 HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(418), "");
                     }
                 };
             }
         } : how.equals("error") ? throwing(Hook.CONNECTION_SUCCEEDED, on, true) : throwing(Hook.valueOf(how), on);
+        // (Before a connection is made, or once the stream is had.)
+        boolean before = how.equals("answers") || how.equals("PROXY_TO_SERVER_REQUEST");
         try (H3TestOrigin http3 = new H3TestOrigin(Http2ChainedProxyTest.originCa)) {
             HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withStats(stats).withHttp3Upstream(true)
                     .withHttp3UpstreamHosts("^localhost:").withFiltersSource(filters)
+                    .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1, 1, 1, 3)))
+                    .onAllProtocols(p -> p.resolveBeforeProxyToServerRequest(resolvesFirst))
                     .withManInTheMiddle(new CertificateAuthorityMitmManager(Http2ChainedProxyTest.proxyCa,
                             Http2ChainedProxyTest.originCa.clientContext())));
-            try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
-                // (Over TLS without a CONNECT, which would look for the server over TCP.)
-                TestSupport.write(client.getOutputStream(), "GET https://localhost:" + http3.port()
-                        + "/hello HTTP/1.1\r\nHost: localhost\r\n\r\n");
-                TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
+            // First with no connection yet, then with the one there is: not for a hook that is told of a new one only.
+            int rounds = before || how.equals("REQUEST_SENDING") ? 2 : 1;
+            for (int round = 0; round < rounds; round++) {
+                on.set(true);
+                getOverHttp3(proxy, http3);
+                TestSupport.eventually("the slots released", () -> CircuitBreakerProbe.upstreamsInUse(proxy) == 0);
+                // (The proxy counts a connection as it makes it, before the exchange is over.)
+                assertEquals(before && round == 0 ? 0 : 1,
+                        MetricsAssertions.value(stats, "cluster.direct.upstream_cx_http3_total"));
+                MetricsAssertions.awaitValue(stats, "http3.upstream.streams_active", 0);
+                on.set(false);
+                assertTrue(getOverHttp3(proxy, http3).startsWith("HTTP/1.1 200 "), "the request after it");
+                // (An exception of that hook takes the request off the stream, and it goes again on another.)
+                int again = how.equals("CONNECTION_SUCCEEDED") ? 1 : 0;
+                assertEquals(round + 1 + again, http3.requests.get(), "only that one went to the server");
             }
-            // (The server may count it only after the client has its answer.)
-            TestSupport.eventually("the HTTP/3 connection", () -> http3.connections.get() == 1);
-            MetricsAssertions.awaitValue(stats, "http3.upstream.streams_active", 0);
+            assertEquals(1, http3.connections.get());
+        }
+    }
+
+    /** The head of the answer to a request over TLS without a {@code CONNECT}, which would look for the server over TCP. */
+    private static String getOverHttp3(HttpProxyServer proxy, H3TestOrigin http3) throws java.io.IOException {
+        try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
+            TestSupport.write(client.getOutputStream(), "GET https://localhost:" + http3.port()
+                    + "/hello HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            return TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
         }
     }
 

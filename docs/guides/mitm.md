@@ -344,8 +344,9 @@ class SessionsPerUser extends CertificateAuthorityMitmManager {
 
 A user's own connections can still resume. `perConnection` does the same when each manager has a context of its own.
 
-**HTTP/3 to servers is not kept apart.** With `--http3-upstream`, off by default, all clients share its connections and
-sessions.
+**HTTP/3 to servers is kept apart in the same way.** With `--http3-upstream`, off by default, clients share its connections
+and sessions only if they get the same context, or the same object from `serverTrustManager(host, port, flow)` if you
+override that.
 
 <details markdown>
 <summary>Groups, memory and users without a name</summary>

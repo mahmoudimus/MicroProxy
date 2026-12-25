@@ -430,8 +430,8 @@ as long as it may take to connect: `--connect-timeout`, 40 seconds by default.
 
 - **HTTP/2:** if the server's streams are all in use, there is no wait. The request makes another connection.
 - **HTTP/3:** all that waited too long share the new connection. The old one finishes the requests it has, then
-  closes. There are at most three for one server, with those that its `GOAWAY` has ended for new requests. With three,
-  requests go over TCP. For 10 seconds after one has waited in vain, the next wait a tenth of a second for a stream on that
+  closes. There are at most three for one server and trust manager, with those that its `GOAWAY` has ended for new
+  requests. With three, requests go over TCP. For 10 seconds after one has waited in vain, the next wait a tenth of a second for a stream on that
   connection, not each the whole time.
 - A server that gave no stream at all is reached over TCP for `upstreamFailureTimeout` (5 minutes), as after a failed
   handshake.

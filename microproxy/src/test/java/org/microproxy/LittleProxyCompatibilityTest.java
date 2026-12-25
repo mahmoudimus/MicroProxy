@@ -83,8 +83,12 @@ class LittleProxyCompatibilityTest {
         var client = client(proxy);
         get(client, url(origin, "/a"));
         get(client, url(origin, "/b"));
-        assertEquals(1, filters.events.stream().filter("proxyToServerResolutionStarted"::equals).count(),
+        assertEquals(1, filters.events.stream().filter("proxyToServerResolutionSucceeded"::equals).count(),
                 filters.events.toString());
+        // (Asked where each request goes, though, before proxyToServerRequest.)
+        assertEquals(List.of("proxyToServerResolutionStarted", "proxyToServerRequest:head",
+                "proxyToServerResolutionStarted", "proxyToServerRequest:head"), filters.events.stream()
+                .filter(e -> e.equals("proxyToServerResolutionStarted") || e.equals("proxyToServerRequest:head")).toList());
         assertEquals(2, filters.events.stream().filter("proxyToServerRequest:head"::equals).count());
     }
 

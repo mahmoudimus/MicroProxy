@@ -449,6 +449,16 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         }
     }
 
+    /** How many requests are about to open a stream, or wait for one (for tests). */
+    int opening() {
+        stateLock.lock();
+        try {
+            return opening;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
     /** One that was about to open a stream ({@link #take}) does not. */
     private void openedNone() {
         stateLock.lock();
@@ -529,6 +539,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
 
     /** The QUIC client (a UDP socket) made for this connection alone, closed with it; or null. */
     io.github.mahmoudimus.quic.QuicClient ownedClient;
+    /** The trust its server was checked by; null in tests. */
+    volatile Http3Origins.Trust trust;
 
     /** Run with {@link Tls#TEST_HOOKS} as a stream (true) or the connection (false) is about to learn that the connection ended. */
     static volatile java.util.function.Consumer<Boolean> ending;
