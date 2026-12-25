@@ -54,6 +54,18 @@ interface ClientChannel {
      */
     boolean supportsTunnels();
 
+    /**
+     * The request passed authentication, or needed none: from now on the client may be granted more
+     * than one the proxy knows nothing of.
+     */
+    default void requestAccepted() {
+    }
+
+    /** Ends the exchange, which nothing was done for: the client may send its request again, elsewhere. */
+    default void leaveUnprocessed() {
+        close();
+    }
+
     /** The extended CONNECT's {@code :protocol} (RFC 8441, RFC 9220), or null for an ordinary request / CONNECT. */
     default String tunnelProtocol() {
         return null;

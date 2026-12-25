@@ -1652,6 +1652,20 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * The addresses that many clients share, such as a NAT gateway's or that of a load balancer without a
+     * PROXY header, as IP addresses or CIDR ranges: {@link #withMaxConnectionsPerClient} does not count
+     * their connections as one client's, only against the global limits. Nothing else changes for them:
+     * unlike {@link #withTrustedProxies}, no header of theirs is believed.
+     *
+     * @param addresses IP addresses or CIDR ranges; none for no such address
+     * @return this bootstrap
+     * @throws IllegalArgumentException if an entry is not an IP literal or a CIDR range
+     */
+    default HttpProxyServerBootstrap withSharedClientAddresses(String... addresses) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support shared client addresses");
+    }
+
+    /**
      * The one header the {@linkplain #withTrustedProxies trusted hops} write to name the client:
      * {@code x-forwarded-for} (the default) or {@code forwarded} (RFC 7239). Only that header is read;
      * the other is ignored even when present, because a client can write it, and a hop that writes only
@@ -1767,14 +1781,18 @@ public interface HttpProxyServerBootstrap {
 
     /**
      * The most client connections the proxy holds open at once, Envoy's {@code
-     * global_downstream_max_connections}: the TCP listener's and the HTTP/3 listener's together.
-     * Over the limit, a new connection is accepted and closed at once, before anything is read from
-     * it, and counted in {@code listener.<address>.downstream_cx_overflow}. Connections made up
-     * inside another (an intercepted HTTP/2 {@code CONNECT} stream, QUIC in a CONNECT-UDP flow) and
-     * the transparent QUIC listener's flows do not count.
+     * global_downstream_max_connections}, on all its listeners together, the transparent QUIC
+     * listener's flows included. Over the limit, a new connection is accepted and closed at once,
+     * before anything is read from it, and counted in {@code
+     * listener.<address>.downstream_cx_overflow}. A tunnel in a stream of HTTP/2 or HTTP/3 counts as
+     * a connection, and is answered {@code 503} without a place.
      *
-     * <p>Zero, the default, sets no limit. Envoy has no default either, and warns at startup that
-     * without one the proxy can run out of file descriptors or memory.
+     * <p>Unset, the limit is worked out from the JVM's maximum heap and the process's file
+     * descriptors, at most 50,000 (Envoy has no default), and the memory of the connections is
+     * limited to half the heap. A limit set here stands, and makes room for as many HTTP/1
+     * connections. Zero means no limit, neither on their number nor on their memory, and is warned
+     * about at the start. A relay's ports for agents have places of their own: a quarter of a limit
+     * worked out, or as many as a limit set here.
      *
      * <p>A server and its clones ({@link HttpProxyServer#clone()}) count their connections against
      * one limit, as Envoy's counts all the listeners of its process: a bootstrap from {@code
@@ -1792,9 +1810,13 @@ public interface HttpProxyServerBootstrap {
      * The most connections one client address may hold open at once, counted as for {@link
      * #withGlobalDownstreamMaxConnections}. Over the limit, the client's new connection is accepted
      * and closed at once, and counted in {@code listener.<address>.downstream_cx_overflow_per_client}.
-     * The address is the TCP or UDP peer's, before any PROXY header is read: behind a load balancer,
-     * every client is the load balancer. Envoy has no such limit; zero, the default, sets none. A
-     * server and its clones share it as they share the global limit.
+     * A client is an IPv4 address or the {@code /64} of an IPv6 address: the TCP or UDP peer's, or
+     * the PROXY header's source once it is read. Envoy has no such limit.
+     *
+     * <p>Unset, it is a quarter of the global limit, and leaves out peers that stand for many
+     * clients: loopback ones and those {@link #withTrustedProxies} names. Until a login succeeds on
+     * one of its connections, a client may also hold no more than a third of what is free. Set here, it
+     * counts every peer. Neither counts {@link #withSharedClientAddresses}. Zero means no limit. A server and its clones share it as they share the global limit.
      *
      * @param maxConnections the most connections at once from one client address, or 0 for no limit
      * @return this bootstrap
@@ -2149,8 +2171,8 @@ public interface HttpProxyServerBootstrap {
      * rises. Its pressures and actions are the admin's {@code /overload} and the gauges {@code
      * overload.*}; with {@link OverloadManager.Builder#failReadinessOnStopAcceptingRequests},
      * {@code /ready} answers {@code 503 OVERLOADED} while requests are refused. The server refuses
-     * to start if a monitor cannot work: the connections monitor without {@link
-     * #withGlobalDownstreamMaxConnections}, the heap monitor without a maximum heap. Null (the
+     * to start if a monitor cannot work: the connections monitor with a {@link
+     * #withGlobalDownstreamMaxConnections} of 0, the heap monitor without a maximum heap. Null (the
      * default) means none. A clone runs its own, on the same configuration.
      *
      * @param manager the overload manager, or null for none

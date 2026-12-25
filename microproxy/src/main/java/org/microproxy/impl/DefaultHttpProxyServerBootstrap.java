@@ -166,6 +166,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     ProxyProtocol.TrustedSources proxyProtocolTrustedSources = ProxyProtocol.TrustedSources.ALL;
     /** The hops whose forwarding headers are believed; none by default ({@code ALL} here means: none given). */
     ProxyProtocol.TrustedSources trustedProxies = ProxyProtocol.TrustedSources.ALL;
+    /** The addresses that many clients share; empty ({@code ALL}) for none. */
+    ProxyProtocol.TrustedSources sharedClientAddresses = ProxyProtocol.TrustedSources.ALL;
     ClientAddresses.Header trustedProxyHeader = ClientAddresses.Header.X_FORWARDED_FOR;
     boolean sendProxyProtocol;
     /** Accept requests with both Transfer-Encoding and Content-Length (dropping the latter). */
@@ -179,14 +181,18 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     int maxConnectionsPerHost = 10;
     int maxConnections = 200;
     /** The most client connections at once, and from one client address; 0 for no limit. */
-    int globalDownstreamMaxConnections;
-    int maxConnectionsPerClient;
+    /** -1 for what the proxy works out ({@link DownstreamConnectionLimits.Limits#of}), 0 for no limit. */
+    int globalDownstreamMaxConnections = -1;
+    /** Likewise. */
+    int maxConnectionsPerClient = -1;
     /**
      * The connection limits of the server this bootstrap was cloned from, which a server started
      * from it counts its connections against too; null for limits of its own. Setting either limit
      * clears it.
      */
     DownstreamConnectionLimits sharedDownstreamLimits;
+    /** The limits on agents' connections, shared likewise. */
+    DownstreamConnectionLimits sharedAgentLimits;
     /** Envoy's circuit breakers per upstream ({@link #withCircuitBreakers}); off unless set. */
     CircuitBreakers circuitBreakers = CircuitBreakers.unlimited();
     /** Envoy's retry policy for requests to servers ({@link #withRetryPolicy}); null for none. */
@@ -341,6 +347,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.proxyProtocolMode = proxyProtocolMode;
         c.proxyProtocolTrustedSources = proxyProtocolTrustedSources;
         c.trustedProxies = trustedProxies;
+        c.sharedClientAddresses = sharedClientAddresses;
         c.trustedProxyHeader = trustedProxyHeader;
         c.sendProxyProtocol = sendProxyProtocol;
         c.allowChunkedLength = allowChunkedLength;
@@ -354,6 +361,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.globalDownstreamMaxConnections = globalDownstreamMaxConnections;
         c.maxConnectionsPerClient = maxConnectionsPerClient;
         c.sharedDownstreamLimits = sharedDownstreamLimits;
+        c.sharedAgentLimits = sharedAgentLimits;
         c.circuitBreakers = circuitBreakers;
         c.retryPolicy = retryPolicy;
         c.outlierDetection = outlierDetection;
@@ -584,6 +592,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
             withProxyProtocolTrustedSources(p.getProperty("proxy_protocol_trusted_sources").split(","));
         }
         if (p.containsKey("send_proxy_protocol")) withSendProxyProtocol(bool(p, "send_proxy_protocol"));
+        if (p.containsKey("shared_client_addresses")) {
+            withSharedClientAddresses(p.getProperty("shared_client_addresses").split(","));
+        }
         if (p.containsKey("trusted_proxies")) {
             withTrustedProxies(p.getProperty("trusted_proxies").split(","));
         }
@@ -1953,6 +1964,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     }
 
     @Override
+    public HttpProxyServerBootstrap withSharedClientAddresses(String... addresses) {
+        this.sharedClientAddresses = ProxyProtocol.TrustedSources.parse(List.of(addresses), "shared client address");
+        return this;
+    }
+
+    @Override
     public HttpProxyServerBootstrap withTrustedProxyHeader(String header) {
         this.trustedProxyHeader = ClientAddresses.Header.parse(Objects.requireNonNull(header, "header"));
         return this;
@@ -2018,6 +2035,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withGlobalDownstreamMaxConnections(int maxConnections) {
         this.globalDownstreamMaxConnections = nonNegativeLimit(maxConnections);
         this.sharedDownstreamLimits = null;
+        this.sharedAgentLimits = null;
         return this;
     }
 
@@ -2031,7 +2049,13 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withMaxConnectionsPerClient(int maxConnections) {
         this.maxConnectionsPerClient = nonNegativeLimit(maxConnections);
         this.sharedDownstreamLimits = null;
+        this.sharedAgentLimits = null;
         return this;
+    }
+
+    /** Whether the client connections have a limit, set by hand or worked out; for the launcher. */
+    public boolean limitsClientConnections() {
+        return globalDownstreamMaxConnections != 0;
     }
 
     private static int nonNegativeLimit(int v) {

@@ -315,6 +315,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * by; one for a server and its clones, as Envoy's limit counts all of a process's listeners.
      */
     final DownstreamConnectionLimits downstreamLimits;
+    /** The limits on a relay's ports for agents, whose places are not the clients'. */
+    final DownstreamConnectionLimits agentLimits;
+    private final long requestHeadBytes;
+    /** What the limits make of the addresses of this server's clients, whoever shares the counts. */
+    private final DownstreamConnectionLimits.Listener addresses;
+    /** The same of agents. */
+    private final DownstreamConnectionLimits.Listener agentAddresses;
+    private final LimitLog limitLog;
     /** The overload manager's monitors and actions' scales; one with none when not configured. */
     final Overload overload;
     private ServerSocket serverSocket;
@@ -595,8 +603,22 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;
         this.socketBuffers = b.socketBuffers;
+        this.limitLog = new LimitLog(name, b.globalDownstreamMaxConnections < 0);
+        this.requestHeadBytes = requestHeadBytes(b);
+        DownstreamConnectionLimits.Limits figures = DownstreamConnectionLimits.Limits.of(b.globalDownstreamMaxConnections,
+                b.maxConnectionsPerClient, Runtime.getRuntime().maxMemory(), maxDescriptors(), requestHeadBytes);
+        boolean agentPorts = b.relay != null && (b.relay.tunnelPort() >= 0 || b.relay.invertingProxy() != null);
+        boolean worked = b.globalDownstreamMaxConnections < 0;
+        int agents = worked ? Math.max(1, figures.global() / 4) : figures.global();
+        this.agentLimits = b.sharedAgentLimits != null ? b.sharedAgentLimits
+                : new DownstreamConnectionLimits(new DownstreamConnectionLimits.Limits(agents, agents - agents / 4 * 3, 0, 0, 0, 0, true));
         this.downstreamLimits = b.sharedDownstreamLimits != null ? b.sharedDownstreamLimits
-                : new DownstreamConnectionLimits(b.globalDownstreamMaxConnections, b.maxConnectionsPerClient);
+                : new DownstreamConnectionLimits(worked && agentPorts ? figures.lessAgents() : figures);
+        java.util.function.Predicate<InetAddress> named = a -> among(b.sharedClientAddresses, a);
+        java.util.function.Predicate<InetAddress> crowd = a -> a.isLoopbackAddress() || among(b.trustedProxies, a) || named.test(a);
+        // (A limit per client set by hand counts every peer that was not named as many clients.)
+        this.addresses = new DownstreamConnectionLimits.Listener(b.maxConnectionsPerClient >= 0 ? named : crowd);
+        this.agentAddresses = new DownstreamConnectionLimits.Listener(crowd);
         this.overload = Overload.of(b.overloadManager, b.name, downstreamLimits);
         this.tlsHandshakeTimeout = b.tlsHandshakeTimeout;
         this.policies = new EffectivePolicy[] {null, EffectivePolicy.of(b.effectivePolicy(1)),
@@ -1392,7 +1414,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     /** An unbound socket for the TCP listener {@code which}: the proxy's, or a relay's port. */
     ServerSocket newServerSocket(String which) throws IOException {
-        return config.serverSocketsForTests != null ? config.serverSocketsForTests.apply(which) : new ServerSocket();
+        return config.serverSocketsForTests != null ? config.serverSocketsForTests.apply(which) : new PlaceSocket.Port();
     }
 
     /** Accepts on the TCP listener and turns the state LIVE, once everything else has started. */
@@ -1408,6 +1430,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         acceptor = Thread.ofPlatform().name(name + "-acceptor").daemon(false).start(this::acceptLoop);
         state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
         LOG.log(Level.INFO, "{0} listening on {1}", name, boundAddress);
+        limitLog.started(downstreamLimits.limits(), requestHeadBytes);
     }
 
     private void acceptLoop() {
@@ -1420,7 +1443,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             Tls.closeQuietly(socket);
             return;
         }
-        DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(socket.getInetAddress());
+        DownstreamConnectionLimits.Permit permit = acceptProxyProtocol
+                ? downstreamLimits.admitAwaitingHeader(socket.getInetAddress(), addresses)
+                : downstreamLimits.admit(socket.getInetAddress(), addresses);
         if (!permit.admitted()) {
             // Over a limit: closed before anything is read from it.
             overflowed(permit, socket.getRemoteSocketAddress());
@@ -1463,12 +1488,79 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     }
 
     /** Counts a connection refused by {@code permit}'s limit, which the caller closes. */
-    private void overflowed(DownstreamConnectionLimits.Permit permit, Object client) {
+    void overflowed(DownstreamConnectionLimits.Permit permit, Object client) {
         ProxyStats.ListenerStats listener = stats.listener();
-        boolean global = permit.refusal() == DownstreamConnectionLimits.Refusal.GLOBAL;
-        (global ? listener.cxOverflow : listener.cxOverflowPerClient).inc();
+        DownstreamConnectionLimits.Refusal refusal = permit.refusal();
+        (refusal.perClient() ? listener.cxOverflowPerClient : listener.cxOverflow).inc();
         LOG.log(Level.DEBUG, "{0} refused a connection from {1}: {2} client connections at once", name, client,
-                global ? "global_downstream_max_connections" : "max_connections_per_client");
+                refusal.perClient() ? "max_connections_per_client" : "global_downstream_max_connections");
+        limitLog.refused(refusal, permit.limits());
+    }
+
+    /** Counts a request refused because the memory of the clients' connections is used up. */
+    void requestOverflowed(DownstreamConnectionLimits.Permit permit) {
+        stats.http.rqMemoryOverflow.inc();
+        limitLog.refused(permit.refusal(), permit.limits());
+    }
+
+    /** Gives an agent's connection to one of a relay's ports a place, or closes it: false then. */
+    boolean admitAgent(Socket socket) {
+        DownstreamConnectionLimits.Permit permit = agentLimits.admit(socket.getInetAddress(), agentAddresses);
+        if (permit.admitted()) {
+            if (!PlaceSocket.give(socket, permit)) permit.release();
+            return true;
+        }
+        overflowed(permit, socket.getRemoteSocketAddress());
+        Tls.closeQuietly(socket);
+        return false;
+    }
+
+    /**
+     * A place among the agents' for the connection of one at {@code client} that has shown its credential on the
+     * users' listener: it counts for no address, as {@link PlaceSocket#agent}. Null if there is none, which is counted.
+     */
+    DownstreamConnectionLimits.Permit agentPlace(InetSocketAddress client) {
+        DownstreamConnectionLimits.Permit permit = agentLimits.admit(null, agentAddresses);
+        if (permit.admitted()) return permit;
+        overflowed(permit, client);
+        return null;
+    }
+
+    /** Whether the overload manager's actions on connections turn a new flow of transparent QUIC away: its client asks again. */
+    boolean overloadRefusesQuicFlow() {
+        if (!overload.saturated(org.microproxy.OverloadAction.REJECT_INCOMING_CONNECTIONS)
+                && !overload.saturated(org.microproxy.OverloadAction.STOP_ACCEPTING_CONNECTIONS)) return false;
+        stats.listener().cxOverloadReject.inc();
+        return true;
+    }
+
+    /** A place, with the memory of one, for a QUIC connection from {@code client}; null if there is none, which is counted. */
+    DownstreamConnectionLimits.Permit admitQuic(InetSocketAddress client) {
+        DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(client == null ? null : client.getAddress(), addresses);
+        if (permit.admitted() && permit.takeForConnection(permit.limits().multiplexedBytes())) return permit;
+        overflowed(permit, client);
+        permit.release();
+        return null;
+    }
+
+    private static boolean among(ProxyProtocol.TrustedSources sources, InetAddress address) {
+        return !sources.all() && sources.trusts(new InetSocketAddress(address, 0));
+    }
+
+    /** The most file descriptors the process may have, or -1 where the JVM does not know. */
+    private static long maxDescriptors() {
+        return java.lang.management.ManagementFactory.getOperatingSystemMXBean()
+                instanceof com.sun.management.UnixOperatingSystemMXBean os ? os.getMaxFileDescriptorCount() : -1;
+    }
+
+    /** The largest request head a client may send, in whichever protocol. */
+    private static long requestHeadBytes(DefaultHttpProxyServerBootstrap b) {
+        // (Limits sums and multiplies no figure so large that it could overflow.)
+        long most = (long) b.maxHeaderSize + b.maxInitialLineLength;
+        for (int version = 1; version <= 3; version++) {
+            most = Math.max(most, b.effectivePolicy(version).maxRequestHeadersKb().orElse(0) * 1024L);
+        }
+        return Math.max(most, Math.max(b.http2Options.maxHeaderListSize(), b.http3Options.maxFieldSectionSize()));
     }
 
     /**
@@ -1542,10 +1634,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             quic.close(H3_EXCESSIVE_LOAD, "overloaded");
             return;
         }
-        DownstreamConnectionLimits.Permit permit = downstreamLimits.admit(client == null ? null : client.getAddress());
-        if (!permit.admitted()) {
+        DownstreamConnectionLimits.Permit permit = admitQuic(client);
+        if (permit == null) {
             // Over a limit: closed before any of its streams is read.
-            overflowed(permit, client);
             quic.close(H3_EXCESSIVE_LOAD, "too many connections");
             return;
         }
@@ -1898,6 +1989,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         copy.withThrottling(readLimiter.rate(), writeLimiter.rate());
         // The clone's connections count against this server's limits, unless it is given its own.
         copy.sharedDownstreamLimits = downstreamLimits;
+        copy.sharedAgentLimits = agentLimits;
         // An admin listener on a fixed port is this server's alone; one on any free port is cloned.
         if (config.adminAddress != null && config.adminAddress.getPort() != 0) copy.withAdmin(null);
         if (config.statsAddress != null && config.statsAddress.getPort() != 0) copy.withStatsListener(null);

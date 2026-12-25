@@ -643,6 +643,10 @@ final class QuicFlows implements AutoCloseable {
 
     /** Decides on a flow whose ClientHello is read, on a thread of its own. */
     private void decide(Flow flow, ClientHello hello) {
+        if (!flow.origin.masque() && server.overloadRefusesQuicFlow()) {
+            drop(flow);
+            return;
+        }
         ClientConnection client = flow.origin.connection(flow.client);
         HostAndPort destination = flow.origin.destination(hello);
         if (destination == null) {
@@ -679,12 +683,28 @@ final class QuicFlows implements AutoCloseable {
         }
     }
 
+    /**
+     * Whether as many handshakes are under way as flows may be pending, in all or from {@code source}: they
+     * hold no place among the client connections yet, as their addresses may be forged. Holds lock.
+     */
+    private boolean handshakesFull(InetAddress source) {
+        if (accepting.size() >= options.transparentMaxPending()) return true;
+        int n = 0;
+        for (FlowKey key : accepting.keySet()) if (key.client().getAddress().equals(source)) n++;
+        return n >= options.transparentMaxPendingPerSource();
+    }
+
     /** Hands an intercepted flow to the QUIC server, unless it was forgotten while being decided on. */
     private void accept(Flow flow, ClientConnection client, ClientHello hello, ServerConfig config,
             QuicSession.Upstream upstream) {
         lock.lock();
         try {
-            if (!isGone(flow)) {
+            if (!isGone(flow) && handshakesFull(flow.client.getAddress())) {
+                LOG.log(Level.DEBUG, () -> flow.log() + "too many handshakes under way; dropping");
+                dropped.addAndGet(flow.held.size());
+                stats.droppedCap.add(flow.held.size());
+                forget(flow);
+            } else if (!isGone(flow)) {
                 stats.interceptedTotal.inc();
                 intercepted(flow, new Accepting(client, hello.sni(),
                         System.nanoTime() + options.transparentPendingTimeout().toNanos() + HANDSHAKE_NANOS,
@@ -770,7 +790,9 @@ final class QuicFlows implements AutoCloseable {
         flow.state = State.INTERCEPTED;
         flow.config = a.config();
         flow.deadline = System.nanoTime() + options.transparentPendingTimeout().toNanos();
-        accepting.put(new FlowKey(flow.client, flow.destinationId), a);
+        Accepting displaced = accepting.put(new FlowKey(flow.client, flow.destinationId), a);
+        // (A flow of the same key whose handshake outlived it. Not under the lock: it tells the trackers.)
+        if (displaced != null) Thread.ofVirtual().name(name + "-abandon").start(() -> abandon(displaced));
         for (ByteBuffer datagram : flow.held) quic.inject(flow.client, datagram, a.config());
         release(flow);
     }
@@ -997,6 +1019,18 @@ final class QuicFlows implements AutoCloseable {
             return;
         }
         try {
+            // The handshake proved the client's address: from now on it has a place. (A flow in a
+            // CONNECT-UDP tunnel has that one's.)
+            if (!a.origin().masque()) {
+                DownstreamConnectionLimits.Permit permit = server.admitQuic(connection.remoteAddress());
+                if (permit == null) {
+                    connection.close(0x0107, "too many connections"); // H3_EXCESSIVE_LOAD
+                    abandon(a);
+                    return;
+                }
+                a.client().admitted(permit);
+                if (a.upstream() != null) permit.keep(); // no request will show its use
+            }
             a.origin().intercepted(connection);
             if (a.upstream() != null) {
                 server.acceptQuicStreams(connection, a.client(), a.upstream(), a.origin().masque());

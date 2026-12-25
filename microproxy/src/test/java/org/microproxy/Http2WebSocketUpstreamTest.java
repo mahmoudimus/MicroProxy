@@ -321,7 +321,7 @@ class Http2WebSocketUpstreamTest {
         }
     }
 
-    /** These fixtures send less than the advertised connection window, but exceed the stream window. */
+    /** Sends {@code bytes} as the windows of the stream and its connection allow. */
     static void sendWithStreamWindow(H2TestClient c, int id, byte[] bytes, boolean end) throws Exception {
         int window = c.setting(4) == null ? 65_535 : c.setting(4).intValue();
         int offset = 0;
@@ -331,7 +331,14 @@ class Http2WebSocketUpstreamTest {
                         f instanceof Frame.WindowUpdate w && w.streamId() == id);
                 window += update.increment();
             }
-            int n = Math.min(Math.min(window, 16_384), bytes.length - offset);
+            while (c.connectionWindow <= 0) {
+                long before = c.connectionWindow;
+                Frame.WindowUpdate update = (Frame.WindowUpdate) c.awaitFrame(f ->
+                        f instanceof Frame.WindowUpdate w && (w.streamId() == id || w.streamId() == 0));
+                if (update.streamId() == id) window += update.increment();
+                else assertTrue(c.connectionWindow > before);
+            }
+            int n = (int) Math.min(Math.min(Math.min(window, c.connectionWindow), 16_384), bytes.length - offset);
             c.data(id, java.util.Arrays.copyOfRange(bytes, offset, offset + n), end && offset + n == bytes.length);
             offset += n;
             window -= n;

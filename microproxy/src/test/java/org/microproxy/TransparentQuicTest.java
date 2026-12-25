@@ -169,6 +169,31 @@ class TransparentQuicTest {
         assertTrue(origin.errors().isEmpty(), origin.errors().toString());
     }
 
+    /** A client whose QUIC is redirected here has a place among the client connections, or none to be served with. */
+    @Test
+    void aFlowTakesAPlaceAsAConnectionDoes() throws Exception {
+        H3TestOrigin origin = h3Origin();
+        start(transparent(origin.port()).withHttp3Upstream(true).withMetrics(true).withGlobalDownstreamMaxConnections(1));
+        java.net.Socket holder = new java.net.Socket(proxy.getListenAddress().getAddress(), proxy.getListenAddress().getPort());
+        closeables.add(holder);
+        TestSupport.eventually("the connection's place", () -> org.microproxy.impl.ConnectionLimitsProbe.current(proxy) == 1);
+        // Refused once the handshake has shown its address to be its own: forged ones take no place.
+        try (H3TestClient refused = H3TestClient.connect(quicAddress(), HOST, proxyCa.getCertificate())) {
+            assertEquals(0x0107, refused.quic.awaitClosed(java.time.Duration.ofSeconds(20)).code(), "H3_EXCESSIVE_LOAD");
+        } catch (io.github.mahmoudimus.quic.QuicConnectionException e) {
+            assertEquals(0x0107, e.error().code(), e.toString());
+        }
+        assertEquals(1, org.microproxy.impl.ConnectionLimitsProbe.current(proxy));
+        assertEquals(0, origin.connections.get());
+        holder.close();
+        TestSupport.eventually("no place taken", () -> org.microproxy.impl.ConnectionLimitsProbe.current(proxy) == 0);
+        try (H3TestClient client = H3TestClient.connect(quicAddress(), HOST, proxyCa.getCertificate())) {
+            assertEquals("hello over h3", client.get("/hello").text());
+            assertEquals(1, org.microproxy.impl.ConnectionLimitsProbe.current(proxy));
+        }
+        TestSupport.eventually("its place is given back", () -> org.microproxy.impl.ConnectionLimitsProbe.current(proxy) == 0);
+    }
+
     /**
      * An intercepted connection reaches only the server its SNI named: a request for another host
      * (a client coalescing connections) gets 421, which makes the client open one of its own.

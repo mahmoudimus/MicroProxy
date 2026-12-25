@@ -13,8 +13,8 @@ before you listen beyond your own machine.
    [only layer](#deploying-a-proxy-others-can-use).
 4. **List your own hosts** with `--deny-destination`: your login server, your internal APIs, and
    [internal services on public addresses](#keep-clients-away-from-your-own-hosts).
-5. **Limit connections.** [Nothing limits them](#client-connection-limits) by default, so a flood can exhaust memory or
-   file descriptors.
+5. **Check the connection limits.** They [have defaults](#client-connection-limits), from the heap and the file
+   descriptors, and one client has a share. If many people come from one address, name it with `--shared-client-addresses`.
 6. **Say who is in front.** Behind a load balancer, name it with `--trusted-proxies` or
    `--proxy-protocol-trusted-sources`, so that [the client's address](#who-the-client-is) is right.
 7. **Normalize paths** if a filter, script or route allows or refuses by path. [Without it](#paths-that-hide-from-your-rules),
@@ -762,8 +762,8 @@ sends. It does so for at most 2 seconds and 1 MiB. Closing at once could destroy
 
 ## Denial of service
 
-Every input has a limit. A client that exceeds one loses its stream or connection, and the proxy goes on. **The number of
-client connections has no limit** until you [set one](#client-connection-limits).
+Every input has a limit. A client that exceeds one loses its stream or connection, and the proxy goes on. So have the
+[number of client connections and the memory they hold](#client-connection-limits).
 
 | Input | Limit | More |
 |---|---|---|
@@ -794,28 +794,106 @@ client connections has no limit** until you [set one](#client-connection-limits)
 
 ### Client connection limits
 
-Both are off by default, and `0` means none.
+Clients can hold connections and memory without a login. Both have a limit, which the proxy works out from its machine
+unless you set it.
 
-| Limit | Flag and property | Bootstrap |
-|---|---|---|
-| Open connections, TCP and HTTP/3 together | `--global-downstream-max-connections`, `global_downstream_max_connections` | `withGlobalDownstreamMaxConnections(int)` |
-| Open connections of one address | `--max-connections-per-client`, `max_connections_per_client` | `withMaxConnectionsPerClient(int)` |
+| Limit | Default | Flag and property | Bootstrap |
+|---|---|---|---|
+| Open connections | from the heap and the file descriptors, 50,000 at most | `--global-downstream-max-connections`, `global_downstream_max_connections` | `withGlobalDownstreamMaxConnections(int)` |
+| Open connections of one client | [its share](#a-clients-share), a quarter of the first at most | `--max-connections-per-client`, `max_connections_per_client` | `withMaxConnectionsPerClient(int)` |
+| Memory for connections | half the heap, a quarter of that for one client | follows the first two | |
 
-A connection over a limit is closed at once, before anything is read. Filters and access logs do not see it.
+With the JVM's default heap and the default limit on a request head, that comes to:
 
-- **Behind a load balancer, the second limit counts the load balancer**, as no header has been read yet. Limit clients there
-  instead.
-- **Tunnels inside a connection are not counted:** `CONNECT` streams of an HTTP/2 client, QUIC inside CONNECT-UDP, and
-  transparent QUIC flows.
+| Memory of the machine or container | Heap | Connections | of one client, at most | in all, if they are all HTTP/2 or HTTP/3 |
+|---|---|---|---|---|
+| 256 MB | 126 MB | 1,466 | 366 | 273 |
+| 2 GB | 512 MB | 5,957 | 1,489 | 1,110 |
+| 8 GB | 2 GB | 23,831 | 5,957 | 4,443 |
+| 32 GB | 8 GB | 50,000 | 12,500 | 17,772 |
+
+A process that may open 65,536 files stops at 32,256 connections, one that may open 1,024 at 384. The proxy logs its figures
+when it starts, and `/config_dump` has them under `limits`.
+
+A connection over a limit is closed at once, before anything is read. Filters and access logs do not see it. The log has one
+line in ten seconds while clients are refused, with the option that raises the limit.
+
+- **One client** is an IPv4 address, or the `/64` of an IPv6 address. With a PROXY header it is the header's source.
+- **Many users behind one address stop at its quarter.** Name such an address, a NAT gateway's say, in
+  `--shared-client-addresses` (`shared_client_addresses`, `withSharedClientAddresses`). It then has no limit of its own.
+  Nothing else changes for it: no header it sends is believed.
+- **A load balancer looks like one client**, unless it sends a PROXY header. Only that gives each client behind it a share.
+  Without one, name it in [`--trusted-proxies`](#who-the-client-is) if it writes `X-Forwarded-For`, or else in
+  `--shared-client-addresses`.
+- Clients on the machine itself and `--trusted-proxies` have no limit of their own by default. One you set counts them too.
+- **A tunnel in a stream counts as a connection:** `CONNECT` and its extended forms over HTTP/2 and HTTP/3. Without a place it
+  gets `503`. So does a connection that the transparent QUIC listener intercepts. Flows it relays have
+  [limits of their own](guides/transparent-mode.md#transparent-quic).
+- **`--global-downstream-max-connections 0` turns all of it off**, the memory limit and the default per client too. The proxy
+  warns when it starts. Clients can then use up its memory.
+
+#### A client's share
+
+One client may hold a quarter of the places at most. On a proxy under attack that is not enough: four attackers would have
+them all. So two more rules hold for the defaults, not for a limit per client that you set:
+
+- **Before a login** a client may take another place only while it holds less than a third of the free ones. The first to
+  take all it can gets a quarter, the next a quarter of the rest, and so on. Something is always left for the next.
+- **After a login** that succeeded on one of its connections, the quarter alone counts, and for 10 minutes after its last
+  connection. So strangers cannot press a company behind one address out of its places. A client certificate the listener
+  asks for is a login, and so is a user that a filter names. All addresses that one user logged in from have a quarter
+  together, and only a stranger's share beyond that, unless another of their users has room.
+
+Without a login on the proxy the first rule holds for everybody.
+
+And with no place left, an idle connection makes room: of all connections of clients without a login, the one that did
+nothing for longest, a second at least. A connection with a request in progress is not idle, one whose request was refused
+is. `downstream_cx_evicted` counts them. The place is another's at once, a moment before the memory is free.
+
+The memory is shared out in the same way. Whoever holds nothing gets one connection while there is room at all.
+
+What these rules cannot do:
+
+- **With every place taken, an address without a login gets one connection.** Its other connections are refused until a login
+  succeeds on the first. So an office behind one address has a slow start during an attack.
+- **Thousands of attacking addresses** keep replacing idle connections. New clients that ask at once get through. Someone
+  who takes seconds to type a password may lose the connection meanwhile.
+- **Without a login on the proxy** dozens of attacking addresses press a large office down to a small share. Name its
+  address in `--shared-client-addresses`.
+- Connections with a request or a tunnel in progress are not idle, whoever has them.
 
 <details markdown>
-<summary>Counters, clones and what holds a slot</summary>
+<summary>Counters, clones, what holds a slot, and how memory is counted</summary>
 
 - `listener.<address>.downstream_cx_overflow` and `downstream_cx_overflow_per_client` count what was closed.
-  `downstream_cx_total` does not include it.
+  `downstream_cx_total` does not include it. `/ready` does not change: or any client could take a proxy out of its load
+  balancer.
+- **The memory is an account, not a measurement.** A connection counts as 44 KB, and as 236 KB once it speaks HTTP/2 or
+  HTTP/3. That is what one was measured to hold at most, before a request was let in, with a head of up to 24 KB, the
+  default limit. A higher limit on request heads lets no fewer clients in: what a head has beyond that counts as it comes,
+  three times, as that often it is copied, and trailers count for as long as they are kept. So a site whose cookies or tokens
+  come to more than 24 KB may get a `431` while the memory is short. Over HTTP/2 a field block that goes on past 64 KB
+  ends the whole connection when there is no room, with the other requests on it. If a load balancer puts many users on one
+  connection, keep the header limits below that. A lower limit makes a connection count for less. An HTTP/2 or HTTP/3 request counts as 5 KB and one and a half times its head, beyond the first 32 KB of a
+  connection's. A request without room is refused unprocessed (`REFUSED_STREAM`, `H3_REQUEST_REJECTED`), which clients may
+  send again, and counts in `http.<name>.downstream_rq_memory_overflow`.
+- **The large receive window comes with the first request that is let in.** Until then an HTTP/2 client can send 64 KB ahead.
+  Then it gets `http2_connection_window_size`, if half of the memory and of the client's share is free with it. Otherwise
+  its uploads go on with 64 KB, more slowly over long distances.
+- **Bodies that filters, scripts or retries hold whole** are not in this memory.
+- **Behind a PROXY header**, a peer may hold half of all places with connections whose header has not come.
+- **A limit set by hand** raises the memory to what that many HTTP/1 connections count as.
+- **A relay's ports for agents** have places of their own, a quarter of the default limit, taken off the clients'. A limit you set
+  holds for each. An address has a share there too, until its agents have shown their credentials. So users cannot lock agents out, nor agents the users.
+  An agent on the users' port takes one of these places once it is let in; over HTTP/2 its connection stays a user's.
+- **Near the limit** the launcher drops slow and idle clients sooner, from 80% on
+  ([overload manager](guides/overload-manager.md)).
 - An HTTP/3 client gets `H3_EXCESSIVE_LOAD`. A TCP client sees a close, or a reset if it had sent something.
-- A connection holds its slot until it closes, with all its requests, streams or its tunnel.
-- `HttpProxyServer.clone()` shares the limits and counts, unless you give the clone its own. Servers from separate
+- A connection holds its slot until it closes, with all its requests and streams, or its tunnel.
+- Envoy has no default for `global_downstream_max_connections`, and no limit per client. There the memory is the overload
+  manager's matter.
+- `HttpProxyServer.clone()` shares the limits and counts, unless you give the clone its own. Which addresses many clients
+  share is each one's own setting. Servers from separate
   bootstraps count separately.
 
 </details>
@@ -836,6 +914,8 @@ A DNS server that does not answer must not stop the proxy, whatever names client
 - A client is the user that logged in, or else the address. An IPv6 client is a /64. One /56 runs 48 at most, and one /48
   runs 64: a home or a customer may have many /64s.
 - Behind a load balancer, name it with [`--trusted-proxies`](#who-the-client-is). Its clients are one client otherwise.
+- [`--shared-client-addresses`](#client-connection-limits) changes nothing here: it lifts the limits on connections. Those
+  behind such an address who have not logged in are one client for lookups.
 
 Some eleven clients that work together can use up the clients' lookups with names that do not answer. For that long, other
 clients' requests for names not looked up yet fail. Requests to addresses go on, and those on open connections and for names

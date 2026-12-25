@@ -35,9 +35,11 @@ public final class ProxyProcess implements AutoCloseable {
     /**
      * How a scenario wants the proxy started. With {@code socketsInLimit} false the cgroup limit
      * holds the proxy's own memory only, and its TCP socket buffers are measured beside it (see
-     * {@link CgroupWatch}).
+     * {@link CgroupWatch}). With {@code unlimited} MicroProxy takes client connections without the
+     * limit it would work out from the heap and the file descriptors.
      */
-    record Options(int idleTimeoutSeconds, String heap, String direct, String cgroupLimit, boolean socketsInLimit, boolean h2c) {}
+    record Options(int idleTimeoutSeconds, String heap, String direct, String cgroupLimit, boolean socketsInLimit, boolean h2c,
+            boolean unlimited) {}
 
     final String kind;
     final String label;
@@ -81,7 +83,7 @@ public final class ProxyProcess implements AutoCloseable {
 
     /** The default options: the run's idle timeout and memory settings, HTTP/1 only. */
     static Options defaults(Settings s) {
-        return new Options(s.getInt("idle-timeout"), s.get("proxy-heap"), s.get("proxy-direct"), s.get("proxy-cgroup-limit"), true, false);
+        return new Options(s.getInt("idle-timeout"), s.get("proxy-heap"), s.get("proxy-direct"), s.get("proxy-cgroup-limit"), true, false, false);
     }
 
     /**
@@ -155,6 +157,8 @@ public final class ProxyProcess implements AutoCloseable {
             cmd.add("--connect-ip-literals");
             if (ctx.originPort > 0) cmd.addAll(List.of("--connect-port", Integer.toString(ctx.originPort)));
             if (o.h2c()) cmd.add("--http2-cleartext");
+            // (How many the machine holds, not how many the proxy lets in by default.)
+            if (o.unlimited()) cmd.addAll(List.of("--global-downstream-max-connections", "0"));
             cmd.addAll(s.getArgs("mp-args"));
         } else if (kind.equals("littleproxy")) {
             cmd.add("-Dorg.slf4j.simpleLogger.defaultLogLevel=" + (quiet ? "off" : "error"));

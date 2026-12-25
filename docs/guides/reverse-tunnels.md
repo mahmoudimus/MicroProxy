@@ -706,8 +706,9 @@ Agents then dial `agent:https://relay.example.com`. In Java, call `sameListener(
 - The port needs TLS (`withSslContextSource`), even if the tunnel port has its own (`RelayOptions.tls`). A port that speaks
   only h2c does not work.
 - Attempts count with those on the tunnel port. `withRequestHeadTimeout` limits the head, then the authenticator.
-- A tunnel gives back its slot in `global_downstream_max_connections` and `max_connections_per_client`. While the relay
-  drains, new agents get a `503`.
+- A tunnel gives back its slot in `global_downstream_max_connections` and `max_connections_per_client`, and takes one of the
+  [agents' own](../security.md#client-connection-limits), as on the tunnel port. Without one the agent gets a `503`, as it
+  does while the relay drains.
 - A tunnel over HTTP/2 may share its connection with users' requests, and the connection keeps its slot. At the end of its
   lifetime (`withMaxConnectionDuration`) or in a drain, users' requests are cut after `withDrainTimeout`. The connection
   closes when its last tunnel ends.

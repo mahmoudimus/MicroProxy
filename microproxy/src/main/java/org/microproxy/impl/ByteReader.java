@@ -471,6 +471,33 @@ final class ByteReader {
         }
     }
 
+    /** What a head that is read takes beyond its connection's place; null for no question (a server's). */
+    private HeadRoom headRoom;
+    /** The bytes of the head's lines read so far. */
+    private long headBytes;
+
+    /** A request's head begins, with {@code room} for it (null: no question); the one before is not held any more. */
+    void beginHead(HeadRoom room) {
+        if (headRoom != null) headRoom.done();
+        headRoom = room;
+        headBytes = 0;
+    }
+
+    /** {@return the bytes of the head's lines read so far, which trailers add to} */
+    long headBytes() {
+        return headBytes;
+    }
+
+    /** {@code before} bytes of the head's lines were read, and {@code more} are. */
+    void head(long before, long more) throws HttpParseException {
+        if (headRoom == null) return;
+        headBytes = before;
+        if (!headRoom.grow(before + more)) {
+            throw new HttpParseException(HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE,
+                    "no room for the head among the clients' memory", HttpCodec.headersTooLargeDetails(1));
+        }
+    }
+
     /**
      * Reads a line terminated by LF (an optional preceding CR is dropped), decoded as ISO-8859-1.
      *
@@ -514,6 +541,7 @@ final class ByteReader {
             if (length > maxLength + 1L) {
                 throw new HttpParseException(tooLongStatus, "line too long");
             }
+            head(headBytes, length);
             if (sb == null) sb = new StringBuilder(Math.min(maxLength, 256));
             sb.append(new String(buf, start, pos - start, StandardCharsets.ISO_8859_1));
         }

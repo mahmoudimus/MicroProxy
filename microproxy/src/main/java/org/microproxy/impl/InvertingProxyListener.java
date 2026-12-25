@@ -225,6 +225,7 @@ final class InvertingProxyListener {
     }
 
     private void accepted(Socket s) {
+        if (!server.admitAgent(s)) return;
         InetSocketAddress remote = s.getRemoteSocketAddress() instanceof InetSocketAddress a ? a : null;
         TunnelListener.Attempts.Attempt attempt = attempts.admit(remote);
         if (attempt == null) {
@@ -363,6 +364,7 @@ final class InvertingProxyListener {
                     attempt.refund();
                     authenticated = true;
                     attempt.done();
+                    PlaceSocket.agent(plain);
                 }
                 return asked;
             } finally {

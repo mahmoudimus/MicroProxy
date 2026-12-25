@@ -255,8 +255,12 @@ final class AdminConfigDump {
         limits.put("max_chunk_size", b.maxChunkSize);
         limits.put("max_websocket_frame_buffer_size", b.maxWebSocketFrameBufferSize);
         limits.put("max_websocket_message_size", b.maxWebSocketMessageSize);
-        limits.put("global_downstream_max_connections", b.globalDownstreamMaxConnections);
-        limits.put("max_connections_per_client", b.maxConnectionsPerClient);
+        limits.put("global_downstream_max_connections", server.downstreamLimits.limit());
+        limits.put("max_connections_per_client", server.downstreamLimits.perClientLimit());
+        limits.put("downstream_connection_memory_bytes", server.downstreamLimits.limits().bytes());
+        if (server.tunnel instanceof TunnelListener) {
+            limits.put("max_agent_connections", server.agentLimits.limit());
+        }
         boot.put("limits", limits);
         boot.put("network_interface", AdminServer.hostPort(b.localAddress));
         boot.put("proxy_alias", server.proxyAlias);
@@ -280,6 +284,7 @@ final class AdminConfigDump {
         proxyProtocol.put("trusted_sources", b.proxyProtocolTrustedSources.entries());
         proxyProtocol.put("send", b.sendProxyProtocol);
         boot.put("proxy_protocol", proxyProtocol);
+        boot.put("shared_client_addresses", b.sharedClientAddresses.entries());
         boot.put("trusted_proxies", b.trustedProxies.entries());
         boot.put("trusted_proxy_header", b.trustedProxyHeader.text());
         boot.put("throttle", Map.of("read_bytes_per_second", server.readLimiter.rate(),

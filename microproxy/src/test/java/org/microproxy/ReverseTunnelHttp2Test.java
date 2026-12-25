@@ -1084,6 +1084,9 @@ class ReverseTunnelHttp2Test {
         }
     }
 
+    /** A connection's window until a user's request on it was let in. */
+    private static final long FIRST = 65_535;
+
     /** A connection whose tunnels the relay may not write to, its own streams at first neither. */
     private Windows mute(int port) throws IOException {
         H2TestClient c = H2TestClient.over(tls(port, "h2"), "localhost");
@@ -1112,13 +1115,13 @@ class ReverseTunnelHttp2Test {
         agent(relay, origin, userPort(relay), false);
         Windows w = mute(userPort(relay));
         w.sync();
-        assertEquals(WINDOW, w.connection);
+        assertEquals(FIRST, w.connection);
         // The relay cannot write its preface into the tunnel, so it reads nothing from it.
         open(w, 1);
         TestSupport.eventually("the windows raised", () -> {
             try {
                 w.sync();
-                return w.streams.get(1) == WINDOW && w.connection == 2L * WINDOW;
+                return w.streams.get(1) == WINDOW && w.connection == FIRST + WINDOW;
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
@@ -1126,7 +1129,7 @@ class ReverseTunnelHttp2Test {
         w.send(1, WINDOW);
         w.sync();
         assertEquals(0L, w.streams.get(1), "all the tunnel may hold, none of it given back");
-        assertEquals(WINDOW, w.connection);
+        assertEquals(FIRST, w.connection);
         // A user's POST on the same connection, larger than a stream's window: all of it goes through.
         post(w, 3);
         assertEquals(0L, w.streams.get(1), "still stalled");
@@ -1158,11 +1161,11 @@ class ReverseTunnelHttp2Test {
         agent(relay, origin, userPort(relay), false);
         Windows w = mute(userPort(relay));
         open(w, 1);
-        connectionWindow(w, 2L * WINDOW);
+        connectionWindow(w, FIRST + WINDOW);
         w.c.rst(1, ErrorCode.CANCEL);
         TestSupport.eventually("the tunnel over", () -> TunnelProbe.agentStreams(relay) == 0);
         w.sync();
-        assertEquals(2L * WINDOW, w.connection, "nothing takes window back but data");
+        assertEquals(FIRST + WINDOW, w.connection, "nothing takes window back but data");
         post(w, 3);
         connectionWindow(w, WINDOW);
         post(w, 5);
@@ -1321,7 +1324,7 @@ class ReverseTunnelHttp2Test {
                     throw new java.io.UncheckedIOException(e);
                 }
             });
-            assertEquals(2L * WINDOW, w.connection, "one tunnel's at a time, whichever it is");
+            assertEquals(FIRST + WINDOW, w.connection, "one tunnel's at a time, whichever it is");
             w.c.rst(id, ErrorCode.CANCEL);
             assertNothingLeft(relay);
         }
@@ -1331,13 +1334,13 @@ class ReverseTunnelHttp2Test {
         TestSupport.eventually("16 raised, and the others passed over", () -> {
             try {
                 w.sync();
-                return w.connection == 17L * WINDOW && TunnelProbe.widened(relay) == 18;
+                return w.connection == FIRST + 16L * WINDOW && TunnelProbe.widened(relay) == 18;
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
         });
         w.sync();
-        assertEquals(17L * WINDOW, w.connection);
+        assertEquals(FIRST + 16L * WINDOW, w.connection);
         assertEquals(16, w.streams.entrySet().stream().filter(e -> e.getKey() >= first && e.getValue() == WINDOW).count());
         assertEquals(2, w.streams.entrySet().stream().filter(e -> e.getKey() >= first && e.getValue() == WINDOW / 4).count());
     }
@@ -1352,7 +1355,7 @@ class ReverseTunnelHttp2Test {
         while (!w.ended.contains(1)) w.until(f -> f.streamId() == 1);
         w.sync();
         assertEquals(401, w.answered.get(1));
-        assertEquals(WINDOW, w.connection);
+        assertEquals(FIRST, w.connection);
         assertEquals(0L, w.streams.get(1));
     }
 

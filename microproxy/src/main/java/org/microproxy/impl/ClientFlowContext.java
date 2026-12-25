@@ -31,6 +31,25 @@ import org.microproxy.http.HttpRequest;
  */
 final class ClientFlowContext extends FlowContext {
 
+    /** What was told that the request was let in, until it is told of the end; null for none. The serving thread's. */
+    private DownstreamConnectionLimits.Permit letInBy;
+
+    DownstreamConnectionLimits.Permit letInBy() {
+        return letInBy;
+    }
+
+    void letInBy(DownstreamConnectionLimits.Permit permit) {
+        letInBy = permit;
+    }
+
+    DownstreamConnectionLimits.Permit tunnelPlace() {
+        return tunnelPlace;
+    }
+
+    void tunnelPlace(DownstreamConnectionLimits.Permit place) {
+        tunnelPlace = place;
+    }
+
     // Marks for FlowTimings: System.nanoTime() values, 0 for "not yet".
     static final int DNS_START = 0;
     static final int DNS_END = 1;
@@ -74,6 +93,8 @@ final class ClientFlowContext extends FlowContext {
     private volatile boolean chunkedWithContentLength;
     /** The reverse-tunnel backend of the current exchange (a relay's or an agent's), or null. */
     private volatile String tunnelBackend;
+    /** The place among the client connections of a stream that carries a tunnel, or null. */
+    private volatile DownstreamConnectionLimits.Permit tunnelPlace;
     /** The backend a filter or script asked for the current exchange ({@link #requestTunnelBackend}), or null. */
     private volatile String requestedBackend;
     /** The agent of the current exchange's tunnel (a relay's or an agent's), or null. */

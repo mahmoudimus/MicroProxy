@@ -273,10 +273,16 @@ public final class Launcher {
               --headers-with-underscores <action>  request headers whose names contain an
                                            underscore: allow (default), drop or reject (400)
               --global-downstream-max-connections <n>  most client connections at once, TCP and
-                                           HTTP/3 together (default 0 = no limit); more are
-                                           closed as accepted, before any read
+                                           HTTP/3 together; more are closed as accepted,
+                                           before any read (default: from the heap and the
+                                           file descriptors; 0 = no limit, on memory neither)
               --max-connections-per-client <n>  most connections at once from one client
-                                           address (default 0 = no limit)
+                                           address or IPv6 /64 (default: a quarter of the
+                                           limit above at most, less near it without a
+                                           login; not for loopback clients and
+                                           --trusted-proxies; 0 = no limit)
+              --shared-client-addresses <list>  IPs/CIDRs that many clients share, such as a NAT
+                                           gateway's: no limit per client for them
               --tls-handshake-timeout <millis>  longest TLS handshake (default 10000, 0 = none)
               --tls-protocols <list>       TLS versions allowed on every TLS connection
                                            (default TLSv1.3,TLSv1.2; "" = JDK defaults)
@@ -429,7 +435,9 @@ public final class Launcher {
               --overload-heap-max <size>   overload manager: monitor the heap against this maximum,
                                            bytes (1g, 1024m) or a share of the JVM's (90%)
               --overload-connections       overload manager: monitor client connections against
-                                           --global-downstream-max-connections
+                                           --global-downstream-max-connections; by default
+                                           with reduce_timeouts=0.8:0.95, unless an overload
+                                           option is given
               --overload-max-active-requests <n>  overload manager: monitor the requests in
                                            progress against n
               --overload-action <action>=<threshold>[:<saturation>][@<monitor>]  an overload
@@ -1186,6 +1194,7 @@ public final class Launcher {
                         bootstrap.withProxyProtocolTrustedSources(value(queue, arg).split(","));
                 case "--send-proxy-protocol" -> bootstrap.withSendProxyProtocol(true);
                 case "--trusted-proxy-header" -> bootstrap.withTrustedProxyHeader(value(queue, arg));
+                case "--shared-client-addresses" -> bootstrap.withSharedClientAddresses(value(queue, arg).split(","));
                 case "--trusted-proxies" -> bootstrap.withTrustedProxies(value(queue, arg).split(","));
                 case "--proxy-auth-file" -> bootstrap.withProxyAuthenticator(
                         org.microproxy.extras.BasicCredentials.load(java.nio.file.Path.of(value(queue, arg))));
@@ -1442,6 +1451,13 @@ public final class Launcher {
             } catch (IllegalStateException e) {
                 throw new IllegalArgumentException(e.getMessage(), e);
             }
+        }
+        if (bootstrap.getOverloadManager() == null && bootstrap instanceof org.microproxy.impl.DefaultHttpProxyServerBootstrap d
+                && d.limitsClientConnections()) {
+            // Near the limit on connections slow and idle clients go first. (The heap is no part of it: how
+            // full a healthy one gets between two collections is the collector's choice.)
+            bootstrap.withOverloadManager(OverloadManager.builder().connectionsMonitor()
+                    .action(OverloadAction.REDUCE_TIMEOUTS, OverloadManager.Trigger.scaled(0.8, 0.95)).build());
         }
         tunnel.apply(bootstrap, console::println);
         routes.apply(bootstrap, console::println);
