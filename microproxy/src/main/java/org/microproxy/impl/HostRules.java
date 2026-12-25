@@ -47,12 +47,13 @@ final class HostRules {
     }
 
     /**
-     * Whether a connection with these {@code host:port} names is ignored. Names that are null are
-     * skipped.
+     * Whether a connection to {@code connectTarget} with the SNI {@code sni} (each a {@code host:port}, or null) is
+     * ignored. A client writes any SNI it likes: one that an ignore rule finds counts only if {@code
+     * sniIsTarget} says that it is a name of the server that the connection goes to. It is asked only then.
      */
-    boolean ignored(String... names) {
-        if (!allow.isEmpty() && !anyFinds(allow, names)) return true;
-        return anyFinds(ignore, names);
+    boolean ignored(String connectTarget, String sni, java.util.function.BooleanSupplier sniIsTarget) {
+        if (!allow.isEmpty() && !anyFinds(allow, connectTarget, sni)) return true;
+        return anyFinds(ignore, connectTarget) || anyFinds(ignore, sni) && sniIsTarget.getAsBoolean();
     }
 
     /**

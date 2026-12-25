@@ -95,6 +95,24 @@ public final class DnssecHostResolver implements HostResolver {
     }
 
     /**
+     * {@inheritDoc}
+     *
+     * <p>Those of {@link #lookupAll}: the IPv4 ones first, then the IPv6 ones, which {@link #resolve}
+     * asks for only when there are no IPv4 ones. If that lookup fails (an answer is bogus, say),
+     * those of {@link #lookup(String)}, so that no name fails here that {@link #resolve} resolves.
+     */
+    @Override
+    public List<InetSocketAddress> resolveAll(String host, int port) throws UnknownHostException {
+        Resolution resolution;
+        try {
+            resolution = lookupAll(host);
+        } catch (UnknownHostException e) {
+            resolution = lookup(host);
+        }
+        return resolution.addresses().stream().map(a -> new InetSocketAddress(a, port)).toList();
+    }
+
+    /**
      * Resolves {@code host} to its IPv4 addresses, or IPv6 addresses if it has none.
      *
      * @throws DnssecValidationException if the answer is bogus, or insecure under {@link

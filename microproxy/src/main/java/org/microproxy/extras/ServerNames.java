@@ -37,7 +37,23 @@ final class ServerNames {
 
     /** Whether {@code regex}, searched for in a host, finds only whole hosts of names that it has. */
     static boolean wholeHost(String regex) {
-        return regex.startsWith("^") && endsWhole(regex) && scan(regex.substring(1, regex.length() - 1), false) == Scan.END;
+        int start = start(regex);
+        return start > 0 && endsWhole(regex) && scan(regex.substring(start, regex.length() - 1), false) == Scan.END;
+    }
+
+    /** The same for a regular expression searched for in {@code host:port}, which may end with the {@code :}. */
+    static boolean wholeHostAndPort(String regex) {
+        if (wholeHost(regex)) return true;
+        int colon = regex.indexOf(':', regex.startsWith("^(?:") ? 4 : 0);
+        while (colon > 0 && regex.startsWith("(?:", colon - 2)) colon = regex.indexOf(':', colon + 1);
+        int start = start(regex);
+        return start > 0 && colon > start && oneBranch(regex) && scan(regex.substring(start, colon), false) == Scan.END
+                && quantified(regex, colon + 1) == colon + 1;
+    }
+
+    /** Where the host begins in {@code regex}: after a {@code ^}, or the dot before a name; 0 if it may begin anywhere. */
+    private static int start(String regex) {
+        return regex.startsWith("^") ? 1 : regex.startsWith("\\.") ? 2 : 0;
     }
 
     /** The same for a regular expression searched for in a URL: its scheme and host are whole. */

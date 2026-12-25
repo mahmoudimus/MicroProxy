@@ -106,6 +106,89 @@ class ClientHelloInterceptionTest {
         assertEquals(proxyIssuer, visit(proxy, null)[0]);
     }
 
+    /** Addresses that the proxy finds for names; {@code null} for none. */
+    private static HostResolver names(java.util.Map<String, List<String>> names) {
+        return new HostResolver() {
+            @Override
+            public java.net.InetSocketAddress resolve(String host, int port) throws java.net.UnknownHostException {
+                return resolveAll(host, port).getFirst();
+            }
+
+            @Override
+            public List<java.net.InetSocketAddress> resolveAll(String host, int port) throws java.net.UnknownHostException {
+                if (DestinationPolicy.parseLiteral(host) != null) return List.of(new java.net.InetSocketAddress(host, port));
+                if (!names.containsKey(host)) throw new java.net.UnknownHostException(host);
+                return names.get(host).stream().map(a -> new java.net.InetSocketAddress(a, port)).toList();
+            }
+        };
+    }
+
+    /** A client that writes an ignored name as SNI, on the way to a server of its own, is not left alone. */
+    @Test
+    void anIgnoredSniOfAnotherServerIsIntercepted() throws Exception {
+        String own = "own.test:" + origin.getAddress().getPort();
+        for (HostResolver resolver : List.of(
+                names(java.util.Map.of("own.test", List.of("127.0.0.1"), "localhost", List.of("192.0.2.9", "2001:db8::9"))),
+                names(java.util.Map.of("own.test", List.of("127.0.0.1"))))) {
+            HttpProxyServer proxy = proxies.start(mitm().withIgnoreHosts("^localhost:").withServerResolver(resolver));
+            assertEquals(proxyIssuer, visit(proxy, "localhost")[0], "by address");
+            try (SSLSocket tls = throughConnect(proxy, own, "localhost", trustBoth(), "http/1.1")) {
+                assertEquals(proxyIssuer, issuer(tls), "by its name");
+            }
+        }
+    }
+
+    /** Any of the name's addresses will do: the client's lookup may have found another first. */
+    @Test
+    void anIgnoredSniOfTheServerItselfIsTunnelled() throws Exception {
+        HttpProxyServer proxy = proxies.start(mitm().withIgnoreHosts("^localhost:").withServerResolver(
+                names(java.util.Map.of("localhost", List.of("192.0.2.9", "127.0.0.1")))));
+        assertEquals(originIssuer, visit(proxy, "localhost")[0]);
+    }
+
+    /** Nor does the name of a TCP host take a client past the HTTP filters, on the way to a server of its own. */
+    @Test
+    void theSniOfATcpHostCountsOnlyForItsServer() throws Exception {
+        for (boolean its : new boolean[] {true, false}) {
+            HttpProxyServer proxy = proxies.start(mitm().withTcpHosts("^localhost$").withServerResolver(
+                    names(java.util.Map.of("localhost", List.of("192.0.2.9", its ? "127.0.0.1" : "192.0.2.10")))));
+            String[] seen = visit(proxy, "localhost", "http/1.1");
+            assertEquals(proxyIssuer, seen[0]);
+            assertEquals(!its, seen[1].contains("h:via: 1.1 "), seen[1]);
+        }
+    }
+
+    /** Several rules ask whether the SNI is the server's: answers that change from lookup to lookup do not split them. */
+    @Test
+    void aHandshakeHasOneAnswerAndNoLongerThanItsTime() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger lookups = new java.util.concurrent.atomic.AtomicInteger();
+        HttpProxyServer proxy = proxies.start(mitm().withIgnoreHosts("^localhost:").withTcpHosts("^localhost$").withServerResolver(
+                (host, port) -> new java.net.InetSocketAddress(!host.equals("localhost") ? host
+                        : lookups.incrementAndGet() == 1 ? "192.0.2.9" : "127.0.0.1", port)));
+        String[] seen = visit(proxy, "localhost", "http/1.1");
+        assertEquals(proxyIssuer, seen[0]);
+        assertTrue(seen[1].contains("h:via: 1.1 "), seen[1]);
+        assertEquals(1, lookups.get());
+
+        java.util.concurrent.CountDownLatch end = new java.util.concurrent.CountDownLatch(1);
+        HttpProxyServer slow = proxies.start(mitm().withIgnoreHosts("^localhost:").withTlsHandshakeTimeout(java.time.Duration.ofSeconds(1))
+                .withServerResolver((host, port) -> {
+                    if (host.equals("localhost")) {
+                        try {
+                            end.await();
+                        } catch (InterruptedException e) {
+                            throw new java.net.UnknownHostException(host);
+                        }
+                    }
+                    return new java.net.InetSocketAddress(host, port);
+                }));
+        try {
+            assertEquals(proxyIssuer, visit(slow, "localhost", "http/1.1")[0], "intercepted once its time is over");
+        } finally {
+            end.countDown();
+        }
+    }
+
     @Test
     void anIgnoredConnectTargetIsTunnelledWithoutWaitingForTheClient() throws Exception {
         List<ClientHello> asked = new CopyOnWriteArrayList<>();
@@ -238,7 +321,8 @@ class ClientHelloInterceptionTest {
     void aHelloSplitIntoManyRecordsAndWritesIsIntercepted() throws Exception {
         // A raw ClientHello replayed in one-byte records, each written on its own: the proxy reads
         // all of them before deciding, and replays them into its handshake.
-        HttpProxyServer proxy = proxies.start(mitm().withIgnoreHosts("^ignored\\.test:"));
+        HttpProxyServer proxy = proxies.start(mitm().withIgnoreHosts("^ignored\\.test:")
+                .withServerResolver((host, port) -> new java.net.InetSocketAddress(TestSupport.LOOPBACK, port)));
         byte[] records = TlsHellos.records(TlsHellos.message(TlsHellos.fromJdkClient("ignored.test", "http/1.1")), 1);
         try (TestSupport.RawServer echo = TestSupport.rawServer(ClientHelloInterceptionTest::echoBytes)) {
             try (Socket s = ChainTestSupport.open(proxy.getListenAddress())) {

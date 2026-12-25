@@ -25,6 +25,42 @@ public final class LooseServerRules {
         return out;
     }
 
+    /**
+     * What to say about patterns for hosts whose TLS is left closed: whoever has a server that one of them finds keeps
+     * what clients send there from the filters.
+     *
+     * @param patterns the patterns, searched for in {@code host:port}
+     * @return the sentences; empty if there is no such pattern
+     */
+    public static List<String> ofIgnoredHosts(List<String> patterns) {
+        List<String> out = new ArrayList<>();
+        for (String p : patterns) {
+            if (ServerNames.wholeHostAndPort(p)) continue;
+            out.add("ignore_hosts: servers that others can name so that " + HttpLogger.printable(p)
+                    + " finds them are not intercepted either, as bank.test is found in bank.test.evil.example; write the host whole,"
+                    + " as in ^(.+\\.)?bank\\.test:443$");
+        }
+        return out;
+    }
+
+    /**
+     * What to say about patterns for hosts whose connections go past the HTTP filters.
+     *
+     * @param option the option's name, for the sentences
+     * @param patterns the patterns, searched for in a host's name
+     * @return the sentences; empty if there is no such pattern
+     */
+    public static List<String> ofTcpHosts(String option, List<String> patterns) {
+        List<String> out = new ArrayList<>();
+        for (String p : patterns) {
+            if (ServerNames.wholeHost(p)) continue;
+            out.add(option + ": connections to servers that others can name so that " + HttpLogger.printable(p)
+                    + " finds them go past the HTTP filters, too, as bank.test is found in bank.test.evil.example; write the host"
+                    + " whole, as in ^(.+\\.)?bank\\.test$");
+        }
+        return out;
+    }
+
     private static void find(HttpFiltersSource source, List<String> out) {
         switch (source) {
             case HttpFiltersChain chain -> chain.sources().forEach(s -> find(s, out));

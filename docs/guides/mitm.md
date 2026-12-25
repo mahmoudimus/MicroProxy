@@ -144,10 +144,26 @@ mean:
 |---|---|
 | `example\.com` | `example.com:443`, `www.example.com:443`, and also `example.com.evil.test:443` |
 | `^(.+\.)?example\.com:443$` | `example.com` and its subdomains, on port 443 |
-| `^10\.` | addresses that start with `10.` |
+| `^10\.` | addresses that start with `10.`, and also `10.evil.test:443` |
+
+The proxy warns at start about an ignore pattern that finds servers which others can name.
 
 Both the `CONNECT` target and the server name the client sends (SNI) are checked, without a final dot: `example.com.` is
 `example.com`. Ignore patterns win over allow patterns. Plain HTTP is not affected.
+
+**An ignored SNI counts only for its own server.** A client can write any name there. If it connects to an address, the proxy looks the SNI's
+name up. If that address is not among the ones it finds, the connection is intercepted. So is one to another name than the SNI's.
+
+**No pattern leaves a tunnel through another proxy closed.** A client can open a session with a proxy, and through that one a tunnel to `bank.example:443`.
+Only that proxy knows where the tunnel really goes, and it may be the client's own. So `--ignore-hosts` and `--allow-hosts` do not count there:
+the tunnel is intercepted. If your clients go through a company's proxy, put that proxy on `--ignore-hosts`: `^proxy\.corp\.example:3128$`. All
+that goes through it then stays closed.
+
+Ignoring a name on a shared CDN ignores all that the CDN serves under that name. With `--allow-hosts`, a connection by another name for a listed
+server, or by its address, stays closed.
+
+Apps that pin certificates and connect to an address (`socks5://`) stop working where the proxy finds other addresses than the app
+did, or cannot look names up. Let the proxy look the name up instead (`socks5h://`), or add the address as a pattern.
 
 <details markdown>
 <summary>Properties files and QUIC</summary>

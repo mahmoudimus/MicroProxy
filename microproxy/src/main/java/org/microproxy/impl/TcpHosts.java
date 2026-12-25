@@ -27,9 +27,13 @@ final class TcpHosts {
         return rules.isEmpty() ? null : new TcpHosts(HostRules.compile(rules));
     }
 
-    /** Whether a connection to {@code host}, with {@code sni} (or null), is relayed as raw TCP. */
-    boolean matches(String host, String sni) {
-        return matches(host) || matches(sni);
+    /**
+     * Whether a connection to {@code host}, with {@code sni} (or null), is relayed as raw TCP. A client writes any SNI it
+     * likes: it counts only if {@code sniIsTarget} says that it is a name of the server. It is asked only for an SNI that a
+     * rule finds.
+     */
+    boolean matches(String host, String sni, java.util.function.BooleanSupplier sniIsTarget) {
+        return matches(host) || matches(sni) && sniIsTarget.getAsBoolean();
     }
 
     /** (As it was written too: a rule may have an IPv6 address in a longer form.) */

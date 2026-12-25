@@ -102,7 +102,10 @@ The first row that fits wins:
 java -jar microproxy.jar --port 8080 --mitm --tcp-hosts '^mail\.example\.com$'
 ```
 
-- Each is a regular expression, searched for in the target's host name and the client's SNI. Case and ports are ignored.
+- Each is a regular expression, searched for in the target's host name and the client's SNI. Case and ports are ignored. Write the host whole:
+  the proxy warns at start about a pattern that finds servers which others can name.
+- The SNI counts only for its own server, and no pattern counts in a tunnel through another proxy: the rules are [those of
+  `--ignore-hosts`](mitm.md#ignoring-and-allowing-hosts).
 - **TLS is still opened**, unlike with `--ignore-hosts`, and the hooks see the decrypted bytes. Filters do not see their
   requests.
 

@@ -204,6 +204,25 @@ class DnssecSyntheticTest {
         assertThrows(UnknownHostException.class, () -> SignedZones.resolver().lookupAll("missing.test"));
     }
 
+    /** What the proxy tries: both families, and never fewer names than {@code resolve} resolves. */
+    @Test
+    void resolveAllGivesBothFamiliesAndWhatResolveGivesWhenOneFails() throws Exception {
+        DnssecHostResolver resolver = SignedZones.resolver();
+        assertEquals(List.of("192.0.2.5", "2001:db8:0:0:0:0:0:5"), all(resolver, "dual.test"));
+        assertEquals(List.of("192.0.2.4"), all(resolver, "v4.test"));
+        assertEquals(List.of("2001:db8:0:0:0:0:0:6"), all(resolver, "v6.test"));
+        assertEquals(List.of("192.0.2.7"), all(resolver, "partial.test"));
+        assertEquals(List.of("192.0.2.8"), all(resolver, "bogus6.test"), "its forged IPv6 answer is not used");
+        assertThrows(UnknownHostException.class, () -> resolver.resolveAll("missing.test", 443));
+    }
+
+    private static List<String> all(DnssecHostResolver resolver, String host) throws UnknownHostException {
+        return resolver.resolveAll(host, 443).stream().map(a -> {
+            assertEquals(443, a.getPort());
+            return a.getAddress().getHostAddress();
+        }).toList();
+    }
+
     @Test
     void aLookupOfOneFamilyAsksOnlyForItsRecords() throws Exception {
         DnssecHostResolver resolver = SignedZones.resolver();
