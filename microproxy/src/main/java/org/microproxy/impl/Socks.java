@@ -42,6 +42,13 @@ final class Socks {
 
     private Socks() {}
 
+    /** The SOCKS server refused to connect: it is there, and says something of the server it was asked for. */
+    static final class Refused extends ProtocolException {
+        Refused(String message) {
+            super(message);
+        }
+    }
+
     /** SOCKS4a CONNECT, letting the SOCKS server resolve {@code host}. */
     static void connect4(InputStream in, OutputStream out, String host, int port, String user)
             throws IOException {
@@ -61,13 +68,22 @@ final class Socks {
         byte[] reply = new byte[8];
         new DataInputStream(in).readFully(reply);
         if (reply[1] != REPLY_4_GRANTED) {
-            throw new ProtocolException("SOCKS4 connect rejected with code " + (reply[1] & 0xff));
+            String why = "SOCKS4 connect rejected with code " + (reply[1] & 0xff);
+            // (91 to 93 are all there are.)
+            throw reply[0] == REPLY_VERSION_4 && reply[1] > REPLY_4_GRANTED && reply[1] <= REPLY_4_REJECTED + 2 ? new Refused(why)
+                    : new ProtocolException(why);
         }
     }
 
     /** SOCKS5 CONNECT with optional username/password authentication (RFC 1928, RFC 1929). */
     static void connect5(
             InputStream in, OutputStream out, String host, int port, String user, String password)
+            throws IOException {
+        connect5(in, out, host, port, user, password, () -> { });
+    }
+
+    /** As the other; {@code ready} is run once the server has let the client in, before it is told {@code host}. */
+    static void connect5(InputStream in, OutputStream out, String host, int port, String user, String password, Runnable ready)
             throws IOException {
         DataInputStream din = new DataInputStream(in);
         boolean withAuth = user != null && password != null;
@@ -96,6 +112,7 @@ final class Socks {
         } else if (choice[1] != METHOD_NO_AUTHENTICATION) {
             throw new ProtocolException("SOCKS5 server accepted no offered auth method");
         }
+        ready.run();
         byte[] hostBytes = host.getBytes(StandardCharsets.ISO_8859_1);
         if (hostBytes.length > 255) throw new ProtocolException("host name too long for SOCKS5");
         byte[] req = new byte[7 + hostBytes.length];
@@ -111,7 +128,9 @@ final class Socks {
         byte[] head = new byte[4];
         din.readFully(head);
         if (head[1] != REPLY_SUCCEEDED) {
-            throw new ProtocolException("SOCKS5 connect rejected with code " + (head[1] & 0xff));
+            String why = "SOCKS5 connect rejected with code " + (head[1] & 0xff);
+            throw head[0] == VERSION_5 && head[1] > 0 && head[1] <= REPLY_ADDRESS_TYPE_NOT_SUPPORTED ? new Refused(why)
+                    : new ProtocolException(why);
         }
         int addrLen = switch (head[3]) {
             case ADDRESS_IPV4 -> 4;
@@ -120,5 +139,11 @@ final class Socks {
             default -> throw new ProtocolException("bad SOCKS5 address type");
         };
         din.readFully(new byte[addrLen + 2]);
+    }
+
+    /** Asks a SOCKS5 server for a way in, which it has to answer, or a SOCKS4 one for a server that cannot be: port 0 of its own. */
+    static byte[] question(boolean version5) {
+        return version5 ? new byte[] {VERSION_5, 1, METHOD_NO_AUTHENTICATION}
+                : new byte[] {VERSION_4, COMMAND_CONNECT, 0, 0, 127, 0, 0, 1, 0};
     }
 }

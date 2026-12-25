@@ -146,6 +146,63 @@ final class HealthProbes {
         return within(limit -> http(server, dial, path, host, deadline, limit));
     }
 
+    /**
+     * Whether the chained proxy {@code proxy} answers anything on a connection of its own, by {@code
+     * deadline}: to an {@code OPTIONS *} that goes no further, or a SOCKS greeting. Nothing of any
+     * client's goes with it, nor credentials: a refusal is an answer too, and so is a close, once
+     * the connection (TCP, and TLS if it has it) is made. Not of a SOCKS5 proxy, though: it has to
+     * answer a greeting.
+     *
+     * @throws IOException if there is no address to ask: that says nothing of the proxy
+     */
+    static boolean answers(DefaultHttpProxyServer server, ChainedProxy proxy, long deadline) throws IOException {
+        InetSocketAddress configured = proxy.getChainedProxyAddress();
+        if (configured == null) throw new ConnectException("chained proxy has no address");
+        InetSocketAddress remote = server.resolveChainedProxy(configured);
+        ChainedProxyType type = proxy.getChainedProxyType();
+        InetSocketAddress local = proxy.getLocalAddress() != null ? proxy.getLocalAddress() : server.localAddress;
+        SSLContext context = proxy.requiresEncryption() ? proxy.getSslContext() : null;
+        // (As requests offer it: one that takes HTTP/2 only answers in it, which will do.)
+        boolean http2 = type == ChainedProxyType.HTTP && server.http2Proxies != null && proxy.http2();
+        byte[] question = type != ChainedProxyType.HTTP ? Socks.question(type == ChainedProxyType.SOCKS5)
+                : ("OPTIONS * HTTP/1.1\r\nHost: " + new HostAndPort(remote.getHostString(), remote.getPort())
+                        + "\r\nMax-Forwards: 0\r\nUser-Agent: " + USER_AGENT + "\r\nConnection: close\r\n\r\n")
+                        .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        Socket plain = new Socket(Proxy.NO_PROXY);
+        try (Tls.TimeLimit limit = new Tls.TimeLimit(plain, Math.max(1, deadline - System.nanoTime()))) {
+            Socket active = plain;
+            try {
+                if (local != null) plain.bind(local);
+                plain.connect(remote, remainingMillis(deadline));
+                plain.setSoTimeout(remainingMillis(deadline));
+                if (context != null) {
+                    active = Tls.clientHandshake(context, plain, remote.getHostString(), remote.getPort(), false,
+                            server.tlsProtocols, s -> {
+                                if (http2) ClientConnection.offerAlpn(s, List.of(org.microproxy.ClientHello.H2, org.microproxy.ClientHello.HTTP_1_1));
+                                proxy.configure(s, true);
+                            }, remaining(deadline),
+                            new TlsLog.Peer(logPrefix(server), "chained proxy", remote.getHostString()));
+                    active.setSoTimeout(remainingMillis(deadline));
+                }
+            } catch (IOException e) {
+                return false;
+            }
+            try {
+                active.getOutputStream().write(question);
+                active.getOutputStream().flush();
+                boolean closed = active.getInputStream().read() < 0;
+                limit.kept(TIMED_OUT);
+                return !closed || type != ChainedProxyType.SOCKS5;
+            } catch (IOException e) {
+                return !(limit.failure(e, TIMED_OUT) instanceof SocketTimeoutException) && type != ChainedProxyType.SOCKS5;
+            } finally {
+                Tls.closeQuietly(active);
+            }
+        } finally {
+            Tls.closeQuietly(plain);
+        }
+    }
+
     private static int http(DefaultHttpProxyServer server, Dial dial, String path, String host, long deadline,
             Limit limit) throws IOException {
         String hostHeader = host != null ? host : dial.named().hostHeader();

@@ -582,6 +582,14 @@ class ServerConnection {
         return false;
     }
 
+    /** Whether the connection reaches the server itself, through a tunnel or directly: {@link #nextHopIsOrigin}, but for SOCKS. */
+    boolean reachesOrigin() {
+        return reachesOrigin;
+    }
+
+    /** A SOCKS proxy made the connection to the server. */
+    volatile boolean throughSocks;
+
     /**
      * Whether requests on this connection go to the origin server (origin-form URIs), rather than
      * to an HTTP proxy (absolute-form URIs). SOCKS proxies and CONNECT tunnels are transparent.

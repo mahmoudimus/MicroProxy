@@ -204,8 +204,13 @@ MicroProxy.bootstrap()
 
 Set the percentage. The default of 10 never ejects one from a short list, and 50 fits a list of two.
 
-A `5xx` through the proxy counts as a failure, and so does a refused `CONNECT`. A failed TLS handshake with the server
-behind the proxy does not.
+It counts as a failure if the proxy cannot be reached or answers nothing at all. An answer such as `502` for a server that is
+down does not: a client could name such servers until your proxy is passed over for everybody. The request itself still goes
+on to the next proxy. [What counts](upstream-resilience.md#settings-and-defaults) has the details.
+
+**A proxy whose own way out is dead is not skipped,** as it still answers. If it says `502`, each request takes the detour. If it
+says nothing, each request first waits up to 70 seconds; a shorter `--idle-timeout` shortens that. To take such a proxy out,
+have your `ChainedProxyManager` count what `connectionFailed` tells, or remove it from the list.
 
 ### When a chained proxy refuses the CONNECT
 

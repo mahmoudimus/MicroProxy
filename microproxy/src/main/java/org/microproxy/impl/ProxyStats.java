@@ -889,6 +889,8 @@ final class ProxyStats {
         final Counter ejectionsOverflow;
         /** Envoy's deprecated count of {@code consecutive_5xx} detections. */
         final Counter ejectionsConsecutive5xx;
+        private final Counter proxyChecks;
+        private final Counter proxyChecksFailed;
         private final Counter[] detected = new Counter[OutlierDetector.Type.values().length];
         private final Counter[] enforced = new Counter[OutlierDetector.Type.values().length];
 
@@ -897,6 +899,8 @@ final class ProxyStats {
             ejectionsEnforcedTotal = none;
             ejectionsOverflow = none;
             ejectionsConsecutive5xx = none;
+            proxyChecks = none;
+            proxyChecksFailed = none;
             java.util.Arrays.fill(detected, none);
             java.util.Arrays.fill(enforced, none);
         }
@@ -909,6 +913,9 @@ final class ProxyStats {
                     "Ejections not made because max_ejection_percent of the routes were ejected");
             ejectionsConsecutive5xx = cluster.counter(prefix + "ejections_consecutive_5xx",
                     "Consecutive 5xx detections (deprecated in Envoy: ejections_detected_consecutive_5xx)");
+            proxyChecks = cluster.counter(prefix + "proxy_checks",
+                    "Times the chained proxy was asked whether it answers, after a request failed through it");
+            proxyChecksFailed = cluster.counter(prefix + "proxy_checks_failed", "Those it did not answer");
             for (OutlierDetector.Type type : OutlierDetector.Type.values()) {
                 detected[type.ordinal()] = cluster.counter(prefix + "ejections_detected_" + type.statName,
                         "Upstreams of the cluster found to be outliers by " + type.statName + ", ejected or not");
@@ -921,6 +928,12 @@ final class ProxyStats {
                 cluster.registry.gauge(prefix + "ejections_active", "Upstreams of the cluster ejected now",
                         () -> outliers.active(name));
             }
+        }
+
+        @Override
+        public void checked(boolean answered) {
+            proxyChecks.inc();
+            if (!answered) proxyChecksFailed.inc();
         }
 
         @Override

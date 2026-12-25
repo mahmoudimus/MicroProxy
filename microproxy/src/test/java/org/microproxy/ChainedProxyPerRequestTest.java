@@ -752,10 +752,11 @@ class ChainedProxyPerRequestTest {
     /** With the other spelling: once, twice (two objects), with another address under it, or with another user. */
     private void oneUpstreamInTheEjectionPercent(String mode) throws Exception {
         boolean twice = !mode.equals("address");
-        HttpServer origin = TestSupport.origin(TestSupport.fixed(500, "no"));
+        HttpServer origin = TestSupport.origin(TestSupport.fixed(200, "ok"));
         closeables.add(() -> origin.stop(0));
-        HttpProxyServer forwarding = proxies.start(TestBootstrap.bootstrap());
-        int port = forwarding.getListenAddress().getPort();
+        FailingProxy failing = FailingProxy.http("A");
+        closeables.add(failing);
+        int port = failing.port();
         java.net.InetAddress loopback = java.net.InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1});
         InetSocketAddress atA = new InetSocketAddress(loopback, port);
         InetSocketAddress atB = new InetSocketAddress("127.0.0.1", port);
@@ -770,6 +771,7 @@ class ChainedProxyPerRequestTest {
         org.microproxy.stats.StatsRegistry stats = org.microproxy.stats.StatsRegistry.create();
         HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap().withStats(stats)
                 .withSharedServerConnectionPool(true)
+                .withIdleConnectionTimeout(java.time.Duration.ofMillis(500)).withConnectTimeout(300)
                 .withChainProxyManager((request, queue, details) -> {
                     queue.add(second.get() ? wayB : wayA);
                     if (second.get() && !mode.equals("once")) queue.add(wayB2);
@@ -782,19 +784,22 @@ class ChainedProxyPerRequestTest {
             // (The last client's connection is pooled once its exchange gives it back, after the response.)
             if (i > 0) awaitPooled(proxy);
             second.set(i == 1);
+            // (Then it answers nothing any more, on that connection or another.)
+            if (i == 1) failing.state = FailingProxy.State.SILENT;
             try (Socket client = ChainTestSupport.open(proxy.getListenAddress())) {
                 client.setSoTimeout(30_000);
                 TestSupport.write(client.getOutputStream(), request);
                 String head = TestSupport.readUntil(client.getInputStream(), "\r\n\r\n");
-                assertEquals(500, ChainTestSupport.status(head), head);
+                assertEquals(i == 0 ? 200 : 504, ChainTestSupport.status(head), head);
             }
         }
+        MetricsAssertions.awaitValue(stats, cluster(atA).replace("upstream_cx_active", "outlier_detection.ejections_detected_consecutive_5xx"), 1);
         String overflow = cluster(atA).replace("upstream_cx_active", "outlier_detection.ejections_overflow");
-        // Both through A's one connection, both detected, and neither ejected.
+        // Both through A's one connection; the second one's failure is detected.
         assertEquals(1, MetricsAssertions.value(stats, cluster(atA).replace("upstream_cx_active", "upstream_cx_total")));
         assertEquals(0, MetricsAssertions.value(stats, cluster(atB).replace("upstream_cx_active", "upstream_cx_total")));
-        // (With another upstream offered, the second detection may eject A: one of two.)
-        assertEquals(twice ? 2 : 1, MetricsAssertions.value(stats, overflow), stats.metrics().stream()
+        // (With another upstream offered, the detection may eject A: one of two.)
+        assertEquals(twice ? 1 : 0, MetricsAssertions.value(stats, overflow), stats.metrics().stream()
                 .filter(m -> m.name().contains("outlier") || m.name().contains("cx_total")).map(Object::toString).toList().toString());
         assertEquals(!twice, org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, wayA, authority));
     }

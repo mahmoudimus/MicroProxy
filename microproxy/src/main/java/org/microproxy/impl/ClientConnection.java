@@ -741,6 +741,13 @@ final class ClientConnection implements Runnable {
          * maybe. Null before one, and from the start of each attempt.
          */
         String attemptOutlierKey;
+        /**
+         * The attempt's chained proxy has let it in (TCP, TLS, a SOCKS login) and has been told of the
+         * server: what fails from then on may be the server's doing ({@link #failedBeyond}).
+         */
+        boolean proxyReached;
+        /** The attempt's chained proxy has opened the tunnel ({@link #tunnelOpened}): nothing that fails from then on is its. */
+        boolean tunnelStands;
         /** The response was written in full ({@link HttpFilters#proxyToClientResponseSent} called). */
         boolean completed;
         /**
@@ -6496,7 +6503,7 @@ final class ClientConnection implements Runnable {
             headRead = true;
             int answered = conn.responseStatus(response);
             // (Its error for a request that did not come is no failure of the server's.)
-            if (answered < 500 || !overdue(ex)) outlierResult(ex, conn, answered);
+            if (answered < 500 || !overdue(ex)) responseResult(ex, conn, answered);
             if (ex.retries != null && (pump == null || pump.endedReplayable())) {
                 retryOnStatus(ex, conn, response);
             }
@@ -6510,7 +6517,7 @@ final class ClientConnection implements Runnable {
                 return requestTimedOut(ex, RequestTimeoutException.streamIdle("the client left its request unfinished"));
             }
             // (Outlier detection counts a timeout as a 504.)
-            if (!headRead && !(idled && overdue(ex))) outlierResult(ex, conn, 504);
+            if (!headRead && !(idled && overdue(ex))) failedResult(ex, conn, 504);
             if (e.getCause() instanceof PerTryTimeout perTry) {
                 cluster.rqPerTryTimeout.inc();
                 if (!headRead && retriable(ex) && retrying(ex, cluster,
@@ -6558,7 +6565,7 @@ final class ClientConnection implements Runnable {
             boolean judged = HookFailures.causedBy(reason);
             if (!headRead && !closedByProxy() && !UpstreamConnectionLimits.drainCut(reason) && !judged
                     && (reason instanceof HttpParseException || !overdue(ex))) {
-                outlierResult(ex, conn, 503);
+                failedResult(ex, conn, 503);
             }
             if (ex.responseStarted || ClientFlowContext.serverClosedEarly(reason)) {
                 cluster.rqRxReset.inc();
@@ -8869,7 +8876,8 @@ final class ClientConnection implements Runnable {
             if (failed.cluster != null) failed.cluster.connectFailed(cause);
             if (failed.chainedProxy != null) failed.chainedProxy.connectionFailed(cause);
             // (Nor is it the server's failure if this connection closed, and the server's with it.)
-            if (!closed && !serverTlsThroughProxy(failed.chainedProxy, e)) {
+            // (Through a chained proxy, it is the server's in its tunnel.)
+            if (!closed && !insideTunnel(failed)) {
                 outlierResult(ex, failed.chainedProxy, hostAndPort, connectFailureStatus(cause));
             }
             reportServerFailure(failed.flowContext, cause);
@@ -11072,7 +11080,7 @@ final class ClientConnection implements Runnable {
         if (ex.exhaustedReported == null) ex.exhaustedReported = new java.util.HashSet<>();
         if (!ex.exhaustedReported.add(key)) return false;
         proxy.connectionFailed(exhausted);
-        outlierResult(ex, proxy, hostAndPort, connectFailureStatus(exhausted), carrierKey);
+        failedBeyond(ex, proxy, hostAndPort, exhausted, carrierKey);
         reportServerFailure(new FullFlowContext(ex.flow, hostAndPort, proxy, proxy.getChainedProxyAddress()), exhausted);
         return true;
     }
@@ -11403,6 +11411,8 @@ final class ClientConnection implements Runnable {
             }
             ServerConnection conn = null;
             ex.attemptOutlierKey = null;
+            ex.proxyReached = false;
+            ex.tunnelStands = false;
             ex.failedToTheEnd = false;
             // (Another candidate's connection is not the one others wait for.)
             Making making = ex.making != null && ex.making.by == candidate ? ex.making : null;
@@ -11412,6 +11422,8 @@ final class ClientConnection implements Runnable {
                 } catch (SniRejected rejected) {
                     // The route works, the server just rejects its name: the same route again, without SNI.
                     ex.attemptOutlierKey = null;
+                    ex.proxyReached = false;
+                    ex.tunnelStands = false;
                     conn = retryWithoutSni(ex, hostAndPort, rejected,
                             () -> connecting(ex, making, () -> connectVia(hostAndPort, ex, proxy, mode)));
                 }
@@ -11423,7 +11435,8 @@ final class ClientConnection implements Runnable {
                 ex.failedAttempts = failures;
                 connected(ex, conn);
                 // A tunnel made is the exchange's last word with the upstream: a success for outlier detection.
-                if (mode == Mode.TUNNEL && ProxyUtils.isCONNECT(ex.request)) outlierResult(ex, conn, 200);
+                // (A chained proxy's was counted as it opened: tunnelOpened.)
+                if (mode == Mode.TUNNEL && ProxyUtils.isCONNECT(ex.request) && conn.chainedProxy == null) outlierResult(ex, conn, 200);
                 return conn;
             } catch (RuntimeException | Error e) {
                 // A hook threw: nobody gets the connection.
@@ -11470,9 +11483,13 @@ final class ClientConnection implements Runnable {
                 }
                 // (A name that did not resolve, or a client that left, is no failure of the upstream;
                 // nor is the server's TLS handshake through a chained proxy one of the proxy.)
-                if (!(cut || e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
+                if (!(cut || ex.tunnelStands || e instanceof UnknownHostException || e instanceof UnresolvedChainedProxy
                         || e instanceof ClientFailure || serverTlsThroughProxy(proxy, e))) {
-                    outlierResult(ex, proxy, hostAndPort, connectFailureStatus(cause), ex.attemptOutlierKey);
+                    if (proxy != null && ex.proxyReached) {
+                        failedBeyond(ex, proxy, hostAndPort, cause);
+                    } else {
+                        outlierResult(ex, proxy, hostAndPort, connectFailureStatus(cause), ex.attemptOutlierKey);
+                    }
                 }
                 FullFlowContext failed = ex.attempt != null ? ex.attempt
                         : new FullFlowContext(ex.flow, hostAndPort, proxy, proxy == null ? null : proxy.getChainedProxyAddress());
@@ -11734,6 +11751,104 @@ final class ClientConnection implements Runnable {
                 outlierRoute(ex, conn, hostAndPort), outlierPeers(ex), group, groupKey != null ? groupKey : outlierKey);
     }
 
+    /** Whether {@code conn} runs through a tunnel that a chained proxy opened: what comes on it is the server's, not the proxy's. */
+    private static boolean insideTunnel(ServerConnection conn) {
+        return conn.chainedProxy != null && (conn.reachesOrigin() || conn.throughSocks);
+    }
+
+    /**
+     * Counts a response's status for outlier detection. Through a chained proxy, not one from
+     * inside its tunnel, whose opening was counted; and of an HTTP proxy's own no failure, which
+     * may be what the server answered.
+     */
+    private void responseResult(Exchange ex, ServerConnection conn, int status) {
+        if (conn.chainedProxy != null && (insideTunnel(conn) || status >= 500)) return;
+        outlierResult(ex, conn, status);
+    }
+
+    /**
+     * The chained proxy {@code key} opened a tunnel for {@code ex}: its success, whatever becomes of
+     * it, TLS with the server in it included.
+     *
+     * @param proxy the route it was taken for, asked nothing: its connection is held
+     */
+    private void tunnelOpened(Exchange ex, ChainedProxy proxy, String key, ProxyStats.ClusterStats cluster, String hostAndPort) {
+        ex.tunnelStands = true;
+        OutlierDetector outliers = server.outlierDetector;
+        if (outliers == null || via != null || ex.tunnelBackend != null) return;
+        OutlierDetector.RouteGroup group = ex.outlierGroup;
+        String member = group == null ? null : group.keyOf(proxy);
+        outliers.result(key, hostAndPort, cluster.name, cluster.outlier, 200, () -> null, List.of(), group, member != null ? member : key);
+    }
+
+    /** Counts an exchange that ended without a response, as {@code status}: through a chained proxy, if it does not answer itself. */
+    private void failedResult(Exchange ex, ServerConnection conn, int status) {
+        if (conn.chainedProxy == null) {
+            outlierResult(ex, conn, status);
+            return;
+        }
+        OutlierDetector outliers = server.outlierDetector;
+        if (outliers == null || insideTunnel(conn) || conn.outlierKey == null || via != null || ex.tunnelBackend != null) return;
+        ChainedProxy matched = ex.routeMatchedOn == conn ? ex.routeMatched : null;
+        String member = ex.outlierGroup == null || matched == null ? null : ex.outlierGroup.keyOf(matched);
+        ask(ex, conn.chainedProxy, conn.outlierKey, conn.outlierCluster != null ? conn.outlierCluster : conn.cluster, conn.hostAndPort,
+                status, matched, member != null ? member : conn.outlierKey, conn.outlierKey);
+    }
+
+    private void failedBeyond(Exchange ex, ChainedProxy proxy, String hostAndPort, IOException cause) {
+        failedBeyond(ex, proxy, hostAndPort, cause, ex.attemptOutlierKey);
+    }
+
+    /**
+     * An attempt through {@code proxy} failed once that had been told of the server. An answer (a
+     * status, a SOCKS reply) says that the proxy is there: a failure to reach the server is none of
+     * the proxy's, whoever asked for that server. Anything else, a silence, a close, nonsense, may be
+     * either's: the proxy is asked.
+     */
+    private void failedBeyond(Exchange ex, ChainedProxy proxy, String hostAndPort, IOException cause, String carrierKey) {
+        if (server.outlierDetector == null || via != null || hostAndPort == null || ex.tunnelBackend != null) return;
+        if (cause instanceof Socks.Refused) return;
+        int status = connectFailureStatus(cause);
+        if (cause instanceof ChainedProxyConnectException refused && refused.status().isPresent()) {
+            if (status < 500) outlierResult(ex, proxy, hostAndPort, status, carrierKey);
+            return;
+        }
+        String key = OutlierDetector.key(proxy, hostAndPort);
+        ask(ex, proxy, key, server.stats.cluster(proxy, hostAndPort), hostAndPort, status, null, key, carrierKey != null ? carrierKey : key);
+    }
+
+    /**
+     * Has the chained proxy {@code key} asked, beside this exchange, whether it answers; if not, its
+     * failure counts as {@code status}. (What waits for that keeps nothing else of the exchange.)
+     *
+     * @param matched the route its connection was taken for, null if that is {@code key}'s own
+     * @param member its key in the group of the request's routes
+     * @param own the key its connection was made under
+     */
+    private void ask(Exchange ex, ChainedProxy proxy, String key, ProxyStats.ClusterStats cluster, String hostAndPort, int status,
+            ChainedProxy matched, String member, String own) {
+        DefaultHttpProxyServer server = this.server;
+        OutlierDetector outliers = server.outlierDetector;
+        ProxyStats.ClusterStats current = server.stats.current(cluster);
+        // (Only the routes it was given: the manager is not asked for some now.)
+        List<ChainedProxy> given = ex.routeGiven;
+        Supplier<List<ChainedProxy>> route = () -> given == null || matched == null ? given : without(matched, given, hostAndPort);
+        OutlierDetector.RouteGroup group = ex.outlierGroup;
+        int millis = ProxyChecks.limitMillis(server.getConnectTimeout());
+        outliers.checks.failed(key, millis, () -> {
+            boolean answers;
+            try {
+                answers = HealthProbes.answers(server, proxy, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis));
+            } catch (IOException | RuntimeException e) {
+                LOG.log(Level.DEBUG, "chained proxy " + key + " cannot be asked: " + e);
+                throw e;
+            }
+            current.outlier.checked(answers);
+            if (!answers) LOG.log(Level.DEBUG, "chained proxy " + key + " does not answer");
+            return answers;
+        }, (at, over) -> outliers.failed(key, hostAndPort, current.name, current.outlier, status, route, group, member, own, at, over));
+    }
+
     /**
      * Records that {@code ex}'s results on {@code conn}, a connection (a stream, a tunnel) at hand
      * that went through {@code matched} as it was made, are that route's ({@link
@@ -11764,19 +11879,23 @@ final class ClientConnection implements Runnable {
         if (matched == null) return route;
         return () -> {
             List<ChainedProxy> all = route.get();
-            if (all == null) return null;
-            // (Asked for, as the routes' own keys are, before outlier detection takes any lock.)
-            String matchedKey = OutlierDetector.key(matched, hostAndPort);
-            String matchedAddress = upstreamAddress(matched);
-            List<ChainedProxy> others = new ArrayList<>(all.size());
-            for (ChainedProxy candidate : all) {
-                if (candidate == matched) continue;
-                if (OutlierDetector.key(candidate, hostAndPort).equals(matchedKey)
-                        && matchedAddress != null && matchedAddress.equals(upstreamAddress(candidate))) continue;
-                others.add(candidate);
-            }
-            return others;
+            return all == null ? null : without(matched, all, hostAndPort);
         };
+    }
+
+    /** {@code all} but {@code matched}, and whatever is the same upstream. */
+    private static List<ChainedProxy> without(ChainedProxy matched, List<ChainedProxy> all, String hostAndPort) {
+        // (Asked for, as the routes' own keys are, before outlier detection takes any lock.)
+        String matchedKey = OutlierDetector.key(matched, hostAndPort);
+        String matchedAddress = upstreamAddress(matched);
+        List<ChainedProxy> others = new ArrayList<>(all.size());
+        for (ChainedProxy candidate : all) {
+            if (candidate == matched) continue;
+            if (OutlierDetector.key(candidate, hostAndPort).equals(matchedKey)
+                    && matchedAddress != null && matchedAddress.equals(upstreamAddress(candidate))) continue;
+            others.add(candidate);
+        }
+        return others;
     }
 
     /** {@code proxy}'s address as its upstream ({@link #addressKey}), or null if its getters throw or give none. */
@@ -12325,16 +12444,18 @@ final class ClientConnection implements Runnable {
                     String late = "the SOCKS proxy did not answer in time";
                     try {
                         if (type == ChainedProxyType.SOCKS4) {
+                            ex.proxyReached = true;
                             Socks.connect4(rawIn, rawOut, target.host(), target.port(), seen.getUsername());
                         } else {
                             Socks.connect5(rawIn, rawOut, target.host(), target.port(), seen.getUsername(),
-                                    seen.getPassword());
+                                    seen.getPassword(), () -> ex.proxyReached = true);
                         }
                         limit.kept(late);
                     } catch (IOException e) {
                         throw limit.failure(e, late);
                     }
                 }
+                tunnelOpened(ex, proxy, OutlierDetector.key(seen, hostAndPort), server.stats.cluster(seen, hostAndPort), hostAndPort);
             }
             if (type == ChainedProxyType.HTTP && mode != Mode.PLAIN) {
                 HttpRequest connectRequest = upstreamConnectRequest(ex.request, hostAndPort, seen);
@@ -12342,6 +12463,7 @@ final class ClientConnection implements Runnable {
                 stripRequestHeaders(connectRequest.headers());
                 traceUpstream(ex, connectRequest.headers());
                 HttpResponse reply;
+                ex.proxyReached = true;
                 try {
                     new HttpCodec.HttpWriter(output).writeHead(connectRequest, false);
                     // (The answer has this long in all, however its bytes come.)
@@ -12372,6 +12494,7 @@ final class ClientConnection implements Runnable {
                 if (reply.status().code() / 100 != 2) {
                     throw ChainedProxyConnectException.refused(reply.status().code(), reply.status().reasonPhrase());
                 }
+                tunnelOpened(ex, proxy, OutlierDetector.key(seen, hostAndPort), server.stats.cluster(seen, hostAndPort), hostAndPort);
                 if (server.sendProxyProtocol) {
                     writeProxyProtocolHeader(ex, rawOut, remote);
                 }
@@ -12392,6 +12515,7 @@ final class ClientConnection implements Runnable {
             member(ex, created);
             created.ownAddress = proxy == null && ex.ownAddress;
             created.outlierKey = OutlierDetector.key(seen, hostAndPort);
+            created.throughSocks = socks;
             created.outlierCluster = server.stats.cluster(seen, hostAndPort);
             created.transport = plain;
             if (proxy == null) created.chosenKey = chosenKey(ex, hostAndPort);
@@ -12735,6 +12859,7 @@ final class ClientConnection implements Runnable {
             traceUpstream(ex, connect.headers());
             HttpResponse reply;
             ex.attemptBegun = ex.limitLeft() > 0;
+            ex.proxyReached = true;
             try {
                 stream.writeRequestHead(connect, false, false);
                 reply = connectAnswer(stream, tunnelAnswerMillis(ex), server.limits);
@@ -12745,6 +12870,9 @@ final class ClientConnection implements Runnable {
             }
             if (reply.status().code() / 100 != 2) {
                 throw ChainedProxyConnectException.refused(reply.status().code(), reply.status().reasonPhrase());
+            }
+            if (proxy != null && stream.outlierKey != null) {
+                tunnelOpened(ex, proxy, stream.outlierKey, stream.outlierCluster != null ? stream.outlierCluster : stream.cluster, hostAndPort);
             }
             stream.countedAbove();
             Socket tunnel = stream.tunnelSocket();
@@ -13022,7 +13150,7 @@ final class ClientConnection implements Runnable {
     }
 
     /** Offers {@code protocols} through ALPN, as a TLS client. */
-    private static void offerAlpn(SSLSocket socket, List<String> protocols) {
+    static void offerAlpn(SSLSocket socket, List<String> protocols) {
         SSLParameters params = socket.getSSLParameters();
         params.setApplicationProtocols(protocols.toArray(String[]::new));
         socket.setSSLParameters(params);

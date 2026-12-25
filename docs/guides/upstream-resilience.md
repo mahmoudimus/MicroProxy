@@ -313,6 +313,9 @@ MicroProxy.bootstrap().withOutlierDetection(OutlierDetection.builder()
 
 When every route is ejected, requests get `503` with `UH` until one is back.
 
+**If one route is a direct connection,** such as with `withFallbackToDirect(true)`, an ejected proxy means that every request goes out
+directly. Leave outlier detection off if nothing may bypass the proxy, and the fallback too.
+
 ### Ejection time
 
 The first ejection lasts `base_ejection_time`, the second twice that, up to `max_ejection_time`. Each `interval` in service
@@ -371,14 +374,35 @@ Each is the chance, in percent, that a detection ejects. At `0` it is only count
 <details markdown>
 <summary>What counts as a failure</summary>
 
+**Of a server,** reached directly:
+
 | Result | Counts as |
 |---|---|
 | a response | its status |
-| a connection refused, timed out or failing TLS; a chained proxy that did not answer | `503` |
-| a chained proxy that refused the `CONNECT` | the status it gave |
-| a reset or close before the response head | `503` |
+| a connection refused, timed out or failing TLS; a reset or close before the response head | `503` |
 | no response head in time | `504` |
 | a tunnel that opened | `200` |
+
+**Of a chained proxy.** A client chooses the server, so what a server may have caused is not held against the proxy:
+
+| Result | Counts as |
+|---|---|
+| no connection to the proxy, by TCP, TLS or a SOCKS login | `503` |
+| a tunnel that opened; a response below `500` of an HTTP proxy, `403` and `407` included | a success |
+| any other failure: silence, a close, a reset, nonsense | nothing, if the proxy still answers when it is asked itself; else a failure |
+
+- A `5xx` of the proxy, or a SOCKS refusal, counts for nothing: the proxy is there, and says that it could not reach the server. So does
+  whatever comes through its tunnel.
+- **Asking the proxy:** on a new connection, with `OPTIONS *` and `Max-Forwards: 0`, or the SOCKS greeting, and nothing of any client. Any
+  answer will do, a refusal too. So will a close, but not of a SOCKS5 proxy, which has to answer a greeting. It has 10 seconds, or the
+  connect timeout if that is shorter. It is asked beside the request, once at a time, and the result holds for 5 seconds. The stats
+  `proxy_checks` and `proxy_checks_failed` count this.
+- **A proxy that hangs** is found some 80 seconds after the first of five requests: each waits for it up to the idle timeout, 70 seconds
+  by default, and then it is asked. A shorter `--idle-timeout` or `--connect-timeout` shortens that.
+- **A proxy that answers, but whose way out is dead, is never passed over.** Requests through it get no answer, and each waits up
+  to 70 seconds before it goes to the next proxy, for as long as that lasts. A shorter `--idle-timeout` shortens the wait. To take
+  such a proxy out, use a `ChainedProxyManager` that counts what `connectionFailed` tells.
+- The request goes on to the next proxy in any case, if it can, and `ChainedProxy.connectionFailed` is called.
 
 - Any other `5xx` ends a run of gateway failures. A status below `500` ends both runs.
 - Not counted: a name that does not resolve, and an open circuit breaker.
@@ -394,7 +418,7 @@ Each is the chance, in percent, that a detection ejects. At `0` it is only count
   timeout. The proxy then ends such an upload first, and the server is not counted.
 - To detect a server that never answers while clients give up first, use active health checks, or set a
   per-try timeout shorter than theirs. That one applies only to requests the retry policy may retry, and not to WebSockets.
-- Through a chained proxy only that proxy is counted. A server's bad certificate inside its tunnel is not its failure.
+- Through a chained proxy only that proxy is counted, never the server behind it.
 - Results of requests already under way when an upstream was ejected are not counted.
 
 </details>

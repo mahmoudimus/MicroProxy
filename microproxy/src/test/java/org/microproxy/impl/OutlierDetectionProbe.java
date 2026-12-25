@@ -57,4 +57,10 @@ public final class OutlierDetectionProbe {
     public static boolean enabled(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).outlierDetector != null;
     }
+
+    /** Has {@code proxy} count {@code times} failed connections of the chained proxy {@code via}. */
+    public static void fail(HttpProxyServer proxy, ChainedProxy via, String hostAndPort, int times) {
+        OutlierDetector outliers = ((DefaultHttpProxyServer) proxy).outlierDetector;
+        for (int i = 0; i < times; i++) outliers.result(via, hostAndPort, 503, () -> null);
+    }
 }

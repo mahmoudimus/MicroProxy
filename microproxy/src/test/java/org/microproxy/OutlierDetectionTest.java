@@ -57,12 +57,20 @@ class OutlierDetectionTest {
     private final ChainTestSupport.Proxies proxies = new ChainTestSupport.Proxies();
     private final List<HttpServer> servers = new ArrayList<>();
     private final List<HttpClient> clients = new ArrayList<>();
+    private final List<FailingProxy> failing = new ArrayList<>();
 
     @AfterEach
     void tearDown() {
         clients.forEach(HttpClient::close);
         proxies.close();
         servers.forEach(s -> s.stop(0));
+        for (FailingProxy p : failing) {
+            try {
+                p.close();
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
     }
 
     /** A server (an origin, or a stand-in for a chained HTTP proxy) answering {@code status} with {@code body}, counting requests. */
@@ -73,6 +81,11 @@ class OutlierDetectionTest {
         });
         servers.add(server);
         return server;
+    }
+
+    private FailingProxy failing(FailingProxy proxy) {
+        failing.add(proxy);
+        return proxy;
     }
 
     private static InetSocketAddress address(HttpServer server) {
@@ -104,10 +117,10 @@ class OutlierDetectionTest {
     @Test
     void anEjectionIsJudgedOnTheRequestsRoutesWithoutAskingTheManagerAgain() {
         AtomicInteger asked = new AtomicInteger();
-        HttpServer a = server(new AtomicInteger(502), new AtomicInteger(), "A");
+        FailingProxy viaA = failing(FailingProxy.socks("A"));
+        viaA.state = FailingProxy.State.REFUSES;
         HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        ChainedProxy viaA = ChainTestSupport.http(address(a));
         ChainedProxy viaB = ChainTestSupport.http(address(b));
         HttpProxyServer proxy = start(TestBootstrap.bootstrap()
                 .withChainProxyManager((request, queue, details) -> {
@@ -116,37 +129,9 @@ class OutlierDetectionTest {
                     queue.add(viaB);
                 })
                 .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(50).build()));
-        assertEquals(502, fresh(proxy, url(origin, "/")).statusCode());
+        assertEquals("B", fresh(proxy, url(origin, "/")).body());
         assertTrue(OutlierDetectionProbe.ejected(proxy, viaA, "127.0.0.1:" + origin.getAddress().getPort()));
         assertEquals(1, asked.get());
-    }
-
-    @Test
-    void aChainedProxyFarBelowItsRoutesSuccessRateIsEjected() {
-        HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        List<ChainedProxy> five = new ArrayList<>();
-        for (int i = 0; i < 5; i++) {
-            HttpServer server = server(new AtomicInteger(i == 0 ? 502 : 200), new AtomicInteger(), "P" + i);
-            five.add(ChainTestSupport.http(address(server)));
-        }
-        // The five in turns: each request's first route is the next one.
-        AtomicInteger turn = new AtomicInteger();
-        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
-                .withChainProxyManager((request, queue, details) -> {
-                    int first = turn.getAndIncrement();
-                    for (int i = 0; i < 5; i++) queue.add(five.get((first + i) % 5));
-                })
-                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(0).consecutiveGatewayFailure(0)
-                        .maxEjectionPercent(100).successRateRequestVolume(2).build()));
-        String target = url(origin, "/");
-        String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
-        for (int i = 0; i < 10; i++) fresh(proxy, target);
-        assertFalse(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort));
-        now.addAndGet(TimeUnit.SECONDS.toNanos(10));
-        // (This request's result ends the interval.)
-        fresh(proxy, target);
-        assertTrue(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort));
-        for (int i = 1; i < 5; i++) assertFalse(OutlierDetectionProbe.ejected(proxy, five.get(i), hostAndPort));
     }
 
     /**
@@ -158,15 +143,25 @@ class OutlierDetectionTest {
     void aGroupsEjectionAsksTheChainedProxiesNothingWhileAConnectionIsHeld() {
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
         AtomicInteger askedWhileHeld = new AtomicInteger();
-        List<HttpServer> upstreams = new ArrayList<>();
+        FailingProxy failing = failing(FailingProxy.socks("P0"));
+        failing.state = FailingProxy.State.REFUSES;
         List<ChainedProxy> five = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
-            HttpServer server = server(new AtomicInteger(i == 0 ? 502 : 200), new AtomicInteger(), "P" + i);
-            upstreams.add(server);
-            InetSocketAddress address = address(server);
-            five.add(() -> {
-                if (calledFrom("outlierResult")) askedWhileHeld.incrementAndGet();
-                return address;
+            InetSocketAddress address = i == 0 ? failing.getChainedProxyAddress()
+                    : address(server(new AtomicInteger(200), new AtomicInteger(), "P" + i));
+            ChainedProxyType type = i == 0 ? ChainedProxyType.SOCKS5 : ChainedProxyType.HTTP;
+            five.add(new ChainedProxyAdapter() {
+                @Override
+                public InetSocketAddress getChainedProxyAddress() {
+                    // (A response's result is counted on the connection it came on.)
+                    if (calledFrom("responseResult")) askedWhileHeld.incrementAndGet();
+                    return address;
+                }
+
+                @Override
+                public ChainedProxyType getChainedProxyType() {
+                    return type;
+                }
             });
         }
         AtomicInteger turn = new AtomicInteger();
@@ -183,7 +178,7 @@ class OutlierDetectionTest {
         now.addAndGet(TimeUnit.SECONDS.toNanos(10));
         fresh(proxy, target);
         assertTrue(OutlierDetectionProbe.ejected(proxy, five.get(0), hostAndPort));
-        assertEquals(1, value(stats, outliers(upstreams.get(0)) + "ejections_enforced_success_rate"));
+        assertEquals(1, value(stats, failing.outliers() + "ejections_enforced_success_rate"));
         assertEquals(0, askedWhileHeld.get(), "a chained proxy asked while a connection was held");
     }
 
@@ -194,18 +189,18 @@ class OutlierDetectionTest {
      */
     @Test
     void aPooledConnectionMadeThroughAnotherSpellingCountsInItsRoutesGroup() throws Exception {
-        AtomicInteger aHits = new AtomicInteger();
-        HttpServer a = server(new AtomicInteger(502), aHits, "A");
+        FailingProxy a = failing(FailingProxy.http("A"));
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
         ChainedProxy byName = ChainTestSupport.http(new InetSocketAddress(
-                java.net.InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1}), a.getAddress().getPort()));
-        ChainedProxy byNumber = ChainTestSupport.http(address(a));
+                java.net.InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1}), a.port()));
+        ChainedProxy byNumber = a;
         List<ChainedProxy> routes = new ArrayList<>(List.of(byNumber));
         for (int i = 0; i < 4; i++) {
             routes.add(ChainTestSupport.http(address(server(new AtomicInteger(200), new AtomicInteger(), "P" + i))));
         }
         AtomicInteger requests = new AtomicInteger();
         HttpProxyServer proxy = start(TestBootstrap.bootstrap().withSharedServerConnectionPool(true)
+                .withIdleConnectionTimeout(java.time.Duration.ofMillis(500)).withConnectTimeout(300)
                 .withChainProxyManager((request, queue, details) -> {
                     if (requests.getAndIncrement() == 0) {
                         queue.add(byName);
@@ -219,15 +214,20 @@ class OutlierDetectionTest {
                         .build()));
         String target = url(origin, "/");
         String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
-        // The connection made through localhost, then taken from the pool for 127.0.0.1.
-        for (int i = 0; i < 4; i++) assertEquals("A", fresh(proxy, target).body());
+        // The connection made through localhost, then taken from the pool for 127.0.0.1; it fails there once.
+        for (int i = 0; i < 2; i++) assertEquals("A", fresh(proxy, target).body());
+        a.state = FailingProxy.State.SILENT;
+        assertEquals(504, fresh(proxy, target).statusCode());
+        assertEquals(1, a.connections.get());
+        TestSupport.eventually("the check", () -> value(stats, "cluster.localhost_" + a.port()
+                + ".outlier_detection.proxy_checks_failed") == 1);
         now.addAndGet(TimeUnit.SECONDS.toNanos(10));
-        // (This request's result ends the interval.)
+        a.state = FailingProxy.State.WORKS;
+        // (This request's result ends the interval, in which one of two failed.)
         assertEquals("A", fresh(proxy, target).body());
         assertTrue(OutlierDetectionProbe.ejected(proxy, byNumber, hostAndPort));
-        assertEquals(1, value(stats, outliers(a) + "ejections_enforced_failure_percentage"));
+        assertEquals(1, value(stats, a.outliers() + "ejections_enforced_failure_percentage"));
         assertTrue(fresh(proxy, target).body().startsWith("P"), "the next request passes A over");
-        assertEquals(5, aHits.get());
     }
 
     private static boolean calledFrom(String method) {
@@ -273,146 +273,149 @@ class OutlierDetectionTest {
 
     @Test
     void aChainedProxyFailingFiveTimesInARowIsEjectedPassedOverAndBackedOff() {
-        AtomicInteger aStatus = new AtomicInteger(502);
-        AtomicInteger aHits = new AtomicInteger();
-        AtomicInteger bHits = new AtomicInteger();
-        HttpServer a = server(aStatus, aHits, "A");
-        HttpServer b = server(new AtomicInteger(200), bHits, "B");
+        FailingProxy a = failing(FailingProxy.socks("A"));
+        a.state = FailingProxy.State.REFUSES;
+        HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        ChainedProxy viaA = ChainTestSupport.http(address(a));
         HttpProxyServer proxy = start(TestBootstrap.bootstrap()
-                .withChainProxyManager(ChainTestSupport.always(viaA, ChainTestSupport.http(address(b))))
+                .withChainProxyManager(ChainTestSupport.always(a, ChainTestSupport.http(address(b))))
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
         String target = url(origin, "/");
         String hostAndPort = "127.0.0.1:" + origin.getAddress().getPort();
-        String stat = outliers(a);
-        // One client connection throughout: the connection to A it keeps is given up once A is ejected.
-        HttpClient client = client(proxy);
+        String stat = a.outliers();
 
-        // At the edge: four in a row do not eject it.
+        // At the edge: four in a row do not eject it. (Each request goes on to B.)
         for (int i = 1; i <= 4; i++) {
-            HttpResponse<String> response = TestSupport.get(client, target);
-            assertEquals(502, response.statusCode());
-            assertEquals("A", response.body());
-            assertFalse(OutlierDetectionProbe.ejected(proxy, viaA, hostAndPort), "ejected after " + i);
+            assertEquals("B", fresh(proxy, target).body());
+            assertFalse(OutlierDetectionProbe.ejected(proxy, a, hostAndPort), "ejected after " + i);
         }
         assertEquals(0, value(stats, stat + "ejections_enforced_total"));
         // The fifth does.
-        assertEquals(502, TestSupport.get(client, target).statusCode());
-        assertEquals(5, aHits.get());
-        assertTrue(OutlierDetectionProbe.ejected(proxy, viaA, hostAndPort));
+        assertEquals("B", fresh(proxy, target).body());
+        assertEquals(5, a.connections.get());
+        assertTrue(OutlierDetectionProbe.ejected(proxy, a, hostAndPort));
         assertEquals(1, value(stats, stat + "ejections_active"));
         assertEquals(1, value(stats, stat + "ejections_enforced_total"));
         assertEquals(1, value(stats, stat + "ejections_enforced_consecutive_5xx"));
         assertEquals(1, value(stats, stat + "ejections_detected_consecutive_5xx"));
         assertEquals(1, value(stats, stat + "ejections_consecutive_5xx"));
-        // A 502 is a gateway failure too: detected, but not enforced by default (Envoy's 0%).
+        // It is a gateway failure too: detected, but not enforced by default (Envoy's 0%).
         assertEquals(1, value(stats, stat + "ejections_detected_consecutive_gateway_failure"));
         assertEquals(0, value(stats, stat + "ejections_enforced_consecutive_gateway_failure"));
 
-        // Ejected, it is passed over: B takes the traffic, on the same client connection and new ones.
-        HttpResponse<String> passedOver = TestSupport.get(client, target);
-        assertEquals(200, passedOver.statusCode());
-        assertEquals("B", passedOver.body());
+        // Ejected, it is passed over.
         assertEquals("B", fresh(proxy, target).body());
-        assertEquals(5, aHits.get(), "nothing more went to A");
+        assertEquals("B", fresh(proxy, target).body());
+        assertEquals(5, a.connections.get(), "nothing more went to A");
 
         // The first ejection lasts base_ejection_time (Envoy's 30 s).
         now.addAndGet(BASE - MILLI);
-        assertEquals("B", fresh(proxy, target).body());
+        fresh(proxy, target);
+        assertEquals(5, a.connections.get());
         now.addAndGet(MILLI);
-        assertEquals("A", fresh(proxy, target).body(), "back in service once its ejection time is over");
+        fresh(proxy, target);
+        assertEquals(6, a.connections.get(), "back in service once its ejection time is over");
         assertEquals(0, value(stats, stat + "ejections_active"));
-        assertEquals(6, aHits.get());
 
         // The counts started afresh: four more (five in all since it came back) eject it again, for twice as long.
-        for (int i = 0; i < 4; i++) assertEquals(502, fresh(proxy, target).statusCode());
-        assertEquals(10, aHits.get());
-        assertTrue(OutlierDetectionProbe.ejected(proxy, viaA, hostAndPort));
+        for (int i = 0; i < 4; i++) fresh(proxy, target);
+        assertEquals(10, a.connections.get());
+        assertTrue(OutlierDetectionProbe.ejected(proxy, a, hostAndPort));
         assertEquals(2, value(stats, stat + "ejections_enforced_total"));
         now.addAndGet(BASE);
-        assertEquals("B", fresh(proxy, target).body(), "still ejected after one base time");
+        fresh(proxy, target);
         now.addAndGet(BASE - MILLI);
-        assertEquals("B", fresh(proxy, target).body(), "still ejected just short of two");
+        fresh(proxy, target);
+        assertEquals(10, a.connections.get(), "still ejected just short of two base times");
         now.addAndGet(MILLI);
-        aStatus.set(200);
+        a.state = FailingProxy.State.WORKS;
         assertEquals("A", fresh(proxy, target).body());
-        assertEquals(11, aHits.get());
+        assertEquals(11, a.connections.get());
     }
 
     @Test
     void aSuccessStartsTheCountAgain() {
-        AtomicInteger aStatus = new AtomicInteger(502);
-        AtomicInteger aHits = new AtomicInteger();
-        HttpServer a = server(aStatus, aHits, "A");
+        FailingProxy a = failing(FailingProxy.socks("A"));
+        a.state = FailingProxy.State.REFUSES;
         HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        ChainedProxy viaA = ChainTestSupport.http(address(a));
         HttpProxyServer proxy = start(TestBootstrap.bootstrap()
-                .withChainProxyManager(ChainTestSupport.always(viaA, ChainTestSupport.http(address(b))))
+                .withChainProxyManager(ChainTestSupport.always(a, ChainTestSupport.http(address(b))))
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
         String target = url(origin, "/");
-        HttpClient client = client(proxy);
-        for (int i = 0; i < 4; i++) assertEquals(502, TestSupport.get(client, target).statusCode());
-        aStatus.set(404);
-        // Any response but a 5xx resets the counts, a 4xx included.
-        assertEquals(404, TestSupport.get(client, target).statusCode());
-        aStatus.set(500);
-        for (int i = 0; i < 4; i++) assertEquals(500, TestSupport.get(client, target).statusCode());
-        assertEquals(9, aHits.get());
-        assertFalse(OutlierDetectionProbe.ejected(proxy, viaA, "127.0.0.1:" + origin.getAddress().getPort()));
-        assertEquals(0, value(stats, outliers(a) + "ejections_detected_consecutive_5xx"));
-        // A 500 is no gateway failure: it ends that count, which never got far.
-        assertEquals(0, value(stats, outliers(a) + "ejections_detected_consecutive_gateway_failure"));
-        assertEquals(500, TestSupport.get(client, target).statusCode());
-        assertEquals(1, value(stats, outliers(a) + "ejections_enforced_consecutive_5xx"));
-        assertEquals("B", TestSupport.get(client, target).body());
+        for (int i = 0; i < 4; i++) assertEquals("B", fresh(proxy, target).body());
+        a.state = FailingProxy.State.WORKS;
+        // The tunnel it opens is its success, whatever the server answers in it.
+        a.status = 500;
+        assertEquals(500, fresh(proxy, target).statusCode());
+        a.state = FailingProxy.State.REFUSES;
+        for (int i = 0; i < 4; i++) assertEquals("B", fresh(proxy, target).body());
+        assertEquals(9, a.connections.get());
+        assertFalse(OutlierDetectionProbe.ejected(proxy, a, "127.0.0.1:" + origin.getAddress().getPort()));
+        assertEquals(0, value(stats, a.outliers() + "ejections_detected_consecutive_5xx"));
+        fresh(proxy, target);
+        assertEquals(1, value(stats, a.outliers() + "ejections_enforced_consecutive_5xx"));
+    }
+
+    /** A server reached directly: any response but a 5xx starts the count again, and a 500 ends a run of gateway failures. */
+    @Test
+    void aServersResponseStartsTheCountAgain() {
+        AtomicInteger status = new AtomicInteger(502);
+        HttpServer origin = server(status, new AtomicInteger(), "origin");
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
+                .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(0).build()));
+        String target = url(origin, "/");
+        String stat = "cluster.direct.outlier_detection.";
+        for (int next : new int[] {502, 404, 500}) {
+            status.set(next);
+            for (int i = 0; i < (next == 404 ? 1 : 4); i++) assertEquals(next, fresh(proxy, target).statusCode());
+        }
+        assertEquals(0, value(stats, stat + "ejections_detected_consecutive_5xx"));
+        assertEquals(0, value(stats, stat + "ejections_detected_consecutive_gateway_failure"));
+        assertEquals(500, fresh(proxy, target).statusCode());
+        assertEquals(1, value(stats, stat + "ejections_detected_consecutive_5xx"));
+        assertEquals(0, value(stats, stat + "ejections_detected_consecutive_gateway_failure"));
     }
 
     @Test
     void maxEjectionPercentKeepsTheLastUpstreamOfTheRoute() {
-        AtomicInteger aHits = new AtomicInteger();
-        AtomicInteger bStatus = new AtomicInteger(200);
-        AtomicInteger bHits = new AtomicInteger();
-        HttpServer a = server(new AtomicInteger(503), aHits, "A");
-        HttpServer b = server(bStatus, bHits, "B");
+        FailingProxy a = failing(FailingProxy.socks("A"));
+        FailingProxy b = failing(FailingProxy.socks("B"));
+        a.state = FailingProxy.State.REFUSES;
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        ChainedProxy viaB = ChainTestSupport.http(address(b));
-        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
-                .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(address(a)), viaB))
-                .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withChainProxyManager(ChainTestSupport.always(a, b))
+                .withOutlierDetection(OutlierDetection.builder().consecutiveGatewayFailure(0).maxEjectionPercent(50).build()));
         String target = url(origin, "/");
-        for (int i = 0; i < 5; i++) assertEquals(503, fresh(proxy, target).statusCode());
-        assertEquals(1, value(stats, outliers(a) + "ejections_enforced_total"));
-
-        // Now B fails too (a 500: no gateway failure, so only consecutive_5xx detects it), but
-        // ejecting it would eject the whole route (100% > 50%).
-        bStatus.set(500);
         for (int i = 0; i < 5; i++) assertEquals("B", fresh(proxy, target).body());
-        assertFalse(OutlierDetectionProbe.ejected(proxy, viaB, "127.0.0.1:" + origin.getAddress().getPort()));
-        assertEquals(1, value(stats, outliers(b) + "ejections_detected_consecutive_5xx"));
-        assertEquals(1, value(stats, outliers(b) + "ejections_overflow"));
-        assertEquals(0, value(stats, outliers(b) + "ejections_enforced_total"));
+        assertEquals(1, value(stats, a.outliers() + "ejections_enforced_total"));
+
+        // Now B fails too, but ejecting it would eject the whole route (100% > 50%).
+        b.state = FailingProxy.State.REFUSES;
+        for (int i = 0; i < 5; i++) assertEquals(502, fresh(proxy, target).statusCode());
+        assertFalse(OutlierDetectionProbe.ejected(proxy, b, "127.0.0.1:" + origin.getAddress().getPort()));
+        assertEquals(1, value(stats, b.outliers() + "ejections_detected_consecutive_5xx"));
+        assertEquals(1, value(stats, b.outliers() + "ejections_overflow"));
+        assertEquals(0, value(stats, b.outliers() + "ejections_enforced_total"));
+        b.state = FailingProxy.State.WORKS;
         assertEquals("B", fresh(proxy, target).body(), "the last upstream keeps its traffic");
-        assertEquals(6, bHits.get());
-        assertEquals(5, aHits.get());
+        assertEquals(5, a.connections.get());
     }
 
     @Test
     void envoysDefaultPercentEjectsNoneOfTwoUnlessOneMayAlwaysBe() {
-        AtomicInteger aHits = new AtomicInteger();
-        HttpServer a = server(new AtomicInteger(500), aHits, "A");
+        FailingProxy a = failing(FailingProxy.socks("A"));
+        a.state = FailingProxy.State.REFUSES;
         HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        ChainedProxyManager route = ChainTestSupport.always(ChainTestSupport.http(address(a)),
-                ChainTestSupport.http(address(b)));
+        ChainedProxyManager route = ChainTestSupport.always(a, ChainTestSupport.http(address(b)));
         String target = url(origin, "/");
         // Envoy's 10%: one of two is 50%, over it.
         HttpProxyServer strict = start(TestBootstrap.bootstrap().withChainProxyManager(route)
-                .withOutlierDetection(OutlierDetection.defaults()));
-        for (int i = 0; i < 6; i++) assertEquals("A", fresh(strict, target).body());
-        assertEquals(1, value(stats, outliers(a) + "ejections_overflow"));
-        assertEquals(0, value(stats, outliers(a) + "ejections_enforced_total"));
+                .withOutlierDetection(OutlierDetection.builder().consecutiveGatewayFailure(0).build()));
+        for (int i = 0; i < 6; i++) assertEquals("B", fresh(strict, target).body());
+        assertEquals(6, a.connections.get(), "asked each time");
+        assertEquals(1, value(stats, a.outliers() + "ejections_overflow"));
+        assertEquals(0, value(stats, a.outliers() + "ejections_enforced_total"));
         strict.abort();
 
         // always_eject_one_host: the first of a route may go whatever the percentage.
@@ -420,10 +423,9 @@ class OutlierDetectionTest {
         HttpProxyServer lenient = proxies.start(TestBootstrap.bootstrap().withChainProxyManager(route)
                 .withOutlierDetection(OutlierDetection.builder().alwaysEjectOneHost(true).build()));
         OutlierDetectionProbe.clock(lenient, now::get);
-        aHits.set(0);
-        for (int i = 0; i < 5; i++) assertEquals("A", fresh(lenient, target).body());
-        assertEquals("B", fresh(lenient, target).body());
-        assertEquals(5, aHits.get());
+        a.connections.set(0);
+        for (int i = 0; i < 7; i++) assertEquals("B", fresh(lenient, target).body());
+        assertEquals(5, a.connections.get());
     }
 
     @Test
@@ -586,44 +588,42 @@ class OutlierDetectionTest {
 
     @Test
     void aRetryAfterTheFailureThatEjectsGoesToTheNextUpstream() {
-        AtomicInteger aHits = new AtomicInteger();
-        HttpServer a = server(new AtomicInteger(502), aHits, "A");
-        HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
+        FailingProxy a = failing(FailingProxy.socks("A"));
+        FailingProxy b = failing(FailingProxy.socks("B"));
+        a.state = FailingProxy.State.REFUSES;
+        b.status = 502;
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
-        HttpProxyServer proxy = start(TestBootstrap.bootstrap()
-                .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(address(a)),
-                        ChainTestSupport.http(address(b))))
+        HttpProxyServer proxy = start(TestBootstrap.bootstrap().withChainProxyManager(ChainTestSupport.always(a, b))
                 .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX).numRetries(1)
                         .backoff(RetryBackoff.none()).build())
                 .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
         String target = url(origin, "/");
-        // Each request tries A twice (the retry goes the same route) until A is ejected.
+        // Each request, and its retry, tries A and goes on to B, whose tunnel is no failure of B's.
+        for (int i = 0; i < 2; i++) assertEquals(502, fresh(proxy, target).statusCode());
+        assertEquals(4, a.connections.get());
+        // The fifth failure ejects A; the retry goes to B at once.
         assertEquals(502, fresh(proxy, target).statusCode());
-        assertEquals(502, fresh(proxy, target).statusCode());
-        assertEquals(4, aHits.get());
-        // The fifth failure ejects A; the retry it causes goes to B.
-        HttpResponse<String> third = fresh(proxy, target);
-        assertEquals(200, third.statusCode());
-        assertEquals("B", third.body());
-        assertEquals(5, aHits.get());
+        assertEquals(5, a.connections.get());
+        assertEquals(6, b.requests.get());
     }
 
     @Test
     void aPooledConnectionToAnEjectedProxyIsNotReused() {
         AtomicInteger aHits = new AtomicInteger();
-        HttpServer a = server(new AtomicInteger(502), aHits, "A");
+        HttpServer a = server(new AtomicInteger(200), aHits, "A");
         HttpServer b = server(new AtomicInteger(200), new AtomicInteger(), "B");
         HttpServer origin = server(new AtomicInteger(200), new AtomicInteger(), "origin");
+        ChainedProxy viaA = ChainTestSupport.http(address(a));
         HttpProxyServer proxy = start(TestBootstrap.bootstrap().withSharedServerConnectionPool(true)
-                .withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(address(a)),
-                        ChainTestSupport.http(address(b))))
-                .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(50).build()));
+                .withChainProxyManager(ChainTestSupport.always(viaA, ChainTestSupport.http(address(b))))
+                .withOutlierDetection(OutlierDetection.builder().maxEjectionPercent(100).build()));
         String target = url(origin, "/");
-        for (int i = 0; i < 5; i++) assertEquals("A", fresh(proxy, target).body());
+        assertEquals("A", fresh(proxy, target).body());
+        OutlierDetectionProbe.fail(proxy, viaA, "127.0.0.1:" + origin.getAddress().getPort(), 5);
         // The pool holds an idle connection to A, which it would lease for A's route: B's is leased instead.
         assertEquals("B", fresh(proxy, target).body());
         assertEquals("B", fresh(proxy, target).body());
-        assertEquals(5, aHits.get());
+        assertEquals(1, aHits.get());
     }
 
     @Test
