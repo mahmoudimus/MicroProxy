@@ -190,7 +190,7 @@ changes, as the certificates are.
 
 - **A client of a withdrawn CA stays connected.** The new CA counts from the next handshake on. To end open connections,
   restart the proxy.
-- The proxy does not tell the server who the client is. A filter or a script may, in a header.
+- The proxy does not tell the server what the certificate says. A filter or a script may, in a header.
 - In reverse mode, the proxy removes the headers that name a client's certificate from what clients send, before the
   filters run: `X-Forwarded-Client-Cert`, `Client-Cert`, `Client-Cert-Chain`, `X-Client-Cert...`, `X-ARR-ClientCert`,
   `SSL-Client-...` and `X-SSL-...`. It does so without `--listener-client-ca` too. A hop in front that writes them
@@ -233,6 +233,9 @@ MicroProxy.bootstrap()
 ```
 
 </div>
+
+Passwords cross this plain listener in clear text, and the proxy logs [a warning](../security.md#settings-that-weaken-a-protection).
+Add `--listener-cert` and `--listener-key` if others are on the network between, and have the balancer pass TLS through.
 
 Every connection must then start with the header. The address in it is the client from then on, in filters, logs and
 limits.
@@ -416,7 +419,10 @@ They are removed after every filter, so one that a filter added goes too. A tunn
 
 ## Share server connections between clients
 
-By default each client connection has its own connections to servers. With a shared pool, all clients use the same ones:
+By default each client connection has its own connections to servers. With a shared pool, all clients use the same ones.
+
+**Not with servers that log in the connection** and not each request, as NTLM and Negotiate do: a client would act as whoever
+logged in on it before. The proxy logs [a warning](../security.md#settings-that-weaken-a-protection).
 
 <div class="mp-tabs" markdown>
 
