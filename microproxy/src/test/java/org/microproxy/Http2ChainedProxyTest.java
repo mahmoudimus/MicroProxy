@@ -1121,17 +1121,15 @@ class Http2ChainedProxyTest {
      */
     @Test
     void eachDialOfARetriedRequestFailsToConnectOnItsOwn() throws Exception {
-        int closed;
-        try (java.net.ServerSocket s = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
-            closed = s.getLocalPort();
-        }
+        Socket refusing = TestSupport.refusingPort();
+        closeables.add(refusing);
         RecordingFilters filters = new RecordingFilters();
         HttpProxyServer proxy = proxies.start(TestBootstrap.bootstrap()
                 .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.CONNECT_FAILURE).numRetries(3)
                         .backoff(RetryBackoff.none()).build())
                 .withFiltersSource(RecordingFilters.sourceOf(filters))
                 .withStats(stats).plusActivityTracker(flows));
-        assertTrue(get(client(proxy), "http://127.0.0.1:" + closed + "/").statusCode() >= 500);
+        assertTrue(get(client(proxy), "http://127.0.0.1:" + refusing.getLocalPort() + "/").statusCode() >= 500);
         assertEquals(4, filters.events.stream().filter("proxyToServerConnectionStarted"::equals).count(),
                 filters.events.toString());
         assertEquals(4, filters.events.stream().filter("proxyToServerConnectionFailed"::equals).count(),

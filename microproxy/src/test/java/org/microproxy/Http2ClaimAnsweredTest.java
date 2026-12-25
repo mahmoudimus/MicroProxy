@@ -3,7 +3,6 @@ package org.microproxy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -52,10 +51,8 @@ class Http2ClaimAnsweredTest {
         assertEquals(0, Http2OriginsProbe.claims(proxy), "connections being made");
     }
 
-    private static int refusingPort() throws IOException {
-        try (ServerSocket s = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
-            return s.getLocalPort();
-        }
+    private int refusingPort() {
+        return closing(TestSupport.refusingPort()).getLocalPort();
     }
 
     private static String connect(int port) {

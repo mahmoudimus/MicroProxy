@@ -392,11 +392,9 @@ class RetryBudgetTest {
 
     @Test
     void aMaxRetriesBreakerOfZeroRefusesTheRetryOfAConnectFailure() throws Exception {
-        int port;
-        try (ServerSocket closed = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
-            port = closed.getLocalPort();
-        }
-        aMaxRetriesBreakerOfZeroRefusesTheRetryOf("http://127.0.0.1:" + port + "/refused",
+        Socket refusing = TestSupport.refusingPort();
+        closeables.add(refusing);
+        aMaxRetriesBreakerOfZeroRefusesTheRetryOf("http://127.0.0.1:" + refusing.getLocalPort() + "/refused",
                 RetryPolicy.builder().retryOn(RetryOn.CONNECT_FAILURE).backoff(RetryBackoff.none()).build(), 502,
                 null);
     }

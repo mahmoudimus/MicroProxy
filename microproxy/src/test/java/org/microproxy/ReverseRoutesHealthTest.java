@@ -11,7 +11,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -238,11 +238,9 @@ class ReverseRoutesHealthTest {
         Origin a = new Origin("a");
         Origin b = new Origin("b");
         Origin c = new Origin("c");
-        int closed;
-        try (ServerSocket gone = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
-            closed = gone.getLocalPort();
-        }
-        String text = "web=http://" + a.address() + "," + b.address() + "," + c.address() + ",127.0.0.1:" + closed
+        Socket refusing = TestSupport.refusingPort();
+        closeables.add(refusing);
+        String text = "web=http://" + a.address() + "," + b.address() + "," + c.address() + ",127.0.0.1:" + refusing.getLocalPort()
                 + " health_check:type=tcp,interval_ms=3600000,timeout_ms=10000";
         HttpProxyServer proxy = start(MicroProxy.bootstrap(), text);
         assertEquals("healthy healthy healthy /failed_active_hc", ClusterHealthProbe.flags(proxy, "web"));

@@ -137,12 +137,10 @@ class HealthProbesTest {
         String failure = HealthProbes.tcp(server, dial(server, s.port()), null, List.of(ascii("PONG")), in30s());
         assertTrue(failure.startsWith("the server closed the connection"), failure);
         assertNull(HealthProbes.tcp(server, dial(server, s.port()), null, List.of(), in30s()));
-        int closed;
-        try (ServerSocket gone = new ServerSocket(0, 1, TestSupport.LOOPBACK)) {
-            closed = gone.getLocalPort();
-        }
-        int port = closed;
-        assertThrows(ConnectException.class, () -> HealthProbes.tcp(server, dial(server, port), null, List.of(), in30s()));
+        Socket refusing = TestSupport.refusingPort();
+        closing.add(refusing);
+        assertThrows(ConnectException.class,
+                () -> HealthProbes.tcp(server, dial(server, refusing.getLocalPort()), null, List.of(), in30s()));
     }
 
     @Test
