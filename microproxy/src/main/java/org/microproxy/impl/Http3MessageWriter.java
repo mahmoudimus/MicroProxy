@@ -2,6 +2,7 @@ package org.microproxy.impl;
 
 import io.github.mahmoudimus.http3.HeaderField;
 import io.github.mahmoudimus.http3.Http3ErrorCode;
+import io.github.mahmoudimus.http3.Http3Exception;
 import io.github.mahmoudimus.http3.Http3FrameWriter;
 import io.github.mahmoudimus.quic.QuicStream;
 import io.github.mahmoudimus.quic.QuicStreamException;
@@ -12,6 +13,7 @@ import java.net.SocketException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import org.microproxy.FlowContext;
 import org.microproxy.frames.Http3Frame;
@@ -87,6 +89,10 @@ final class Http3MessageWriter {
 
     /** The exchange the stream carries, for the interceptor. */
     volatile FlowContext flow;
+    /** Ends the stream both ways, for a frame that the interceptor failed on: the peer is not to answer half a message. */
+    volatile Consumer<Http3Exception> onUnjudged = e -> reset(e.errorCode());
+    /** That frame's failure, until it is reported. */
+    private volatile Http3Exception unjudged;
     /** Run after each write, with {@link #lock} released: reports the bytes counted (TrackedBytes). */
     volatile Runnable afterWrite;
     /**
@@ -132,7 +138,7 @@ final class Http3MessageWriter {
                 writer.writeHeaders(endpoint.encodeFields(id, fields));
             } else {
                 Http3Frame.Headers h = new Http3Frame.Headers(Http3Frames.fields(fields));
-                write(endpoint.frames.onStream(h, endpoint.sentDirection(), endpoint.frameOrigin(), id, flow, state, response));
+                write(judged(h));
             }
             if (end) finish();
         } finally {
@@ -151,8 +157,7 @@ final class Http3MessageWriter {
             } else {
                 for (int at = off; at < off + len; at += MAX_DATA_FRAME) {
                     byte[] piece = Arrays.copyOfRange(data, at, Math.min(off + len, at + MAX_DATA_FRAME));
-                    write(endpoint.frames.onStream(new Http3Frame.Data(piece), endpoint.sentDirection(),
-                            endpoint.frameOrigin(), id, flow, state, response));
+                    write(judged(new Http3Frame.Data(piece)));
                 }
             }
             if (end) finish();
@@ -208,8 +213,24 @@ final class Http3MessageWriter {
         lock.unlock();
     }
 
-    /** Reports what the write counted, with {@link #lock} released ({@link #afterWrite}). */
+    /** What to write for {@code frame}, as the interceptor says. Without its verdict the stream fails; holds lock. */
+    private List<Http3Frame> judged(Http3Frame frame) throws IOException {
+        try {
+            return endpoint.frames.onStream(frame, endpoint.sentDirection(), endpoint.frameOrigin(), id, flow, state, response);
+        } catch (Http3Exception e) {
+            ended = true;
+            unjudged = e;
+            throw e;
+        }
+    }
+
+    /** Reports what the write counted, with {@link #lock} released ({@link #afterWrite}), and a frame without a verdict. */
     private void written() {
+        Http3Exception e = unjudged;
+        if (e != null) {
+            unjudged = null;
+            onUnjudged.accept(e);
+        }
         Runnable r = afterWrite;
         if (r != null) r.run();
     }

@@ -497,8 +497,8 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         try {
             startUp(limitNanos);
         } catch (IOException | RuntimeException | Error e) {
-            // However starting fails, an Error too (a frame interceptor's on the first SETTINGS or
-            // on the GOAWAY, a timer or thread that could not start): the connection closes, its
+            // However starting fails, an Error too (a timer or thread that could not start, or the
+            // memory for the GOAWAY): the connection closes, its
             // carrier and its timers with it. What fails meanwhile is kept with the failure; an
             // Error, the GOAWAY's, is thrown in its place, with it.
             Throwable failure = e;
@@ -780,7 +780,15 @@ final class Http2UpstreamConnection extends Http2Endpoint {
             case Frame.Data d -> {
                 int id = d.streamId();
                 int wire = d.flowControlledLength();
-                for (Http2Frame f : received(Http2Frames.toPublic(d))) {
+                List<Http2Frame> acted;
+                try {
+                    acted = received(Http2Frames.toPublic(d));
+                } catch (Http2Exception e) {
+                    // (The connection's window goes back, for its other streams.)
+                    onData(id, wire, EMPTY, false);
+                    throw e;
+                }
+                for (Http2Frame f : acted) {
                     if (f instanceof Http2Frame.Data x) {
                         onData(id, wire, x.data(), x.endStream());
                         wire = 0;
@@ -1121,6 +1129,11 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         if (neverOpened(id)) throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, frame + " on idle stream " + id);
         StreamState s = streams.get(id);
         return s == null || s.reset ? null : s;
+    }
+
+    @Override
+    void unjudged(Http2Exception e) {
+        resetStream(e.streamId(), e.errorCode(), e);
     }
 
     /** Resets stream {@code id} for a stream error in what the server sent, failing its exchange. */
@@ -2060,7 +2073,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /** Sends a keepalive PING; a failed write closes the connection ({@link #writeFailed}). */
     private void sendPing(long data) {
-        if (frames != null) sent(null, new Http2Frame.Ping(false, data));
+        if (frames != null) sentAnyway(null, new Http2Frame.Ping(false, data));
         try {
             write(null, () -> writer.writePing(false, data), true);
         } catch (IOException e) {

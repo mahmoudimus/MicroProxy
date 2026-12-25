@@ -127,7 +127,7 @@ bootstrap.withUdpInterceptor((msg, ctx) ->
 | Hook | When |
 |---|---|
 | `udpStart(ctx)` | the flow is open |
-| `udpMessage(msg, ctx)` | for each datagram, both ways. Return the payload to send, or `null` to drop it. |
+| `udpMessage(msg, ctx)` | for each datagram, both ways. Return the payload to send, or `null` to drop it. If it or `udpStart` throws, [the flow is ended](filters.md#when-a-hook-fails). |
 | `udpEnd(ctx)` | the flow has ended |
 
 `ctx.send(fromClient, bytes)` adds a datagram, as if that side had sent it. Scripts use

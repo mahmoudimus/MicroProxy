@@ -65,19 +65,17 @@ class HookStatsTest {
                 assertEquals(200, ChainTestSupport.status(ChainTestSupport.connect(s, "127.0.0.1:" + echo.port())));
                 TcpInterceptorTest.send(s, "hello secret");
                 assertEquals("echo: hello public", TcpInterceptorTest.line(s));
-                // A hook that throws passes the bytes on
-                TcpInterceptorTest.send(s, "boom");
-                assertEquals("echo: boom", TcpInterceptorTest.line(s));
                 TcpInterceptorTest.send(s, "drop this");
                 awaitValue(r, "hooks.tcp.drops", 1);
-                s.shutdownOutput();
-                s.getInputStream().readAllBytes();
+                // A hook that throws ends the tunnel, and nothing is sent.
+                TcpInterceptorTest.send(s, "boom");
+                assertEquals("", TcpInterceptorTest.line(s));
             }
             awaitValue(r, "tunnel.active", 0);
             assertEquals(1, value(r, "tunnel.h1_connect.total"));
-            // The client's three messages and the server's two answers
-            assertEquals(5, value(r, "hooks.tcp.invocations"));
-            assertEquals(5, value(r, "hooks.tcp.latency_us"));
+            // The client's three messages and the server's answer
+            assertEquals(4, value(r, "hooks.tcp.invocations"));
+            assertEquals(4, value(r, "hooks.tcp.latency_us"));
             assertEquals(1, value(r, "hooks.tcp.drops"));
             assertEquals(1, value(r, "hooks.tcp.errors"));
             assertEquals(1, value(r, "hooks.tcp.rewrites"));
@@ -110,7 +108,7 @@ class HookStatsTest {
         assertEquals(value(r, "hooks.frame_interceptor.invocations"), value(r, "hooks.frame_interceptor.latency_us"));
         assertEquals(1, value(r, "hooks.frame_interceptor.drops"));
         assertEquals(0, value(r, "hooks.frame_interceptor.rewrites"));
-        assertEquals(0, value(r, "hooks.frame_interceptor.errors"));
+        assertEquals(1, value(r, "hooks.frame_interceptor.errors"), "a PING may only be watched: it was answered");
     }
 
     @Test

@@ -435,7 +435,8 @@ class MaxStreamDurationSendingTest {
 
     /**
      * A frame interceptor takes the head of the request past its limit, or fails with an {@code Error}, once the
-     * stream has its id: the server hears nothing of a stream it never saw, which would end the connection.
+     * stream has its id: the server hears nothing of a stream it never saw, which would end the connection. A
+     * request that the interceptor failed on is answered {@code 502}: it never went to the server.
      */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -462,7 +463,8 @@ class MaxStreamDurationSendingTest {
         TestSupport.write(limited.getOutputStream(), "GET / HTTP/1.1\r\nHost: localhost\r\n"
                 + limited(fails ? 20_000 : 500) + "\r\n");
         if (fails) {
-            assertEquals(-1, limited.getInputStream().read());
+            assertEquals(502, RawProxyClient.read(limited.getInputStream(), false).status());
+            assertEquals(1, heads.get(), "the server saw the other request alone");
         } else {
             assertEnds(limited);
         }

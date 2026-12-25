@@ -27,8 +27,11 @@ MicroProxy.bootstrap()
 - **It is called from many threads at once**, so it must be thread-safe.
 - **Changing a body's length** needs care. If its HEADERS declare `content-length`, fix or remove that field too, or the
   proxy resets the stream as malformed.
-- **A result that breaks a rule** is rejected as a whole. The original frame goes on, and a warning is logged. The same
-  happens if your code throws.
+- **A result that breaks a rule** is rejected as a whole, and then the frame does not go on. The stream of `DATA` or
+  `HEADERS` is reset, and a client's connection is closed for its `SETTINGS`. The same happens if your code throws.
+- **A connection to a server is never closed for it**, as other clients may share it. `PING`, `WINDOW_UPDATE`, `RST_STREAM`,
+  `GOAWAY` and a server connection's `SETTINGS` go on as they are.
+- [`withHookFailureModeAllow(true)`](filters.md#when-a-hook-fails) passes every frame on instead.
 
 ### Pick a direction
 

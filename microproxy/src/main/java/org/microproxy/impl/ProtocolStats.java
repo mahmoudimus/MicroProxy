@@ -560,6 +560,7 @@ final class ProtocolStats {
         final Counter messagesRx;
         final Counter messagesTx;
         final Counter deflateBytesSaved;
+        final Counter unjudged;
         private final AtomicReferenceArray<Counter> closeCodes = new AtomicReferenceArray<>(LAST_CODE - FIRST_CODE + 2);
 
         WebSocketStats(StatsRegistry registry) {
@@ -572,6 +573,8 @@ final class ProtocolStats {
             messagesTx = registry.counter("websocket.messages_tx", "Messages the message hook returned and the proxy sent");
             deflateBytesSaved = registry.counter("websocket.deflate_bytes_saved",
                     "Bytes permessage-deflate saved on the frames the proxy compressed");
+            unjudged = registry.counter("websocket.unjudged",
+                    "WebSocket connections ended or refused because their frames could not be shown to a hook that judges them");
         }
 
         /** {@code close_codes.<code>}: Close frames by status code; codes outside 1000 to 1015 are {@code other}. */
@@ -632,7 +635,7 @@ final class ProtocolStats {
             String p = "hooks." + family + ".";
             enabled = registry.enabled();
             invocations = registry.counter(p + "invocations", "Hook calls");
-            errors = registry.counter(p + "errors", "Hook calls that threw");
+            errors = registry.counter(p + "errors", "Hook calls that failed: they threw, or returned what they may not");
             drops = registry.counter(p + "drops", "Hook calls that dropped what they were given");
             rewrites = registry.counter(p + "rewrites", "Hook calls that replaced what they were given, or answered for the server");
             latencyUs = registry.histogram(p + "latency_us", "Microseconds hook calls took", Histogram.microsecondBounds());

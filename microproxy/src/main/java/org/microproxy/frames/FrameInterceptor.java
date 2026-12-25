@@ -91,9 +91,14 @@ package org.microproxy.frames;
  *       relayed from one side to the other: add them on the side they should reach.
  * </ul>
  *
- * <p>A result that breaks these rules is rejected as a whole: it is logged as a warning, and the
- * intercepted frame goes on unchanged, without the added frames. So does a frame whose interceptor
- * throws. Without an interceptor, frames cost nothing extra.
+ * <p>A result that breaks these rules is rejected as a whole, and a rejected result is no verdict, nor
+ * is an exception. Without one, a frame does not go on: the stream of DATA or HEADERS is reset
+ * (INTERNAL_ERROR), a client's connection is closed for its SETTINGS, and a PRIORITY or extension frame
+ * is left out. A connection to a server, which other clients may share, is never closed for it.
+ * SETTINGS ACK, PING, WINDOW_UPDATE, RST_STREAM and GOAWAY go on as they are, and so do SETTINGS of a
+ * connection to a server. With {@link
+ * org.microproxy.HttpProxyServerBootstrap#withHookFailureModeAllow} every frame goes on unchanged.
+ * Without an interceptor, frames cost nothing extra.
  *
  * <p>HTTP/3 follows the same rules, live and in an {@link Http3FramePipeline}, which describes the
  * differences.

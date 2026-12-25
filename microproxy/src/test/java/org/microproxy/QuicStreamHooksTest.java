@@ -426,15 +426,105 @@ class QuicStreamHooksTest {
         assertEquals(List.of("true a QUIC host", "true a QUIC host"), decisions);
     }
 
-    /** A hook that throws passes the data on unchanged, and the stream goes on. */
+    /** A hook that throws passes the data on unchanged, and the stream goes on, if that is asked for. */
     @Test
-    void aThrowingHookPassesTheDataOn() throws Exception {
+    void withTheFailureModeThatAllowsItAThrowingHookPassesTheDataOn() throws Exception {
         QuicEchoOrigin origin = origin(ALPN);
-        proxy = transparent(origin).withQuicInterceptor((m, s) -> {
+        proxy = transparent(origin).withHookFailureModeAllow(true).withQuicInterceptor((m, s) -> {
             throw new IllegalStateException("broken hook");
         }).start();
         QuicConnection c = connect(proxyCa.getCertificate(), ALPN);
         assertEquals("unchanged", exchange(c, "echo\nunchanged"));
+    }
+
+    /** A hook that throws resets the stream, and the connection goes on; for a datagram, or as it starts, it ends. */
+    @Test
+    void aThrowingHookPassesNothingOn() throws Exception {
+        QuicEchoOrigin origin = origin(ALPN);
+        java.util.concurrent.atomic.AtomicBoolean start = new java.util.concurrent.atomic.AtomicBoolean();
+        proxy = transparent(origin).withQuicInterceptor(new QuicInterceptor() {
+            @Override
+            public void quicStart(QuicContext ctx) {
+                if (start.get()) throw new IllegalStateException("broken hook");
+            }
+
+            @Override
+            public byte[] streamData(QuicStreamMessage m, QuicStreamContext s) {
+                if (m.fromClient() && m.text().contains("FORBIDDEN")) throw new StackOverflowError();
+                return m.data();
+            }
+
+            @Override
+            public byte[] datagram(QuicDatagram d, QuicContext ctx) {
+                throw new IllegalStateException("broken hook");
+            }
+        }).start();
+        QuicConnection c = connect(proxyCa.getCertificate(), ALPN);
+        QuicStreamException e = org.junit.jupiter.api.Assertions.assertThrows(QuicStreamException.class,
+                () -> exchange(c, "echo\nFORBIDDEN"));
+        assertEquals(org.microproxy.quic.QuicFraming.DEFAULT_ERROR_CODE, e.errorCode());
+        assertEquals("fine", exchange(c, "echo\nfine"));
+        c.sendDatagram(utf8("any"));
+        TestSupport.eventually("the connection to end", () -> !c.isOpen());
+        assertEquals(org.microproxy.quic.QuicFraming.DEFAULT_ERROR_CODE, c.closeReason().code());
+        start.set(true);
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> exchange(connect(proxyCa.getCertificate(), ALPN), "echo\nfine"));
+    }
+
+    /** A stream that no hook could be prepared for is reset, and the next is not. */
+    @Test
+    void aStreamWhoseOpeningTheHookFailsOnIsReset() throws Exception {
+        QuicEchoOrigin origin = origin(ALPN);
+        java.util.concurrent.atomic.AtomicInteger opened = new java.util.concurrent.atomic.AtomicInteger();
+        proxy = transparent(origin).withQuicInterceptor(new QuicInterceptor() {
+            @Override
+            public void streamOpened(QuicStreamContext s) {
+                if (opened.incrementAndGet() == 1) throw new IllegalStateException("broken hook");
+            }
+
+            @Override
+            public byte[] streamData(QuicStreamMessage m, QuicStreamContext s) {
+                return m.data();
+            }
+        }).start();
+        QuicConnection c = connect(proxyCa.getCertificate(), ALPN);
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class, () -> exchange(c, "echo\nFORBIDDEN"));
+        assertEquals("fine", exchange(c, "echo\nfine"));
+    }
+
+    /** A filter that cannot say whether to intercept leaves the flow neither intercepted nor relayed unseen. */
+    @Test
+    void aFlowThatNoFilterCouldDecideOnIsDropped() throws Exception {
+        QuicEchoOrigin origin = origin(ALPN);
+        List<String> verdicts = new CopyOnWriteArrayList<>();
+        proxy = transparent(origin).plusActivityTracker(new ActivityTracker() {
+            @Override
+            public void transparentQuicFlowDecided(FlowContext flow, ClientHello hello, boolean intercepted, String reason) {
+                verdicts.add(flow.responseCodeDetails().orElse(""));
+            }
+        }).withQuicInterceptor((m, s) -> m.data()).withFiltersSource((request, flow) -> new HttpFilters() {
+            @Override
+            public boolean proxyToServerAllowMitm(ClientHello hello) {
+                throw new IllegalStateException("broken hook");
+            }
+        }).start();
+        ClientConfig config = ClientConfig.builder(TlsConfig.builder().alpnProtocols(ALPN).serverName(HOST)
+                .trustManager(H3TestClient.trusting(originCa.getCertificate())).build()).build();
+        QuicClient client = QuicClient.create(config);
+        closeables.add(client);
+        // (Nobody answers: the decision, not the timeout, is what is looked at.)
+        Thread connecting = Thread.ofVirtual().start(() -> {
+            try {
+                client.connect(quicAddress(), HOST, Duration.ofSeconds(20));
+            } catch (IOException expected) {
+                // the test is over
+            }
+        });
+        TestSupport.eventually("a decision", () -> !verdicts.isEmpty());
+        assertEquals("quic_dropped", verdicts.getFirst(), "relayed, it would be a tunnel that no hook sees");
+        assertEquals("false the decision failed", decisions.getFirst());
+        connecting.interrupt();
     }
 
     /** A large transfer goes through within flow control, without the proxy holding it. */

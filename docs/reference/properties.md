@@ -49,6 +49,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `keep_host_header` | in reverse mode, keep the client's `Host` | `false` |
 | `normalize_path` | remove dot segments from request paths (RFC 3986; `/a/../b` is `/b`) before the health check, routing, authentication, filters and scripts see them (see [Path normalization](../guides/reverse-proxy.md#path-normalization)) | `false` |
 | `merge_slashes` | merge runs of slashes in request paths (`//a//b` is `/a/b`) | `false` |
+| `hook_failure_mode_allow` | pass on traffic unjudged when the hook that is to judge it fails (unsafe; [When a hook fails](../guides/filters.md#when-a-hook-fails)) | `false` |
 | `path_with_escaped_slashes_action` | for request paths holding `%2F` or `%5C`: `keep`, `reject` (`400`), `redirect` (`307` to the unescaped path) or `unescape` (and forward); Envoy's names (`keep_unchanged`, `reject_request`, `unescape_and_redirect`, `unescape_and_forward`) work too | `keep` |
 | `tunnel_port` | with `mode=relay` (required unless `tunnel_same_listener`), the port agents connect on (`0` = any free port) | none: a relay does not start without it or `tunnel_same_listener` |
 | `tunnel_path` | with `mode=relay`, the path agents upgrade at | `/.well-known/microproxy-tunnel` |

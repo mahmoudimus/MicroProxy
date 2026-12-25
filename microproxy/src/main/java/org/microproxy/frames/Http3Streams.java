@@ -40,6 +40,7 @@ final class Http3Streams {
     }
 
     private final FrameInterceptor interceptor;
+    private final boolean failureModeAllow;
     private final FrameDirection direction;
     private final long connectionId;
     private final InetSocketAddress clientAddress;
@@ -54,7 +55,8 @@ final class Http3Streams {
 
     Http3Streams(FrameInterceptor interceptor, FrameDirection direction, long connectionId, InetSocketAddress clientAddress,
             String server, long qpackMaxTableCapacity, int qpackBlockedStreams, int maxFramePayloadSize,
-            long maxFieldSectionSize) {
+            long maxFieldSectionSize, boolean failureModeAllow) {
+        this.failureModeAllow = failureModeAllow;
         this.interceptor = interceptor;
         this.direction = direction;
         this.connectionId = connectionId;
@@ -221,7 +223,7 @@ final class Http3Streams {
 
     /**
      * What to write for {@code frame}: what the interceptor returned and added, if it follows the
-     * rules, else the frame itself. {@code state} is where the message stands as written (null on
+     * rules, else what {@link #unjudged} says. {@code state} is where the message stands as written (null on
      * the control stream), moved on past what is returned.
      */
     private List<Http3Frame> intercept(Http3Frame frame, long streamId, State[] state) throws Http3Exception {
@@ -229,10 +231,8 @@ final class Http3Streams {
         HttpFrame result;
         try {
             result = interceptor.intercept(frame, direction, ctx);
-        } catch (RuntimeException e) {
-            LOG.log(Level.WARNING, "frame interceptor failed on HTTP/3 " + frame.typeName() + " on stream " + streamId
-                    + "; passing the frame on unchanged", e);
-            return original(frame, streamId, state);
+        } catch (Throwable e) {
+            return unjudged(frame, streamId, state, "failed", e);
         } finally {
             ctx.done = true;
         }
@@ -241,13 +241,28 @@ final class Http3Streams {
         emitted.addAll(ctx.sent);
         String problem = check(frame, emitted, state);
         if (problem != null) {
-            LOG.log(Level.WARNING, "frame interceptor result rejected for HTTP/3 " + frame.typeName() + " on stream " + streamId
-                    + ": " + problem + "; passing the frame on unchanged");
-            return original(frame, streamId, state);
+            return unjudged(frame, streamId, state, "result rejected: " + problem, null);
         }
         List<Http3Frame> out = new ArrayList<>(emitted.size());
         for (HttpFrame f : emitted) out.add((Http3Frame) f);
         return out;
+    }
+
+    /**
+     * What to write when the interceptor gave no verdict: frames it may only watch as they came, an
+     * extension frame not at all, and anything else fails the stream, unless it is to pass.
+     */
+    private List<Http3Frame> unjudged(Http3Frame frame, long streamId, State[] state, String why, Throwable e)
+            throws Http3Exception {
+        LOG.log(Level.WARNING, "frame interceptor " + why + " on HTTP/3 " + frame.typeName() + " on stream " + streamId, e);
+        if (frame instanceof Http3Frame.Unknown && !failureModeAllow) return List.of();
+        boolean judged = frame instanceof Http3Frame.Data || frame instanceof Http3Frame.Headers
+                || frame instanceof Http3Frame.Settings;
+        List<Http3Frame> original = original(frame, streamId, state);
+        if (judged && !failureModeAllow) {
+            throw Http3Exception.streamError(streamId, Http3ErrorCode.H3_INTERNAL_ERROR, "the frame interceptor " + why);
+        }
+        return original;
     }
 
     /** The frame alone, if it still fits what was written. */

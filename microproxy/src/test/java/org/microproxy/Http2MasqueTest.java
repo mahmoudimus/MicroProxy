@@ -817,6 +817,46 @@ class Http2MasqueTest {
         assertTrue(udp.received.containsAll(List.of("SHOUT", "INJECT", "injected")), udp.received.toString());
     }
 
+    /** A hook that throws ends the flow, over HTTP/2 and HTTP/1.1, and nothing is sent. */
+    @Test
+    void aThrowingHookEndsTheFlow() throws Exception {
+        Http3MasqueTest.UdpEcho udp = echo();
+        AtomicInteger ended = new AtomicInteger();
+        proxy = h2c().withUdpInterceptor(new UdpInterceptor() {
+            @Override
+            public byte[] udpMessage(UdpMessage message, UdpContext context) {
+                if (message.text().contains("FORBIDDEN")) throw new IllegalStateException("broken hook");
+                return message.data();
+            }
+
+            @Override
+            public void udpEnd(UdpContext context) {
+                ended.incrementAndGet();
+            }
+        }).start();
+        H2StreamClient client = client();
+        H2StreamClient.Stream flow = flow(client, udp);
+        flow.sendDatagramCapsule(utf8("fine"));
+        assertEquals("fine", next(flow));
+        flow.sendDatagramCapsule(utf8("FORBIDDEN"));
+        eventually("the flow to end", () -> ended.get() == 1);
+        assertEquals(200, flow(client, udp).status(), "the connection goes on");
+        try (Socket s = http11Flow(udp)) {
+            // (A DATAGRAM capsule: its type, its length, context ID 0 and the payload.)
+            byte[] payload = utf8("FORBIDDEN");
+            s.getOutputStream().write(new byte[] {0, (byte) (payload.length + 1), 0});
+            s.getOutputStream().write(payload);
+            eventually("the flow to end", () -> ended.get() == 2);
+            s.setSoTimeout(20_000);
+            try {
+                assertEquals(-1, s.getInputStream().read(), "the connection ends with its flow");
+            } catch (java.net.SocketException reset) {
+                // (Or it is reset.)
+            }
+        }
+        assertEquals(List.of("fine"), udp.received);
+    }
+
     @Test
     void datagramsAndCapsulesAreCountedWhenTheFlowEnds() throws Exception {
         Http3MasqueTest.UdpEcho udp = echo();

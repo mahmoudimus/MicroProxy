@@ -8,7 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.mahmoudimus.http2.ErrorCode;
 import io.github.mahmoudimus.http2.FlowController;
+import io.github.mahmoudimus.http2.Http2Exception;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,9 +41,9 @@ class Http2FramesTest {
 
     /** An endpoint whose interceptor is {@code behaviour}. */
     private static final class Endpoint extends Http2Endpoint {
-        Endpoint(FrameInterceptor interceptor) {
+        Endpoint(FrameInterceptor interceptor, boolean failureModeAllow) {
             super(new DefaultHttpProxyServer((DefaultHttpProxyServerBootstrap) TestBootstrap.bootstrap().withPort(0)
-                    .withFrameInterceptor(interceptor)), "[test] ", new FlowController(),
+                    .withFrameInterceptor(interceptor).withHookFailureModeAllow(failureModeAllow)), "[test] ", new FlowController(),
                     new ProtocolStats.Http2Stats(org.microproxy.stats.StatsRegistry.NOOP, "downstream"));
         }
 
@@ -52,6 +54,9 @@ class Http2FramesTest {
 
         @Override
         void writeFailed() {}
+
+        @Override
+        void unjudged(Http2Exception e) {}
 
         @Override
         FrameDirection receivedDirection() {
@@ -90,11 +95,34 @@ class Http2FramesTest {
     }
 
     private final AtomicReference<FrameInterceptor> behaviour = new AtomicReference<>((f, d, c) -> f);
-    private final Endpoint endpoint = new Endpoint((f, d, c) -> behaviour.get().intercept(f, d, c));
+    private final Endpoint endpoint = new Endpoint((f, d, c) -> behaviour.get().intercept(f, d, c), false);
+    /** One that lets frames pass which the interceptor has no verdict on. */
+    private final Endpoint allowing = new Endpoint((f, d, c) -> behaviour.get().intercept(f, d, c), true);
 
     private List<Http2Frame> run(Http2Frame frame, FrameDirection direction, FrameInterceptor interceptor) {
+        return run(endpoint, frame, direction, interceptor);
+    }
+
+    private List<Http2Frame> run(Endpoint endpoint, Http2Frame frame, FrameDirection direction, FrameInterceptor interceptor) {
         behaviour.set(interceptor);
-        return endpoint.frames.intercept(frame, direction, null);
+        try {
+            return endpoint.frames.intercept(frame, direction, null);
+        } catch (Http2Exception e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** What becomes of a frame without a verdict: {@code "stream"} and {@code "connection"} errors, or the frames left. */
+    private Object unjudged(Http2Frame frame, FrameDirection direction, FrameInterceptor interceptor) {
+        try {
+            return run(frame, direction, interceptor);
+        } catch (java.io.UncheckedIOException e) {
+            Http2Exception error = (Http2Exception) e.getCause();
+            assertEquals(ErrorCode.INTERNAL_ERROR, error.errorCode());
+            assertTrue(HookFailures.causedBy(error), "not the server's fault");
+            assertEquals(error.isConnectionError() ? 0 : frame.streamId(), error.streamId());
+            return error.isConnectionError() ? "connection" : "stream";
+        }
     }
 
     private static List<Field> request() {
@@ -108,7 +136,7 @@ class Http2FramesTest {
 
     @Test
     void withoutAnInterceptorThereIsNoHook() {
-        Endpoint plain = new Endpoint(null);
+        Endpoint plain = new Endpoint(null, false);
         assertNull(plain.frames);
         assertNotNull(endpoint.frames);
     }
@@ -183,9 +211,14 @@ class Http2FramesTest {
         assertEquals(List.of(), run(ext, IN, (f, d, c) -> null));
     }
 
-    /** Results that break a rule: the original goes on alone. */
+    /**
+     * Results that break a rule are no verdict: DATA and HEADERS fail their stream, a client's SETTINGS
+     * the connection, PRIORITY is left out, and what may only be watched, or ends things anyway, goes on,
+     * as do the SETTINGS of a connection to a server, which other clients may share. With the failure
+     * mode that allows it, the original goes on alone.
+     */
     @Test
-    void illegalResultsAreReplacedByTheOriginal() {
+    void illegalResultsAreNoVerdict() {
         Http2Frame.Headers head = new Http2Frame.Headers(1, request(), false);
         Http2Frame.Data body = data("body", false);
         Http2Frame.Data last = data("body", true);
@@ -250,12 +283,22 @@ class Http2FramesTest {
                         (f, d, c) -> ((Http2Frame.Settings) f).withValue(Http2Frame.SETTINGS_MAX_FRAME_SIZE, 100)),
                 new Case("ENABLE_CONNECT_PROTOCOL turned on", new Http2Frame.Settings(false, Map.of()), IN,
                         (f, d, c) -> ((Http2Frame.Settings) f).withValue(Http2Frame.SETTINGS_ENABLE_CONNECT_PROTOCOL, 1)),
+                new Case("an error thrown", body, IN, (f, d, c) -> {
+                    throw new StackOverflowError();
+                }),
                 new Case("the interceptor throws", body, IN, (f, d, c) -> {
                     throw new IllegalStateException("boom");
                 })));
         for (Case c : cases) {
-            List<Http2Frame> out = run(c.frame, c.direction, c.interceptor);
-            assertEquals(List.of(c.frame), out, c.name);
+            assertEquals(List.of(c.frame), run(allowing, c.frame, c.direction, c.interceptor), c.name);
+            Object expected = switch (c.frame) {
+                case Http2Frame.Headers h -> "stream";
+                case Http2Frame.Data d -> "stream";
+                case Http2Frame.Settings s when !s.ack() && c.direction == OUT -> "connection";
+                case Http2Frame.Priority p -> List.of();
+                default -> List.of(c.frame);
+            };
+            assertEquals(expected, unjudged(c.frame, c.direction, c.interceptor), c.name);
         }
     }
 

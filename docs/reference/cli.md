@@ -79,6 +79,7 @@ See [Transparent mode](../guides/transparent-mode.md), [Reverse proxy](../guides
 | `--keep-host-header` | in reverse mode, keep the client's Host | `keep_host_header` |
 | `--normalize-path` | remove dot segments from request paths (`/a/../b` is `/b`) before the health check, routing, filters and scripts see them ([Path normalization](../guides/reverse-proxy.md#path-normalization)) | `normalize_path` |
 | `--merge-slashes` | merge runs of slashes in request paths (`//a//b` is `/a/b`) | `merge_slashes` |
+| `--hook-failure-mode-allow` | pass on WebSocket, frame, TCP, UDP and QUIC traffic unjudged when the hook that is to judge it fails, and tunnel HTTPS unseen when the decision to open it fails. Unsafe: a client can make most hooks fail ([When a hook fails](../guides/filters.md#when-a-hook-fails)) | `hook_failure_mode_allow` |
 | `--path-with-escaped-slashes <action>` | for paths with `%2F` or `%5C`: `keep` (default), `reject` (`400`), `redirect` (`307` to the unescaped path) or `unescape` (and forward) | `path_with_escaped_slashes_action` |
 | `--socks` | also serve SOCKS5 and SOCKS4(a) clients on the listener, told apart by their first byte | `socks` |
 | `--no-originate-tls` | refuse https:// requests sent without CONNECT (absolute URIs over plain HTTP, :scheme https on h2c) instead of opening TLS to the server for them, which --originate-tls (the default) does | `originate_tls=false` |

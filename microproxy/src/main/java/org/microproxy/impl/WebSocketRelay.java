@@ -30,6 +30,10 @@ import org.microproxy.simd.Simd;
  *       inflated payloads; the proxy deflates again with its own context on each hop.
  *   <li>A message longer than the limit (inflated, or while being joined) fails the connection
  *       with close code 1009 towards both peers; invalid compressed data fails it with 1002.
+ *   <li>Hooks that may change or drop judge: what they cannot judge is not passed on. A hook that
+ *       fails ends the connection with 1011, a frame too large to be shown with 1009 (unless the filters
+ *       take it without its payload), and one that RFC 6455 does not allow, which a lenient peer may read
+ *       some other way, with 1002.
  * </ul>
  *
  * <p>Joining messages, failing one that is too big with 1009, and keeping the original
@@ -44,6 +48,7 @@ final class WebSocketRelay {
     /** Close codes (RFC 6455 section 7.4.1). */
     static final int CLOSE_PROTOCOL_ERROR = 1002;
     static final int CLOSE_MESSAGE_TOO_BIG = 1009;
+    static final int CLOSE_INTERNAL_ERROR = 1011;
     /** A message buffer keeps at most this much capacity between messages. */
     private static final int KEEP = 64 * 1024;
 
@@ -69,6 +74,11 @@ final class WebSocketRelay {
     private final ProtocolStats.WebSocketStats stats;
     private final ProtocolStats.HookStats frameHooks;
     private final ProtocolStats.HookStats messageHooks;
+    /** Whether a hook may change or drop what it sees, so that nothing may pass it unseen. */
+    private final boolean judged;
+    private final boolean wholeFrames;
+    private final HookFailures failures;
+    private final org.microproxy.FlowContext flow;
 
     private Output toServer;
     private Output toClient;
@@ -85,9 +95,15 @@ final class WebSocketRelay {
      *     its payloads as they are
      * @param serverHop the parameters agreed with the server, or null
      * @param stats the proxy's stats, of WebSockets and of the frame and message hooks
+     * @param judgesFrames whether the frame hook may change or drop frames, rather than only watch
+     * @param wholeFrames whether a frame larger than {@code maxFrameBuffer} fails the connection, as the
+     *     frame hook is to judge no frame without its payload
+     * @param failures what becomes of what a hook fails on
+     * @param flow the exchange that opened the connection
      */
     WebSocketRelay(FrameHandler frames, MessageHandler messages, int maxFrameBuffer, int maxMessageSize,
-            PerMessageDeflate.Params clientHop, PerMessageDeflate.Params serverHop, ProxyStats stats) {
+            PerMessageDeflate.Params clientHop, PerMessageDeflate.Params serverHop, ProxyStats stats,
+            boolean judgesFrames, boolean wholeFrames, HookFailures failures, org.microproxy.FlowContext flow) {
         this.stats = stats.webSocket;
         this.frameHooks = stats.hooks.webSocketFrame;
         this.messageHooks = stats.hooks.webSocketMessage;
@@ -97,6 +113,10 @@ final class WebSocketRelay {
         this.maxMessageSize = maxMessageSize;
         this.clientHop = clientHop;
         this.serverHop = serverHop;
+        this.judged = judgesFrames || messages != null;
+        this.wholeFrames = wholeFrames;
+        this.failures = failures;
+        this.flow = flow;
     }
 
     /** Whether frames are joined into messages. For tests. */
@@ -160,6 +180,7 @@ final class WebSocketRelay {
                 }
                 pos += 8;
                 if (length < 0) {
+                    if (judged) throw unreadable(d, CLOSE_PROTOCOL_ERROR, "invalid frame length");
                     // Not valid WebSocket framing: stop interpreting, keep relaying bytes.
                     LOG.log(Level.DEBUG, d.logPrefix + "invalid WebSocket frame length; relaying raw bytes");
                     d.write(head, 0, pos);
@@ -178,6 +199,10 @@ final class WebSocketRelay {
             int rsv = (header[0] >> 4) & 0x7;
             int opcode = header[0] & 0x0f;
             boolean data = isData(opcode);
+            if (judged) {
+                String problem = problem(in, fin, rsv, opcode, length);
+                if (problem != null) throw unreadable(d, CLOSE_PROTOCOL_ERROR, problem);
+            }
 
             if (data && opcode != WebSocketFrame.OPCODE_CONTINUATION) {
                 if (in.active && (messages != null || in.compressed)) {
@@ -200,6 +225,7 @@ final class WebSocketRelay {
                 buffered = true;
             } else {
                 buffered = length <= maxFrameBuffer;
+                if (!buffered && wholeFrames) throw unreadable(d, CLOSE_MESSAGE_TOO_BIG, "frame too big");
             }
             if (buffered) {
                 payload = new byte[(int) length];
@@ -234,6 +260,27 @@ final class WebSocketRelay {
         }
     }
 
+    /**
+     * What RFC 6455 section 5 forbids in a frame's header, or null: opcodes and RSV bits that nothing
+     * agreed on defines, and control frames that are fragmented or too long. No hook would know what
+     * to make of them.
+     */
+    private static String problem(Inbound in, boolean fin, int rsv, int opcode, long length) {
+        boolean control = opcode >= WebSocketFrame.OPCODE_CLOSE;
+        if (opcode > (control ? WebSocketFrame.OPCODE_PONG : WebSocketFrame.OPCODE_BINARY)) return "reserved opcode";
+        // (Compression is agreed as RSV1 on a message's first frame: RFC 7692 section 6.)
+        boolean first = !control && opcode != WebSocketFrame.OPCODE_CONTINUATION;
+        if (rsv != 0 && !(rsv == RSV1 && first && in.inflate != null)) return "reserved bits";
+        return control && (!fin || length > 125) ? "invalid control frame" : null;
+    }
+
+    /** {@link #fail} for a frame that a hook was to judge and cannot be shown, counted. */
+    private IOException unreadable(Tunnel.Direction d, int code, String reason) {
+        stats.unjudged.inc();
+        HookFailures.mark(flow, "WebSocket");
+        return fail(d, code, reason);
+    }
+
     /** Counts a close frame by its status code: 1005 (none received) when it has none. */
     private void closeCode(byte[] header, byte[] payload, long length) {
         if (payload == null || length < 2) {
@@ -255,24 +302,30 @@ final class WebSocketRelay {
         return opcode <= WebSocketFrame.OPCODE_BINARY;
     }
 
-    /** The handler's verdict; a failing handler, or one returning a truncated frame of its own, forwards the frame. */
-    private WebSocketFrame handle(WebSocketFrame frame, Tunnel.Direction d) {
+    /** The handler's verdict. One that fails, or returns a truncated frame of its own, gives none. */
+    private WebSocketFrame handle(WebSocketFrame frame, Tunnel.Direction d) throws IOException {
         long start = frameHooks.start();
+        boolean returned = false;
         try {
             WebSocketFrame out = frames.frame(frame, d.fromClient);
+            returned = true;
             frameHooks.end(start);
-            frameHooks.outcome(frame, out);
             if (out != null && out != frame && out.isTruncated()) {
-                LOG.log(Level.WARNING, d.logPrefix
-                        + "WebSocket frame filter returned a truncated frame; forwarding the original");
-                return frame;
+                throw new IllegalStateException("the hook returned a truncated frame");
             }
+            frameHooks.outcome(frame, out);
             return out;
-        } catch (RuntimeException e) {
-            frameHooks.failed(start);
-            LOG.log(Level.WARNING, d.logPrefix + "WebSocket frame filter threw", e);
-            return frame;
+        } catch (Throwable e) {
+            if (returned) frameHooks.errors.inc();
+            else frameHooks.failed(start);
+            if (hookFailed(d, "WebSocket frame", e)) return frame;
+            throw fail(d, CLOSE_INTERNAL_ERROR, "internal error");
         }
+    }
+
+    /** Whether what the hook was given goes on as it came. */
+    private boolean hookFailed(Tunnel.Direction d, String hook, Throwable e) {
+        return failures.passes(LOG, d.logPrefix, hook, "closing the connection (" + CLOSE_INTERNAL_ERROR + ")", flow, e);
     }
 
     /** Sends one frame on, as it came or as the frame hook made it. */
@@ -331,9 +384,9 @@ final class WebSocketRelay {
             } else if (results.size() != 1 || results.get(0) != message) {
                 messageHooks.rewrites.inc();
             }
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             messageHooks.failed(start);
-            LOG.log(Level.WARNING, d.logPrefix + "WebSocket message filter threw", e);
+            if (!hookFailed(d, "WebSocket message", e)) throw fail(d, CLOSE_INTERNAL_ERROR, "internal error");
             results = List.of(message);
         }
         if (results != null) {
@@ -365,6 +418,15 @@ final class WebSocketRelay {
             try {
                 o.close(code, reason);
             } catch (IOException e) {
+                // that side is gone already
+            }
+        }
+        // The ends, once both have their frame: a stream of HTTP/2 or HTTP/3 that is only reset next would
+        // take the frame with it, before its peer has read it.
+        for (Output o : new Output[] {toClient, toServer}) {
+            try {
+                o.d.halfClose();
+            } catch (IOException | UnsupportedOperationException e) {
                 // that side is gone already
             }
         }
@@ -562,7 +624,7 @@ final class WebSocketRelay {
             }
         }
 
-        /** Sends a close frame. */
+        /** Sends a close frame, the last. */
         void close(int code, String reason) throws IOException {
             byte[] text = reason.getBytes(StandardCharsets.UTF_8);
             byte[] body = new byte[2 + text.length];
@@ -574,6 +636,7 @@ final class WebSocketRelay {
                 check();
                 write(true, 0, WebSocketFrame.OPCODE_CLOSE, body, 0, body.length);
                 d.flush();
+                ended = true;
             } finally {
                 lock.unlock();
             }

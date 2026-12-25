@@ -161,6 +161,22 @@ class Http3WebSocketTest {
     }
 
     @Test
+    void aFailingMessageHookClosesBothSides() throws Exception {
+        proxy = forwardProxy().withFiltersSource(HttpFilters.builder().onWebSocketMessage((m, fromClient) -> {
+            throw new IllegalStateException("broken hook");
+        }).build()).start();
+        try (WebSocketPeer.Server server = new WebSocketPeer.Server(null)) {
+            H3TestClient.Tunnel ws = client().open(webSocket(server.raw(), "/chat"));
+            assertEquals(200, ws.status);
+            WebSocketPeer peer = WebSocketPeer.client(ws.in(), ws.out(), null);
+            peer.sendText("FORBIDDEN");
+            assertEquals(1011, peer.readMessage().closeCode());
+            eventually("the server to get the close", () -> !server.received.isEmpty());
+            assertEquals(List.of("<close>"), server.texts());
+        }
+    }
+
+    @Test
     void messagesAreJoinedAndInflatedWithPermessageDeflate() throws Exception {
         List<String> seen = new CopyOnWriteArrayList<>();
         proxy = forwardProxy().withFiltersSource(HttpFilters.builder().onWebSocketMessage((m, fromClient) -> {

@@ -399,13 +399,12 @@ class QuicMessageHooksTest {
         QuicConnection c = connect(ECHO);
         QuicStream s = c.openBidirectionalStream();
         try (OutputStream out = s.getOutputStream()) {
-            out.write(utf8("one\ndrop\nask\ntwice\nlast\nunfinished"));
+            out.write(utf8("one\ndrop\nask\ntwice\nlast\n"));
         }
         List<String> lines = new ArrayList<>(List.of(new String(s.getInputStream().readAllBytes(), StandardCharsets.UTF_8)
                 .split("\n", -1)));
         assertTrue(lines.remove("answered by the proxy"), lines.toString());
-        assertEquals(List.of("one", "twice", "again", "last", "unfinished"), lines,
-                "dropped, answered, doubled, and the bytes left at the end passed on as they were");
+        assertEquals(List.of("one", "twice", "again", "last", ""), lines, "dropped, answered and doubled");
     }
 
     /**
@@ -431,17 +430,17 @@ class QuicMessageHooksTest {
         QuicConnection c = connect(ECHO);
         QuicStream s = c.openBidirectionalStream();
         try (OutputStream out = s.getOutputStream()) {
-            out.write(utf8("one\ndrop\ntwice\nboom\n"));
+            out.write(utf8("one\ndrop\ntwice\nlast\n"));
         }
-        assertEquals("one\ntwice\nagain\nboom\n", new String(s.getInputStream().readAllBytes(), StandardCharsets.UTF_8),
-                "dropped, doubled, and passed on when the hook threw");
+        assertEquals("one\ntwice\nagain\nlast\n", new String(s.getInputStream().readAllBytes(), StandardCharsets.UTF_8),
+                "dropped and doubled");
         // Four messages from the client, and the four the server echoed
         assertEquals(8, value(r, "quic.messages_rx"));
         assertEquals(8, value(r, "quic.messages_tx"));
         assertEquals(8, value(r, "hooks.quic_message.invocations"));
         assertEquals(1, value(r, "hooks.quic_message.drops"));
         assertEquals(1, value(r, "hooks.quic_message.rewrites"));
-        assertEquals(1, value(r, "hooks.quic_message.errors"));
+        assertEquals(0, value(r, "hooks.quic_message.errors"));
         assertEquals(0, value(r, "hooks.quic_stream.invocations"), "framed streams do not go through streamData");
         assertEquals(0, value(r, "quic.framing_errors"));
 
@@ -452,5 +451,18 @@ class QuicMessageHooksTest {
         assertThrows(QuicStreamException.class, () -> big.getInputStream().readAllBytes());
         awaitValue(r, "quic.framing_errors", 1);
         assertEquals(8, value(r, "quic.messages_rx"), "the hook never saw it");
+
+        // One that fails, and bytes at the end that are no message: neither goes on.
+        for (String bytes : List.of("boom\n", "unfinished")) {
+            QuicStream s2 = c.openBidirectionalStream();
+            try (OutputStream o = s2.getOutputStream()) {
+                o.write(utf8(bytes));
+            }
+            QuicStreamException e = assertThrows(QuicStreamException.class, () -> s2.getInputStream().readAllBytes());
+            assertEquals(QuicFraming.DEFAULT_ERROR_CODE, e.errorCode());
+        }
+        assertEquals(1, value(r, "hooks.quic_message.errors"));
+        assertEquals(2, value(r, "quic.framing_errors"));
+        assertEquals(8, value(r, "quic.messages_tx"), "nothing more was sent");
     }
 }

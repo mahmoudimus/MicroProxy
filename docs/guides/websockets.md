@@ -58,6 +58,8 @@ A message may be split into several frames. Unless you care about frames, use th
 - Return the message or frame, a changed copy, or `null` to drop it.
 - Each direction has a thread of its own, so a hook may be called for both at once.
 - If no filter overrides any of these, the proxy passes the bytes on unread.
+- If a hook that may change or drop throws, both sides get a close with code 1011
+  ([When a hook fails](filters.md#when-a-hook-fails)). What `webSocketFrameReceived` throws is only logged.
 
 ### Answer a message, or add one
 
@@ -105,17 +107,18 @@ LittleProxy gave raw TCP reads.
 
 | Setting | Default | What happens above it |
 |---|---|---|
-| `withMaxWebSocketFrameBufferSize` | 1 MiB | The frame hook gets the frame without its payload. Return it to let it through, or `null` to drop it. |
+| `withMaxWebSocketFrameBufferSize` | 1 MiB | The connection is closed with status 1009, if a filter may change or drop frames. One whose `takesTruncatedWebSocketFrames()` is true gets the frame without its payload, to let through or drop. |
 | `withMaxWebSocketMessageSize` | 16 MiB | The connection is closed with status 1009, message too big. |
 
 The second limit covers messages being joined and compressed frames, and stops decompression bombs. Frames out of order
-and broken compressed data close the connection with 1002.
+and broken compressed data close the connection with 1002. So do frames that RFC 6455 forbids, when a filter may change or drop:
+lengths of more than 63 bits, unknown opcodes, and bits nobody agreed on.
 
 ### permessage-deflate (RFC 7692)
 
 Compression needs no setting. If a filter may change frames or messages, the proxy decompresses what arrives and
 compresses what it sends. Other WebSocket extensions are removed from the client's offer, as the proxy could not read
-their frames.
+their frames. A server that agrees on one all the same gets the client a `502`.
 
 <details markdown>
 <summary>How compression is negotiated and applied</summary>

@@ -310,6 +310,48 @@ class Http3MasqueTest {
         assertEquals(List.of(true, true), seenAfterStart);
     }
 
+    /** A hook that throws ends the flow, as does one that could not prepare it, and nothing is sent. */
+    @Test
+    void aThrowingHookEndsTheFlow() throws Exception {
+        UdpEcho udp = echo();
+        java.util.concurrent.atomic.AtomicBoolean start = new java.util.concurrent.atomic.AtomicBoolean();
+        List<String> sent = new java.util.concurrent.CopyOnWriteArrayList<>();
+        AtomicInteger ended = new AtomicInteger();
+        proxy = forwardProxy().withUdpInterceptor(new UdpInterceptor() {
+            @Override
+            public void udpStart(UdpContext context) {
+                if (start.get()) throw new IllegalStateException("broken hook");
+            }
+
+            @Override
+            public byte[] udpMessage(UdpMessage message, UdpContext context) {
+                if (message.text().contains("FORBIDDEN")) throw new IllegalStateException("broken hook");
+                if (!message.fromClient()) sent.add(message.text());
+                return message.data();
+            }
+
+            @Override
+            public void udpEnd(UdpContext context) {
+                ended.incrementAndGet();
+            }
+        }).start();
+        H3TestClient client = client(true);
+        H3TestClient.Tunnel flow = client.open(connectUdp(wellKnown("127.0.0.1", udp.port())));
+        flow.sendDatagram(utf8("fine"));
+        assertEquals("fine", nextDatagram(flow));
+        flow.sendDatagram(utf8("FORBIDDEN"));
+        eventually("the flow to end", () -> ended.get() == 1);
+        assertEquals(List.of("fine"), sent);
+        start.set(true);
+        try {
+            client.open(connectUdp(wellKnown("127.0.0.1", udp.port()))).sendDatagram(utf8("early"));
+        } catch (java.io.IOException reset) {
+            // (Before its answer was read, or the datagram sent.)
+        }
+        eventually("the flow to end", () -> ended.get() == 2);
+        assertEquals(List.of("fine"), sent);
+    }
+
     @Test
     void theClientsResetEndsTheFlow() throws Exception {
         UdpEcho udp = echo();

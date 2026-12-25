@@ -248,6 +248,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final Http2Options http2Options;
     /** Sees every HTTP/2 frame (see {@link FrameInterceptor}); null for none, which costs nothing. */
     final FrameInterceptor frameInterceptor;
+    /** What becomes of traffic whose hook failed. */
+    final HookFailures hookFailures;
+    /** What hooks and filters that are only told of something threw, for the log. */
+    final FailureLog watcherFailures = new FailureLog();
     /** Sees the bytes of raw tunnels (see {@link TcpInterceptor}); null for none, which costs nothing. */
     final TcpInterceptor tcpInterceptor;
     /** The UDP hooks of CONNECT-UDP flows, or null. */
@@ -622,6 +626,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.http2CleartextOnly = b.http2CleartextOnly;
         this.http2Options = b.http2Options;
         this.frameInterceptor = b.frameInterceptor;
+        this.hookFailures = new HookFailures(b.hookFailureModeAllow);
+        if (hookFailures.warning() != null) LOG.log(Level.WARNING, hookFailures.warning());
         this.tcpInterceptor = b.tcpInterceptor;
         this.udpInterceptor = b.udpInterceptor;
         this.quicInterceptor = b.quicInterceptor;

@@ -74,7 +74,10 @@ class Http2FrameInterceptorTest {
     private final Handler capture = new Handler() {
         @Override
         public void publish(LogRecord r) {
-            if (r.getLevel().intValue() >= java.util.logging.Level.WARNING.intValue()) warnings.add(r.getMessage());
+            // (One warning per interval, and the others at a level below.)
+            if (r.getMessage().contains("hook failed")) {
+                warnings.add(r.getMessage() + (r.getThrown() == null ? "" : ": " + r.getThrown()));
+            }
         }
 
         @Override
@@ -87,11 +90,13 @@ class Http2FrameInterceptorTest {
     @BeforeEach
     void captureLogs() {
         framesLog.addHandler(capture);
+        framesLog.setLevel(java.util.logging.Level.FINE);
     }
 
     @AfterEach
     void tearDown() throws IOException {
         framesLog.removeHandler(capture);
+        framesLog.setLevel(null);
         if (proxy != null) proxy.abort();
         if (origin != null) origin.close();
     }
@@ -337,7 +342,7 @@ class Http2FrameInterceptorTest {
     }
 
     @Test
-    void illegalResultsAreLoggedAndTheFrameGoesOnUnchanged() throws Exception {
+    void withTheFailureModeThatAllowsItIllegalResultsAreLoggedAndTheFrameGoesOnUnchanged() throws Exception {
         behaviour = (f, d, c) -> switch (f) {
             // Moving a stream, dropping HEADERS, an invalid field name, an HTTP/3 frame, a read-only
             // frame edited, the proxy's own SETTINGS changed, a server's SETTINGS made laxer, and a
@@ -354,7 +359,8 @@ class Http2FrameInterceptorTest {
                     s.withValue(Http2Frame.SETTINGS_INITIAL_WINDOW_SIZE, 1 << 20);
             default -> f;
         };
-        start(this::echoBody);
+        origin = new H2TestOrigin(Http2UpstreamTest.originContext(), new H2TestOrigin.Options(), this::echoBody);
+        proxy = Http2UpstreamTest.mitm().withHttp2(true).withFrameInterceptor(recorder).withHookFailureModeAllow(true).start();
         try (H2TestClient c = client()) {
             assertEquals(100L, c.setting(Http2Settings.MAX_CONCURRENT_STREAMS));
             H2TestClient.Response r = post(c, 1, "still works");
@@ -365,9 +371,77 @@ class Http2FrameInterceptorTest {
         assertEquals(List.of("still works"), bodies);
         for (String expected : List.of("stream ids are read-only", "HEADERS cannot be dropped", "upper-case name",
                 "not an HTTP/2 frame", "WINDOW_UPDATE is read-only", "MAX_CONCURRENT_STREAMS is read-only",
-                "larger INITIAL_WINDOW_SIZE", "frame interceptor failed")) {
+                "larger INITIAL_WINDOW_SIZE", "interceptor bug")) {
             assertTrue(warnings.stream().anyMatch(w -> w.contains(expected)), expected + " in " + warnings);
         }
+    }
+
+    /**
+     * A frame without a verdict costs its stream, and no more: the connection to the server, which clients
+     * share, goes on with its window, and outlier detection has nothing against the server.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void aFailingInterceptorResetsTheStreamAlone(boolean throughAProxy) throws Exception {
+        java.util.concurrent.atomic.AtomicInteger failures = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<FrameDirection> failing = new java.util.concurrent.atomic.AtomicReference<>();
+        behaviour = (f, d, c) -> {
+            if (d == failing.get() && f instanceof Http2Frame.Data data && data.text().contains("FORBIDDEN")
+                    || d == failing.get() && f instanceof Http2Frame.Headers h && "FORBIDDEN".equals(h.get("x-word"))) {
+                if (failures.incrementAndGet() % 2 == 0) throw new AssertionError("boom");
+                throw new IllegalStateException("boom");
+            }
+            return f;
+        };
+        origin = new H2TestOrigin(Http2UpstreamTest.originContext(), new H2TestOrigin.Options(), s -> {
+            requests.add(s.headers);
+            String body = new String(s.readBody(), StandardCharsets.UTF_8);
+            bodies.add(body);
+            String word = value(s.headers, "x-word");
+            s.respond(200, false, "x-word", word == null ? "none" : word);
+            s.data(("echo:" + body).getBytes(StandardCharsets.UTF_8), true);
+        });
+        HttpProxyServerBootstrap bootstrap = Http2UpstreamTest.mitm();
+        HttpProxyServer next = throughAProxy ? TestBootstrap.bootstrap().withPort(0).start() : null;
+        if (throughAProxy) {
+            bootstrap.withChainProxyManager((request, queue, details) -> queue.add(ChainTestSupport.http(next.getListenAddress())));
+        }
+        proxy = bootstrap.withHttp2(true).withFrameInterceptor(recorder)
+                .withHttp2Options(Http2Options.builder().connectionWindowSize(1 << 17).initialWindowSize(1 << 16).build())
+                .withSharedServerConnectionPool(true).withPoolSharedMitmConnections(true)
+                .withOutlierDetection(OutlierDetection.builder().consecutive5xx(1).maxEjectionPercent(100).build()).start();
+        String large = "FORBIDDEN" + " ".repeat(12_000);
+        try (H2TestClient other = client(); H2TestClient c = client()) {
+            assertEquals("echo:x", post(other, 1, "x").text());
+            int id = 1;
+            int fine = 3;
+            for (FrameDirection d : FrameDirection.values()) {
+                failing.set(d);
+                // (Often enough for a window that is not given back to be used up.)
+                for (int i = 0; i < 15; i++, id += 2) {
+                    bodies.clear();
+                    c.headers(id, i % 3 == 0 ? c.request("POST", "/", "x-word", "FORBIDDEN") : c.request("POST", "/"), false);
+                    c.data(id, large.getBytes(StandardCharsets.UTF_8), true);
+                    String got;
+                    try {
+                        H2TestClient.Response r = c.response(id);
+                        assertTrue(r.status() != 200 || !r.text().contains("FORBIDDEN"), d + ": " + r.status());
+                        got = "status " + r.status();
+                    } catch (IOException reset) {
+                        got = "reset";
+                    }
+                    if (d == FrameDirection.FROM_CLIENT || d == FrameDirection.TO_SERVER) {
+                        assertTrue(bodies.stream().noneMatch(b -> b.contains("FORBIDDEN")), d + " " + got);
+                    }
+                }
+                assertEquals("echo:fine", post(c, id, "fine").text(), d.toString());
+                id += 2;
+                assertEquals("echo:fine", post(other, fine, "fine").text(), d.toString());
+                fine += 2;
+            }
+        }
+        assertEquals(1, origin.accepts.get(), "one connection to the server");
+        if (next != null) next.abort();
     }
 
     @Test
@@ -385,7 +459,7 @@ class Http2FrameInterceptorTest {
     }
 
     @Test
-    void anInterceptorThatThrowsAnErrorOnTheServersFirstSettingsLeavesNothingHeld() throws Exception {
+    void anInterceptorThatThrowsAnErrorOnTheServersFirstSettingsCostsNothing() throws Exception {
         java.util.concurrent.atomic.AtomicBoolean thrown = new java.util.concurrent.atomic.AtomicBoolean();
         behaviour = (f, d, c) -> {
             if (f instanceof Http2Frame.Settings s && !s.ack() && d == FrameDirection.FROM_SERVER
@@ -403,32 +477,26 @@ class Http2FrameInterceptorTest {
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1, all, all, all))).start();
         HttpRequest request = HttpRequest.newBuilder(URI.create(origin.url("/echo"))).timeout(Duration.ofSeconds(30))
                 .POST(HttpRequest.BodyPublishers.ofString("again")).build();
-        try {
-            HttpResponse<String> failed = Http2ProxyTest.h2Client(proxy, Http2UpstreamTest.proxyCa.clientContext())
-                    .send(request, HttpResponse.BodyHandlers.ofString());
-            assertTrue(failed.statusCode() >= 500, "status " + failed.statusCode());
-        } catch (IOException expected) {
-            // (The client's stream may be reset instead.)
-        }
+        HttpResponse<String> first = Http2ProxyTest.h2Client(proxy, Http2UpstreamTest.proxyCa.clientContext())
+                .send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, first.statusCode(), "the server's SETTINGS are only shown: other clients depend on them");
         assertTrue(thrown.get());
         TestSupport.eventually("no claim to make the connection left",
                 () -> org.microproxy.impl.Http2OriginsProbe.claims(proxy) == 0);
-        // The connection the interceptor failed on is closed, its slot given back, and its making
-        // no longer claimed: the next request makes another.
         HttpResponse<String> next = Http2ProxyTest.h2Client(proxy, Http2UpstreamTest.proxyCa.clientContext())
                 .send(request, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, next.statusCode());
         assertEquals("echo:again", next.body());
-        assertEquals(2, origin.accepts.get());
+        assertEquals(1, origin.accepts.get());
     }
 
     /**
-     * {@link #anInterceptorThatThrowsAnErrorOnTheServersFirstSettingsLeavesNothingHeld} for a
+     * {@link #anInterceptorThatThrowsAnErrorOnTheServersFirstSettingsCostsNothing} for a
      * request that makes its connection itself: an HTTP/2 server with prior knowledge behind a
      * reverse proxy, whose making the request claims.
      */
     @Test
-    void anErrorOnTheFirstSettingsOfAConnectionARequestMadeEndsItsClaim() throws Exception {
+    void anErrorOnTheFirstSettingsOfAConnectionARequestMadeCostsNothing() throws Exception {
         java.util.concurrent.atomic.AtomicBoolean thrown = new java.util.concurrent.atomic.AtomicBoolean();
         behaviour = (f, d, c) -> {
             if (f instanceof Http2Frame.Settings s && !s.ack() && d == FrameDirection.FROM_SERVER
@@ -446,17 +514,15 @@ class Http2FrameInterceptorTest {
                 .withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1, all, all, all))).start();
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + proxy.getListenAddress().getPort()
                         + "/echo")).timeout(Duration.ofSeconds(30)).POST(HttpRequest.BodyPublishers.ofString("again")).build();
-        try {
-            HttpResponse<String> failed = java.net.http.HttpClient.newHttpClient().send(request,
-                    HttpResponse.BodyHandlers.ofString());
-            assertTrue(failed.statusCode() >= 500, "status " + failed.statusCode());
-        } catch (IOException expected) {
-            // (Or the connection to the proxy closes.)
-        }
+        // (One client: another would need a connection to the server of its own.)
+        HttpClient client = HttpClient.newHttpClient();
+        HttpResponse<String> first = client.send(request,
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, first.statusCode(), "the server's SETTINGS are only shown: other clients depend on them");
         assertTrue(thrown.get());
         TestSupport.eventually("no claim to make the connection left",
                 () -> org.microproxy.impl.Http2OriginsProbe.claims(proxy) == 0);
-        HttpResponse<String> next = java.net.http.HttpClient.newHttpClient().send(request,
+        HttpResponse<String> next = client.send(request,
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(200, next.statusCode());
         assertEquals("echo:again", next.body());

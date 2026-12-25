@@ -149,6 +149,11 @@ class WebSocketFrameTest {
                     public HttpFilters filterRequest(HttpRequest req, FlowContext ctx) {
                         return new HttpFilters() {
                             @Override
+                            public boolean takesTruncatedWebSocketFrames() {
+                                return true;
+                            }
+
+                            @Override
                             public WebSocketFrame filterWebSocketFrame(WebSocketFrame frame, boolean fromClient) {
                                 if (frame.isTruncated()) return null; // too big to inspect: drop it
                                 if (!frame.isText()) return frame;

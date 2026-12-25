@@ -749,6 +749,12 @@ final class Http3StreamReader {
         }
     }
 
+    /** This endpoint cannot say what to send: the stream ends both ways, as if what arrived had been malformed. */
+    void unjudged(Http3Exception e) {
+        failWith(e);
+        resetBothWays(e.errorCode());
+    }
+
     /** The message's body, as it arrives. */
     MessageBody body() {
         return body;

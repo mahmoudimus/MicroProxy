@@ -84,8 +84,10 @@ import java.util.List;
  *
  * <p>Every connection gets {@link #quicStart} first, then its streams' and datagrams' hooks (each
  * stream's {@link #streamOpened} before its data), then either {@link #quicEnd} or {@link
- * #quicError}, never both. A hook that throws is logged; a throwing {@link #streamData}, {@link
- * #streamMessage} or {@link #datagram} passes the bytes on unchanged.
+ * #quicError}, never both. A hook that throws is logged. A throwing {@link #streamOpened}, {@link
+ * #streamData} or {@link #streamMessage} resets the stream, and a throwing {@link #quicStart} or {@link
+ * #datagram} closes the client's connection and the server's: nothing is passed on ({@link
+ * org.microproxy.HttpProxyServerBootstrap#withHookFailureModeAllow}).
  */
 @FunctionalInterface
 public interface QuicInterceptor {
@@ -126,7 +128,7 @@ public interface QuicInterceptor {
      * direction follow each other in place of {@code message}, and those of the other direction
      * (made with {@link QuicMessage#withFromClient}) are sent to the side that sent {@code
      * message}, as if the other side had answered. A hook that throws, or returns a payload the
-     * framer cannot frame, has the message passed on unchanged.
+     * framer cannot frame, resets the stream.
      *
      * @param message the message's payload, which side sent it, on which stream and when
      * @param stream the stream, and {@link QuicStreamContext#send} to add bytes as they are (not

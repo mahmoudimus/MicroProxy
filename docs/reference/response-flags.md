@@ -53,6 +53,8 @@ as it did; trackers, filters, scripts (`ctx.failure`, `ctx.response_flags`,
 | the [external authorization](../guides/external-authorization.md) check cannot carry the client's request (a control character in a header sent to the service) (`400`) | `DPE` | `ext_authz_invalid_request` |
 | the [overload manager](../guides/overload-manager.md)'s `stop_accepting_requests` refused it (`503`) | `OM` | `overload` |
 | a filter aborted the exchange (returned `null`) | `LR` | `filter_aborted` |
+| a hook that was to judge the traffic [failed](../guides/filters.md#when-a-hook-fails), and what carried it was ended | `LR` | `websocket_message_hook_failed`, `websocket_frame_hook_failed`, `tcp_hook_failed`, `udp_hook_failed`, `quic_hook_failed`, `http2_frame_hook_failed`, `http3_frame_hook_failed`, `interception_hook_failed` |
+| a WebSocket frame that no hook could be shown, as RFC 6455 forbids it | `LR` | `websocket_hook_failed` |
 | `425 Too Early` for a request in 0-RTT data | none | `too_early` |
 | [path normalization](../guides/reverse-proxy.md#path-normalization) refused the request (`400`) or redirected it (`307`) | none | `path_normalization_failed` |
 | a reverse proxy's route [answered it](../guides/reverse-proxy.md#answer-without-a-server), with a redirect or a fixed response | none | `direct_response` |

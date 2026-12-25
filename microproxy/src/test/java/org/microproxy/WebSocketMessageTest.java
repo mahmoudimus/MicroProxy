@@ -296,8 +296,8 @@ class WebSocketMessageTest {
     }
 
     @Test
-    void aThrowingMessageFilterForwardsTheMessage() throws Exception {
-        start(new HttpFilters() {
+    void withTheFailureModeThatAllowsItAThrowingMessageFilterForwardsTheMessage() throws Exception {
+        start(TestBootstrap.bootstrap().withHookFailureModeAllow(true), new HttpFilters() {
             @Override
             public WebSocketMessage filterWebSocketMessage(WebSocketMessage message, boolean fromClient) {
                 throw new IllegalStateException("boom");

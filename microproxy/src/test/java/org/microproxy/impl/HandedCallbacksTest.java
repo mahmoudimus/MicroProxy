@@ -125,6 +125,9 @@ class HandedCallbacksTest {
         }
 
         @Override
+        void unjudged(io.github.mahmoudimus.http2.Http2Exception e) {}
+
+        @Override
         String peer() {
             return "client";
         }

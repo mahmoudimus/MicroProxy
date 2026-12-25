@@ -149,6 +149,9 @@ public final class Launcher {
               --normalize-path             remove dot segments from request paths (/a/../b is /b)
                                            before routing, filters and scripts see them
               --merge-slashes              merge runs of slashes in request paths (//a//b is /a/b)
+              --hook-failure-mode-allow    pass on WebSocket, frame, TCP, UDP and QUIC traffic unjudged
+                                           when the hook that is to judge it fails (unsafe: a client
+                                           can make most hooks fail)
               --path-with-escaped-slashes <action>  for paths with %2F or %5C: keep (default),
                                            reject (400), redirect (307 to the unescaped path) or
                                            unescape (and forward)
@@ -1020,6 +1023,7 @@ public final class Launcher {
                 case "--keep-host-header" -> bootstrap.withKeepHostHeader(true);
                 case "--normalize-path" -> bootstrap.withNormalizePath(true);
                 case "--merge-slashes" -> bootstrap.withMergeSlashes(true);
+                case "--hook-failure-mode-allow" -> bootstrap.withHookFailureModeAllow(true);
                 case "--path-with-escaped-slashes" ->
                         bootstrap.withPathWithEscapedSlashesAction(PathWithEscapedSlashesAction.parse(value(queue, arg)));
                 case "--idle-timeout" -> bootstrap.withIdleConnectionTimeout(intValue(queue, arg));

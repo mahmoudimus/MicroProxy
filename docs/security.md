@@ -68,6 +68,7 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | An HTTP/1 head must arrive within 30 seconds. | `--request-head-timeout` | [Denial of service](#denial-of-service) |
 | `TRACE` gets `405`. | `--allow-trace` | [`TRACE`](#loops-trace-and-max-forwards) |
 | A request that comes back to the proxy gets `508`. | `--proxy-alias` sets the name it looks for | [Loops](#loops-trace-and-max-forwards) |
+| Traffic whose filter or script fails is not passed on. | `--hook-failure-mode-allow` | [When a hook fails](guides/filters.md#when-a-hook-fails) |
 | Clients cannot strip protected headers with `Connection`. | `--protected-headers` adds more | [Protected headers](#connection-tokens-and-protected-headers) |
 
 ### What the proxy trusts and writes down

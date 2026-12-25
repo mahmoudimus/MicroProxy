@@ -50,9 +50,10 @@ import java.util.Objects;
  *
  * <p>Header fields must pass {@link Field#validate}, and frames must keep the stream's order: a
  * request or response is HEADERS (after interim 1xx HEADERS, for a response), DATA, then optional
- * trailing HEADERS. A result that breaks a rule is logged and the original frame written instead;
- * so is a frame whose interceptor throws. If an earlier result ended the message (by adding
- * trailers) and the input goes on with DATA, the stream fails with H3_FRAME_UNEXPECTED. Input that
+ * trailing HEADERS. A result that breaks a rule, or an interceptor that throws, is logged and fails
+ * the stream with an {@code IOException}, an extension frame being left out and frames that may not
+ * be changed written as they came ({@link Builder#failureModeAllow} writes them all). If an earlier
+ * result ended the message (by adding trailers) and the input goes on with DATA, the stream fails with H3_FRAME_UNEXPECTED. Input that
  * breaks HTTP/3 fails with an {@code IOException} (the codec's {@code Http3Exception}), after the
  * frames before it were written.
  */
@@ -70,7 +71,8 @@ public final class Http3FramePipeline {
 
     private Http3FramePipeline(Builder b) {
         this.streams = new Http3Streams(b.interceptor, b.direction, b.connectionId, b.clientAddress, b.server,
-                b.qpackMaxTableCapacity, b.qpackBlockedStreams, b.maxFramePayloadSize, b.maxFieldSectionSize);
+                b.qpackMaxTableCapacity, b.qpackBlockedStreams, b.maxFramePayloadSize, b.maxFieldSectionSize,
+                b.failureModeAllow);
     }
 
     /**
@@ -113,6 +115,7 @@ public final class Http3FramePipeline {
         private int qpackBlockedStreams;
         private int maxFramePayloadSize = 64 * 1024;
         private long maxFieldSectionSize = 64 * 1024;
+        private boolean failureModeAllow;
 
         private Builder(FrameInterceptor interceptor) {
             this.interceptor = interceptor;
@@ -201,6 +204,19 @@ public final class Http3FramePipeline {
         public Builder maxFieldSectionSize(long maxFieldSectionSize) {
             if (maxFieldSectionSize < 1) throw new IllegalArgumentException("maxFieldSectionSize must be positive");
             this.maxFieldSectionSize = maxFieldSectionSize;
+            return this;
+        }
+
+        /**
+         * Writes a frame as it came when the interceptor fails on it or breaks a rule, as {@link
+         * org.microproxy.HttpProxyServerBootstrap#withHookFailureModeAllow} does for a proxy. By
+         * default (false) its stream fails, as nobody judged it.
+         *
+         * @param allow whether to let such frames through
+         * @return this builder
+         */
+        public Builder failureModeAllow(boolean allow) {
+            this.failureModeAllow = allow;
             return this;
         }
 

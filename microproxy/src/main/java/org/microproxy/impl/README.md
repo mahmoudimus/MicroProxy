@@ -528,8 +528,11 @@ With a `FrameInterceptor` (`withFrameInterceptor`), each `Http2Endpoint` gets an
 check, so frames cost nothing extra. `Http2Frames` converts between the codec's frames and the
 public `org.microproxy.frames.Http2Frame`, runs the interceptor, and checks what it returns
 against the rules `FrameInterceptor` documents (`check`), putting END_STREAM where it belongs
-(`withEndStream`); a result that breaks a rule, or a throwing interceptor, is logged and the
-original frame used.
+(`withEndStream`); a result that breaks a rule, or a throwing interceptor, is no
+verdict, and `unjudged` says what becomes of the frame: the stream of DATA and HEADERS is reset
+(`Http2Endpoint.unjudged`), a client's connection ends for its SETTINGS, and a connection to a
+server, which clients share, never does. The exception's cause is a `HookFailedException`, so that
+`ClientConnection` neither retries nor counts it against the server (`HookFailures.causedBy`).
 
 - **Received frames.** Both connections' `onFrame` count the frame against the rate limits first
   (`countReceived`, on the client side), then `intercepted` shows it to the interceptor and acts on
@@ -879,8 +882,8 @@ to the server, and implements `QuicContext` for the `QuicInterceptor` (when ther
   arrived), and returns the whole ones. Each goes through `streamMessage`; what it returns is
   framed again (`MessageFramer.frame`) and written under the direction's lock, or, for a message
   whose `fromClient` names the other direction, sent there as `QuicStreamContext.send` sends.
-  A hook that throws, or a payload that cannot be framed, passes the message on as it came. The
-  bytes kept when the source finishes are written as they are, before the FIN. When the
+  A hook that throws, a payload that cannot be framed, or bytes kept when the source finishes
+  reset the stream (`Stream.end`), unless `HookFailures` lets them pass. When the
   assembler fails (a message over `maxMessageSize`, or a framer that throws or says a length below
   1), `Stream.abort` marks both directions ended under their locks first, so that neither pump
   passes on what a peer does in answer (a server that finishes its side when its input is reset),

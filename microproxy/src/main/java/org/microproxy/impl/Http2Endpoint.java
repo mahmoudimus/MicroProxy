@@ -298,13 +298,38 @@ abstract class Http2Endpoint {
     abstract String frameServer();
 
     /** The interceptor's verdict on a frame read here; {@link #frames} must not be null. */
-    final List<Http2Frame> received(Http2Frame frame) {
+    final List<Http2Frame> received(Http2Frame frame) throws Http2Exception {
         return frames.intercept(frame, receivedDirection(), flowOf(frame.streamId()));
     }
 
     /** The interceptor's verdict on a frame about to be written for {@code s} (null: none); {@link #frames} must not be null. */
-    final List<Http2Frame> sent(Stream s, Http2Frame frame) {
+    final List<Http2Frame> sent(Stream s, Http2Frame frame) throws Http2Exception {
         return frames.intercept(frame, sentDirection(), s != null ? flowOf(s) : flowOf(frame.streamId()));
+    }
+
+    /**
+     * {@link #sent} for a frame of a stream that is open: without a verdict on it the stream is reset
+     * now, so that the peer does not answer half a message, nor whoever reads the stream wait for it.
+     */
+    private List<Http2Frame> judged(Stream s, Http2Frame frame) throws Http2Exception {
+        try {
+            return sent(s, frame);
+        } catch (Http2Exception e) {
+            unjudged(e);
+            throw e;
+        }
+    }
+
+    /** Resets the stream of {@code e}, telling its exchange. */
+    abstract void unjudged(Http2Exception e);
+
+    /** {@link #sent} for frames that go out whatever becomes of the interceptor: PING, RST_STREAM and GOAWAY. */
+    final List<Http2Frame> sentAnyway(Stream s, Http2Frame frame) {
+        try {
+            return sent(s, frame);
+        } catch (Http2Exception e) {
+            return List.of(frame);
+        }
     }
 
     /**
@@ -720,7 +745,7 @@ abstract class Http2Endpoint {
             return;
         }
         // The interceptor's frames end the stream where the original did (Http2Frames.withEndStream).
-        List<Http2Frame> out = sent(s, new Http2Frame.Headers(s.id, Http2Frames.fields(fields), endStream));
+        List<Http2Frame> out = judged(s, new Http2Frame.Headers(s.id, Http2Frames.fields(fields), endStream));
         write(s, () -> {
             if (endStream) endingStream(s);
             writeFrames(s, out);
@@ -741,7 +766,7 @@ abstract class Http2Endpoint {
             int n = Math.min(len, MAX_DATA_FRAME);
             boolean end = endStream && n == len;
             Http2Frame.Data piece = new Http2Frame.Data(s.id, Arrays.copyOfRange(data, off, off + n), end);
-            for (Http2Frame f : sent(s, piece)) {
+            for (Http2Frame f : judged(s, piece)) {
                 if (f instanceof Http2Frame.Data d) {
                     // An empty DATA frame that does not end the stream says nothing: not sent.
                     if (d.data().length > 0 || d.endStream()) writeDataFrames(s, d.data(), 0, d.data().length, d.endStream(), flush);
@@ -979,7 +1004,7 @@ abstract class Http2Endpoint {
     /** What writes RST_STREAM for stream {@code id}, once the interceptor has seen it. */
     private FrameWrite reset(Stream s, int id, ErrorCode code) {
         List<Http2Frame> out = frames == null || s != null && s.rstWritten || ofAgent(id) ? null
-                : sent(s, new Http2Frame.RstStream(id, code.code() & 0xffffffffL));
+                : sentAnyway(s, new Http2Frame.RstStream(id, code.code() & 0xffffffffL));
         return () -> {
             stats.txReset.inc();
             if (out == null) {
@@ -1118,7 +1143,7 @@ abstract class Http2Endpoint {
         byte[] debugData = debug == null || debug.isEmpty() ? EMPTY
                 : debug.substring(0, Math.min(debug.length(), 200)).getBytes(StandardCharsets.US_ASCII);
         List<Http2Frame> out = frames == null ? null
-                : sent(null, new Http2Frame.GoAway(lastStreamId, code.code() & 0xffffffffL, debugData));
+                : sentAnyway(null, new Http2Frame.GoAway(lastStreamId, code.code() & 0xffffffffL, debugData));
         handed.add(new HandedFrames.Entry(() -> {
             if (out == null) {
                 writer.writeGoAway(lastStreamId, code, debugData);

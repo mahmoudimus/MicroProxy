@@ -61,6 +61,10 @@ class Http3FrameInterceptorTest {
 
     /** A client over HTTP/3 to the proxy, and the proxy over HTTP/3 to the origin, with {@code edit} after recording. */
     private H3TestClient start(FrameInterceptor edit) throws Exception {
+        return start(edit, false);
+    }
+
+    private H3TestClient start(FrameInterceptor edit, boolean failureModeAllow) throws Exception {
         var origin = TestSupport.onSamePort(
                 () -> TestSupport.httpsOrigin(originCa.serverContext("localhost", "127.0.0.1"),
                         TestSupport.fixed(200, "over tcp")),
@@ -76,6 +80,7 @@ class Http3FrameInterceptorTest {
                 .withHttp3(true)
                 .withHttp3Upstream(true)
                 .withHttp3UpstreamHosts("localhost")
+                .withHookFailureModeAllow(failureModeAllow)
                 .withFrameInterceptor((frame, direction, ctx) -> {
                     if (frame instanceof Http3Frame h3frame) {
                         seen.add(new Seen(direction, h3frame, ctx.streamId(), ctx.flowContext() != null, ctx.server(),
@@ -145,7 +150,7 @@ class Http3FrameInterceptorTest {
     }
 
     @Test
-    void dropsAddsAndRefusesFramesByTheRules() throws Exception {
+    void withTheFailureModeThatAllowsItDropsAddsAndRefusesFramesByTheRules() throws Exception {
         FrameInterceptor edit = (frame, direction, ctx) -> switch (frame) {
             // Extension frames: added and dropped at will.
             case Http3Frame.Headers h when direction == FrameDirection.TO_CLIENT && h.get(":status") != null -> {
@@ -165,7 +170,7 @@ class Http3FrameInterceptorTest {
             case Http3Frame.Data d when direction == FrameDirection.TO_SERVER -> throw new IllegalStateException("boom");
             default -> frame;
         };
-        try (H3TestClient client = start(edit)) {
+        try (H3TestClient client = start(edit, true)) {
             assertEquals(4096, client.serverSettings().qpackMaxTableCapacity());
             assertTrue(client.serverSettings().maxFieldSectionSize() > 1);
             H3TestClient.Response r = client.post("/echo", "body".getBytes(StandardCharsets.US_ASCII));
@@ -190,5 +195,33 @@ class Http3FrameInterceptorTest {
             }
         }
         assertTrue(h3.errors().isEmpty(), h3.errors().toString());
+    }
+
+    /** A stream whose frame has no verdict is reset; the client's connection, and the shared one to the server, go on. */
+    @Test
+    void aFailingInterceptorResetsTheStreamAlone() throws Exception {
+        for (FrameDirection failing : FrameDirection.values()) {
+            FrameInterceptor edit = (frame, direction, ctx) -> {
+                if (direction == failing && frame instanceof Http3Frame.Data d && d.text().contains("FORBIDDEN")) {
+                    throw new AssertionError("boom");
+                }
+                return frame;
+            };
+            seen.clear();
+            try (H3TestClient client = start(edit)) {
+                assertEquals(200, client.post("/echo", "fine".getBytes(StandardCharsets.US_ASCII)).status());
+                try {
+                    H3TestClient.Response r = client.post("/echo", "FORBIDDEN".getBytes(StandardCharsets.US_ASCII));
+                    assertFalse(r.text().contains("FORBIDDEN"), failing + ": " + r.status());
+                } catch (java.io.IOException reset) {
+                    // (The stream's reset.)
+                }
+                assertEquals("fine", TestSupport.echoedBody(client.post("/echo", "fine".getBytes(StandardCharsets.US_ASCII)).text()));
+            }
+            assertEquals(1, seen(FrameDirection.TO_SERVER, Http3Frame.Settings.class).size(), failing + ": one connection to the server");
+            proxy.abort();
+            h3.close();
+            tcp.stop(0);
+        }
     }
 }

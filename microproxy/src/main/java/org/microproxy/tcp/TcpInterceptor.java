@@ -35,8 +35,9 @@ package org.microproxy.tcp;
  * that direction down.
  *
  * <p>Every tunnel gets {@link #tcpStart} first, then its messages and half-closes, then either
- * {@link #tcpEnd} or {@link #tcpError}, never both. A hook that throws is logged; a throwing
- * {@link #tcpMessage} passes the message on unchanged.
+ * {@link #tcpEnd} or {@link #tcpError}, never both. A throwing {@link #tcpStart} or {@link
+ * #tcpMessage} ends the tunnel, and nothing is passed on ({@link
+ * org.microproxy.HttpProxyServerBootstrap#withHookFailureModeAllow}); the others are logged.
  *
  * <p>Without an interceptor, tunnels copy bytes through pooled buffers as they always did, and
  * cost nothing extra.

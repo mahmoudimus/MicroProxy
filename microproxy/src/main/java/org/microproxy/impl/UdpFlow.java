@@ -213,6 +213,7 @@ final class UdpFlow implements UdpContext {
     private long toClientBytes;
     /** The UDP hooks' stats. */
     private final ProtocolStats.HookStats hookStats;
+    private final HookFailures failures;
     /** The flow's place in the proxy's bound on flows. */
     private final UdpFlowBound.Place place;
     private volatile boolean started;
@@ -226,14 +227,16 @@ final class UdpFlow implements UdpContext {
      * @param socket a UDP socket connected to the target, which the flow closes when it ends
      * @param hooks the UDP hooks, or null for none
      * @param hookStats counts the hooks' calls
+     * @param failures what becomes of datagrams a hook fails on
      * @param place the flow's place in the proxy's bound on flows, given back as the flow ends
      *     (before its client learns it), or as soon as its client is seen to end it
      */
     UdpFlow(Client client, DatagramChannel socket, HostAndPort target, InetSocketAddress targetAddress,
             ClientFlowContext flow, String logPrefix, UdpInterceptor hooks, Duration idleTimeout, int maxQueued,
-            long maxQueuedBytes, ProtocolStats.HookStats hookStats, UdpFlowBound.Place place) {
+            long maxQueuedBytes, ProtocolStats.HookStats hookStats, HookFailures failures, UdpFlowBound.Place place) {
         this.client = client;
         this.hookStats = hookStats;
+        this.failures = failures;
         this.place = place;
         this.socket = socket;
         this.target = target;
@@ -272,8 +275,9 @@ final class UdpFlow implements UdpContext {
                 // what it sends goes out first
                 try {
                     hooks.udpStart(this);
-                } catch (RuntimeException e) {
-                    LOG.log(Level.WARNING, logPrefix + "udpStart threw", e);
+                } catch (Throwable e) {
+                    // (What it was to prepare, udpMessage may judge by.)
+                    if (!hookFailed(e)) throw new IOException("the UDP hook failed", e);
                 }
             }
             receiver = Thread.ofVirtual().name(name + "-from-target").start(this::receiveFromTarget);
@@ -484,11 +488,17 @@ final class UdpFlow implements UdpContext {
             hookStats.end(start);
             hookStats.outcome(item.data(), result);
             return result;
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             hookStats.failed(start);
-            LOG.log(Level.WARNING, logPrefix + "udpMessage threw; passing the datagram on", e);
-            return item.data();
+            if (hookFailed(e)) return item.data();
+            end(false);
+            return null;
         }
+    }
+
+    /** Whether what the hook was given goes on as it came. */
+    private boolean hookFailed(Throwable e) {
+        return failures.passes(LOG, logPrefix, "UDP", "resetting the flow", flow, e);
     }
 
     /**
