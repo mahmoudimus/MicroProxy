@@ -188,6 +188,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     int maxConnectionsPerHost = 10;
     int maxConnections = 200;
     /** The most client connections at once, and from one client address; 0 for no limit. */
+    /** -1 for a quarter of the heap, 0 for no limit. */
+    long maxHeldBodyBytes = -1;
     /** -1 for what the proxy works out ({@link DownstreamConnectionLimits.Limits#of}), 0 for no limit. */
     int globalDownstreamMaxConnections = -1;
     /** Likewise. */
@@ -373,6 +375,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.serverConnectionPoolType = serverConnectionPoolType;
         c.maxConnectionsPerHost = maxConnectionsPerHost;
         c.maxConnections = maxConnections;
+        c.maxHeldBodyBytes = maxHeldBodyBytes;
         c.globalDownstreamMaxConnections = globalDownstreamMaxConnections;
         c.maxConnectionsPerClient = maxConnectionsPerClient;
         c.sharedDownstreamLimits = sharedDownstreamLimits;
@@ -660,6 +663,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("global_downstream_max_connections")) {
             withGlobalDownstreamMaxConnections(
                     Integer.parseInt(p.getProperty("global_downstream_max_connections").strip()));
+        }
+        if (p.containsKey("max_held_body_bytes")) {
+            withMaxHeldBodyBytes(Long.parseLong(p.getProperty("max_held_body_bytes").strip()));
         }
         if (p.containsKey("max_connections_per_client")) {
             withMaxConnectionsPerClient(Integer.parseInt(p.getProperty("max_connections_per_client").strip()));
@@ -2137,6 +2143,13 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     public HttpProxyServerBootstrap withCircuitBreakers(CircuitBreakers circuitBreakers) {
         this.circuitBreakers = Objects.requireNonNull(circuitBreakers, "circuitBreakers");
         this.circuitBreakersGiven = true;
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withMaxHeldBodyBytes(long bytes) {
+        if (bytes < 0) throw new IllegalArgumentException("must not be negative (0 = no limit): " + bytes);
+        this.maxHeldBodyBytes = bytes;
         return this;
     }
 

@@ -1840,6 +1840,27 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withGlobalDownstreamMaxConnections(int maxConnections);
 
     /**
+     * The most bytes of bodies the proxy holds whole at once, all together: those that filters, scripts and
+     * body rules asked to see whole, what they come to decompressed, bodies kept for retries and the
+     * cache, and WebSocket messages joined for filters. Each has a limit of its own besides. A body counts
+     * for as often as it is copied: twice as it came, three times decompressed. One client address may have
+     * a quarter of it, and without a login no more than a third of what is free; one server that clients
+     * choose a quarter, or half while others leave it free. Copies for a request mirror count too.
+     * The first 16 KB of each client connection always fit, besides.
+     *
+     * <p>A request that finds no room is answered {@code 413}, a response {@code 502}, both with {@code
+     * held_bodies_full} in the response code details; one buffered only for the cache or for compression
+     * is streamed instead, one kept for retries is not retried, and a mirror gets no copy.
+     *
+     * @param bytes the most bytes, or 0 for no limit; a quarter of the JVM's maximum heap by default
+     * @return this bootstrap
+     * @throws IllegalArgumentException if {@code bytes} is negative
+     */
+    default HttpProxyServerBootstrap withMaxHeldBodyBytes(long bytes) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support a limit on held bodies");
+    }
+
+    /**
      * The most connections one client address may hold open at once, counted as for {@link
      * #withGlobalDownstreamMaxConnections}. Over the limit, the client's new connection is accepted
      * and closed at once, and counted in {@code listener.<address>.downstream_cx_overflow_per_client}.

@@ -20,15 +20,19 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import org.microproxy.extras.HttpLogger;
 import org.microproxy.http.HttpHeaders;
+import org.microproxy.impl.HeldBytes;
 
 /**
  * Keeps responses as files in a directory, so the cache survives restarts (and can serve while
@@ -57,7 +61,7 @@ public final class DiskCacheStore implements CacheStore {
     private int count;
 
     // @value-candidate: becomes a value class in the valhalla build profile
-    private record Meta(String key, String signature, Path file, long weight, long id) {}
+    private record Meta(String key, String signature, Path file, long weight, long id, Map<String, String> vary, long responseTime) {}
 
     /**
      * Opens (creating if needed) a store in {@code dir}, indexing the entries already there. Entries
@@ -96,8 +100,8 @@ public final class DiskCacheStore implements CacheStore {
         files.sort(Comparator.comparing(DiskCacheStore::modified));
         for (Path p : files) {
             try {
-                CachedResponse r = read(p);
-                index(r, p);
+                // (Whoever opens the store: indexing is nobody's exchange, and lack of room no damage.)
+                index(read(p, false), p);
             } catch (IOException e) {
                 LOG.log(Level.WARNING, "dropping unreadable cache file " + p + ": " + e);
                 Files.deleteIfExists(p);
@@ -167,15 +171,45 @@ public final class DiskCacheStore implements CacheStore {
         List<CachedResponse> out = new ArrayList<>(metas.size());
         for (Meta m : metas) {
             try {
-                CachedResponse r = read(m.file());
+                CachedResponse r = read(m.file(), true);
                 if (r.key().equals(key)) out.add(r);
             } catch (IOException e) {
-                // Evicted or replaced meanwhile, or damaged: treat as a miss.
+                // Evicted or replaced meanwhile, damaged, or without room for its body: treat as a miss.
                 LOG.log(Level.DEBUG, "cannot read " + m.file() + ": " + e.getMessage());
             }
         }
         out.sort(Comparator.comparingLong(CachedResponse::responseTime).reversed());
         return out;
+    }
+
+    /** @param response null for none; @param ids the {@linkplain CachedResponse#id ids} of all variants there are, read or not */
+    record Found(CachedResponse response, Set<Long> ids) {}
+
+    /** The newest of {@code key}'s variants whose {@code vary} values {@code matches} takes: only its file is read. It is not {@link #used} yet. */
+    Found find(String key, Predicate<Map<String, String>> matches) {
+        Meta newest = null;
+        Set<Long> ids = new HashSet<>();
+        lock.lock();
+        try {
+            for (Meta m : index.getOrDefault(key, Map.of()).values()) {
+                ids.add(m.id());
+                if ((newest == null || m.responseTime() > newest.responseTime()) && matches.test(m.vary())) newest = m;
+            }
+            if (newest == null) return new Found(null, ids);
+        } finally {
+            lock.unlock();
+        }
+        try {
+            CachedResponse r = read(newest.file(), true);
+            if (r.key().equals(key) && matches.test(r.vary())) {
+                ids.add(r.id()); // (Another took its place meanwhile, perhaps: it is known now.)
+                return new Found(r, ids);
+            }
+        } catch (IOException e) {
+            // As above.
+            LOG.log(Level.DEBUG, "cannot read " + newest.file() + ": " + e.getMessage());
+        }
+        return new Found(null, ids);
     }
 
     @Override
@@ -314,7 +348,7 @@ public final class DiskCacheStore implements CacheStore {
     // ---------------------------------------------------------------------------------------
 
     private void index(CachedResponse r, Path file) {
-        Meta m = new Meta(r.key(), signature(r.vary()), file, r.weight(), r.id());
+        Meta m = new Meta(r.key(), signature(r.vary()), file, r.weight(), r.id(), r.vary(), r.responseTime());
         index.computeIfAbsent(r.key(), k -> new LinkedHashMap<>()).put(m.signature(), m);
         lru.put(file, m);
         size += m.weight();
@@ -422,7 +456,8 @@ public final class DiskCacheStore implements CacheStore {
         out.write(r.bodyUnsafe());
     }
 
-    private static CachedResponse read(Path file) throws IOException {
+    /** @param counted whether the body counts among those held, for the exchange that this thread serves */
+    private static CachedResponse read(Path file, boolean counted) throws IOException {
         try (InputStream raw = Files.newInputStream(file);
                 DataInputStream in = new DataInputStream(new BufferedInputStream(raw))) {
             if (in.readInt() != MAGIC) throw new IOException("not a cache entry");
@@ -447,6 +482,7 @@ public final class DiskCacheStore implements CacheStore {
             }
             int length = in.readInt();
             if (length < 0) throw new IOException("bad body length");
+            if (counted && !HeldBytes.offer(length)) throw new IOException("no room for the body (max_held_body_bytes)");
             byte[] body = in.readNBytes(length);
             if (body.length != length) throw new IOException("truncated body");
             return new CachedResponse(id, key, vary, status, reason, headers, body, requestTime, responseTime);

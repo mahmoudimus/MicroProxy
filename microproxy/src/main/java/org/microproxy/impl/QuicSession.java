@@ -180,6 +180,8 @@ final class QuicSession implements QuicContext {
     private final ProtocolStats.HookStats messageStats;
     /** What becomes of what a hook fails on. */
     private final HookFailures failures;
+    /** Gives the share of the bodies held that a stream's messages are taken from. */
+    private final java.util.function.Supplier<HeldBytes.Share> bodies;
     /** Count the messages of framed streams, and the streams reset for what could not be framed. */
     private final ProtocolStats.QuicMessageStats messages;
     private final ReentrantLock lock = new ReentrantLock();
@@ -203,8 +205,9 @@ final class QuicSession implements QuicContext {
      */
     QuicSession(QuicInterceptor hooks, QuicFraming framing, QuicConnection client, QuicConnection server,
             FlowContext flow, HostAndPort target, InetSocketAddress serverAddress, boolean masque, String logPrefix,
-            ProxyStats stats, HookFailures failures) {
+            ProxyStats stats, HookFailures failures, java.util.function.Supplier<HeldBytes.Share> bodies) {
         this.hooks = hooks;
+        this.bodies = bodies;
         this.failures = failures;
         this.framing = framing != null ? framing : QuicFraming.defaults();
         this.streamStats = stats.hooks.quicStream;
@@ -551,6 +554,8 @@ final class QuicSession implements QuicContext {
         List<byte[]> pending;
         /** With a framer, the bytes read that do not make a whole message yet; null without one. */
         MessageAssembler assembler;
+        /** What {@link #assembler} holds is taken from it; null without one ({@link #bodies} never gives null). */
+        HeldBytes.Share held;
 
         Direction(boolean fromClient, QuicStream source, QuicStream sink) {
             this.fromClient = fromClient;
@@ -582,9 +587,16 @@ final class QuicSession implements QuicContext {
         void start() {
             for (Direction d : new Direction[] {toServer, toClient}) {
                 if (d == null) continue;
-                if (framer != null) d.assembler = new MessageAssembler(framer, framing.maxMessageSize());
+                if (framer != null) {
+                    d.assembler = new MessageAssembler(framer, framing.maxMessageSize());
+                    d.held = bodies.get();
+                }
                 String name = clientSide.id() + (d.fromClient ? "-to-server" : "-to-client");
-                QuicSession.this.start(name, () -> pump(d));
+                QuicSession.this.start(name, () -> {
+                    try (HeldBytes.Share held = d.held) {
+                        pump(d);
+                    }
+                });
                 QuicSession.this.start(name + "-stop", () -> watchStop(d));
             }
         }
@@ -676,9 +688,13 @@ final class QuicSession implements QuicContext {
          * message too large, bytes the framer cannot read, or a hook that failed.
          */
         private boolean frames(Direction d, byte[] buf, int n) throws IOException {
+            long before = d.assembler.holds();
+            long needs = d.assembler.needs(n);
+            if (!d.held.offer(needs)) return abort(d, "no room for the message (max_held_body_bytes)");
             for (byte[] whole : d.assembler.add(buf, 0, n)) {
                 if (!framed(d, whole)) return false;
             }
+            d.held.give(before + needs - d.assembler.holds());
             return d.assembler.failure() == null || abort(d, d.assembler.failure());
         }
 

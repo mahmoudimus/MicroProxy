@@ -29,6 +29,7 @@ import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpUtil;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.StoredResponse;
 
 /**
  * A shared HTTP cache (RFC 9111) that can also keep a site usable offline.
@@ -343,9 +344,9 @@ public final class HttpCache implements HttpFiltersSource {
      * A response made by the cache: a stored response, or its own {@code 504}. The proxy reports
      * these to trackers as {@link org.microproxy.ResponseSource#CACHE}.
      */
-    public static final class Answer extends DefaultFullHttpResponse {
+    public static final class Answer extends StoredResponse {
         Answer(HttpResponseStatus status, byte[] content) {
-            super(HttpVersion.HTTP_1_1, status, content);
+            super(status, content);
         }
     }
 
@@ -507,9 +508,16 @@ public final class HttpCache implements HttpFiltersSource {
             }
             cacheable = get;
             asked = steps.get();
-            List<CachedResponse> variants = store.get(entry(key));
-            known = variants.stream().map(CachedResponse::id).collect(java.util.stream.Collectors.toUnmodifiableSet());
-            CachedResponse stored = select(variants, req);
+            CachedResponse stored;
+            if (store instanceof DiskCacheStore disk) {
+                DiskCacheStore.Found found = disk.find(entry(key), vary -> varies(vary, req));
+                known = found.ids();
+                stored = found.response();
+            } else {
+                List<CachedResponse> variants = store.get(entry(key));
+                known = variants.stream().map(CachedResponse::id).collect(java.util.stream.Collectors.toUnmodifiableSet());
+                stored = select(variants, req);
+            }
             if (stored != null && shared && !allows(stored.cacheControl(), req)) {
                 stored = null;
             }
@@ -576,6 +584,11 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         @Override
+        public boolean streamsResponseWithoutRoom(HttpResponse response) {
+            return true;
+        }
+
+        @Override
         public int responseBufferSizeInBytes(HttpResponse response) {
             if (!cacheable || ofItsOwn() || !storable(response)) return 0;
             return HttpUtil.getContentLength(response, -1) > maxEntrySize ? 0 : maxEntrySize;
@@ -603,6 +616,7 @@ public final class HttpCache implements HttpFiltersSource {
                 else drop();
                 revalidations.incrementAndGet();
                 answered = true;
+                store.used(updated);
                 FullHttpResponse page = updated.toResponse(now, head);
                 page.headers().remove("Set-Cookie");
                 page.headers().add("Set-Cookie", res.headers().getAll("Set-Cookie"));
@@ -619,6 +633,7 @@ public final class HttpCache implements HttpFiltersSource {
             if (status >= 500 && candidate != null && withinStaleIfError(candidate, now)) {
                 staleServed.incrementAndGet();
                 answered = true;
+                store.used(candidate);
                 return tag(candidate.toResponse(now, head), "fwd=stale; fwd-status=" + status + "; detail=stale-if-error");
             }
             String fwd = candidate != null ? "fwd=stale" : "fwd=miss";
@@ -645,6 +660,7 @@ public final class HttpCache implements HttpFiltersSource {
                     staleServed.incrementAndGet();
                     hits.incrementAndGet();
                     answered = true;
+                    store.used(candidate);
                     return tag(candidate.toResponse(clock.millis(), head), "hit; detail=server-unreachable");
                 }
             }
@@ -914,16 +930,17 @@ public final class HttpCache implements HttpFiltersSource {
     /** The most recently stored variant that matches the request. */
     static CachedResponse select(List<CachedResponse> variants, HttpRequest request) {
         for (CachedResponse r : variants) {
-            boolean match = true;
-            for (Map.Entry<String, String> e : r.vary().entrySet()) {
-                if (!Objects.equals(e.getValue(), normalized(request.headers(), e.getKey()))) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) return r;
+            if (varies(r.vary(), request)) return r;
         }
         return null;
+    }
+
+    /** Whether {@code request} has the values of a variant's {@code vary} fields. */
+    private static boolean varies(Map<String, String> vary, HttpRequest request) {
+        for (Map.Entry<String, String> e : vary.entrySet()) {
+            if (!Objects.equals(e.getValue(), normalized(request.headers(), e.getKey()))) return false;
+        }
+        return true;
     }
 
     /**

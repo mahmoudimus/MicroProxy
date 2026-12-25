@@ -13,6 +13,8 @@ final class RequestDecodeException extends IOException {
     /** The limit it passed; -1 when it is malformed. */
     private final long limit;
 
+    private boolean withoutRoom;
+
     private RequestDecodeException(String message, long limit, Throwable cause) {
         super(message, cause);
         this.limit = limit;
@@ -24,6 +26,18 @@ final class RequestDecodeException extends IOException {
 
     static RequestDecodeException tooLarge(long limit) {
         return new RequestDecodeException("the decompressed body is over " + limit + " bytes", limit, null);
+    }
+
+    /** There is no room for what its decoder holds, among the {@code limit} bytes of bodies held whole. */
+    static RequestDecodeException withoutRoom(long limit) {
+        RequestDecodeException e = new RequestDecodeException("no room to decompress the body (max_held_body_bytes)", limit, null);
+        e.withoutRoom = true;
+        return e;
+    }
+
+    /** Whether it is the proxy that has no room for it. */
+    boolean withoutRoom() {
+        return withoutRoom;
     }
 
     /** Whether it passed a limit, rather than being malformed. */

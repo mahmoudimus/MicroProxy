@@ -51,6 +51,7 @@ import org.microproxy.http.HttpVersion;
 import org.microproxy.http.LastHttpContent;
 import org.microproxy.http.WebSocketFrame;
 import org.microproxy.impl.ProxyUtils;
+import org.microproxy.impl.StoredResponse;
 
 /**
  * Logs whole requests and responses for debugging and audits, like OkHttp's {@code
@@ -471,7 +472,7 @@ public final class HttpLogger implements HttpFiltersSource {
                             serverObject = r;
                             serverResponse = ResponseHead.of(r);
                             if (bodies && r instanceof FullHttpMessage full) {
-                                responseBody.add(full.content());
+                                responseBody.add(StoredResponse.body(full));
                                 responseBody.end(full);
                             }
                         }

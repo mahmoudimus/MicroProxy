@@ -511,8 +511,8 @@ final class HttpCodec {
             this.chunked = bodyAllowed && HttpUtil.isTransferEncodingChunked(message);
             if (message instanceof FullHttpMessage full && bodyAllowed && !chunked) {
                 boolean isRequest = message instanceof FullHttpRequest;
-                if (!isRequest || full.content().length > 0 || message.headers().contains(HttpHeaderNames.CONTENT_LENGTH)) {
-                    HttpUtil.setContentLength(message, full.content().length);
+                if (!isRequest || StoredResponse.body(full).length > 0 || message.headers().contains(HttpHeaderNames.CONTENT_LENGTH)) {
+                    HttpUtil.setContentLength(message, StoredResponse.body(full).length);
                 }
             }
             // Written straight into the (pooled) output buffer, without building a string.
@@ -569,7 +569,7 @@ final class HttpCodec {
 
         /** Writes a body piece. */
         void writeContent(HttpContent content) throws IOException {
-            byte[] data = content.content();
+            byte[] data = content instanceof FullHttpMessage full ? StoredResponse.body(full) : content.content();
             if (bodyAllowed) {
                 if (chunked) {
                     if (data.length > 0) {

@@ -290,6 +290,12 @@ final class SecurityWarnings {
 
     /** Limits that were set so high, or timeouts so long, that they hold nobody back. */
     private static void limits(DefaultHttpProxyServerBootstrap b, List<Warning> out) {
+        // (Any proxy holds bodies: for a retry, if for no filter.)
+        if (b.maxHeldBodyBytes == 0 || b.maxHeldBodyBytes >= Runtime.getRuntime().maxMemory()) {
+            out.add(new Warning("max_held_body_bytes", "clients and servers can use up the proxy's memory with bodies that it holds"
+                    + " whole, many at once or small ones that decompress to large ones", "leave out --max-held-body-bytes: by"
+                    + " default all of them together may take a quarter of the heap"));
+        }
         if (b.connectTimeoutMs == 0) {
             out.add(new Warning("connect_timeout", "a client can hold as many requests as it likes for minutes, with servers that do"
                     + " not answer", "--connect-timeout " + DefaultHttpProxyServerBootstrap.CONNECT_TIMEOUT_MILLIS));

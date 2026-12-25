@@ -432,7 +432,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     }
 
     private void writeFull(HttpResponse response, FullHttpMessage full, boolean bodyAllowed) throws IOException {
-        byte[] content = full.content();
+        byte[] content = StoredResponse.body(full);
         HttpHeaders trailing = full.trailingHeaders();
         if (bodyAllowed) {
             response.headers().remove(HttpHeaderNames.TRANSFER_ENCODING);

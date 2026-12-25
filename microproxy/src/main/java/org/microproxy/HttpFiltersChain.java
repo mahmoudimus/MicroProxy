@@ -238,6 +238,14 @@ public final class HttpFiltersChain implements HttpFiltersSource {
         }
 
         @Override
+        public boolean streamsResponseWithoutRoom(HttpResponse response) {
+            for (HttpFilters f : buffering) {
+                if (!f.streamsResponseWithoutRoom(response)) return false;
+            }
+            return true;
+        }
+
+        @Override
         public void serverToProxyResponseTimedOut() {
             members.forEach(HttpFilters::serverToProxyResponseTimedOut);
         }

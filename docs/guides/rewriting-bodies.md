@@ -68,7 +68,8 @@ already been read. To decide for each message, override `responseBufferSizeInByt
 
 - The body is compressed again as it was. `zstd` becomes `gzip`, which every client takes.
 - `ETag` and `Content-MD5` are removed, since they no longer match. `Content-Length` is corrected.
-- Decoding stops at 64 MiB, against compression bombs.
+- Decoding stops at 64 MiB, against compression bombs. All bodies held at a time have
+  [a limit together](../security.md#bodies-held-whole) besides.
 - A filter may replace a response whose body is still coming in. The client gets the new one within 100 ms, and the rest is not
   waited for: the connection to the server is closed, unless little is left (64 KiB, within 100 ms).
 - `gzip` includes `x-gzip`. `deflate` may be raw or in the zlib format. The dictionary codings `dcb` and `dcz` cannot be read.

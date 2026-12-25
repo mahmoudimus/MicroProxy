@@ -431,6 +431,8 @@ final class ProxyStats {
         final Counter rqOverloadClose;
         /** Requests refused because the memory of the clients' connections was used up. */
         final Counter rqMemoryOverflow;
+        /** Bodies not held whole because the budget for all of them, or their client's or server's share, was used up. */
+        final Counter heldBodyOverflow;
         /** Client connections the overload manager's {@code disable_http_keepalive} closed after a request. */
         final Counter cxOverloadDisableKeepalive;
 
@@ -502,6 +504,8 @@ final class ProxyStats {
                     "Client connections closed after max_requests_per_connection requests");
             cxMaxDurationReached = registry.counter(prefix + "downstream_cx_max_duration_reached",
                     "Client connections closed after max_connection_duration");
+            heldBodyOverflow = registry.counter(prefix + "held_body_overflow",
+                    "Bodies there was no room to hold whole: max_held_body_bytes, or a client's or server's share of it, was used up");
             rqMemoryOverflow = registry.counter(prefix + "downstream_rq_memory_overflow",
                     "HTTP/2 and HTTP/3 requests refused unprocessed: the clients' connections, or this client's, held their share of memory");
             rqOverloadClose = registry.counter(prefix + "downstream_rq_overload_close",

@@ -62,6 +62,7 @@ class LauncherOptionsJudgedTest {
         m.put("--hook-failure-mode-allow", List.of("hook_failure_mode_allow"));
         m.put("--global-downstream-max-connections 0", List.of("global_downstream_max_connections"));
         m.put("--max-connections-per-client 0", List.of("max_connections_per_client"));
+        m.put("--max-held-body-bytes 0", List.of("max_held_body_bytes"));
         m.put("--shared-client-addresses 0.0.0.0/0", List.of("shared_client_addresses"));
         String users = Files.writeString(dir.resolve("users"), "alice:a\n").toString();
         String token = Files.writeString(dir.resolve("token"), "t0ken\n").toString();

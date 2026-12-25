@@ -154,7 +154,7 @@ public final class CachedResponse {
     /** The response to send: the stored one with an {@code Age} field, without a body for HEAD. */
     FullHttpResponse toResponse(long now, boolean head) {
         FullHttpResponse r = new HttpCache.Answer(HttpResponseStatus.valueOf(status, reason),
-                head ? new byte[0] : body.clone());
+                head ? new byte[0] : body);
         r.headers().set(headers);
         r.headers().set("Content-Length", String.valueOf(body.length));
         r.headers().set("Age", String.valueOf(currentAge(now) / 1000));

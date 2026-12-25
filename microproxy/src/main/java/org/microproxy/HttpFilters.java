@@ -152,6 +152,21 @@ public interface HttpFilters {
     }
 
     /**
+     * Whether a response that this filter asked to buffer may be streamed past it when the proxy has no
+     * room for more bodies held whole ({@link HttpProxyServerBootstrap#withMaxHeldBodyBytes}). By
+     * default it may not, as a filter that edits or judges bodies would not see it, and the request fails
+     * as {@link ProxyFailure.BadServerResponse} ({@code 502}), with the details {@code
+     * proxy_failure:held_bodies_full}. In a {@link HttpFiltersChain}, every filter that gave a size
+     * has to agree. Asked only then, after {@link #responseBufferSizeInBytes}.
+     *
+     * @param response the response being handled
+     * @return whether to stream it, as one over the filter's own limit
+     */
+    default boolean streamsResponseWithoutRoom(HttpResponse response) {
+        return false;
+    }
+
+    /**
      * Called when the server did not respond within the idle timeout. Not called if the client had
      * left before, or the proxy had closed the client's connection.
      */

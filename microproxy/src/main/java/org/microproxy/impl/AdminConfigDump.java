@@ -258,6 +258,7 @@ final class AdminConfigDump {
         limits.put("max_websocket_frame_buffer_size", b.maxWebSocketFrameBufferSize);
         limits.put("max_websocket_message_size", b.maxWebSocketMessageSize);
         limits.put("global_downstream_max_connections", server.downstreamLimits.limit());
+        limits.put("max_held_body_bytes", server.heldBytes.limit());
         limits.put("max_connections_per_client", server.downstreamLimits.perClientLimit());
         limits.put("downstream_connection_memory_bytes", server.downstreamLimits.limits().bytes());
         if (server.tunnel instanceof TunnelListener) {

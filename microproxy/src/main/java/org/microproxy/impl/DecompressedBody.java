@@ -41,6 +41,8 @@ import org.microproxy.thirdparty.jaybrotli.config.TrailingData;
 final class DecompressedBody implements MessageBody {
 
     private static final int PIECE = 16 << 10;
+    /** What {@code zstd}'s decoder holds from its start, before any window. */
+    private static final int ZSTD_BUFFERS = 400 << 10;
 
     private final MessageBody body;
     private final RequestDecompression settings;
@@ -49,6 +51,9 @@ final class DecompressedBody implements MessageBody {
     /** The body after the last of its codings. */
     private final InputStream decoded;
     private long produced;
+    /** What the decoders hold is taken from it, until {@link #close}; null for no limit. */
+    private final HeldBytes.Share held = HeldBytes.current();
+    private long taken;
     private boolean ended;
     private boolean lastSent;
     private boolean settled;
@@ -62,7 +67,8 @@ final class DecompressedBody implements MessageBody {
         InputStream in = new BufferedInputStream(source, 8 << 10);
         // (The coding named last was applied last.)
         for (int i = codings.size() - 1; i >= 0; i--) {
-            in = new Limited(decoder(codings.get(i), in));
+            InputStream decoder = decoder(codings.get(i), in);
+            in = new Limited(decoder, codings.get(i));
             // (A decoder reads single bytes of its input, and only as much at once as is there.)
             if (i > 0) in = new BufferedInputStream(in, 8 << 10);
         }
@@ -163,7 +169,8 @@ final class DecompressedBody implements MessageBody {
             if (failure == null) {
                 RequestDecodeException bad = RequestDecodeException.in(e);
                 if (bad == null) bad = RequestDecodeException.malformed("the body is not valid for its Content-Encoding", e);
-                (bad.tooLarge() ? stats.tooLarge : stats.malformed).inc();
+                // (One without room is counted there.)
+                if (!bad.withoutRoom()) (bad.tooLarge() ? stats.tooLarge : stats.malformed).inc();
                 failure = bad;
             }
             close();
@@ -201,6 +208,8 @@ final class DecompressedBody implements MessageBody {
         } catch (IOException e) {
             // none of them throws it
         }
+        if (held != null) held.give(taken);
+        taken = 0;
     }
 
     /** The compressed body, counted. */
@@ -230,10 +239,24 @@ final class DecompressedBody implements MessageBody {
     /** What a decoder yields, up to the limits. */
     private final class Limited extends InputStream {
         private final InputStream in;
+        private final String coding;
         private long total;
+        /** What was taken for the decoder. */
+        private long holds;
 
-        Limited(InputStream in) {
+        Limited(InputStream in, String coding) {
             this.in = in;
+            this.coding = coding;
+        }
+
+        /** What the decoder holds: what it has produced, up to its window. */
+        private long holding() {
+            return switch (coding) {
+                case "br" -> Math.min(total, ((Brotli) in).window);
+                // (Any later frame may have a larger window than the one before, so the largest is assumed.)
+                case "zstd" -> ZSTD_BUFFERS + Math.min(total, Zstd.MAX_WINDOW);
+                default -> Math.min(total, 32 << 10);
+            };
         }
 
         @Override
@@ -247,6 +270,12 @@ final class DecompressedBody implements MessageBody {
             int n = in.read(b, off, len);
             if (n <= 0) return n;
             total += n;
+            long more = holding() - holds;
+            if (held != null && more > 0) {
+                if (!held.offer(more)) throw RequestDecodeException.withoutRoom(held.limit());
+                holds += more;
+                taken += more;
+            }
             if (total > settings.maxDecompressedBytes()) throw RequestDecodeException.tooLarge(settings.maxDecompressedBytes());
             if (settings.maxRatio() > 0 && total > RequestDecompression.RATIO_FREE_BYTES
                     && (total - 1) / settings.maxRatio() >= source.count) {
@@ -415,6 +444,17 @@ final class DecompressedBody implements MessageBody {
         /** The decoder has input it has not finished with. */
         private boolean decoding;
         private boolean ended;
+        /** The most it holds of what it produced, which the first byte says (RFC 7932 section 9.1). */
+        private int window;
+
+        private static int window(byte first) {
+            if ((first & 1) == 0) return 1 << 16;
+            int bits = first >> 1 & 7;
+            if (bits != 0) return 1 << 17 + bits;
+            bits = first >> 4 & 7;
+            // (1 is no valid value: it fails at once, or is a window as large as any.)
+            return bits == 0 ? 1 << 17 : bits == 1 ? 1 << 24 : 1 << 8 + bits;
+        }
 
         Brotli(InputStream in) {
             this.in = in;
@@ -486,6 +526,7 @@ final class DecompressedBody implements MessageBody {
                         ended = true;
                         return;
                     }
+                    if (n > 0) window = window(chunk[0]);
                     thread = Thread.ofVirtual().name("brotli-request-body").start(this::decode);
                 }
                 input.put(ByteBuffer.wrap(chunk, 0, Math.max(0, n)));

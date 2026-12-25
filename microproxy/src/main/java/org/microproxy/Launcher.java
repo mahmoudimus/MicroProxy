@@ -294,6 +294,9 @@ public final class Launcher {
                                            --trusted-proxies; 0 = no limit)
               --shared-client-addresses <list>  IPs/CIDRs that many clients share, such as a NAT
                                            gateway's: no limit per client for them
+              --max-held-body-bytes <n>    most bytes of bodies held whole for filters, scripts,
+                                           rules, retries and the cache, all together (default:
+                                           a quarter of the heap; 0 = no limit)
               --tls-handshake-timeout <millis>  longest TLS handshake (default 10000, 0 = none)
               --tls-protocols <list>       TLS versions allowed on every TLS connection
                                            (default TLSv1.3,TLSv1.2; "" = JDK defaults)
@@ -1207,6 +1210,7 @@ public final class Launcher {
                         HeadersWithUnderscoresAction.parse(value(queue, arg)));
                 case "--global-downstream-max-connections" ->
                         bootstrap.withGlobalDownstreamMaxConnections(connectionLimit(queue, arg));
+                case "--max-held-body-bytes" -> bootstrap.withMaxHeldBodyBytes(longValue(queue, arg));
                 case "--max-connections-per-client" -> bootstrap.withMaxConnectionsPerClient(connectionLimit(queue, arg));
                 case "--tls-handshake-timeout" -> bootstrap.withTlsHandshakeTimeout(Duration.ofMillis(longValue(queue, arg)));
                 case "--proxy-alias" -> bootstrap.withProxyAlias(value(queue, arg));

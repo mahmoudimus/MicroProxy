@@ -165,10 +165,11 @@ final class Retries {
     /**
      * A request body whose first pieces, {@code read}, were read ahead to see whether it fits the
      * replay limit and did not: they come first, then the rest of {@code rest}, as if nothing had
-     * been read.
+     * been read. {@code taken} of their bytes were taken from {@code held} (null for nothing), and
+     * go back as they are read.
      */
-    static MessageBody readAhead(List<HttpContent> read, MessageBody rest) {
-        return new ReadAhead(read, rest);
+    static MessageBody readAhead(List<HttpContent> read, MessageBody rest, HeldBytes.Share held, long taken) {
+        return new ReadAhead(read, rest, held, taken);
     }
 
     private static final class ReadAhead implements MessageBody {
@@ -180,7 +181,12 @@ final class Retries {
         private byte[] current;
         private int offset;
 
-        ReadAhead(List<HttpContent> read, MessageBody rest) {
+        private final HeldBytes.Share held;
+        private long taken;
+
+        ReadAhead(List<HttpContent> read, MessageBody rest, HeldBytes.Share held, long taken) {
+            this.held = held;
+            this.taken = taken;
             this.pieces = new ArrayDeque<>(read);
             this.rest = rest;
             LastHttpContent end = null;
@@ -211,13 +217,13 @@ final class Retries {
                 // Part-way through a piece by read(): the rest of it, then on as before.
                 byte[] left = java.util.Arrays.copyOfRange(current, offset, current.length);
                 current = null;
-                HttpContent piece = pieces.poll();
+                HttpContent piece = poll();
                 if (piece instanceof LastHttpContent l) {
                     return new org.microproxy.http.DefaultLastHttpContent(left, l.trailingHeaders());
                 }
                 return new org.microproxy.http.DefaultHttpContent(left);
             }
-            HttpContent piece = pieces.poll();
+            HttpContent piece = poll();
             if (piece != null) return piece;
             return last != null ? null : rest.next();
         }
@@ -231,7 +237,7 @@ final class Retries {
                     offset = 0;
                     break;
                 }
-                pieces.poll();
+                poll();
             }
             if (current != null) {
                 int n = Math.min(len, current.length - offset);
@@ -239,11 +245,21 @@ final class Retries {
                 offset += n;
                 if (offset == current.length) {
                     current = null;
-                    pieces.poll();
+                    poll();
                 }
                 return n;
             }
             return last != null ? -1 : rest.read(dst, off, len);
+        }
+
+        private HttpContent poll() {
+            HttpContent piece = pieces.poll();
+            if (piece != null && taken > 0) {
+                long back = Math.min(taken, piece.contentLength());
+                taken -= back;
+                held.give(back);
+            }
+            return piece;
         }
 
         @Override
