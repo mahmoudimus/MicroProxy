@@ -119,7 +119,7 @@ class LauncherOptionsJudgedTest {
             "--tunnel-forward-user", "--statsd", "--dogstatsd", "--upstream-proxy", "--upstream-https-proxy", "--tunnel-via");
 
     /** Options that take no protection away: they add one, or change what no attacker gains by. */
-    private static final Set<String> HARMLESS = Set.of("--happy-eyeballs-delay", "--no-happy-eyeballs", 
+    private static final Set<String> HARMLESS = Set.of("--check-ready", "--happy-eyeballs-delay", "--no-happy-eyeballs", 
             "--accept-proxy-protocol", "--access-log", "--access-log-filter", "--access-log-format",
             "--access-log-json", "--activity-log-format", "--admin-port", "--anticache",
             "--block-list", "--cache-dir", "--cache-memory", "--cache-size", "--chained-proxy-backoff",

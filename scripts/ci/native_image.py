@@ -57,7 +57,7 @@ LEFT_OUT = {
     'they give in another way what a case gives': {
         '--admin-token-file', '--mitm-ca-password', '--tunnel-client-key-password', '--tunnel-client-key-password-file',
         '--tunnel-token', '--tunnel-token-env'},
-    'they are for tests, or start no proxy': {'--tunnel-allow-plaintext', '--help'},
+    'they are for tests, or start no proxy': {'--tunnel-allow-plaintext', '--help', '--check-ready'},
 }
 MODULES = 'zstd-decoder,zstd-encoder,http2-codec,http3-codec,quic,microproxy,microproxy-otel,microproxy-starlark'
 

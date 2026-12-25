@@ -170,7 +170,7 @@ The kubelet probes the pod's address, which is why the admin listener is on ever
 To keep it on loopback, probe something else:
 
 - the stats listener on the pod's address (`--stats-address 0.0.0.0:9902`), with `/ready`, `/live` and `/stats/prometheus`;
-- `exec` with `curl -sf localhost:9901/ready`;
+- `exec` with `curl -sf localhost:9901/ready`, or without curl `java -jar microproxy.jar --check-ready localhost:9901`;
 - `--health-check-path /healthz` and `httpGet: {path: /healthz, port: 8080}`, which also fails while draining.
 
 Without a `preStop` hook, `SIGTERM` alone stops accepting at once and lets requests finish for up to `--drain-time`. A
