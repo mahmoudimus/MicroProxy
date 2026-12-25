@@ -6,9 +6,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.Test;
 import org.microproxy.impl.DownstreamConnectionLimits.Limits;
 import org.microproxy.impl.DownstreamConnectionLimits.Permit;
@@ -438,5 +445,77 @@ class ServerFilesTest {
         two.login("alice");
         int more = all(two).size();
         assertTrue(more < 90, more + " more: a third of what is free, as for a stranger");
+    }
+
+    /** A virtual thread that waits for the limits lets its carrier go: before JDK 24 it does not if it holds a monitor. */
+    @Test
+    void whoWaitsForTheLimitsHoldsNoMonitor() throws Exception {
+        DownstreamConnectionLimits limits = limits(1024);
+        Permit one = limits.admit(address(1));
+        Permit two = limits.admit(address(2));
+        Server shared = one.server(false, false);
+        List<String> pinned;
+        try (Recording recording = new Recording()) {
+            // (The threshold of the recording of all tests: a lower one would hold for that too.)
+            recording.enable("jdk.VirtualThreadPinned").withStackTrace().withThreshold(Duration.ofNanos(100_000));
+            recording.start();
+            whileLimitsAreHeld(limits, () -> shared.begin(two));
+            assertEquals(1, limits.servers(address(2)));
+            shared.begin(one);
+            whileLimitsAreHeld(limits, () -> shared.end(two));
+            assertEquals(1, limits.servers(address(1)));
+            // One that does hold a monitor, to see that it would be recorded.
+            Object monitor = new Object();
+            Thread.ofVirtual().name("waits with a monitor").start(() -> {
+                synchronized (monitor) {
+                    LockSupport.parkNanos(5_000_000);
+                }
+            }).join();
+            recording.stop();
+            Path file = Files.createTempFile("pinned", ".jfr");
+            try {
+                recording.dump(file);
+                pinned = RecordingFile.readAllEvents(file).stream().map(e -> e.getThread().getJavaName())
+                        .filter(name -> name.startsWith("waits ")).toList();
+            } finally {
+                Files.delete(file);
+            }
+        }
+        assertEquals(Runtime.version().feature() < 24 ? List.of("waits with a monitor") : List.of(), pinned);
+        shared.end(one);
+        shared.release();
+        one.release();
+        two.release();
+        assertTrue(limits.holdNothing());
+    }
+
+    /** Runs {@code action} on a virtual thread, which finds the lock of the limits held and waits for it. */
+    private static void whileLimitsAreHeld(DownstreamConnectionLimits limits, Runnable action) throws Exception {
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch go = new CountDownLatch(1);
+        var clock = limits.clock;
+        // (It is asked for the time with the lock held.)
+        limits.clock = () -> {
+            held.countDown();
+            try {
+                go.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return clock.getAsLong();
+        };
+        InetAddress any = address(1);
+        Thread holder = Thread.ofPlatform().start(() -> limits.knownBusy(any));
+        held.await();
+        Thread waits = Thread.ofVirtual().name("waits for the limits").start(action);
+        try {
+            org.microproxy.TestSupport.eventually("waiting for the limits", () -> waits.getState() == Thread.State.WAITING);
+            Thread.sleep(5);
+        } finally {
+            go.countDown();
+        }
+        waits.join();
+        holder.join();
+        limits.clock = clock;
     }
 }

@@ -171,7 +171,9 @@ class ClientServerConnectionsTest {
         assertEquals(2 * ONE, accepted.get());
         // At the limit those that are kept serve on: no connection is closed to open another like it.
         for (int i = 0; i < 300; i++) {
-            // (Not the last one's at once: its connection may be about to become idle, and another is made then.)
+            // (The answer is here before the proxy is through with the request: until then its connection is not to be had.)
+            eventually("the last request is over", () -> ConnectionLimitsProbe.idle(proxy));
+            assertTrue(ConnectionLimitsProbe.servers(proxy) <= ONE, ConnectionLimitsProbe.servers(proxy) + " connections");
             TestSupport.RawServer o = origins.get(2 * ONE - 10 + i % 10);
             assertEquals(200, client.open(H2StreamClientRequests.to("127.0.0.1:" + o.port()), true).status());
         }
