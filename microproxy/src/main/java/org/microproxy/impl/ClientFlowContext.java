@@ -183,6 +183,8 @@ final class ClientFlowContext extends FlowContext {
     private volatile InetSocketAddress proxyProtocolDestination;
     /** The client address a trusted hop's {@code X-Forwarded-For} or {@code Forwarded} gave this exchange, or null. */
     private volatile InetSocketAddress derivedClientAddress;
+    /** What the proxy tells the server of the exchange's client. */
+    private volatile java.util.Map<String, org.microproxy.ForwardedField> forwardedFields = java.util.Map.of();
     /** The credential the exchange's client authenticated with (what {@code ProxyAuthenticator.credentials()} is keyed by), or null. */
     private volatile String principal;
     private volatile FlowTrace trace = FlowTrace.NONE;
@@ -1117,6 +1119,16 @@ final class ClientFlowContext extends FlowContext {
     /** The address recorded by {@link #derivedClientAddress(InetSocketAddress)}, or null. */
     InetSocketAddress derivedClientAddressOrNull() {
         return derivedClientAddress;
+    }
+
+    /** Records the fields set for the exchange now starting ({@link ForwardedHeaders}). */
+    void forwardedFields(java.util.Map<String, org.microproxy.ForwardedField> fields) {
+        forwardedFields = fields;
+    }
+
+    @Override
+    public java.util.Map<String, org.microproxy.ForwardedField> getForwardedFields() {
+        return java.util.Collections.unmodifiableMap(forwardedFields);
     }
 
     /** Records the credential the client authenticated with, or null when it did not. */

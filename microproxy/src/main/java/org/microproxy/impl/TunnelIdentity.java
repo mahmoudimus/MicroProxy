@@ -24,6 +24,13 @@ import org.microproxy.http.LastHttpContent;
  */
 final class TunnelIdentity {
 
+    /**
+     * The request field in which a relay names those that it set itself to tell of the user ({@link
+     * ForwardedHeaders}), and that nobody changed since: an agent's cache takes these at their word, and any
+     * other for the user's own. The relay removes it from what users send, the agent from what goes on.
+     */
+    static final String TOLD_HEADER = "MicroProxy-Forwarded";
+
     private static final String AUTHORIZATION = "Authorization";
 
     private TunnelIdentity() {}
@@ -40,9 +47,10 @@ final class TunnelIdentity {
         boolean keepUser = agent != null && agent.forwardUser() && fromTunnel;
         boolean stripAuthorization = agent != null && agent.stripAuthorization();
         if (!keepUser) remove(request.headers(), AgentOptions.USER_HEADER);
+        remove(request.headers(), TOLD_HEADER);
         if (stripAuthorization) remove(request.headers(), AUTHORIZATION);
         if (body == null || !body.hasBody()) return body;
-        return new StrippedTrailers(body, n -> sameField(n, AgentOptions.USER_HEADER)
+        return new StrippedTrailers(body, n -> sameField(n, AgentOptions.USER_HEADER) || sameField(n, TOLD_HEADER)
                 || stripAuthorization && sameField(n, AUTHORIZATION));
     }
 
@@ -59,6 +67,14 @@ final class TunnelIdentity {
         if (user != null && !user.isEmpty() && isFieldValue(user)) {
             request.headers().set(AgentOptions.USER_HEADER, fieldValue(user));
         }
+    }
+
+    /** Names those of {@code told} that {@code request} still has as the relay set them, as it goes down a tunnel. */
+    static void toldToTunnel(HttpRequest request, java.util.Map<String, org.microproxy.ForwardedField> told) {
+        remove(request.headers(), TOLD_HEADER);
+        java.util.List<String> names = told.entrySet().stream().filter(e -> request.headers().getAll(e.getKey()).equals(java.util.List.of(e.getValue().value())))
+                .map(java.util.Map.Entry::getKey).toList();
+        if (!names.isEmpty()) request.headers().set(TOLD_HEADER, String.join(", ", names));
     }
 
     /**

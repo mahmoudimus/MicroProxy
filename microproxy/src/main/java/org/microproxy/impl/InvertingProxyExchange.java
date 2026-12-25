@@ -114,6 +114,7 @@ final class InvertingProxyExchange extends ServerConnection {
         headers.removeIf(OWN_FIELD);
         // (Who the user is goes in the fetch's own field, for the agent to pass on or not.)
         TunnelIdentity.remove(headers, org.microproxy.AgentOptions.USER_HEADER);
+        TunnelIdentity.remove(headers, TunnelIdentity.TOLD_HEADER);
         request.setProtocolVersion(HttpVersion.HTTP_1_1);
         if (bodyFollows && !headers.contains(HttpHeaderNames.CONTENT_LENGTH)) {
             HttpUtil.setTransferEncodingChunked(request, true);

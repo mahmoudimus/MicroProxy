@@ -81,6 +81,57 @@ final class ClientAddresses {
     }
 
     /**
+     * The entries of a trusted peer's field that name a hop or the client, in order and as the hops wrote
+     * them: from the one {@link #derive} takes for the client on. What stands left of it is a claim.
+     */
+    static List<String> vouched(ProxyProtocol.TrustedSources trusted, Header header, List<String> values) {
+        java.util.LinkedList<String> entries = new java.util.LinkedList<>();
+        for (String value : values.reversed()) {
+            int end = value.length();
+            while (end >= 0 && entries.size() < MAX_HOPS) {
+                Element element = header == Header.FORWARDED ? lastElement(value, end) : null;
+                if (header == Header.FORWARDED && element == null) return entries;
+                int start = element != null ? element.start() : value.lastIndexOf(',', end - 1) + 1;
+                String text = value.substring(start, end).strip();
+                InetSocketAddress node = element != null ? node(element.node(), true) : node(text, false);
+                if (node == null) return entries;
+                entries.addFirst(text);
+                if (!trusted.trusts(node)) return entries;
+                end = start - 1;
+            }
+        }
+        return entries;
+    }
+
+    /** The elements of {@code value}, a {@code Forwarded}, in order; null if one cannot be read, or they are more than {@link #MAX_HOPS}. */
+    static List<String> elements(String value) {
+        java.util.LinkedList<String> elements = new java.util.LinkedList<>();
+        for (int end = value.length(); end >= 0; ) {
+            Element element = elements.size() > MAX_HOPS ? null : lastElement(value, end);
+            if (element == null) return null;
+            elements.addFirst(value.substring(element.start(), end).strip());
+            end = element.start() - 1;
+        }
+        return elements;
+    }
+
+    /**
+     * What {@code element}, one of {@link #vouched}'s from {@code Forwarded}, says but for the address: its
+     * scheme goes to {@code schemes} if it is {@code http} or {@code https}, all else is returned.
+     */
+    static String withoutNode(String element, StringBuilder schemes) {
+        StringBuilder rest = new StringBuilder();
+        Element all = element(element, 0, element.length(), rest);
+        if (all == null) return element;
+        if (all.proto() != null) {
+            String proto = all.proto().toLowerCase(java.util.Locale.ROOT);
+            if (proto.equals("http") || proto.equals("https")) schemes.append(proto).append(' ');
+            else rest.append(";proto=\"").append(proto).append('"');
+        }
+        return rest.toString();
+    }
+
+    /**
      * The scheme a trusted hop says its client used: the last value of {@code X-Forwarded-Proto},
      * or, where the hops write {@code Forwarded}, the {@code proto=} of its last element. The ones
      * before may be the client's own. {@code wss} is {@code https}, and {@code ws} is {@code http}.
@@ -176,7 +227,7 @@ final class ClientAddresses {
         int quote = before(value, '"', end);
         for (int comma = end; comma >= 0; ) {
             comma = before(value, ',', comma);
-            Element element = element(value, comma + 1, end);
+            Element element = element(value, comma + 1, end, null);
             if (element != null) return element;
             if (quote <= comma) return null;
         }
@@ -197,9 +248,10 @@ final class ClientAddresses {
      * be nothing between two {@code ;}. A {@code for} or {@code proto} may not come twice; other names are not
      * looked at, and may be repeated or without a value, as a hop writes {@code host=} for a request without one.
      *
+     * @param rest takes the pairs but for {@code for} and {@code proto}, their values as they stand; null for nobody who wants them
      * @return null if it is not that
      */
-    private static Element element(CharSequence value, int start, int end) {
+    private static Element element(CharSequence value, int start, int end, StringBuilder rest) {
         String node = null;
         String proto = null;
         boolean any = false;
@@ -217,6 +269,7 @@ final class ClientAddresses {
             i = spaces(value, i, end);
             if (name.isEmpty() || i == end || value.charAt(i) != '=') return null;
             i = spaces(value, i + 1, end);
+            int valueStart = i;
             StringBuilder text = new StringBuilder();
             if (i < end && value.charAt(i) == '"') {
                 i++;
@@ -229,6 +282,7 @@ final class ClientAddresses {
             } else {
                 while (i < end && " \t;,\"\\".indexOf(value.charAt(i)) < 0) text.append(value.charAt(i++));
             }
+            int valueEnd = i;
             i = spaces(value, i, end);
             if (i < end && value.charAt(i++) != ';') return null;
             any = true;
@@ -238,6 +292,8 @@ final class ClientAddresses {
             } else if (name.equalsIgnoreCase("proto")) {
                 if (proto != null) return null;
                 proto = text.toString();
+            } else if (rest != null) {
+                rest.append(rest.isEmpty() ? "" : ";").append(name.toLowerCase(java.util.Locale.ROOT)).append('=').append(value, valueStart, valueEnd);
             }
         }
     }

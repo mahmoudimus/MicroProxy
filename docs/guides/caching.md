@@ -130,21 +130,29 @@ With `--mitm`, HTTPS sites work from the cache too when their server is down.
 
 ## Behind a load balancer
 
-A load balancer often adds `X-Forwarded-For`, `X-Forwarded-Proto` or `X-Forwarded-Host` to every request. Nothing is cached then,
-as the proxy cannot tell the balancer's headers from a client's. You have two ways out:
+A reverse proxy [tells the server itself](../security.md#what-your-servers-are-told) who the client is, and the cache knows what
+it says there:
+
+- **The address** does not choose a page. Your server may show one to an administrator's address alone, so a page is kept only if
+  the server says `public`, `s-maxage`, `max-age` or `Expires`. With one of these it goes to every client: a page that depends
+  on the address needs `private`.
+- **`http` and `https`** have a page each, and so has each host that the server is told.
+
+A load balancer that you named with `--trusted-proxies` may send more, such as `X-Forwarded-Port`. Nothing is cached then, as the
+cache does not know whether the balancer or a client wrote it. The same goes for a forward proxy, for `--forwarded-headers keep`, and
+for any other header that begins with `X-`. You have two ways out:
 
 ```bash
-# your servers do not need them: a filter removes them
-java -jar microproxy.jar --reverse http://127.0.0.1:9000 --cache-memory 64 \
-    --modify-headers '|X-Forwarded-Host|' --modify-headers '|X-Forwarded-For|'
-# your balancer sets them itself
-java -jar microproxy.jar --reverse http://127.0.0.1:9000 --cache-memory 64 \
-    --cache-harmless-headers X-Forwarded-For,X-Forwarded-Proto
+# your servers do not need it: a filter removes it
+java -jar microproxy.jar --reverse http://127.0.0.1:9000 --cache-memory 64 --trusted-proxies 10.0.0.0/8 \
+    --modify-headers '|X-Forwarded-Port|'
+# your balancer sets it itself
+java -jar microproxy.jar --reverse http://127.0.0.1:9000 --cache-memory 64 --trusted-proxies 10.0.0.0/8 \
+    --cache-harmless-headers X-Forwarded-Port
 ```
 
-**Name a header only if the balancer writes over what the client sent.** Many pass a client's own `X-Forwarded-Host` on, or
-append to its `X-Forwarded-For`. If your server answers by such a header, any client can then have a page of its making stored for
-all. `--trusted-proxies` therefore changes nothing here.
+**Name a header only if the balancer writes over what the client sent.** Many pass a client's own on. If your server answers by such
+a header, any client can then have a page of its making stored for all.
 
 `X-Request-Id`, `X-Correlation-Id` and the headers of tracing systems count as harmless from the start. A server that prints one
 in its pages has the value of whoever asked first in the stored page. Remove it with a filter, or do not print it.

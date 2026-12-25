@@ -1729,7 +1729,8 @@ public interface HttpProxyServerBootstrap {
      * The one header the {@linkplain #withTrustedProxies trusted hops} write to name the client:
      * {@code x-forwarded-for} (the default) or {@code forwarded} (RFC 7239). Only that header is read;
      * the other is ignored even when present, because a client can write it, and a hop that writes only
-     * {@code Forwarded} would otherwise let a client's own {@code X-Forwarded-For} name it.
+     * {@code Forwarded} would otherwise let a client's own {@code X-Forwarded-For} name it. A reverse proxy
+     * and a relay write the same one to their servers ({@link #withForwardedHeaders}).
      *
      * @param header {@code x-forwarded-for} or {@code forwarded}
      * @return this bootstrap
@@ -1737,6 +1738,33 @@ public interface HttpProxyServerBootstrap {
      */
     default HttpProxyServerBootstrap withTrustedProxyHeader(String header) {
         throw new UnsupportedOperationException(getClass().getName() + " does not support trusted proxies");
+    }
+
+    /**
+     * What a reverse proxy and a relay tell the servers of the client, in {@code X-Forwarded-For} and
+     * {@code X-Forwarded-Proto}, or in {@code Forwarded} where that is the {@linkplain
+     * #withTrustedProxyHeader trusted hops'} field. By default ({@link ForwardedHeadersAction#SET}) the proxy
+     * says it, and what a client says of itself does not go on. Other proxies leave such fields alone.
+     *
+     * @param action what to do with such fields
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withForwardedHeaders(ForwardedHeadersAction action) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support forwarded headers");
+    }
+
+    /**
+     * Also tells the servers the {@code Host} the client asked for, in {@code X-Forwarded-Host} (or as {@code
+     * host=} in {@code Forwarded}). Off by default: the client chooses that name, and a server that builds links
+     * from it, in mails say, sends others wherever a client likes. A name that a {@linkplain #withReverseRoutes
+     * route} is for is always sent. A trusted hop's {@code X-Forwarded-Host} stays instead.
+     *
+     * @param send whether to send the client's {@code Host}, whatever it is
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withForwardedHost(boolean send) {
+        if (!send) return this;
+        throw new UnsupportedOperationException(getClass().getName() + " does not support forwarded headers");
     }
 
     /**

@@ -96,7 +96,11 @@ import org.microproxy.impl.StoredResponse;
  * <p>A {@code GET} or {@code HEAD} request with a body, or with a field that the client sent and that
  * servers may answer by without saying so (every one that begins with {@code X-}, {@code Forwarded} and
  * a few others, but for those that are {@linkplain Builder#harmlessFields harmless}), is neither answered from the cache nor its response stored:
- * {@code Cache-Status: MicroProxy; fwd=bypass; detail=unkeyed-request}.
+ * {@code Cache-Status: MicroProxy; fwd=bypass; detail=unkeyed-request}. What a reverse proxy itself tells the
+ * server of the client ({@link FlowContext#getForwardedFields}) is no such field while it is as the proxy set
+ * it: of its scheme there is a variant each, and a host it names has entries of its own. Its address chooses
+ * no page: where the server is told one, a shared cache stores only what the server itself says is for all or
+ * is fresh for a time ({@code public}, {@code s-maxage}, {@code max-age}, {@code Expires}).
  *
  * <p>In a shared cache a page belongs to what the filters asked for. Request fields that they added or changed
  * before the cache looks, under any name, choose among a URL's pages as if the server named them in {@code
@@ -156,6 +160,8 @@ public final class HttpCache implements HttpFiltersSource {
      * Filters#asked}); no field has that name.
      */
     static final String ASKED = ":filters";
+    /** Stands there for the scheme that the server is told the client used ({@link Filters#told}). */
+    static final String TOLD_SCHEME = ":scheme";
     /** For how many values of {@link #ASKED} a URL gets pages in {@link #A_WHILE_MILLIS}. */
     static final int ASKED_IN_A_WHILE = 8;
     private static final long A_WHILE_MILLIS = 3_600_000;
@@ -413,8 +419,10 @@ public final class HttpCache implements HttpFiltersSource {
     }
 
     /** What the store keeps {@code url}'s responses under: a single user's are never found by a shared cache. */
-    private String entry(String url) {
-        return shared ? url : "single-user " + url;
+    private String entry(String url, String host) {
+        // (With the length, as a hop may have written anything there; and no URL begins so.)
+        String entry = host.isEmpty() ? url : "for " + host.length() + " " + host + " " + url;
+        return shared ? entry : "single-user " + entry;
     }
 
     /**
@@ -460,6 +468,10 @@ public final class HttpCache implements HttpFiltersSource {
         private final HttpHeaders arrived;
         /** What tells this request's pages from others of the URL besides {@code Vary}, as {@link CachedResponse#vary} has it. */
         private Map<String, String> own = Map.of();
+        /** What the server is told of the client but for its address and scheme: the host, mostly. */
+        private String toldHost = "";
+        /** Whether the server is told the client's address, and may make a page for that one. */
+        private boolean toldAddress;
         /** The names of the fields in {@link #ASKED}. */
         private Set<String> ownNames = Set.of();
         private HttpRequest request;
@@ -517,7 +529,7 @@ public final class HttpCache implements HttpFiltersSource {
                         + (get || head ? "range" : method.name()) + " request"), "fwd=bypass; detail=only-if-cached") : null;
             }
             // (One that a filter took out reaches no server.)
-            if (bypassed == null && (hasBody(req) || unkeyed.stream().anyMatch(req.headers()::contains))) {
+            if (bypassed == null && (hasBody(req) || !told(req.headers()))) {
                 bypassed = "unkeyed-request";
             }
             if (bypassed != null) {
@@ -550,11 +562,11 @@ public final class HttpCache implements HttpFiltersSource {
             asked(req.headers());
             CachedResponse stored;
             if (store instanceof DiskCacheStore disk) {
-                DiskCacheStore.Found found = disk.find(entry(key), vary -> varies(vary, req, own));
+                DiskCacheStore.Found found = disk.find(entry(key, toldHost), vary -> varies(vary, req, own));
                 known = found.ids();
                 stored = found.response();
             } else {
-                List<CachedResponse> variants = store.get(entry(key));
+                List<CachedResponse> variants = store.get(entry(key, toldHost));
                 known = variants.stream().map(CachedResponse::id).collect(java.util.stream.Collectors.toUnmodifiableSet());
                 stored = select(variants, req, own);
             }
@@ -608,6 +620,27 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         /**
+         * Whether the cache can tell of every field in {@link #unkeyed} that is still there: those the proxy itself
+         * set, and nobody has changed since. Notes what they say.
+         */
+        private boolean told(HttpHeaders headers) {
+            Map<String, org.microproxy.ForwardedField> fields = ctx == null ? Map.of() : ctx.getForwardedFields();
+            StringBuilder others = new StringBuilder();
+            Set<String> told = new java.util.HashSet<>();
+            fields.forEach((name, field) -> {
+                List<String> values = headers.getAll(name);
+                if (values.size() != 1 || !values.getFirst().equals(field.value())) return;
+                told.add(name);
+                // (Also of one that the operator called harmless: of what it says here the cache can tell.)
+                if (!field.scheme().isEmpty()) own = Map.of(TOLD_SCHEME, field.scheme());
+                others.append(field.others());
+                toldAddress |= (name.equals("forwarded") || name.equals("x-forwarded-for")) && !harmless.contains(name);
+            });
+            toldHost = others.toString();
+            return unkeyed.stream().allMatch(name -> told.contains(name.toLowerCase(Locale.ROOT)) || !headers.contains(name));
+        }
+
+        /**
          * Notes in {@link #own} what the filters asked for: the fields that they added or gave another value,
          * as the server gets them. (One they removed it does not get.) In a single user's cache every page is that user's.
          */
@@ -627,7 +660,8 @@ public final class HttpCache implements HttpFiltersSource {
                         mac.update((name + " " + value.length() + " " + value).getBytes(StandardCharsets.UTF_8));
                     }
                 }
-                own = Map.of(ASKED, askedBy + java.util.HexFormat.of().formatHex(mac.doFinal()));
+                own = new HashMap<>(own);
+                own.put(ASKED, askedBy + java.util.HexFormat.of().formatHex(mac.doFinal()));
             } catch (java.security.GeneralSecurityException e) {
                 throw new IllegalStateException(e);
             }
@@ -642,8 +676,8 @@ public final class HttpCache implements HttpFiltersSource {
             if (mine == null) return true;
             Set<String> others = new java.util.HashSet<>();
             // (Of a store on disk no file is read for this.)
-            List<DiskCacheStore.Kept> pages = store instanceof DiskCacheStore disk ? disk.kept(entry(key))
-                    : store.get(entry(key)).stream().map(r -> new DiskCacheStore.Kept(r.vary(), r.responseTime())).toList();
+            List<DiskCacheStore.Kept> pages = store instanceof DiskCacheStore disk ? disk.kept(entry(key, toldHost))
+                    : store.get(entry(key, toldHost)).stream().map(r -> new DiskCacheStore.Kept(r.vary(), r.responseTime())).toList();
             for (DiskCacheStore.Kept page : pages) {
                 String asked = page.vary().get(ASKED);
                 if (mine.equals(asked)) return true;
@@ -724,7 +758,7 @@ public final class HttpCache implements HttpFiltersSource {
             String fwd = candidate != null ? "fwd=stale" : "fwd=miss";
             if (cacheable && !ofItsOwn() && res instanceof FullHttpResponse full && storable(full)
                     && full.content().length <= maxEntrySize) {
-                CachedResponse fresh = new CachedResponse(entry(key), varyValues(full.headers(), request, own, ownNames), status,
+                CachedResponse fresh = new CachedResponse(entry(key, toldHost), varyValues(full.headers(), request, own, ownNames), status,
                         full.status().reasonPhrase(), full.headers(), full.content(), requestTime, now);
                 boolean[] room = {true};
                 // (Under the lock: of many at once, each knows of those stored before it.)
@@ -900,9 +934,11 @@ public final class HttpCache implements HttpFiltersSource {
             if (varyNames(res.headers()).contains("*")) return false;
             // (RFC 9111 lets a shared cache store it with public. Its cookie would be everybody's.)
             if (res.headers().contains("Set-Cookie") && (shared || !cc.has("public"))) return false;
+            // (A page made for one address, an administrator's, would else go to all: servers do not say so.)
             boolean explicit = cc.has("max-age") || (shared && cc.has("s-maxage")) || cc.has("public")
                     || res.headers().contains("Expires");
             // (Nothing would ever let it be used but a failure: whom it was for, the server does not say.)
+            if (shared && !explicit && toldAddress) return false;
             if (shared && !explicit && !saysHowLong(res.headers()) && !res.headers().contains("ETag")) return false;
             return explicit || HEURISTIC_STATUSES.contains(res.status().code());
         }
@@ -915,14 +951,15 @@ public final class HttpCache implements HttpFiltersSource {
         }
 
         private void invalidate(HttpResponse res) {
-            remove(key);
+            told(request.headers());
+            remove(key, toldHost);
             for (String field : List.of("Location", "Content-Location")) {
                 String value = res.headers().get(field);
                 if (value == null) continue;
                 try {
                     URI base = URI.create(key);
                     String target = canonicalUrl(base.resolve(value.strip()).toString());
-                    if (origin(key).equals(origin(target))) remove(target);
+                    if (origin(key).equals(origin(target))) remove(target, toldHost);
                 } catch (IllegalArgumentException e) {
                     // Not a usable URL; nothing to invalidate.
                 }
@@ -932,10 +969,10 @@ public final class HttpCache implements HttpFiltersSource {
 
     // ---------------------------------------------------------------------------------------
 
-    private void remove(String url) {
+    private void remove(String url, String host) {
         underLock(url, () -> {
             invalidations[slot(url)] = steps.incrementAndGet();
-            store.remove(entry(url));
+            store.remove(entry(url, host));
             return true;
         });
     }

@@ -370,6 +370,13 @@ public final class Launcher {
                                            address); the client address of logs, stats and limits
               --trusted-proxy-header <h>   the header the trusted hops write: x-forwarded-for
                                            (default) or forwarded; the other is ignored
+              --forwarded-headers <a>      what a reverse proxy and a relay tell the servers of the
+                                           client: set (default) replaces what the client says of
+                                           itself in X-Forwarded-*, Forwarded and X-Real-IP with its
+                                           address and scheme; keep passes on the client's word;
+                                           none sends no such header
+              --forwarded-host             also tell them the Host the client asked for, whatever it
+                                           is (X-Forwarded-Host); one a route is for is always sent
               --proxy-auth-file <file>     Basic proxy credentials, one user:password a line, each
                                            optionally bound with source=, upstream= and ports=
               --upstream-proxy <url>       chain to http(s)://[user:pw@]host:port or socks5://...;
@@ -1252,6 +1259,8 @@ public final class Launcher {
                 case "--proxy-protocol-trusted-sources" ->
                         bootstrap.withProxyProtocolTrustedSources(value(queue, arg).split(","));
                 case "--send-proxy-protocol" -> bootstrap.withSendProxyProtocol(true);
+                case "--forwarded-headers" -> bootstrap.withForwardedHeaders(ForwardedHeadersAction.parse(value(queue, arg)));
+                case "--forwarded-host" -> bootstrap.withForwardedHost(true);
                 case "--trusted-proxy-header" -> bootstrap.withTrustedProxyHeader(value(queue, arg));
                 case "--shared-client-addresses" -> bootstrap.withSharedClientAddresses(value(queue, arg).split(","));
                 case "--trusted-proxies" -> bootstrap.withTrustedProxies(value(queue, arg).split(","));

@@ -305,6 +305,10 @@ final class SecurityWarnings {
                     "--idle-timeout 70"));
         }
         if (b.servesOwnOrigins()) paths(b, out);
+        if (b.servesOwnOrigins() && b.forwardedHeaders == org.microproxy.ForwardedHeadersAction.KEEP) {
+            out.add(new Warning("forwarded_headers", "any client can claim any address, scheme and host to the servers, which many"
+                    + " believe in X-Forwarded-For, Forwarded and X-Real-IP", "leave out --forwarded-headers keep"));
+        }
         if (b.logsQueryValues() || any(b.filtersSource, s -> s instanceof org.microproxy.extras.HttpLogger l && l.showsQueryValues()
                 && !l.redactsNothing()) || b.activityTrackers.stream().anyMatch(t -> t instanceof org.microproxy.extras.ActivityLogger l
                         && l.showsQueryValues())) {

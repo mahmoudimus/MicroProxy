@@ -251,6 +251,11 @@ final class RouteTable {
         }
     }
 
+    /** Whether a route is for the host {@code name}, as {@link TunnelRouter#host} gives it. */
+    boolean names(String name) {
+        return hosts.contains(name);
+    }
+
     /** The cluster named {@code name}; null for none. */
     ClusterBalancer cluster(String name) {
         return clusters.stream().flatMap(List::stream).filter(c -> c.name().equals(name)).findFirst().orElse(null);

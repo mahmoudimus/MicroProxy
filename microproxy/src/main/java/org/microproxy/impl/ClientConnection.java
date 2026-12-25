@@ -2961,6 +2961,17 @@ final class ClientConnection implements Runnable {
             recordRejected(channel.flowContext(), kind(channel), request, HttpResponseStatus.BAD_REQUEST);
             return false;
         }
+        String usedScheme = server.reverseProxy == null ? null : clientScheme(channel, request.headers());
+        java.util.function.Predicate<String> unwanted = null;
+        if (server.reverseProxy != null && !agentTunnel && mitmHostAndPort == null) {
+            // Now, for all that judges, changes or records the request: nothing of it is a client's word on itself.
+            boolean trusted = server.trustedProxies.trusts(flowContext.connectionClientAddress());
+            boolean tells = server.forwardedHeaders != org.microproxy.ForwardedHeadersAction.KEEP;
+            channel.flowContext().forwardedFields(ForwardedHeaders.apply(server.forwardedHeaders, request.headers(),
+                    new ForwardedHeaders.Client(channel.flowContext().connectionClientAddress(), trusted, server.trustedProxies, usedScheme),
+                    server.trustedProxyHeader, this::forwardedHost));
+            unwanted = name -> tells && ForwardedHeaders.tells(name) || !trusted && ProtectedHeaders.namesClientCertificate(name);
+        }
         // A CONNECT or an absolute-form request inside a session goes to the session's server,
         // which the client takes for its proxy; so does everything inside the tunnel one opened.
         Hop hop = via;
@@ -2987,8 +2998,8 @@ final class ClientConnection implements Runnable {
         }
         if (snapshot != null) body = new CountedBody(body, channel.flowContext());
         // Its trailers too, once read, before they go on (outermost, for HeaderNameRules.refused).
-        body = HeaderNameRules.checkTrailers(underscores, tokens == null ? null : server.jwt::writes, body,
-                channel.flowContext(), server.stats.http);
+        java.util.function.Predicate<String> not = tokens == null ? unwanted : unwanted == null ? server.jwt::writes : unwanted.or(server.jwt::writes);
+        body = HeaderNameRules.checkTrailers(underscores, not, body, channel.flowContext(), server.stats.http);
         boolean keepAlive = channel.clientKeepAlive(request);
         if (http1RequestLimitReached(channel, request)) {
             // max_requests_per_connection: this is the last request; its response says Connection: close.
@@ -3063,7 +3074,7 @@ final class ClientConnection implements Runnable {
             String badHost = ProxyUtils.reverseHostRefusal(request);
             if (badHost != null) return refuseTarget(ex, badHost);
             reverseProxyTarget(request);
-            if (server.routes != null) ex.clientScheme = clientScheme(ex);
+            if (server.routes != null) ex.clientScheme = usedScheme;
             ex.originalUri = request.uri();
             ex.filtersHost = request.headers().get(HttpHeaderNames.HOST);
             // (As the filters' URL has it: RewriteRules makes it.)
@@ -4661,18 +4672,28 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * The scheme {@code ex}'s client used, as routes match it and redirects keep it: {@code https}
+     * The name to tell the server for the {@code Host} the client sent, or null: whatever it is if the operator
+     * wants that, else one that a route is for, without the port, which no route looks at.
+     */
+    private String forwardedHost(String host) {
+        if (server.forwardedHost) return host.isBlank() ? null : host.strip();
+        String name = server.routes == null ? null : TunnelRouter.host(host);
+        return name != null && server.routes.names(name) ? name : null;
+    }
+
+    /**
+     * The scheme the client of {@code channel} used, as routes match it and redirects keep it: {@code https}
      * on TLS and over HTTP/3, or what a trusted proxy in front says ({@link ClientAddresses#scheme}).
      * The connection's when it does not say, and for whom is not trusted, whatever that one sends.
      */
-    private String clientScheme(Exchange ex) {
-        if (derivesClientAddress() && server.trustedProxies.trusts(ex.flow.connectionClientAddress())) {
-            HttpHeaders headers = ex.request.headers();
+    private String clientScheme(ClientChannel channel, HttpHeaders headers) {
+        ClientFlowContext flow = channel.flowContext();
+        if (derivesClientAddress() && server.trustedProxies.trusts(flow.connectionClientAddress())) {
             String said = ClientAddresses.scheme(server.trustedProxyHeader, headers.getAll("X-Forwarded-Proto"),
                     headers.getAll("Forwarded"));
             if (said != null) return said;
         }
-        return ex.flow.getClientSslSession() != null || ex.channel instanceof Http3StreamChannel ? "https" : "http";
+        return flow.getClientSslSession() != null || channel instanceof Http3StreamChannel ? "https" : "http";
     }
 
     /**
@@ -5200,7 +5221,10 @@ final class ClientConnection implements Runnable {
             }
         }
         // A relay's MicroProxy-User is its own, whatever proxyToServerRequest filters set.
-        if (ex.tunnelBackend != null) TunnelIdentity.toTunnel(ex.request, ex.flow.getClientDetails().getUserName());
+        if (ex.tunnelBackend != null) {
+            TunnelIdentity.toTunnel(ex.request, ex.flow.getClientDetails().getUserName());
+            TunnelIdentity.toldToTunnel(ex.request, ex.flow.getForwardedFields());
+        }
         SessionFailure unreached = conn == null ? sessionFailure.get() : null;
         if (unreached != null && unreached.hostAndPort().equalsIgnoreCase(hostAndPort)
                 && sessionFailure.compareAndSet(unreached, null)) {
@@ -5745,6 +5769,8 @@ final class ClientConnection implements Runnable {
         if (server.agent != null && tunnelName != null) {
             ex.flow.tunnelBackend(server.agent.backend());
             ex.flow.tunnelAgent(tunnelName);
+            // (The relay's word, which removes a user's own.)
+            ex.flow.forwardedFields(ForwardedHeaders.fromRelay(ex.request.headers()));
         }
         boolean bodyless = ex.channel.tunnelProtocol() != null;
         MessageBody body = TunnelIdentity.arrived(ex.request, bodyless ? null : ex.body, server.agent,

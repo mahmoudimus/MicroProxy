@@ -178,6 +178,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** The addresses that many clients share; none by default. */
     ProxyProtocol.TrustedSources sharedClientAddresses = ProxyProtocol.TrustedSources.NONE;
     ClientAddresses.Header trustedProxyHeader = ClientAddresses.Header.X_FORWARDED_FOR;
+    org.microproxy.ForwardedHeadersAction forwardedHeaders = org.microproxy.ForwardedHeadersAction.SET;
+    boolean forwardedHost;
     boolean sendProxyProtocol;
     /** Accept requests with both Transfer-Encoding and Content-Length (dropping the latter). */
     boolean allowChunkedLength;
@@ -370,6 +372,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.trustedProxies = trustedProxies;
         c.sharedClientAddresses = sharedClientAddresses;
         c.trustedProxyHeader = trustedProxyHeader;
+        c.forwardedHeaders = forwardedHeaders;
+        c.forwardedHost = forwardedHost;
         c.sendProxyProtocol = sendProxyProtocol;
         c.allowChunkedLength = allowChunkedLength;
         c.halfClosedClients = halfClosedClients;
@@ -646,6 +650,10 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("trusted_proxies")) {
             withTrustedProxies(p.getProperty("trusted_proxies").split(","));
         }
+        if (p.containsKey("forwarded_headers")) {
+            withForwardedHeaders(org.microproxy.ForwardedHeadersAction.parse(p.getProperty("forwarded_headers")));
+        }
+        if (p.containsKey("forwarded_host")) withForwardedHost(bool(p, "forwarded_host"));
         if (p.containsKey("trusted_proxy_header")) withTrustedProxyHeader(p.getProperty("trusted_proxy_header"));
         if (p.containsKey("proxy_auth_file")) {
             withProxyAuthenticator(org.microproxy.extras.BasicCredentials.load(java.nio.file.Path.of(p.getProperty("proxy_auth_file").strip())));
@@ -2093,6 +2101,18 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withTrustedProxyHeader(String header) {
         this.trustedProxyHeader = ClientAddresses.Header.parse(Objects.requireNonNull(header, "header"));
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withForwardedHeaders(org.microproxy.ForwardedHeadersAction action) {
+        this.forwardedHeaders = Objects.requireNonNull(action, "action");
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withForwardedHost(boolean send) {
+        this.forwardedHost = send;
         return this;
     }
 

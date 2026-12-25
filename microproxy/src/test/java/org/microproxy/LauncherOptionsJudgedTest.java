@@ -97,6 +97,7 @@ class LauncherOptionsJudgedTest {
         m.put("--littleproxy-compat --mitm --mitm-ca " + store,
                 List.of("max_headers_count", "serve_plain_http_after_connect", "filter_connect_answer"));
         m.put("--headers-with-underscores allow --reverse http://origin.test", List.of("headers_with_underscores_action"));
+        m.put("--forwarded-headers keep --reverse http://origin.test", List.of("forwarded_headers"));
         m.put("--no-normalize-path --reverse http://origin.test", List.of("normalize_path"));
         m.put("--no-merge-slashes --reverse http://origin.test", List.of("merge_slashes"));
         m.put("--path-with-escaped-slashes keep --reverse http://origin.test", List.of("path_with_escaped_slashes_action"));
@@ -123,6 +124,8 @@ class LauncherOptionsJudgedTest {
             "--http2-cleartext", "--http2-cleartext-only", "--allow-requests-to-origin-server", "--retry-non-idempotent",
             // (The proxy cannot see whether the load balancer writes over the client's, which the guide says.)
             "--cache-harmless-headers",
+            // (The client chooses the name, as with --keep-host-header.)
+            "--forwarded-host",
             "--ignore-hosts", "--allow-hosts", "--tcp-hosts", "--quic-hosts", "--map-local", "--tunnel-backend-access", "--tunnel-tcp-ports",
             "--tunnel-forward-user", "--statsd", "--dogstatsd", "--upstream-proxy", "--upstream-https-proxy", "--tunnel-via");
 
