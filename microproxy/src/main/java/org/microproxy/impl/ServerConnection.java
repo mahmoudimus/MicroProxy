@@ -944,7 +944,7 @@ class ServerConnection {
         /** Turned off by tests that need the look before a request alone. */
         static volatile boolean enabled = true;
 
-        private static final java.util.Set<ServerConnection> IDLE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        static final java.util.Set<ServerConnection> IDLE = java.util.concurrent.ConcurrentHashMap.newKeySet();
         private static final java.util.concurrent.ScheduledThreadPoolExecutor TIMER = timer();
 
         private static java.util.concurrent.ScheduledThreadPoolExecutor timer() {
