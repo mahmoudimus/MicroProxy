@@ -416,6 +416,19 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " the clients of transparent QUIC (withTransparentQuicPort, --transparent-quic-port,"
                     + " transparent_quic_port) cannot be asked for: they would be served without one");
         }
+        if ((b.http3 || b.transparentQuicPort >= 0) && b.proxyProtocolMode == ProxyProtocolMode.REQUIRED) {
+            // (A client that goes round the load balancer is refused over TCP: it has no header.)
+            if (!b.http3Options.quicWithoutProxyProtocol()) {
+                throw new IllegalStateException("every TCP connection must start with a PROXY header"
+                        + " (withAcceptProxyProtocol, --accept-proxy-protocol, allow_proxy_protocol), which QUIC has none of:"
+                        + " over HTTP/3 (withHttp3, --http3, http3) or transparent QUIC (withTransparentQuicPort,"
+                        + " --transparent-quic-port, transparent_quic_port), clients that go round the load balancer would"
+                        + " be served. Turn QUIC off, or say that they may be (Http3Options.quicWithoutProxyProtocol,"
+                        + " --quic-without-proxy-protocol, quic_without_proxy_protocol)");
+            }
+            LOG.log(Level.WARNING, "clients over QUIC are served without the PROXY header that TCP connections must have"
+                    + " (--quic-without-proxy-protocol): whoever reaches the UDP port goes round the load balancer");
+        }
         if (b.http3 && b.reverseProxy != null && b.reverseProxy.rawTcp()) {
             throw new IllegalStateException("HTTP/3 (withHttp3, --http3, http3) is served by a reverse proxy only for an"
                     + " http:// or https:// upstream (--mode reverse:https://host), not a tcp:// one");
@@ -1233,7 +1246,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (clusterHealth != null && stats.enabled) clusterHealth.register(stats.registry);
         if (routes != null && stats.enabled) routes.register(stats.registry);
         if (http3) {
-            if (http3Options.altSvc() && reverseProxy != null) {
+            // (Not to clients that came through a load balancer, whose address the port is not at.)
+            if (http3Options.altSvc() && reverseProxy != null && proxyProtocolMode != ProxyProtocolMode.REQUIRED) {
                 // (A forward proxy's responses are its servers': their Alt-Svc is theirs to give.)
                 http3AltSvc = "h3=\":" + boundAddress.getPort() + "\"; ma=" + http3Options.altSvcMaxAge().toSeconds();
             }

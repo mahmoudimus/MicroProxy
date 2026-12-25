@@ -1553,6 +1553,10 @@ public interface HttpProxyServerBootstrap {
      * #withAcceptProxyProtocol(ProxyProtocolMode)} with {@link ProxyProtocolMode#REQUIRED}, or
      * {@link ProxyProtocolMode#OFF} for {@code false}.
      *
+     * <p>QUIC connections have no such header: starting fails with HTTP/3 ({@link #withHttp3}) or
+     * transparent QUIC ({@link #withTransparentQuicPort}) too, unless {@link
+     * Http3Options.Builder#quicWithoutProxyProtocol} allows their clients to go without.
+     *
      * @param acceptProxyProtocol whether to accept PROXY protocol on client connections
      * @return this bootstrap
      */

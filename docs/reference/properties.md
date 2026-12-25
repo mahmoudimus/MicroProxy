@@ -194,6 +194,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `masque_intercept_quic` | decide on the QUIC inside CONNECT-UDP flows as on transparent QUIC (see [QUIC inside CONNECT-UDP flows](../guides/masque.md#quic-inside-connect-udp-flows)) | `false` |
 | `masque_quic_ports` | the target ports of the flows `masque_intercept_quic` inspects: comma-separated, or `any` | `443` |
 | `http3_0rtt` | accept 0-RTT early data from resuming HTTP/3 clients (`http3`, and HTTP/3 intercepted from `transparent_quic_port` clients or inside CONNECT-UDP flows; see [Session resumption and 0-RTT](../guides/http3.md#session-resumption-and-0-rtt)) | `false` |
+| `quic_without_proxy_protocol` | with `allow_proxy_protocol=true`, serve clients over QUIC (`http3`, `transparent_quic_port`) all the same: they have no PROXY header, and go round the load balancer; without this the proxy does not start | `false` |
 | `http3_upstream_0rtt` | send requests safe to replay (`GET`, `HEAD`, `OPTIONS` without a body) to HTTP/3 servers as 0-RTT data when resuming | `true` |
 | `quic_congestion` | congestion control of the proxy's QUIC connections, to clients and to servers: `cubic`, `newreno` or `bbr` (experimental; see [Congestion control](../guides/http3.md#http3-congestion-control)) | `cubic` |
 | `qlog_dir` / `qlog_max_files` | write a qlog file per QUIC connection into this directory (see [qlog](../observability/qlog.md#qlog-files)) / how many it keeps | off / `1000` |
