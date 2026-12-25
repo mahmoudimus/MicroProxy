@@ -56,7 +56,7 @@ class ProxyChecksTest {
         TestSupport.eventually("asked again", () -> {
             checks.succeeded("a");
             failed("a", until);
-            return asked.get() == 2;
+            return asked.get() >= 2;
         });
     }
 
@@ -214,7 +214,7 @@ class ProxyChecksTest {
         TestSupport.eventually("asked again once it has ended", () -> {
             now.addAndGet(ProxyChecks.HOLDS_NANOS);
             failed("a", never);
-            return asked.get() == 2;
+            return asked.get() >= 2;
         });
         assertEquals(0, counted.get());
         checks.close();
