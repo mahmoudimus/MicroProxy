@@ -233,6 +233,8 @@ java -jar microproxy.jar --port 8080 --mitm --http3-upstream \
 
 - It is remembered for the header's `ma`, or 24 hours without one. `Alt-Svc: clear` or `ma=0` makes the proxy forget it.
 - The proxy learns before it removes `h3` for the client.
+- With [transparent QUIC](transparent-mode.md#transparent-quic), or QUIC opened inside `CONNECT-UDP`, a server also counts as
+  known for 24 hours once a client has completed a handshake for it. The first failed connection to it ends that.
 - It learns only over connections of its own to an address that the server's name resolved to. An address that a filter chose
   (`resolveWith`) or a client gave for a `CONNECT-UDP` flow teaches nothing, nor does a chained proxy: others' requests may
   go to another server.

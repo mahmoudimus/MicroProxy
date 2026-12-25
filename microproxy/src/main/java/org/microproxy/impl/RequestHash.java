@@ -33,7 +33,7 @@ record RequestHash(long hash, boolean present, String setCookie) {
      *
      * @param client the client's address as the proxy takes it (its trusted proxies, the PROXY
      *     protocol), or null if not known
-     * @param tls whether the client's connection is TLS: a cookie made then is {@code Secure}
+     * @param tls whether the client uses https, to the proxy or to a trusted hop before it: a cookie made then is {@code Secure}
      */
     static RequestHash of(List<HashPolicy> policies, HttpRequest request, InetSocketAddress client, boolean tls) {
         if (policies.isEmpty()) return NONE;

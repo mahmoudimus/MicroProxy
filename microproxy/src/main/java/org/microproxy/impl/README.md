@@ -955,7 +955,8 @@ connection of its own, as without HTTP/2's RFC 8441.
   (`AltSvc.http3`; other hosts are never used) is remembered for its `ma`, and `clear` or `ma=0`
   forgets it. `withHttp3UpstreamHosts` patterns name servers reached over HTTP/3 without an
   advertisement, on their URI's port. An intercepted transparent QUIC flow tells it that its host
-  speaks HTTP/3 on its own port (`spoke`), unless an advertisement says otherwise.
+  speaks HTTP/3 on its own port (`spoke`), once the client's handshake is complete, unless an advertisement says
+  otherwise. A failed connection forgets that (`failed`), but no advertisement.
 - **Keys and sharing.** One `Http3UpstreamConnection` per server, port and trust (the MITM
   manager's `serverTrustManager`, or the JDK's default trust store; a manager whose context the
   proxy cannot reproduce keeps the server on TCP), shared by every client: nothing about a QUIC

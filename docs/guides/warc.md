@@ -28,7 +28,8 @@ MicroProxy.bootstrap().withFiltersSource(recorder).start();
 Browse through the proxy, then stop it. In Java, put the recorder first among the filters, to record messages before others
 change them.
 
-**The files hold cookies, passwords and tokens** as they were sent. Keep them as safe as those.
+**The files hold cookies, passwords and tokens** as they were sent, also headers that `--strip-request-headers` keeps from
+servers. Keep them as safe as those.
 
 ## Read and replay
 

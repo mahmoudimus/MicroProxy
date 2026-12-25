@@ -263,7 +263,8 @@ MicroProxy.bootstrap().withFiltersSource(HttpFiltersChain.of(har, otherFilters))
 | `--save-har-stream` | write each entry at once and keep nothing in memory |
 | `--save-har-max-body <bytes>` | how much of each body to keep: 1 MiB by default, `0` for none |
 
-Without `--save-har-stream`, everything stays in memory until the proxy stops. Plan for twice the body limit for each request.
+Without `--save-har-stream`, everything stays in memory until the proxy stops. Plan for twice the body limit for each request:
+[`--max-held-body-bytes`](../security.md#bodies-held-whole) does not count what a HAR file records.
 
 <details markdown>
 <summary>What an entry holds, timings, and cut bodies</summary>

@@ -260,6 +260,20 @@ class ReverseRoutesHashTest {
         }
     }
 
+    /** Behind a hop that ends TLS the client's connection is that hop's: what it says counts, and no other client's word. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true, X-Forwarded-Proto: https, true", "true, X-Forwarded-Proto: http, false",
+            "true, X-Other: 1, false", "false, X-Forwarded-Proto: https, false"})
+    void theCookieIsSecureIfTheClientUsesHttpsToATrustedHop(boolean trusted, String says, boolean secure) throws Exception {
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withStats(stats).withReverseRoutes(ReverseRoutes.of(
+                route().to(cluster(LoadBalancing.MAGLEV, 2)).hashPolicy(HashPolicy.cookie("sid", Duration.ofSeconds(60), null))));
+        if (trusted) b.withTrustedProxies("127.0.0.1");
+        String response = exchange(proxies.start(b), "/", "X-Forwarded-For: 203.0.113.1", says);
+        Matcher m = Pattern.compile("(?i)\r\nset-cookie: sid=[^;]+; Max-Age=60; Path=/; HttpOnly(; Secure)?\r\n").matcher(response);
+        assertTrue(m.find(), response);
+        assertEquals(secure, m.group(1) != null, response);
+    }
+
     @Test
     void aRouteHashesOnlyForItsClustersThatDo() throws Exception {
         UpstreamCluster hashing = cluster(LoadBalancing.MAGLEV, 3);

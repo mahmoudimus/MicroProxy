@@ -301,6 +301,24 @@ class MasqueQuicTest {
         }
     }
 
+    /** One datagram with a name in it is enough to be decided on, but says nothing of the name's server to others. */
+    @Test
+    void onlyACompleteHandshakeMarksTheName() throws Exception {
+        H3TestOrigin origin = new H3TestOrigin(originCa);
+        closeables.add(origin);
+        proxy = forwardProxy().start();
+        String server = HOST + ":" + origin.port();
+        // (This client does not take the proxy's certificate.)
+        MasqueBridge unfinished = flowTo(HOST, origin.port());
+        assertThrows(IOException.class, () -> H3TestClient.connect(unfinished.address(), HOST, originCa.getCertificate()).close());
+        assertEquals(List.of(HOST + " true null"), decisions, "it was decided on");
+        assertEquals(-1, org.microproxy.impl.Http3TrustProbe.http3Port(proxy, server));
+        try (H3TestClient inner = H3TestClient.connect(flowTo(HOST, origin.port()).address(), HOST, proxyCa.getCertificate())) {
+            assertEquals("hello over h3", inner.get("/hello").text());
+            assertEquals(origin.port(), org.microproxy.impl.Http3TrustProbe.http3Port(proxy, server));
+        }
+    }
+
     @Test
     void anIgnoredHostIsRelayed() throws Exception {
         H3TestOrigin origin = new H3TestOrigin(originCa);
