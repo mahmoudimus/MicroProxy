@@ -41,9 +41,18 @@ public final class ClusterDnsProbe {
         ClusterDns.changed = hook;
     }
 
+    /** Has {@code hook} run once, as a lookup's answers have been judged, before they are the cluster's members. */
+    public static AutoCloseable judgedOnce(Runnable hook) {
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        ClusterDns.judged = () -> {
+            if (once.compareAndSet(false, true)) hook.run();
+        };
+        return () -> ClusterDns.judged = null;
+    }
+
     /** {@code cluster}'s members, as {@code host:port}. */
     public static List<String> members(HttpProxyServer proxy, String cluster) {
-        return server(proxy).routes.cluster(cluster).hostsAndPorts();
+        return server(proxy).live().routes.cluster(cluster).hostsAndPorts();
     }
 
     /** Why {@code cluster}'s last lookup failed; null if it did not. */
@@ -57,7 +66,7 @@ public final class ClusterDnsProbe {
      * when the policy allowed it.
      */
     public static void member(HttpProxyServer proxy, String cluster, String address, String name, int port) {
-        ClusterBalancer b = server(proxy).routes.cluster(cluster);
+        ClusterBalancer b = server(proxy).live().routes.cluster(cluster);
         b.replace(List.of(new ClusterBalancer.Member(new ReverseProxyMode(b.cluster().scheme(), address, port), name, 1,
                 new AtomicInteger())));
     }

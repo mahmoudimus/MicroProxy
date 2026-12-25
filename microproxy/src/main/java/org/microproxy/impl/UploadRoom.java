@@ -12,6 +12,11 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>That is an account of its own ({@link DownstreamConnectionLimits#uploads}), with a client's share as for places. In
  * the one for the clients' connections a client could take the places of others, by uploads to servers of its own.
+ *
+ * <p>A place whose address stands for another client after a reload ({@link DownstreamConnectionLimits.Permit#judgeAgain}) does
+ * not take that along: what its uploads hold counts for the client before until the connection has given all of it back, also
+ * what they take in the meantime. Each part is given back to the account it was taken from, and the worst of it is a smaller or
+ * larger window than the client would have: no request is refused by this account.
  */
 final class UploadRoom implements SendWindowBudget {
 

@@ -95,6 +95,20 @@ public final class HttpFiltersChain implements HttpFiltersSource {
         };
     }
 
+    /** Tells every source; the first failure is thrown once all have been told. */
+    @Override
+    public void reloaded(java.util.function.Predicate<String> sameLogin) {
+        RuntimeException failed = null;
+        for (HttpFiltersSource source : sources) {
+            try {
+                source.reloaded(sameLogin);
+            } catch (RuntimeException e) {
+                if (failed == null) failed = e;
+            }
+        }
+        if (failed != null) throw failed;
+    }
+
     @Override
     public int getMaximumRequestBufferSizeInBytes() {
         return sources.stream().mapToInt(HttpFiltersSource::getMaximumRequestBufferSizeInBytes).max().orElse(0);

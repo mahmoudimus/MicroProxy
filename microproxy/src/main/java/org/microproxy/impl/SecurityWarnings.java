@@ -35,6 +35,8 @@ final class SecurityWarnings {
 
     private static final System.Logger LOG = System.getLogger(SecurityWarnings.class.getName());
 
+    /** The longest wait for logins at a reload that nothing is said of. */
+    private static final java.time.Duration RELOAD_LOGIN_TIMEOUT = java.time.Duration.ofMinutes(1);
     /** How many backends a warning names. */
     private static final int NAMES = 20;
 
@@ -50,6 +52,11 @@ final class SecurityWarnings {
 
         Warning(String setting, String allows, String restore) {
             this(setting, setting, allows, restore);
+        }
+
+        /** In a sentence that begins with the setting. */
+        String said() {
+            return setting + ": " + allows;
         }
 
         Map<String, Object> dump() {
@@ -151,16 +158,41 @@ final class SecurityWarnings {
 
     /** Logs the warnings of {@code server}, but for those a server it is a clone of has logged. */
     static void log(DefaultHttpProxyServer server) {
-        Set<String> told = server.config.securityWarningsTold;
+        Set<String> told = server.live().config.securityWarningsTold;
         for (Warning w : list(server)) {
-            if (!told.add(w.key())) continue;
-            try {
-                LOG.log(Level.WARNING, server.name + " security warning setting=" + w.setting() + " allows: " + w.allows()
-                        + ". To restore the protection: " + w.restore());
-            } catch (RuntimeException | StackOverflowError e) {
-                // (A logger that fails: the proxy serves already, and /config_dump has the line.)
-            }
+            if (told.add(w.key())) log(server, w);
         }
+    }
+
+    private static void log(DefaultHttpProxyServer server, Warning w) {
+        try {
+            LOG.log(Level.WARNING, server.name + " security warning setting=" + w.setting() + " allows: " + w.allows()
+                    + ". To restore the protection: " + w.restore());
+        } catch (RuntimeException | StackOverflowError e) {
+            // (A logger that fails: the proxy serves already, and /config_dump has the line.)
+        }
+    }
+
+    /** Logs {@code weaker}, what a reload of {@code server} took away, whether it was logged at some time or not. */
+    static void logWeaker(DefaultHttpProxyServer server, List<Warning> weaker) {
+        for (Warning w : weaker) {
+            server.live().config.securityWarningsTold.add(w.key());
+            log(server, w);
+        }
+    }
+
+    /** {@return what {@code server} would weaken with the settings {@code b}, modifiable} It never fails, as {@link #list(DefaultHttpProxyServer)}. */
+    static List<Warning> list(DefaultHttpProxyServer server, DefaultHttpProxyServerBootstrap b, Seen seen) {
+        try {
+            return new ArrayList<>(of(b, seen, server.getListenAddress(), server.getAdminAddress(), server.getStatsListenerAddress()));
+        } catch (RuntimeException | StackOverflowError e) {
+            return new ArrayList<>(List.of(failed(e)));
+        }
+    }
+
+    private static Warning failed(Throwable e) {
+        return new Warning("security_warnings", "it is not known what the settings allow, as looking at them failed: " + e,
+                "report this, please");
     }
 
     /**
@@ -171,14 +203,13 @@ final class SecurityWarnings {
         try {
             return of(server);
         } catch (RuntimeException | StackOverflowError e) {
-            return List.of(new Warning("security_warnings", "it is not known what the settings allow, as looking at them failed: " + e,
-                    "report this, please"));
+            return List.of(failed(e));
         }
     }
 
     /** {@return what {@code server}'s settings weaken, as {@link #of(DefaultHttpProxyServerBootstrap)}, with the ports it has} */
     static List<Warning> of(DefaultHttpProxyServer server) {
-        return of(server.config, server.seen, server.getListenAddress(), server.getAdminAddress(),
+        return of(server.live().config, server.seen, server.getListenAddress(), server.getAdminAddress(),
                 server.getStatsListenerAddress());
     }
 
@@ -299,6 +330,11 @@ final class SecurityWarnings {
                 || b.transparent || b.socksServer || b.socksDetection)) {
             out.add(new Warning("tls_handshake_timeout", "a client can hold a connection for good by not finishing its TLS"
                     + " or SOCKS handshake", "--tls-handshake-timeout 10000"));
+        }
+        if (b.proxyAuthenticator != null && b.reloadLoginTimeout.compareTo(RELOAD_LOGIN_TIMEOUT) > 0) {
+            out.add(new Warning("reload_login_timeout", "a user whose login was taken away keeps what is open for up to "
+                    + b.reloadLoginTimeout.toSeconds() + " seconds after a reload, while the authenticator does not answer",
+                    "--reload-login-timeout 10000"));
         }
         if (b.idleConnectionTimeout.isZero()) {
             out.add(new Warning("idle_connection_timeout", "a client can hold connections for good without sending anything",

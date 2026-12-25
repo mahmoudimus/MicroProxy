@@ -80,8 +80,13 @@ final class HealthLookups {
      * @param chainedProxy whether it is a chained proxy's name, which is judged differently
      * @param server the server whose check it is, as far as the verdict on the address depends on that;
      *     else null
+     * @param by the settings it is judged by, if they are not those in use; else null
      */
-    record Name(boolean chainedProxy, String host, int port, String server) {}
+    record Name(boolean chainedProxy, String host, int port, String server, Object by) {
+        Name(boolean chainedProxy, String host, int port, String server) {
+            this(chainedProxy, host, port, server, null);
+        }
+    }
 
     /** A lookup in progress. */
     private static final class Flight {

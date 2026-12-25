@@ -12,6 +12,7 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | Flag | Meaning | Property |
 |---|---|---|
 | `--config <file>` | one properties file (docs/reference/properties.md); flags override it |  |
+| `--config-watch` | read the `--config` file again whenever it, or its `proxy_auth_file`, has changed and stayed the same for a second ([Changing settings while the proxy runs](../guides/reloading.md)) |  |
 | `--port <port>` | listen port (default 8080) | `port` |
 | `--address <host:port>` | listen address | `address` |
 | `--server` | listen on all interfaces, not just loopback; a forward proxy then needs a login ([Who can use the proxy](../security.md#exposure-who-can-use-the-proxy)) | `allow_local_only=false` |
@@ -207,6 +208,8 @@ See [Chained proxies](../guides/chained-proxies.md), [DNSSEC](../guides/dnssec.m
 | `--forwarded-headers <action>` | what a reverse proxy and a relay tell the servers of the client: `set` (default) replaces what the client says of itself in `X-Forwarded-*`, `Forwarded` and `X-Real-IP` with its address and scheme, `none` sends no such header. Insecure: `keep`, which passes on the client's word; logs a warning ([What your servers are told](../security.md#what-your-servers-are-told)) | `forwarded_headers` |
 | `--forwarded-host` | also tell them the `Host` the client asked for, whatever it is, in `X-Forwarded-Host`; one that a route is for is always sent | `forwarded_host` |
 | `--proxy-auth-file <file>` | clients authenticate with `Proxy-Authorization: Basic`: UTF-8 file of `user:password` lines (`#` comments, blank lines skipped), each optionally followed by `source=<cidr,...>`, `upstream=<host,*.suffix,cidr,...>` and `ports=<port,range,...>` that bind the credential ([Credential binding](../security.md#credential-binding)) | `proxy_auth_file` |
+| `--reload-max-login-checks <n>` | how many logins a reload with another authenticator checks at a time, 1 to 1000 (default 64) ([Changing the check](../guides/reloading.md#many-logins-or-a-slow-login-service)) | `reload_max_login_checks` |
+| `--reload-login-timeout <millis>` | how long a reload waits for those checks in all; what is open of a login not confirmed by then ends (default 10000) | `reload_login_timeout` |
 | `--throttle <read> <write>` | global server bandwidth limits in bytes/s | `throttle_read_bytes_per_second`, `throttle_write_bytes_per_second` |
 | `--max-concurrent-per-client <n>` | exchanges each client IP may run at once; more get 429 (CONNECT tunnels count while open) | `max_concurrent_per_client` |
 | `--local-rate-limit <spec>` | a token bucket per key: `<tokens>/<interval>` (`100/1s`, `5/500ms`, `6000/m`), then optionally `,key=` `client` (the default), `host`, `user`, `header:<name>` or `jwt:<provider>.<claim>`, `,burst=<n>` and `,headers` (`x-ratelimit-*` headers); requests over it get 429 with the `RL` flag; runs after scripts, which may set the key header ([Rate limiting](../guides/rate-limiting.md)) | `local_rate_limit` |

@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import org.microproxy.FlowContext;
 import org.microproxy.HttpFilters;
 import org.microproxy.HttpFiltersChain;
@@ -86,6 +87,15 @@ public final class StickyCookie implements HttpFiltersSource {
     /** What all jars take. */
     private long bytes;
 
+    /** The time between two reloads that changed logins: a request is of the one it began in. Guarded by {@link #lock}. */
+    private static final class Epoch {
+        /** Who logged in as before after it, and the one that followed; null while it lasts. */
+        Predicate<String> same;
+        Epoch next;
+    }
+
+    private volatile Epoch epoch = new Epoch();
+
     /** One owner's cookies by (domain, path, name), in the order they were first set, and what they take. */
     private static final class Jar {
         final Map<Key, Stored> cookies = new LinkedHashMap<>();
@@ -111,6 +121,41 @@ public final class StickyCookie implements HttpFiltersSource {
     /** {@return whether all clients share one jar ({@link #sharedByAllClients()})} */
     public boolean isSharedByAllClients() {
         return shared;
+    }
+
+    /** The jars of users who do not log in as before go: the next one of that name begins with an empty one. */
+    @Override
+    public void reloaded(Predicate<String> sameLogin) {
+        lock.lock();
+        try {
+            for (Iterator<Map.Entry<Owner, Jar>> it = jars.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<Owner, Jar> e = it.next();
+                String user = e.getKey().user;
+                if (user == null || sameLogin.test(user)) continue;
+                bytes -= e.getValue().bytes;
+                it.remove();
+            }
+            Epoch next = new Epoch();
+            epoch.same = sameLogin;
+            epoch.next = next;
+            epoch = next;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** What a request that begins now is of, for {@link #remember(Object, String, String, HttpResponse)} (for tests). */
+    Object begin() {
+        return epoch;
+    }
+
+    /** Whether {@code owner} is who it was when a request of {@code begun} began. Holds the lock. */
+    private static boolean same(Epoch begun, Owner owner) {
+        if (owner.user == null) return true;
+        for (Epoch e = begun; e.next != null; e = e.next) {
+            if (!e.same.test(owner.user)) return false;
+        }
+        return true;
     }
 
     /** Whose cookies a request of {@code ctx} carries and sets; null for nobody's. */
@@ -213,6 +258,7 @@ public final class StickyCookie implements HttpFiltersSource {
     public HttpFilters filterRequest(HttpRequest originalRequest, FlowContext flowContext) {
         if (HttpMethod.CONNECT.equals(originalRequest.method())) return null;
         return new AddonFilters(originalRequest, flowContext) {
+            private final Epoch begun = epoch;
             /** Whose the exchange is, judged once: the response's cookies are for whom the request's were. */
             private Owner owner;
             /** Whether the request goes to the server it names: a cookie is that server's alone. */
@@ -225,7 +271,7 @@ public final class StickyCookie implements HttpFiltersSource {
                     owner = owner(ctx);
                     verified = ServerCheck.verified(r, ctx);
                     if (filter == FlowFilter.ALL || filter.forServer().matches(flow(null))) {
-                        if (verified) addCookies(owner, r, Specs.url(r, ctx));
+                        if (verified) addCookies(begun, owner, r, Specs.url(r, ctx));
                         else if (owner != null) check.keptBack(r, ctx);
                     }
                 }
@@ -235,7 +281,7 @@ public final class StickyCookie implements HttpFiltersSource {
             @Override
             public HttpObject serverToProxyResponse(HttpObject httpObject) {
                 if (httpObject instanceof HttpResponse r && verified && ServerCheck.verified(request, ctx)) {
-                    remember(owner, Specs.url(request, ctx), r);
+                    remember(begun, owner, Specs.url(request, ctx), r);
                 }
                 return httpObject;
             }
@@ -255,21 +301,26 @@ public final class StickyCookie implements HttpFiltersSource {
 
     /** As the response's cookies are stored for {@code user}, for tests. */
     void remember(String user, String url, HttpResponse response) {
-        remember(new Owner(user), url, response);
+        remember(epoch, new Owner(user), url, response);
+    }
+
+    /** As the response to a request of {@code begun} ({@link #begin}), for tests. */
+    void remember(Object begun, String user, String url, HttpResponse response) {
+        remember((Epoch) begun, new Owner(user), url, response);
     }
 
     /** Those of {@code url} for the clients without a user name, for tests. */
     void remember(String url, HttpResponse response) {
-        remember(NAMELESS, url, response);
+        remember(epoch, NAMELESS, url, response);
     }
 
     /** As {@link #remember(String, HttpResponse)}. */
     void addCookies(HttpRequest request, String url) {
-        addCookies(NAMELESS, request, url);
+        addCookies(epoch, NAMELESS, request, url);
     }
 
     /** Stores the response's cookies set for {@code url} in {@code owner}'s jar. */
-    private void remember(Owner owner, String url, HttpResponse response) {
+    private void remember(Epoch begun, Owner owner, String url, HttpResponse response) {
         List<String> headers = response.headers().getAll("Set-Cookie");
         if (headers.isEmpty() || owner == null) return;
         String host = FlowFilter.urlHost(url);
@@ -296,6 +347,7 @@ public final class StickyCookie implements HttpFiltersSource {
         }
         lock.lock();
         try {
+            if (!same(begun, owner)) return;
             // (A jar is made for a cookie that goes into it alone: another's goes when there are too many.)
             Jar jar = jars.get(owner);
             for (Map.Entry<Key, Stored> e : set.entrySet()) {
@@ -350,7 +402,7 @@ public final class StickyCookie implements HttpFiltersSource {
     }
 
     /** Adds the cookies for {@code url} in {@code owner}'s jar to {@code request}, keeping the client's own. */
-    private void addCookies(Owner owner, HttpRequest request, String url) {
+    private void addCookies(Epoch begun, Owner owner, HttpRequest request, String url) {
         if (owner == null) return;
         String host = FlowFilter.urlHost(url);
         String path = path(url);
@@ -361,7 +413,7 @@ public final class StickyCookie implements HttpFiltersSource {
         List<Match> matching = new ArrayList<>();
         lock.lock();
         try {
-            Jar jar = jars.get(owner);
+            Jar jar = same(begun, owner) ? jars.get(owner) : null;
             if (jar == null) return;
             for (Map.Entry<Key, Stored> e : List.copyOf(jar.cookies.entrySet())) {
                 Key k = e.getKey();

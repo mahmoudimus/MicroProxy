@@ -455,14 +455,16 @@ class ServerFilesTest {
         Permit two = limits.admit(address(2));
         Server shared = one.server(false, false);
         List<String> pinned;
+        Server.Using[] using = new Server.Using[2];
         try (Recording recording = new Recording()) {
             // (The threshold of the recording of all tests: a lower one would hold for that too.)
             recording.enable("jdk.VirtualThreadPinned").withStackTrace().withThreshold(Duration.ofNanos(100_000));
             recording.start();
-            whileLimitsAreHeld(limits, () -> shared.begin(two));
+            // (It has been one place's alone, and is not from now on.)
+            whileLimitsAreHeld(limits, () -> using[1] = shared.begin(two));
             assertEquals(1, limits.servers(address(2)));
-            shared.begin(one);
-            whileLimitsAreHeld(limits, () -> shared.end(two));
+            using[0] = shared.begin(one);
+            whileLimitsAreHeld(limits, () -> shared.end(using[1]));
             assertEquals(1, limits.servers(address(1)));
             // One that does hold a monitor, to see that it would be recorded.
             Object monitor = new Object();
@@ -482,7 +484,7 @@ class ServerFilesTest {
             }
         }
         assertEquals(Runtime.version().feature() < 24 ? List.of("waits with a monitor") : List.of(), pinned);
-        shared.end(one);
+        shared.end(using[0]);
         shared.release();
         one.release();
         two.release();

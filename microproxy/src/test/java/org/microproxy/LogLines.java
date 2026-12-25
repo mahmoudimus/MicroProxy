@@ -41,6 +41,12 @@ final class LogLines implements AutoCloseable {
         return line.substring(line.indexOf(text));
     }
 
+    /** All there has been so far. */
+    @Override
+    public String toString() {
+        return String.join("\n", lines);
+    }
+
     @Override
     public void close() {
         logger.removeHandler(handler);

@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.X509TrustManager;
@@ -92,8 +93,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      */
     final ReverseProxyMode reverseProxy;
     final boolean keepHostHeader;
-    /** Normalizes request paths before anything routes on them; null when it would change nothing. */
-    final PathNormalizer pathNormalizer;
     /**
      * A relay's {@link #reverseProxy}, which no connection is ever made to: a relay's user requests
      * go down its agents' tunnels ({@link #tunnels}), but every check of reverse mode applies to
@@ -107,10 +106,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * applies to them, as to a relay's.
      */
     static final ReverseProxyMode ROUTES_ORIGIN = new ReverseProxyMode("http", "routes.invalid", 80);
-    /** Picks the cluster of a reverse proxy's requests ({@code withReverseRoutes}); null without routes. */
-    final RouteTable routes;
-    /** Checks the JSON Web Tokens of a reverse proxy's requests ({@code withJwtProviders}); null without providers. */
-    final JwtAuthentication jwt;
     /** The lookups of the strict DNS clusters among {@link #routes}; null for none. */
     final ClusterDns clusterDns;
     /** The active health checks of the clusters among {@link #routes} that have one; null for none. */
@@ -128,10 +123,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final boolean socksDetection;
     final SslContextSource sslContextSource;
     final boolean authenticateSslClients;
-    final ProxyAuthenticator proxyAuthenticator;
-    final ChainedProxyManager chainProxyManager;
     final MitmManager mitmManager;
-    final HttpFiltersSource filtersSource;
     final FailureResponder failureResponder;
     /** Socket read/write buffers, lent to connections only while bytes are moving. */
     final BufferPool ioBuffers = new BufferPool(16384, 512);
@@ -147,10 +139,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * the {@link #destinations} guard, so that what it answers is judged each time it is asked.
      */
     final HostResolver serverResolver;
-    /** Whether it may serve more people than one. */
-    final boolean otherUsers;
-    /** Whether more than a request's URL decides where it goes, or who may have the answer: no cache can tell. */
-    final boolean routesBeyondUrl;
     /** Connects to the addresses {@link #resolve} finds. */
     final HappyEyeballs happyEyeballs;
     /** Runs the lookups of {@link #serverResolver}, each for a limited time and so many at once. */
@@ -162,22 +150,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     /** The one log of policy decisions, and which credential's binding the request a thread serves is under. */
     final DecisionLog decisions;
     final InetSocketAddress localAddress;
-    /**
-     * The limits servers' responses are read with: {@code withMaxHeaderSize} and HTTP/1 clients'
-     * {@code max_headers_count} (the one every protocol has, unless HTTP/1's policy overrides it).
-     * Clients' request heads have their own: {@link #limits(int)}.
-     */
-    final HttpCodec.Limits limits;
-    /** The limits of clients' request heads, by HTTP major version (index 0 unused). */
-    private final HttpCodec.Limits[] requestLimits;
     final boolean allowRequestsToOriginServer;
     /** Whether clients' own {@code https://} requests are fetched over TLS, or refused. */
     final boolean tlsOrigination;
     final String proxyAlias;
-    /** The fields a {@code Connection} token cannot remove from a message. */
-    final ProtectedHeaders protectedHeaders;
-    /** Whether {@code TRACE} requests are forwarded rather than refused. */
-    final boolean allowTrace;
     /** How request bodies are decompressed; null when they are not. */
     final org.microproxy.RequestDecompression requestDecompression;
     /** Whether client connections start with a PROXY header: always, maybe, or never. */
@@ -186,16 +162,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final boolean acceptProxyProtocol;
     /** The peers whose PROXY headers are honored. */
     final ProxyProtocol.TrustedSources proxyProtocolTrustedSources;
-    /** The hops whose {@code X-Forwarded-For} and {@code Forwarded} name the client; {@link ProxyProtocol.TrustedSources#none()} trusts none. */
-    final ProxyProtocol.TrustedSources trustedProxies;
-    /** The one forwarding header the trusted hops write ({@code --trusted-proxy-header}). */
-    final ClientAddresses.Header trustedProxyHeader;
-    /** What is done with the fields that tell the servers who the client is; {@code KEEP} where they are not the operator's. */
-    final org.microproxy.ForwardedHeadersAction forwardedHeaders;
-    final boolean forwardedHost;
     final boolean sendProxyProtocol;
-    /** Whether HTTP/1.1 requests with both Transfer-Encoding and Content-Length are accepted (the latter dropped). */
-    final boolean allowChunkedLength;
     /** Whether an HTTP/1.x client that ended its output still gets its answer, however long it takes. */
     final boolean halfClosedClients;
     final int maxWebSocketFrameBufferSize;
@@ -210,8 +177,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final UpstreamCircuitBreakers circuitBreakers;
     /** Envoy's outlier detection ({@link org.microproxy.HttpProxyServerBootstrap#withOutlierDetection}); null for none. */
     final OutlierDetector outlierDetector;
-    /** Envoy's retry policy for requests to servers ({@link org.microproxy.HttpProxyServerBootstrap#withRetryPolicy}); null for none. */
-    final org.microproxy.RetryPolicy retryPolicy;
     /** Numbers the MITM managers chosen per connection, for pool keys; weak, so they can be collected. */
     private final Map<MitmManager, Long> mitmManagerIds = new WeakHashMap<>();
     private final ReentrantLock mitmManagerIdsLock = new ReentrantLock();
@@ -228,16 +193,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private volatile int connectTimeoutMs;
     final SocketBuffers socketBuffers;
     final Duration tlsHandshakeTimeout;
-    /** The protocol policies of HTTP/1, HTTP/2 and HTTP/3 clients, by major version (index 0 unused). */
-    private final EffectivePolicy[] policies;
     /** Backoff between chained proxy attempts; {@link RetryBackoff#none()} when off. */
     final RetryBackoff chainedProxyBackoff;
     /** The TLS versions every TLS socket starts with, before configuration hooks; null for the contexts' defaults. */
     final String[] tlsProtocols;
-    /** Headers removed from every request right before it is written upstream; empty for none. */
-    final String[] strippedRequestHeaders;
-    /** Whether {@link #strippedRequestHeaders} removes {@code traceparent}, so a tracer injects its own context only. */
-    final boolean stripsTracingHeaders;
     /** Whether HTTP/3 alternatives are removed from Alt-Svc response headers, for clients of the explicit proxy. */
     final boolean stripAltSvcH3;
     /** Whether they are removed for clients whose traffic was redirected to the proxy. */
@@ -327,6 +286,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * by; one for a server and its clones, as Envoy's limit counts all of a process's listeners.
      */
     final DownstreamConnectionLimits downstreamLimits;
+    /** See {@link #live()}. */
+    private volatile LiveSettings live;
     /** The budget of the bodies held whole. */
     final HeldBytes heldBytes;
     /** The limits on a relay's ports for agents, whose places are not the clients'. */
@@ -348,7 +309,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private volatile Thread acceptor;
     private final AcceptLoop<Socket> accepts;
     /** What its certificate source and MITM manager said as it was made, for its security warnings. */
-    final SecurityWarnings.Seen seen;
+    volatile SecurityWarnings.Seen seen;
     /** Whether the warning for an explicit EAGER server handshake with a browser profile was logged. */
     final AtomicBoolean warnedEagerBrowserProfile = new AtomicBoolean();
     private final AtomicBoolean stopping = new AtomicBoolean();
@@ -400,12 +361,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             // On by default: HTTP/1.1 it is, said once.
             if (b.http2 == null || b.http2Upstream == null) Http2Support.defaultsFallBack();
         }
-        if (b.chainProxyManager instanceof org.microproxy.UpstreamProxyManager upstream && upstream.usesHttp2()
-                && !Http2Support.available()) {
-            throw new IllegalStateException("an h2:// or h2c:// upstream proxy needs the http2-codec module"
-                    + " (io.github.mahmoudimus:http2-codec) on the class path; add its jar to the class path or"
-                    + " use the microproxy-starlark -all jar, which bundles it");
-        }
         if (b.reverseProxy != null && b.reverseProxy.h2c() && !b.offersHttp2Upstream()) {
             // HTTP/2 with prior knowledge or nothing: never HTTP/1.1 to an h2c:// upstream. An agent's
             // target is its reverse proxy upstream (agentDefaults), but is set as the agent's.
@@ -428,11 +383,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " http2_cleartext_only) serves HTTP/2 with prior knowledge alone, so not with a TLS listener, SOCKS,"
                     + " transparent mode or a tcp:// reverse proxy");
         }
-        checkRoutes(b);
-        checkSingleUserCache(b);
-        this.otherUsers = otherUsers(b) != null;
-        this.routesBeyondUrl = routesByHeader(b) || routesByScheme(b)
-                || b.relay != null && (routesByMore(b.relay) || restrictsAccess(b.relay));
+        checkTogether(b);
         if (b.connectUdp && (b.reverseProxy != null || b.reverseRoutes != null)) {
             throw new IllegalStateException("CONNECT-UDP (withConnectUdp, --masque, masque) is served by a forward proxy,"
                     + " not a reverse proxy" + (b.reverseRoutes == null ? "" : " with routes (withReverseRoutes, "
@@ -476,9 +427,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " to its TLS listener (withSslContextSource, --listener-keystore), and not in transparent mode,"
                     + " whose clients' QUIC goes to --transparent-quic-port");
         }
-        checkTunnels(b);
         this.seen = SecurityWarnings.Seen.of(b, checkClientCertificates(b));
-        this.http3Keys = b.http3 ? http3Keys(b) : null;
+        this.http3Keys = b.http3 ? http3Keys(b, () -> upstreamHost(live().config)) : null;
         this.http3ClientTrust = b.http3 && b.requiresClientCertificates()
                 ? http3ClientTrust(b.sslContextSource) : null;
         this.config = b;
@@ -506,10 +456,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // A relay serves its users as an origin: as a reverse proxy, which keeps their Host for
         // the agent (the tunnel's server is no host of its own to name).
         this.reverseProxy = b.relay != null ? RELAY_ORIGIN : b.reverseRoutes != null ? ROUTES_ORIGIN : b.reverseProxy;
-        this.pathNormalizer = PathNormalizer.of(b.normalizesPath(), b.mergesSlashes(), b.escapedSlashes());
-        this.routes = b.reverseRoutes == null ? null
-                : new RouteTable(b.reverseRoutes, n -> java.util.concurrent.ThreadLocalRandom.current().nextLong(n),
-                        pathNormalizer, b.keepHostHeader);
+        this.live = new LiveSettings(b, new MirrorTargets(), jwtOf(b, null));
+        measureKeys(live);
+        RouteTable routes = live.routes;
         this.keepHostHeader = b.keepHostHeader || b.relay != null;
         if ((b.socksServer || b.socksDetection)
                 && (b.reverseProxy != null || b.reverseRoutes != null || b.sslContextSource != null)) {
@@ -521,59 +470,37 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.socksDetection = b.socksDetection;
         this.sslContextSource = b.sslContextSource;
         this.authenticateSslClients = b.requiresClientCertificates();
-        this.proxyAuthenticator = b.proxyAuthenticator;
-        this.chainProxyManager = b.chainProxyManager;
         // A relay intercepts nothing: its CONNECTs go down the tunnels (checkTunnels warns of a MITM manager set).
         this.mitmManager = b.relay != null ? null : b.mitmManager;
-        // The cache runs last, so other filters see requests before it answers them; the mirror
-        // just before it, so it copies requests as they leave the other filters.
-        // (The mirror as this proxy's: another proxy with the same one, a clone say, has its own resolver.)
-        this.filtersSource = b.httpCache == null && b.requestMirror == null ? b.filtersSource
-                : HttpFiltersChain.of(b.filtersSource, b.requestMirror == null ? null
-                        : b.requestMirror.resolvingWith(new MirrorTargets()), b.httpCache);
-        stats.checkStatsSources(filtersSource);
+        stats.checkStatsSources(live.filtersSource);
         this.failureResponder = b.failureResponder;
         this.decisions = new DecisionLog();
         this.destinations = new DestinationGuard(b.destinationPolicy, stats.destination, decisions);
         this.hosts = new HostConsistency(stats.host, decisions);
         // A credential's binding and counters: asked of the authenticator each time, since it may change what it is configured with.
-        decisions.bindings(name -> {
-            ProxyAuthenticator a = proxyAuthenticator;
+        decisions.bindings((by, name) -> {
+            ProxyAuthenticator a = by.proxyAuthenticator;
             return a == null ? null : a.credentials().get(name);
         });
-        decisions.credentialRefused(name -> {
-            ProxyAuthenticator a = proxyAuthenticator;
+        decisions.credentialRefused((by, name) -> {
+            ProxyAuthenticator a = by.proxyAuthenticator;
             if (a != null) stats.credentials.of(name, a.credentials()).denied.inc();
         });
         if (b.proxyAuthenticator != null) stats.credentials.prime(b.proxyAuthenticator.credentials().keySet());
         this.lookups = new TimedLookups(b.serverResolver, decisions::client, destinations::ofConfiguration);
         this.serverResolver = destinations.around(lookups);
         this.happyEyeballs = new HappyEyeballs(b.happyEyeballs ? b.happyEyeballsDelay.toMillis() : 0);
+        destinations.follow(this::live);
         destinations.listensOn(this::ownTcpAddresses, this::ownUdpAddresses);
         // The destinations the operator configured need no allowance (the exact host:port).
         if (b.reverseProxy != null) destinations.operatorConfigured(b.reverseProxy.host(), b.reverseProxy.port());
         if (b.reverseRoutes != null) {
-            for (org.microproxy.UpstreamCluster cluster : b.reverseRoutes.clusters()) {
-                for (org.microproxy.UpstreamCluster.Endpoint e : cluster.endpoints()) {
-                    destinations.operatorConfigured(e.host(), e.port());
-                }
-            }
+            destinations.warnOfServers(b.reverseRoutes); // (its servers: LiveSettings.servers)
         }
-        // (Exempt for the fetch alone, not for a request that some filter sends there.)
-        for (org.microproxy.JwtProvider p : b.jwtProviders) {
-            p.remoteJwks().ifPresent(u -> destinations.operatorConfigured(u.getHost(), u.getPort() < 0 ? 443 : u.getPort()));
-        }
-        this.jwt = b.jwtProviders.isEmpty() ? null : new JwtAuthentication(b.jwtProviders, b.jwtBypassCorsPreflight,
-                p -> {
-                    javax.net.ssl.SSLContext trust = HealthProbes.jwksTrust(p);
-                    return () -> HealthProbes.body(this, p.remoteJwks().orElseThrow(), trust, JwtKeys.MAX_BYTES,
-                            System.nanoTime() + JwksSource.TIMEOUT.toNanos());
-                }, stats.jwt(), System::nanoTime, System::currentTimeMillis);
-        this.clusterDns = routes == null ? null : ClusterDns.of(routes.balancers(),
+        this.clusterDns = routes == null ? null : ClusterDns.ofAny(routes.balancers(),
                 b.clusterLookup != null ? b.clusterLookup : ClusterDns.lookupOf(b.serverResolver),
                 this::admitsMember, this::leftClusters);
-        this.clusterHealth = routes == null ? null : ClusterHealth.of(routes.balancers(),
-                (cluster, member, check, deadline) -> checkMember(member, check, deadline), hostAndPort -> {
+        this.clusterHealth = routes == null ? null : ClusterHealth.ofAny(routes.balancers(), this::checkMember, hostAndPort -> {
                     if (outlierDetector != null) outlierDetector.uneject(hostAndPort);
                 });
         if (clusterDns != null && clusterHealth != null) clusterDns.onChange(clusterHealth::joined);
@@ -599,28 +526,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             }
         }
         this.localAddress = b.localAddress;
-        this.limits = new HttpCodec.Limits(b.maxInitialLineLength, b.maxHeaderSize, b.maxChunkSize,
-                b.effectivePolicy(1).maxHeadersCount().orElse(0));
         this.allowRequestsToOriginServer = b.allowRequestToOriginServer;
         this.tlsOrigination = b.tlsOrigination;
         this.proxyAlias = Objects.requireNonNullElseGet(b.proxyAlias, ProxyUtils::newPseudonym);
-        this.protectedHeaders = new ProtectedHeaders(b.protectedHeaders.values());
-        this.allowTrace = b.allowTrace;
         this.requestDecompression = b.requestDecompression;
         this.proxyProtocolMode = b.proxyProtocolMode;
         this.acceptProxyProtocol = b.proxyProtocolMode != ProxyProtocolMode.OFF;
         this.proxyProtocolTrustedSources = b.proxyProtocolTrustedSources;
-        this.trustedProxies = b.trustedProxies;
-        this.trustedProxyHeader = b.trustedProxyHeader;
-        if (b.forwardedHost && b.forwardedHeaders != org.microproxy.ForwardedHeadersAction.SET) {
-            throw new IllegalStateException("the client's Host is sent (withForwardedHost, --forwarded-host, forwarded_host) only"
-                    + " with withForwardedHeaders(SET), --forwarded-headers set");
-        }
-        this.forwardedHeaders = b.servesOwnOrigins() ? b.forwardedHeaders : org.microproxy.ForwardedHeadersAction.KEEP;
-        this.forwardedHost = b.forwardedHost;
         this.sendProxyProtocol = b.sendProxyProtocol;
         this.halfClosedClients = b.halfClosedClients;
-        this.allowChunkedLength = b.effectivePolicy(1).allowChunkedLength().orElse(false);
         this.maxWebSocketFrameBufferSize = b.maxWebSocketFrameBufferSize;
         this.maxWebSocketMessageSize = b.maxWebSocketMessageSize;
         this.upstreamLimits = UpstreamConnectionLimits.of(b.upstreamMaxRequestsPerConnection,
@@ -629,7 +543,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         checkClusterBreakers(b.circuitBreakers, b.reverseRoutes);
         this.circuitBreakers = new UpstreamCircuitBreakers(b.circuitBreakers, stats.breakersOpen,
                 (proxy, hostAndPort) -> stats.cluster(proxy, hostAndPort).name);
-        this.retryPolicy = b.retryPolicy;
         this.poolPerRequestInMitm = b.poolSharedMitmConnections && b.poolPerRequestInMitm;
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;
@@ -652,25 +565,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.downstreamLimits = b.sharedDownstreamLimits != null ? b.sharedDownstreamLimits
                 : new DownstreamConnectionLimits(worked && agentPorts ? figures.lessAgents() : figures);
         java.util.function.Predicate<InetAddress> named = a -> among(b.sharedClientAddresses, a);
-        java.util.function.Predicate<InetAddress> crowd = a -> a.isLoopbackAddress() || among(b.trustedProxies, a) || named.test(a);
+        java.util.function.Predicate<InetAddress> crowd = a -> a.isLoopbackAddress() || among(live().trustedProxies, a) || named.test(a);
         // (A limit per client set by hand counts every peer that was not named as many clients.)
-        this.addresses = new DownstreamConnectionLimits.Listener(b.maxConnectionsPerClient >= 0 ? named : crowd);
-        this.agentAddresses = new DownstreamConnectionLimits.Listener(crowd);
+        this.addresses = new DownstreamConnectionLimits.Listener(b.maxConnectionsPerClient >= 0 ? named : crowd, () -> live().trustedProxies);
+        this.agentAddresses = new DownstreamConnectionLimits.Listener(crowd, () -> live().trustedProxies);
         this.overload = Overload.of(b.overloadManager, b.name, downstreamLimits);
         this.tlsHandshakeTimeout = b.tlsHandshakeTimeout;
-        this.policies = new EffectivePolicy[] {null, EffectivePolicy.of(b.effectivePolicy(1)),
-                EffectivePolicy.of(b.effectivePolicy(2)), EffectivePolicy.of(b.effectivePolicy(3))};
-        this.requestLimits = new HttpCodec.Limits[4];
-        for (int version = 1; version <= 3; version++) {
-            // max_request_headers_kb replaces the default header size, not a withMaxHeaderSize.
-            int kib = policies[version].maxRequestHeadersKb();
-            requestLimits[version] = new HttpCodec.Limits(b.maxInitialLineLength,
-                    kib > 0 && !b.maxHeaderSizeSet ? kib * 1024 : b.maxHeaderSize, b.maxChunkSize,
-                    policies[version].maxHeadersCount());
-        }
         this.chainedProxyBackoff = b.chainedProxyBackoff;
-        this.strippedRequestHeaders = b.strippedRequestHeaders.values().toArray(String[]::new);
-        this.stripsTracingHeaders = b.strippedRequestHeaders.containsKey("traceparent");
         this.tracer = b.tracer;
         this.stripAltSvcH3 = b.stripsAltSvcH3();
         this.stripAltSvcH3Transparent = b.stripsAltSvcH3ForTransparent();
@@ -759,6 +660,74 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * One active health check of a cluster's member ({@link ClusterHealth}), sent the way its
      * requests go ({@link HealthProbes}): null if it passed, else why not.
      */
+    private String checkMember(ClusterBalancer cluster, ClusterBalancer.Member member,
+            org.microproxy.UpstreamCluster.HealthCheck check, long deadline) throws IOException {
+        // (By the settings it is in: those of a reload are not in use while its new clusters are checked.)
+        LiveSettings next = preparing;
+        if (next != null && !live.routes.balancers().contains(cluster) && next.routes.balancers().contains(cluster)) {
+            try (DecisionLog.Scope by = decisions.by(next)) {
+                return checkMember(member, check, deadline);
+            }
+        }
+        return checkMember(member, check, deadline);
+    }
+
+    private void refuseSelf(DefaultHttpProxyServerBootstrap config) {
+        InetSocketAddress requested = boundAddress != null ? boundAddress : config.address();
+        destinations.refuseConfiguredSelf(java.util.Arrays.asList(requested, config.adminAddress, config.statsAddress));
+    }
+
+    /** The settings of a reload whose clusters are being made ready; null for none. */
+    private volatile LiveSettings preparing;
+
+    /** Clusters that are looked up and checked: put in use, or given up. */
+    private record ReadyClusters(Runnable use, Runnable abandon) {}
+
+    /** What the clusters of {@code now}, settings not in use yet, need before they are; null without routes. */
+    private ReadyClusters prepareClusters(LiveSettings before, LiveSettings now, List<String> unhealthy) {
+        if (now.routes == null) return new ReadyClusters(() -> { }, () -> { });
+        List<ClusterBalancer> clusters = now.routes.balancers();
+        preparing = now;
+        try {
+            try (DecisionLog.Scope by = decisions.by(now)) {
+                refuseSelf(now.config);
+                destinations.warnOfServers(now.config.reverseRoutes);
+            }
+            ClusterDns.Prepared names = clusterDns.prepare(clusters, (name, address) -> {
+                try (DecisionLog.Scope by = decisions.by(now)) {
+                    return admitsMember(name, address);
+                }
+            });
+            ClusterHealth.Prepared checks = clusterHealth.prepare(clusters);
+            unhealthy.addAll(checks.unhealthy());
+            return new ReadyClusters(() -> {
+                Runnable retire = clusterDns.use(names);
+                clusterHealth.use(checks);
+                clusterStats(before.routes.balancers(), clusters, names, checks);
+                retire.run();
+            }, () -> clusterHealth.abandon(checks));
+        } finally {
+            preparing = null;
+        }
+    }
+
+    /** The stats of clusters that are gone, or are others by now, go; the new ones' come. */
+    private void clusterStats(List<ClusterBalancer> before, List<ClusterBalancer> now, ClusterDns.Prepared names,
+            ClusterHealth.Prepared checks) {
+        for (ClusterBalancer b : now) stats.routes(b.name());
+        if (!stats.enabled) return;
+        for (ClusterBalancer b : before) {
+            if (now.contains(b)) continue;
+            String p = "cluster." + org.microproxy.stats.TagExtractor.sanitize(b.name()) + ".";
+            for (List<String> metrics : List.of(ClusterDns.METRICS, ClusterHealth.METRICS, RouteTable.METRICS)) {
+                for (String m : metrics) stats.registry.remove(p + m);
+            }
+        }
+        ClusterDns.register(stats.registry, names.made());
+        ClusterHealth.register(stats.registry, checks.made());
+        RouteTable.register(stats.registry, now.stream().filter(b -> !before.contains(b)).toList());
+    }
+
     private String checkMember(ClusterBalancer.Member member, org.microproxy.UpstreamCluster.HealthCheck check,
             long deadline) throws IOException {
         HealthProbes.Dial dial = HealthProbes.Dial.of(this, member);
@@ -775,7 +744,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     /** Whether {@code hostAndPort} is a member of any of the routes' clusters now. */
     boolean clusterMember(String hostAndPort) {
-        for (ClusterBalancer b : routes.balancers()) {
+        for (ClusterBalancer b : live().routes.balancers()) {
             if (b.has(hostAndPort)) return true;
         }
         return false;
@@ -805,6 +774,47 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 s -> s instanceof org.microproxy.cache.HttpCache cache && !cache.isShared());
     }
 
+    /** Refuses cookie jars per user where nobody says who the users are. */
+    private static void checkStickyCookies(DefaultHttpProxyServerBootstrap b) {
+        StickyCookie sticky = StickyCookie.find(b.filtersSource);
+        if (sticky == null || sticky.isSharedByAllClients() || b.proxyAuthenticator != null
+                || b.agent == null && AdminServer.isLoopback(b.address())) {
+            return;
+        }
+        throw new IllegalStateException("sticky cookies (--stickycookie, StickyCookie) are kept per user, and the proxy"
+                + (b.agent != null ? " would serve a relay's users" : " would listen on " + AdminServer.hostPort(b.address()))
+                + " without a login of its own that tells them apart. Set"
+                + " --proxy-auth-file (withProxyAuthenticator), listen on a loopback address, or pass"
+                + " --stickycookie-shared (StickyCookie.sharedByAllClients) for one jar that gives every client the"
+                + " logins of all others");
+    }
+
+    /** Refuses a reload that makes somebody else the one user of a cache for one ({@link #checkSingleUserCache}). */
+    private static void checkSameUser(DefaultHttpProxyServerBootstrap from, DefaultHttpProxyServerBootstrap to) {
+        if (Objects.equals(from.proxyAuthenticator, to.proxyAuthenticator) || !cachesForOneUser(to)) return;
+        throw new IllegalStateException("nothing was changed: a cache for a single user (--cache-single-user,"
+                + " cache_single_user, HttpCache.Builder.shared(false)) has that user's pages, so the login changes only with"
+                + " a restart");
+    }
+
+    /** Refuses settings that do not go together, of a start and of a reload alike. */
+    private static void checkTogether(DefaultHttpProxyServerBootstrap b) {
+        checkRoutes(b);
+        if (b.forwardedHost && b.forwardedHeaders != org.microproxy.ForwardedHeadersAction.SET) {
+            throw new IllegalStateException("the client's Host is sent (withForwardedHost, --forwarded-host, forwarded_host) only"
+                    + " with withForwardedHeaders(SET), --forwarded-headers set");
+        }
+        if (b.chainProxyManager instanceof org.microproxy.UpstreamProxyManager upstream && upstream.usesHttp2()
+                && !Http2Support.available()) {
+            throw new IllegalStateException("an h2:// or h2c:// upstream proxy needs the http2-codec module"
+                    + " (io.github.mahmoudimus:http2-codec) on the class path; add its jar to the class path or"
+                    + " use the microproxy-starlark -all jar, which bundles it");
+        }
+        checkSingleUserCache(b);
+        checkTunnels(b);
+        checkClusterBreakers(b.circuitBreakers, b.reverseRoutes);
+    }
+
     /**
      * Refuses a cache that keeps one user's pages ({@link org.microproxy.cache.HttpCache.Builder#shared}
      * false) where the proxy may have more: it gives them to every client.
@@ -819,7 +829,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     }
 
     /** Why the proxy may serve more people than one; null if it does not. */
-    private static String otherUsers(DefaultHttpProxyServerBootstrap b) {
+    static String otherUsers(DefaultHttpProxyServerBootstrap b) {
         // (HTTP/3 and transparent QUIC listen on the main listener's address; these two bring others' requests.)
         if (b.agent != null) return "An agent's requests come from its relay's users: leave the option out";
         if (b.proxyProtocolMode != ProxyProtocolMode.OFF) {
@@ -930,6 +940,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     : "needs the http2-codec module (io.github.mahmoudimus:http2-codec) on the class path; add its"
                             + " jar to the class path or use the microproxy-starlark -all jar, which bundles it"));
         }
+    }
+
+    /** Whether more than a request's URL decides where it goes, or who may have the answer. */
+    static boolean routesBeyondUrl(DefaultHttpProxyServerBootstrap b) {
+        return routesByHeader(b) || routesByScheme(b)
+                || b.relay != null && (routesByMore(b.relay) || restrictsAccess(b.relay));
     }
 
     /** Whether a route goes by a client's scheme that the URL the filters see does not have: a hop's word, or HTTP/3's. */
@@ -1150,13 +1166,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * KeyMaterial}, or else the CA of a {@link CertificateAuthorityMitmManager}, which issues one for
      * the name the client asks for (the upstream's host when it asks for none).
      */
-    private static Function<String, KeyMaterial> http3Keys(DefaultHttpProxyServerBootstrap b) {
-        String upstreamHost = b.reverseProxy != null ? b.reverseProxy.host()
-                : b.reverseRoutes != null ? firstHost(b.reverseRoutes) : null;
+    private static Function<String, KeyMaterial> http3Keys(DefaultHttpProxyServerBootstrap b, Supplier<String> upstreamHost) {
         if (b.sslContextSource != null) {
             SslContextSource source = b.sslContextSource;
             // (CertificateFiles has some, which it may give for their own names only.)
-            if (!(source instanceof CertificateFiles) && source.getKeyMaterial(upstreamHost) == null
+            if (!(source instanceof CertificateFiles) && source.getKeyMaterial(upstreamHost(b)) == null
                     && source.getKeyMaterial(null) == null) {
                 throw new IllegalStateException("HTTP/3 needs the TLS listener's certificate and key, but its "
                         + source.getClass().getName() + " provides none (SslContextSource.getKeyMaterial); use a"
@@ -1168,12 +1182,19 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             };
         }
         if (b.mitmManager instanceof CertificateAuthorityMitmManager ca) {
-            return sni -> sni != null && !sni.isEmpty() ? ca.keyMaterialFor(sni)
-                    : upstreamHost != null ? ca.keyMaterialFor(upstreamHost) : null;
+            return sni -> {
+                String name = sni != null && !sni.isEmpty() ? sni : upstreamHost.get();
+                return name == null ? null : ca.keyMaterialFor(name);
+            };
         }
         throw new IllegalStateException("HTTP/3 needs a certificate: a TLS listener (withSslContextSource, or"
                 + " --listener-keystore) whose SslContextSource provides its key material, or a"
                 + " CertificateAuthorityMitmManager (--mitm) to issue one");
+    }
+
+    /** The host of a reverse proxy's upstream, or of its first route; null for none. */
+    private static String upstreamHost(DefaultHttpProxyServerBootstrap b) {
+        return b.reverseProxy != null ? b.reverseProxy.host() : b.reverseRoutes != null ? firstHost(b.reverseRoutes) : null;
     }
 
     /**
@@ -1301,20 +1322,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     + " --proxy-protocol-trusted-sources (proxy_protocol_trusted_sources, withProxyProtocolTrustedSources),"
                     + " as addresses or CIDR blocks, or say any if a firewall lets nobody else in");
         }
-        StickyCookie sticky = StickyCookie.find(config.filtersSource);
-        if (sticky != null && !sticky.isSharedByAllClients() && config.proxyAuthenticator == null
-                && (config.agent != null || !AdminServer.isLoopback(config.address()))) {
+        try {
+            checkStickyCookies(config);
+        } catch (IllegalStateException e) {
             failedToStart(() -> {
                 if (pool != null) pool.closeAll();
                 state.set(ServerState.STOPPED);
             });
-            throw new IllegalStateException("sticky cookies (--stickycookie, StickyCookie) are kept per user, and the proxy"
-                    + (config.agent != null ? " would serve a relay's users"
-                            : " would listen on " + AdminServer.hostPort(config.address()))
-                    + " without a login of its own that tells them apart. Set"
-                    + " --proxy-auth-file (withProxyAuthenticator), listen on a loopback address, or pass"
-                    + " --stickycookie-shared (StickyCookie.sharedByAllClients) for one jar that gives every client the"
-                    + " logins of all others");
+            throw e;
         }
         if (config.adminAddress != null) {
             // Before anything binds or starts: an admin that can stop the proxy needs a token off loopback.
@@ -1377,7 +1392,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         try {
             // Before the proxy accepts (and after it binds, so that an answer that is the proxy itself is no member).
             if (clusterDns != null) clusterDns.start();
-            if (jwt != null) jwt.start();
+            if (live.jwt != null) live.jwt.start();
             // (After the first lookups: their members are checked too.)
             if (clusterHealth != null) clusterHealth.start();
             goLive();
@@ -1417,7 +1432,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name(name + "-conn-", 0).factory());
         lifetimes = new ConnectionLifetimes(name);
         // (A failure here is undone by start, which stops what had started.)
-        destinations.refuseConfiguredSelf(java.util.Arrays.asList(requested, config.adminAddress, config.statsAddress));
+        refuseSelf(config);
         for (int attempt = 1; ; attempt++) {
             try {
                 serverSocket = newServerSocket("listener");
@@ -1446,11 +1461,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             }
         }
         stats.bound(boundAddress);
-        stats.registerServer(this, config.httpCache, filtersSource);
+        stats.registerServer(this, config.httpCache, live.filtersSource);
         overload.registerStats(stats.registry);
         if (clusterDns != null && stats.enabled) clusterDns.register(stats.registry);
         if (clusterHealth != null && stats.enabled) clusterHealth.register(stats.registry);
-        if (routes != null && stats.enabled) routes.register(stats.registry);
+        if (live.routes != null && stats.enabled) live.routes.register(stats.registry);
         if (http3) {
             // (Not to clients that came through a load balancer, whose address the port is not at.)
             if (http3Options.altSvc() && reverseProxy != null && proxyProtocolMode != ProxyProtocolMode.REQUIRED) {
@@ -1512,7 +1527,19 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
         LOG.log(Level.INFO, "{0} listening on {1}", name, boundAddress);
         limitLog.started(downstreamLimits.limits(), requestHeadBytes);
-        SocketMemory memory = SocketMemory.ofProcess();
+        socketMemory = SocketMemory.ofProcess();
+        adviseOnSockets();
+    }
+
+    /** What the process was under as it started. (For tests to change.) */
+    volatile SocketMemory socketMemory;
+
+    /** Says what is missing for the memory of sockets by the settings in use, if that was not said before. */
+    private void adviseOnSockets() {
+        SocketMemory memory = socketMemory;
+        // (A reload before the start has ended is said with that.)
+        if (memory == null) return;
+        DefaultHttpProxyServerBootstrap config = live().config;
         limitLog.sockets(memory, memory.advice(maxHeap(), downstreamLimits.limits().files(), pairs(),
                 Math.max(0, config.globalDownstreamMaxConnections), socketBuffers), config.securityWarningsTold);
     }
@@ -1541,6 +1568,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             connection = new ClientConnection(this, socket);
             connection.admitted(permit);
             connections.add(connection);
+            connection.judgePlaceAgain(); // (by settings that came between: a reload has looked before, or looks from now on)
             executor.execute(connection);
         } catch (RuntimeException | Error e) {
             if (connection != null) connections.remove(connection);
@@ -1655,6 +1683,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 : heldBytes.share(downstreamLimits.bodies(client), () -> downstreamLimits.knows(client), floor);
     }
 
+    /** Whether {@code address} stands for many clients, so that no limit per client holds it (for tests). */
+    boolean crowd(InetAddress address) {
+        return addresses.crowd().test(address);
+    }
+
     private static boolean among(ProxyProtocol.TrustedSources sources, InetAddress address) {
         return sources.trusts(new InetSocketAddress(address, 0));
     }
@@ -1671,8 +1704,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      */
     int pairs() {
         int clients = downstreamLimits.limits().global();
-        int servers = config.circuitBreakers.thresholds().maxConnections();
-        boolean one = reverseProxy != null && routes == null && chainProxyManager == null && config.circuitBreakers.hosts().isEmpty();
+        LiveSettings now = live();
+        org.microproxy.CircuitBreakers breakers = now.config.circuitBreakers;
+        int servers = breakers.thresholds().maxConnections();
+        boolean one = reverseProxy != null && now.routes == null && now.chainProxyManager == null && breakers.hosts().isEmpty();
         return clients <= 0 || !one || servers == org.microproxy.CircuitBreakers.UNLIMITED ? 0 : Math.max(clients, servers);
     }
 
@@ -1684,6 +1719,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         } catch (RuntimeException | LinkageError e) {
             return Runtime.getRuntime().maxMemory(); // another JVM
         }
+    }
+
+    /** The size of a request head that a connection's place covers: what was allowed when the places were worked out. */
+    long coveredHead() {
+        return Math.min(requestHeadBytes, DownstreamConnectionLimits.Limits.ORDINARY_HEAD);
     }
 
     /** The largest request head a client may send, in whichever protocol. */
@@ -1722,9 +1762,420 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
     }
 
+    /**
+     * The settings in use that may change while the proxy runs. A request asks once, as it starts, and
+     * keeps what it got to its end; what is not a request's asks when it needs one.
+     */
+    LiveSettings live() {
+        return live;
+    }
+
+    /** The settings the calling thread's request goes by; those in use for a thread that serves none. */
+    LiveSettings goingBy() {
+        LiveSettings by = decisions.live();
+        return by != null ? by : live;
+    }
+
+    /** What became of something that was {@link Held}: unjudged is ended too, as nobody said in time that it may go on. */
+    enum Judged { GOES_ON, ENDED, UNJUDGED }
+
+    /** What a request, a tunnel or a flow holds by the settings it was judged by: judged again when they change. */
+    interface Held {
+        /** Ends what {@code now} does not allow any more. Another thread's: it only closes. */
+        Judged judgeAgain(LiveSettings now);
+    }
+
+    /**
+     * All that is held now. One is added before it is judged for the last time, and then looks whether
+     * the settings have changed since ({@link ClientConnection}); a reload changes them and then looks through
+     * these. Whichever comes first, one of the two sees the other.
+     */
+    final java.util.Set<Held> held = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private final java.util.concurrent.locks.ReentrantLock reloading = new java.util.concurrent.locks.ReentrantLock();
+    private volatile long version = 1;
+
+    /** Reads the file of {@code --config} again; null without one. */
+    volatile ConfigReloader configReloader;
+
+    /** {@return what reads the file of {@code --config} again; null without one} */
+    public ConfigReloader configReloader() {
+        return configReloader;
+    }
+
+    /** What the last reload that was taken could not do or close, by name; none after one that did all. */
+    private volatile List<String> notDone = List.of();
+
+    List<String> notDone() {
+        return notDone;
+    }
+
+    /** The number of the settings in use, from 1. */
+    long version() {
+        return version;
+    }
+
+    @Override
+    public Reloaded reload(java.util.function.Consumer<HttpProxyServerBootstrap> change) {
+        return reload(change, false);
+    }
+
+    /** Refuses a reload for a protection it would take away, which nobody asked for by this reload. */
+    static final class WeakerException extends IllegalArgumentException {
+        private static final long serialVersionUID = 1;
+        /** The settings that do. */
+        final transient List<String> settings;
+
+        WeakerException(List<String> settings) {
+            super("nothing was changed: these settings would take a protection away: " + String.join(", ", settings));
+            this.settings = settings;
+        }
+    }
+
+    /** Refuses a reload that has JWT providers, new or changed, whose keys could not be fetched: they would refuse everybody. */
+    static final class NoKeysException extends IllegalStateException {
+        private static final long serialVersionUID = 1;
+        /** Their names. */
+        final transient List<String> providers;
+
+        NoKeysException(List<String> providers) {
+            super("nothing was changed: the keys of these new or changed JWT providers could not be fetched: " + String.join(", ", providers));
+            this.providers = providers;
+        }
+    }
+
+    /** Refuses a reload for settings that change only with a restart. */
+    static final class NeedsRestartException extends IllegalArgumentException {
+        private static final long serialVersionUID = 1;
+
+        NeedsRestartException(java.util.Set<String> settings) {
+            super("nothing was changed: these settings change only with a restart: " + String.join(", ", settings));
+        }
+    }
+
+    /** @param refuseWeaker whether one that takes a protection away is refused ({@link WeakerException}) */
+    Reloaded reload(java.util.function.Consumer<HttpProxyServerBootstrap> change, boolean refuseWeaker) {
+        // (Its change would be taken, and the older settings of the reload it is in written over it.)
+        if (reloading.isHeldByCurrentThread()) {
+            throw new IllegalStateException("a reload cannot begin within another, from its change or a filter that is told of it");
+        }
+        reloading.lock();
+        try {
+            return reloadAlone(change, refuseWeaker);
+        } finally {
+            reloading.unlock();
+        }
+    }
+
+    private Reloaded reloadAlone(java.util.function.Consumer<HttpProxyServerBootstrap> change, boolean refuseWeaker) {
+        if (isStopping()) throw new IllegalStateException("the proxy is stopping, or has stopped");
+        LiveSettings before = live;
+        DefaultHttpProxyServerBootstrap set = asItRuns();
+        DefaultHttpProxyServerBootstrap changed = set.copy();
+        change.accept(changed);
+        // (Its maker may keep it, and change it again.)
+        DefaultHttpProxyServerBootstrap next = changed.copy();
+        java.util.Set<String> restart = LiveFields.needingRestart(before.config, next);
+        if (!restart.isEmpty()) throw new NeedsRestartException(restart);
+        checkTogether(next);
+        checkKeepaliveBelowIdleTimeout(next.relay, next.idleConnectionTimeout, IllegalStateException::new);
+        checkStickyCookies(next);
+        checkSameUser(before.config, next);
+        JwtAuthentication jwt = jwtOf(next, before.jwt);
+        try {
+            return reloadWith(before, set, new LiveSettings(next, new MirrorTargets(), jwt, before), refuseWeaker);
+        } catch (RuntimeException e) {
+            // (Unless it is in use by now.)
+            if (live == before && jwt != null && jwt != before.jwt) jwt.abandon(before.jwt);
+            throw e;
+        }
+    }
+
+    /** What checks the tokens of {@code b}'s providers: {@code before}, if nothing about them is another; null for none. */
+    private JwtAuthentication jwtOf(DefaultHttpProxyServerBootstrap b, JwtAuthentication before) {
+        if (b.jwtProviders.isEmpty()) return null;
+        JwtAuthentication made = new JwtAuthentication(b.jwtProviders, b.jwtBypassCorsPreflight, p -> {
+            SSLContext trust = HealthProbes.jwksTrust(p);
+            return () -> HealthProbes.body(this, p.remoteJwks().orElseThrow(), trust, JwtKeys.MAX_BYTES,
+                    System.nanoTime() + JwksSource.TIMEOUT.toNanos());
+        }, stats.jwt(), System::nanoTime, System::currentTimeMillis, before);
+        return before != null && made.same(before) ? before : made;
+    }
+
+    private final AtomicBoolean keysMeasured = new AtomicBoolean();
+
+    private void measureKeys(LiveSettings now) {
+        if (now.jwt == null || !now.jwt.fetches() || !keysMeasured.compareAndSet(false, true)) return;
+        stats.jwt().jwksAge(() -> {
+            JwtAuthentication jwt = live.jwt;
+            return jwt == null ? 0 : jwt.ageSeconds();
+        });
+    }
+
+    private Reloaded reloadWith(LiveSettings before, DefaultHttpProxyServerBootstrap set, LiveSettings now, boolean refuseWeaker) {
+        DefaultHttpProxyServerBootstrap next = now.config;
+        // (All that asks objects of others comes before anything is changed: they may throw.)
+        java.util.Set<String> logins = now.proxyAuthenticator == null ? java.util.Set.of()
+                : new java.util.HashSet<>(now.proxyAuthenticator.credentials().keySet());
+        List<SecurityWarnings.Warning> warned = SecurityWarnings.list(this);
+        SecurityWarnings.Seen seenNow = seenAgain(next);
+        List<SecurityWarnings.Warning> weaker = SecurityWarnings.list(this, next, seenNow);
+        weaker.removeAll(warned);
+        if (refuseWeaker && !weaker.isEmpty()) {
+            throw new WeakerException(weaker.stream().map(SecurityWarnings.Warning::setting).distinct().toList());
+        }
+        if (now.jwt != null && now.jwt != before.jwt) {
+            // (These fetches alone go by settings that are not in use: whoever is in use fetches by those that are.)
+            List<String> without = now.jwt.startBeside(before.jwt, () -> decisions.by(now));
+            if (!without.isEmpty()) throw new NoKeysException(without);
+        }
+        List<String> unhealthy = new java.util.ArrayList<>();
+        ReadyClusters clusters = prepareClusters(before, now, unhealthy); // (nothing is changed yet if this throws)
+        List<String> notDone = new java.util.ArrayList<>();
+        try {
+            use(now, set);
+        } catch (IllegalStateException e) {
+            clusters.abandon().run();
+            throw e;
+        }
+        long number = ++version;
+        seen = seenNow;
+        // From here on the settings are in use: whatever fails is said, and the rest goes on.
+        // (What the last reload could not do is done with this one, whatever this one changes.)
+        boolean again = !this.notDone.isEmpty();
+        boolean ended = false;
+        try (DecisionLog.Scope by = decisions.by(now); DestinationGuard.Scope own = destinations.nobodys()) {
+            step("the clusters", notDone, clusters.use());
+            step("the circuit breakers", notDone, () -> {
+                if (again || !next.circuitBreakers.equals(before.config.circuitBreakers)) circuitBreakers.change(next.circuitBreakers);
+            });
+            // (More of them may be open now than there is memory for.)
+            step("the advice on the memory of sockets", notDone, this::adviseOnSockets);
+            for (String cluster : unhealthy) LOG.log(Level.WARNING, cluster);
+            before.loginsAgain.replace();
+            now.loginsAgain.begin();
+            step("the keys of JWT providers", notDone, () -> {
+                measureKeys(now);
+                if (now.jwt == before.jwt) {
+                    if (again && now.jwt != null) now.jwt.replace(null);
+                    return;
+                }
+                if (now.jwt != null) now.jwt.replace(before.jwt);
+                else before.jwt.end();
+            });
+            step("the stats of the logins", notDone, () -> {
+                if (!logins.isEmpty()) stats.credentials.prime(logins);
+            });
+            SecurityWarnings.logWeaker(this, weaker);
+            step("the clusters' addresses", notDone, () -> {
+                if (clusterDns != null && (again || now.destinations != before.destinations)) clusterDns.policyChanged();
+            });
+            step("the places of open connections", notDone, () -> {
+                if (again || !next.trustedProxies.equals(before.config.trustedProxies)) judgePlacesAgain();
+            });
+            tellFilters(before, now, notDone);
+            java.util.Map<Held, Judged> judged = judgeAgain(now);
+            judged.forEach((h, j) -> {
+                if (j == null) notDone.add(h.toString());
+            });
+            step("connections to servers", notDone, this::retireKept);
+            String unconfirmed = now.loginsAgain.unconfirmed();
+            if (unconfirmed != null) LOG.log(Level.WARNING, unconfirmed);
+            ended = true;
+            int unjudged = java.util.Collections.frequency(judged.values(), Judged.UNJUDGED);
+            return new Reloaded(number, weaker.stream().map(SecurityWarnings.Warning::said).toList(),
+                    java.util.Collections.frequency(judged.values(), Judged.ENDED) + unjudged, unjudged, notDone, unhealthy);
+        } finally {
+            // (Whatever ended it before its end: the settings are in use.)
+            if (!ended) notDone.add("the rest of the reload, which an error ended");
+            this.notDone = List.copyOf(notDone);
+        }
+    }
+
+    /**
+     * Has the places of all open connections judged anew. Each takes the lock of the limits for itself and for a moment, and
+     * this holds none meanwhile. Busy ones go first, so that idle ones are what a client has too many of.
+     */
+    private void judgePlacesAgain() {
+        java.util.Map<Boolean, List<ClientConnection>> byIdle = connections.stream()
+                .collect(java.util.stream.Collectors.partitioningBy(ClientConnection::isIdle));
+        for (boolean idle : new boolean[] {false, true}) {
+            ServerConnection.forEachOnItsOwn(byIdle.get(idle), ClientConnection::judgePlaceAgain);
+        }
+    }
+
+    private static void step(String what, List<String> notDone, Runnable step) {
+        try {
+            step.run();
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, "a reload could not change all of " + what, e);
+            notDone.add(what);
+        }
+    }
+
+    /** Guards {@link #live} together with the timeouts and rates that can also be set one by one. */
+    private final java.util.concurrent.locks.ReentrantLock settingsLock = new java.util.concurrent.locks.ReentrantLock();
+
+    /** Puts {@code now} in use. What was set by itself since {@code was} was taken stays, unless {@code now} changes it. */
+    private void use(LiveSettings now, DefaultHttpProxyServerBootstrap was) {
+        DefaultHttpProxyServerBootstrap next = now.config;
+        settingsLock.lock();
+        try {
+            // (What stops the proxy asks this lock first, and then closes what is in use.)
+            if (isStopping()) throw new IllegalStateException("nothing was changed: the proxy is stopping, or has stopped");
+            live = now;
+            if (!next.idleConnectionTimeout.equals(was.idleConnectionTimeout)) idleConnectionTimeout = next.idleConnectionTimeout;
+            if (next.connectTimeoutMs != was.connectTimeoutMs) connectTimeoutMs = next.connectTimeoutMs;
+            if (next.readThrottleBytesPerSecond != was.readThrottleBytesPerSecond) readLimiter.setRate(next.readThrottleBytesPerSecond);
+            if (next.writeThrottleBytesPerSecond != was.writeThrottleBytesPerSecond) writeLimiter.setRate(next.writeThrottleBytesPerSecond);
+        } finally {
+            settingsLock.unlock();
+        }
+    }
+
+    /** The settings the proxy runs with, all of one moment: those in use, with what was set by itself since. */
+    private DefaultHttpProxyServerBootstrap asItRuns() {
+        settingsLock.lock();
+        try {
+            DefaultHttpProxyServerBootstrap b = live.config.copy();
+            b.idleConnectionTimeout = idleConnectionTimeout;
+            b.connectTimeoutMs = connectTimeoutMs;
+            b.withThrottling(readLimiter.rate(), writeLimiter.rate());
+            return b;
+        } finally {
+            settingsLock.unlock();
+        }
+    }
+
+    /** What {@code b}'s objects say by now: its files may hold another CA for clients' certificates. */
+    private SecurityWarnings.Seen seenAgain(DefaultHttpProxyServerBootstrap b) {
+        if (!(b.sslContextSource instanceof CertificateFiles)) return seen;
+        try {
+            return SecurityWarnings.Seen.of(b);
+        } catch (RuntimeException e) {
+            LOG.log(Level.DEBUG, "the certificate files could not be looked at again", e);
+            return seen;
+        }
+    }
+
+    /** The filters that could not be told of a reload ({@link #tellFilters}): told by the next one, whatever that changes. */
+    private List<HttpFiltersSource> untold = List.of();
+
+    /** Has the filters forget what they keep for users whose login is another now, or by other rules ({@link HttpFiltersSource#reloaded}). */
+    private void tellFilters(LiveSettings before, LiveSettings now, List<String> failed) {
+        ProxyAuthenticator was = before.proxyAuthenticator;
+        ProxyAuthenticator is = now.proxyAuthenticator;
+        java.util.function.Predicate<String> same = was == is ? user -> true
+                : was instanceof org.microproxy.extras.BasicCredentials a && is instanceof org.microproxy.extras.BasicCredentials b
+                        ? user -> a.sameLogin(b, user) : user -> false;
+        List<HttpFiltersSource> sources = now.filtersSource instanceof HttpFiltersChain chain ? chain.sources()
+                : List.of(now.filtersSource);
+        boolean other = was != is || before.destinations != now.destinations;
+        List<HttpFiltersSource> late = untold;
+        // (Until each is told, whatever ends this.)
+        List<HttpFiltersSource> missing = new java.util.ArrayList<>(other ? sources : late);
+        untold = missing;
+        for (HttpFiltersSource source : sources) {
+            boolean missed = late.stream().anyMatch(u -> u == source);
+            if (!missed && !other) continue;
+            try {
+                // (Who was taken away by the reload it missed is not known any more: nobody is the same.)
+                source.reloaded(missed ? user -> false : same);
+                missing.removeIf(m -> m == source);
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, source.getClass().getName() + " could not be told of changed logins or destinations: it may keep"
+                        + " what it had for them", e);
+                failed.add("what " + source.getClass().getName() + " keeps for users");
+            }
+        }
+    }
+
+    /**
+     * Whether {@code conn}, a connection to a server that is or was in use, may serve requests under the settings
+     * in use now: asked as it is given back, too, since one that is in use as they change is not found idle.
+     */
+    boolean keeps(ServerConnection conn) {
+        LiveSettings now = live;
+        LiveSettings by = conn.judgedBy;
+        if (by == now || by == null) return true;
+        // (What a chained proxy manager would answer now is not known: another one is another way.)
+        boolean kept = conn.chainedProxy == null || by.chainProxyManager == now.chainProxyManager;
+        // (What the operator's own servers are, the routes say; a client chose any other.)
+        if (kept && conn.stillMember != null) kept = conn.stillMember.test(conn.hostAndPort);
+        else if (kept) kept = keeps(now, conn.hostAndPort, conn.chainedProxy == null ? conn.remoteAddress : null, false);
+        if (kept) conn.judgedBy = now;
+        return kept;
+    }
+
+    /** As {@link #keeps(ServerConnection)}, of a shared HTTP/3 connection. */
+    boolean keeps(Http3UpstreamConnection conn) {
+        LiveSettings now = live;
+        if (conn.judgedBy == now) return true;
+        boolean kept = conn.routed != null ? clusterMember(conn.hostAndPort) : keeps(now, conn.hostAndPort, conn.remote, true);
+        if (kept) conn.judgedBy = now;
+        return kept;
+    }
+
+    /**
+     * Whether {@code now} allows a connection to {@code hostAndPort} at {@code remote} for anybody: whoever gives one back
+     * may go by older settings, or may reach more than others.
+     */
+    private boolean keeps(LiveSettings now, String hostAndPort, InetSocketAddress remote, boolean udp) {
+        if (reverseProxy != null) return true;
+        try (DecisionLog.Scope by = decisions.by(now); DestinationGuard.Scope own = destinations.nobodys()) {
+            return destinations.admits(hostAndPort, remote, false, udp);
+        }
+    }
+
+    /** How long what is ended for a reload may take to close, past the time logins are waited for. */
+    private static final long CLOSING_NANOS = TimeUnit.SECONDS.toNanos(5);
+
+    /**
+     * Has all that is {@link #held} judged by {@code now}, each on a thread of its own, so that none waits for another.
+     * Returns what became of each, with null for one that could not be closed, or not in time.
+     */
+    private java.util.Map<Held, Judged> judgeAgain(LiveSettings now) {
+        List<Held> all = List.copyOf(held);
+        java.util.Map<Held, Judged> done = new java.util.concurrent.ConcurrentHashMap<>();
+        java.util.concurrent.CountDownLatch left = new java.util.concurrent.CountDownLatch(all.size());
+        for (Held h : all) {
+            Thread.ofVirtual().name("microproxy-judge-again").start(() -> {
+                try {
+                    done.put(h, h.judgeAgain(now));
+                } catch (RuntimeException e) {
+                    LOG.log(Level.WARNING, "what the new settings do not allow could not be closed", e);
+                } finally {
+                    left.countDown();
+                }
+            });
+        }
+        try {
+            if (!left.await(now.loginsAgain.withinNanos + CLOSING_NANOS, TimeUnit.NANOSECONDS)) {
+                LOG.log(Level.WARNING, "{0} of what the new settings do not allow have not closed in time", left.getCount());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        java.util.Map<Held, Judged> became = new java.util.HashMap<>();
+        for (Held h : all) became.put(h, done.get(h));
+        return became;
+    }
+
+    /** Closes the idle connections to servers that the settings in use do not allow, wherever they are kept. */
+    private void retireKept() {
+        java.util.function.Predicate<ServerConnection> leaves = c -> !keeps(c);
+        List<Runnable> closing = new java.util.ArrayList<>();
+        if (pool != null) closing.add(pool.retiring(leaves));
+        if (http2Origins != null) closing.add(http2Origins.retiring(leaves));
+        if (http2Proxies != null) closing.add(http2Proxies.retiring(leaves));
+        if (http3Origins != null) closing.add(http3Origins::retireLeft);
+        for (ClientConnection c : connections) closing.add(c.leftClusters(leaves));
+        ServerConnection.forEachOnItsOwn(closing, Runnable::run);
+    }
+
     /** The policy of clients that speak HTTP major version {@code version} (1, 2 or 3). */
     EffectivePolicy policy(int version) {
-        return policies[version >= 1 && version <= 3 ? version : 1];
+        return live().policy(version);
     }
 
     /**
@@ -1733,7 +2184,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * {@code withMaxHeaderSize} was) and {@code max_headers_count}.
      */
     HttpCodec.Limits limits(int version) {
-        return requestLimits[version >= 1 && version <= 3 ? version : 1];
+        return live().limits(version);
     }
 
     /**
@@ -1745,8 +2196,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * withMaxInitialLineLength}, the room an HTTP/1 request head has.
      */
     long requestFieldSectionSize(int version) {
-        int kib = policy(version).maxRequestHeadersKb();
-        return kib > 0 ? kib * 1024L : limits.maxHeadSize();
+        LiveSettings live = live();
+        int kib = live.policy(version).maxRequestHeadersKb();
+        return kib > 0 ? kib * 1024L : live.limits.maxHeadSize();
     }
 
     @Override
@@ -1789,6 +2241,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             connection = new ClientConnection(this, client);
             connection.admitted(permit);
             connections.add(connection);
+            connection.judgePlaceAgain(); // (as in accepted)
             ClientConnection served = connection;
             executor.execute(() -> served.serveHttp3(quic));
         } catch (RuntimeException | Error e) {
@@ -1804,6 +2257,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      */
     void acceptTransparentQuic(io.github.mahmoudimus.quic.QuicConnection quic, ClientConnection connection) {
         connections.add(connection);
+        connection.judgePlaceAgain(); // (as in accepted)
         try {
             executor.execute(() -> connection.serveTransparentQuic(quic));
         } catch (RuntimeException | Error e) {
@@ -1820,6 +2274,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     void acceptQuicStreams(io.github.mahmoudimus.quic.QuicConnection quic, ClientConnection connection,
             QuicSession.Upstream upstream, boolean masque) {
         connections.add(connection);
+        connection.judgePlaceAgain(); // (as in accepted)
         try {
             executor.execute(() -> connection.serveQuicStreams(quic, upstream, masque));
         } catch (RuntimeException | Error e) {
@@ -2065,7 +2520,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         Duration idle = idleConnectionTimeout == null ? Duration.ZERO : idleConnectionTimeout;
         // The check withRelay's options pass at startup (checkTunnels), kept while running.
         checkKeepaliveBelowIdleTimeout(config.relay, idle, IllegalArgumentException::new);
-        this.idleConnectionTimeout = idle;
+        settingsLock.lock();
+        try {
+            this.idleConnectionTimeout = idle;
+        } finally {
+            settingsLock.unlock();
+        }
     }
 
     /**
@@ -2145,17 +2605,19 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     @Override
     public void setConnectTimeout(int connectTimeoutMs) {
-        this.connectTimeoutMs = connectTimeoutMs;
+        settingsLock.lock();
+        try {
+            this.connectTimeoutMs = connectTimeoutMs;
+        } finally {
+            settingsLock.unlock();
+        }
     }
 
     @Override
     public HttpProxyServerBootstrap clone() {
-        DefaultHttpProxyServerBootstrap copy = config.copy();
+        DefaultHttpProxyServerBootstrap copy = asItRuns(); // (what a reload took away stays away)
         int port = boundAddress.getPort();
         copy.withAddress(new InetSocketAddress(config.address().getAddress(), config.port == 0 ? 0 : port + 1));
-        copy.withIdleConnectionTimeout(idleConnectionTimeout);
-        copy.withConnectTimeout(connectTimeoutMs);
-        copy.withThrottling(readLimiter.rate(), writeLimiter.rate());
         // The clone's connections count against this server's limits, unless it is given its own.
         copy.sharedDownstreamLimits = downstreamLimits;
         copy.sharedAgentLimits = agentLimits;
@@ -2204,7 +2666,15 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // Both a shutdown hook and the application may stop the server; only the first one runs, and
         // the other waits for it (the JVM ends once its shutdown hooks return).
         if (!graceful) aborted = true;
-        if (!stopping.compareAndSet(false, true)) {
+        boolean first;
+        // (A reload takes its settings before this, and they are closed with the rest, or not at all.)
+        settingsLock.lock();
+        try {
+            first = stopping.compareAndSet(false, true);
+        } finally {
+            settingsLock.unlock();
+        }
+        if (!first) {
             if (!calledByProxy()) awaitStopped(graceful);
             return;
         }
@@ -2293,7 +2763,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         closeListeners();
         takeInterrupt();
         if (clusterDns != null) clusterDns.close();
-        if (jwt != null) jwt.close();
+        if (live.jwt != null) live.jwt.close();
         if (clusterHealth != null) clusterHealth.close();
         if (outlierDetector != null) outlierDetector.checks.close();
         toDraining();
@@ -2415,7 +2885,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private final class MirrorTargets implements org.microproxy.extras.RequestMirror.TargetResolver, Withheld {
         @Override
         public boolean withheld(String name) {
-            for (String stripped : strippedRequestHeaders) {
+            for (String stripped : goingBy().strippedRequestHeaders) {
                 if (stripped.equalsIgnoreCase(name)) return true;
             }
             return false;
@@ -2488,7 +2958,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         String host = configured.getHostString();
         int port = configured.getPort();
         // (The proxies of an UpstreamProxyManager are the operator's: exempt in this scope only, whenever they are first used.)
-        boolean own = chainProxyManager instanceof org.microproxy.UpstreamProxyManager;
+        boolean own = live().chainProxyManager instanceof org.microproxy.UpstreamProxyManager;
         if (own) destinations.operatorConfigured(host, port); // (known, not yet exempt: only the scope below is)
         try (DestinationGuard.Scope scope = own ? destinations.operator(host, port) : DestinationGuard.Scope.NONE;
                 DestinationGuard.Scope hop = destinations.chainedProxyHop()) {
@@ -2588,8 +3058,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     @Override
     public void setThrottle(long readThrottleBytesPerSecond, long writeThrottleBytesPerSecond) {
-        readLimiter.setRate(readThrottleBytesPerSecond);
-        writeLimiter.setRate(writeThrottleBytesPerSecond);
+        settingsLock.lock();
+        try {
+            readLimiter.setRate(readThrottleBytesPerSecond);
+            writeLimiter.setRate(writeThrottleBytesPerSecond);
+        } finally {
+            settingsLock.unlock();
+        }
     }
 
     @Override

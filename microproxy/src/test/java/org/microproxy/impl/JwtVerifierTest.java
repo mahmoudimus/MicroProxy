@@ -540,6 +540,62 @@ class JwtVerifierTest {
         assertEquals(List.of(1000L, 86_400_000L, 1000L, 2000L, 4000L, 86_400_000L), waits);
     }
 
+    /** A provider that a reload brings fetches as the reload says, and by itself only once it is in use; one that stays, on. */
+    @Test
+    void aNewProviderPlansNoFetchBeforeItIsInUse() {
+        JwtAuthentication before = authentication(A);
+        before.start();
+        assertEquals(1, before.planned());
+        JwtAuthentication next = new JwtAuthentication(Stream.of(A, B).map(JwtProvider::parse).toList(), false,
+                p -> () -> (p.name().equals("b") ? EC : RSA).jwks().getBytes(UTF_8), new ProxyStats.JwtStats(stats, "y."), nanos::get,
+                this::millis, before);
+        assertEquals(List.of(), next.startBeside(before, () -> () -> { }));
+        assertEquals(1, next.planned(), "the new one's next fetch would go by the settings in use");
+        next.replace(before);
+        assertEquals(2, next.planned());
+        next.close();
+    }
+
+    /** Two providers with one file have the same keys, those of the digest, whoever replaces the file meanwhile. */
+    @Test
+    void oneFileIsReadOnceForAll(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = java.nio.file.Files.writeString(dir.resolve("keys.json"), RSA.jwks());
+        List<JwtProvider> two = Stream.of("a", "b").map(n -> JwtProvider.parse(n + "=issuer:https://" + n + ".test audiences:x local_jwks:\"" + file
+                + "\"")).toList();
+        java.util.concurrent.atomic.AtomicBoolean over = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread writer = Thread.ofPlatform().start(() -> {
+            for (int i = 0; !over.get(); i++) {
+                try {
+                    java.nio.file.Path next = java.nio.file.Files.writeString(dir.resolve("next"), (i % 2 == 0 ? EC : RSA).jwks());
+                    java.nio.file.Files.move(next, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }
+        });
+        try {
+            for (int i = 0; i < 3000; i++) {
+                JwtAuthentication jwt = new JwtAuthentication(two, false, p -> null, new ProxyStats.JwtStats(stats, "z."), nanos::get, this::millis);
+                assertEquals(jwt.keys("a"), jwt.keys("b"));
+                jwt.close();
+            }
+        } finally {
+            over.set(true);
+            writer.join();
+        }
+    }
+
+    /** The first providers of a proxy that had none are no exception. */
+    @Test
+    void theFirstProvidersPlanTheirFetchesAsTheyAreInUse() {
+        JwtAuthentication first = authentication(A);
+        assertEquals(List.of(), first.startBeside(null, () -> () -> { }));
+        assertEquals(0, first.planned());
+        first.replace(null);
+        assertEquals(1, first.planned());
+        first.close();
+    }
+
     // ---- requests -----------------------------------------------------------------------------------------
 
     private JwtAuthentication authentication(String... providers) {

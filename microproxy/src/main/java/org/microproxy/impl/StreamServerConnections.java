@@ -141,9 +141,14 @@ final class StreamServerConnections {
      * ServerConnection#leaveCluster}).
      */
     Runnable leftClusters(ClusterDns.Gone hostsAndPorts) {
+        return leftClusters(c -> hostsAndPorts.of(c.hostAndPort, c.key));
+    }
+
+    /** As {@link #leftClusters(ClusterDns.Gone)}, of those that {@code leave}. */
+    Runnable leftClusters(java.util.function.Predicate<ServerConnection> leave) {
         List<ServerConnection> closing = new java.util.ArrayList<>();
         for (ServerConnection c : List.copyOf(owned)) {
-            if (!hostsAndPorts.of(c.hostAndPort, c.key)) continue;
+            if (!leave.test(c)) continue;
             // (Given up by this, it is this one's to close, whoever forgets it.)
             if (!c.leaveCluster(owner)) continue;
             leaving(c);

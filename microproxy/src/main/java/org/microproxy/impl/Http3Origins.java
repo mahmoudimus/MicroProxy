@@ -802,7 +802,24 @@ final class Http3Origins {
             tired.retire(tired.full() ? UpstreamConnectionLimits.Reason.FULL : UpstreamConnectionLimits.Reason.CANCELS);
         }
         if (late) c.shutdown("the proxy is stopping");
+        // (Made by settings that others have replaced since: kept first, so that a change after this look finds it.)
+        else if (!server.keeps(c)) c.retire(UpstreamConnectionLimits.Reason.REMOVED);
         return true;
+    }
+
+    /** Has the connections that the settings in use do not allow take no new requests: they end once their streams have. */
+    void retireLeft() {
+        java.util.Set<Http3UpstreamConnection> all;
+        lock.lock();
+        try {
+            all = new java.util.LinkedHashSet<>(open.values());
+            all.addAll(replaced);
+        } finally {
+            lock.unlock();
+        }
+        ServerConnection.forEachOnItsOwn(List.copyOf(all), c -> {
+            if (!server.keeps(c)) c.retire(UpstreamConnectionLimits.Reason.REMOVED);
+        });
     }
 
     /** Run as a connection has been registered, which others may close from then on, with {@link Tls#TEST_HOOKS}. */

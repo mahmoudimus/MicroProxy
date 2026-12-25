@@ -184,6 +184,16 @@ final class ProxyProtocol {
             this.entries = List.copyOf(entries);
         }
 
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof TrustedSources t && entries.equals(t.entries);
+        }
+
+        @Override
+        public int hashCode() {
+            return entries.hashCode();
+        }
+
         /**
          * Parses {@code sources}: each an IP address or a CIDR range, or {@code any} alone.
          *

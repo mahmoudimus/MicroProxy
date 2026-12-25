@@ -21,6 +21,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -185,6 +186,9 @@ final class ClusterDns implements AutoCloseable {
     /** Run once a change of members is made, before its retirement, with {@link Tls#TEST_HOOKS}. */
     static volatile Runnable changed;
 
+    /** Run once a lookup's answers have been judged, before they are the cluster's members, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable judged;
+
     /** A strict DNS cluster's lookups. */
     static final class Target {
         final ClusterBalancer balancer;
@@ -196,22 +200,44 @@ final class ClusterDns implements AutoCloseable {
         private volatile int failuresInARow;
         private volatile String lastError;
         private volatile boolean capped;
-        final AtomicLong attempts = new AtomicLong();
-        final AtomicLong successes = new AtomicLong();
-        final AtomicLong failures = new AtomicLong();
-        final AtomicLong noRebuild = new AtomicLong();
+        /** Its next lookup, cancelled if its cluster goes. */
+        private volatile ScheduledFuture<?> next;
+        final AtomicLong attempts;
+        final AtomicLong successes;
+        final AtomicLong failures;
+        final AtomicLong noRebuild;
         /**
          * The answers the destination policy refused last time, as {@code name|address:port}: not
-         * judged again (and so not counted or logged again) while the name keeps answering them.
-         * The policy does not change while the proxy runs. Written by the lookup in progress only.
+         * judged again (and so not counted or logged again) while the name keeps answering them, by the
+         * same policy ({@link #policyChanged}). Written by who has {@link #inFlight}.
          */
         private Set<String> refused = Set.of();
+        /** The {@link #policies} its members were judged by last. */
+        private volatile long judgedBy;
 
         Target(ClusterBalancer balancer) {
+            this(balancer, null);
+        }
+
+        /** @param before the lookups of the cluster of that name as it was, or null: what a name answered then goes on */
+        Target(ClusterBalancer balancer, Target before) {
             this.balancer = balancer;
             this.cluster = balancer.cluster();
-            this.answered = new ArrayList<>();
-            for (int i = 0; i < cluster.endpoints().size(); i++) answered.add(null);
+            this.attempts = before != null ? before.attempts : new AtomicLong();
+            this.successes = before != null ? before.successes : new AtomicLong();
+            this.failures = before != null ? before.failures : new AtomicLong();
+            this.noRebuild = before != null ? before.noRebuild : new AtomicLong();
+            this.answered = new java.util.concurrent.CopyOnWriteArrayList<>();
+            for (UpstreamCluster.Endpoint e : cluster.endpoints()) {
+                List<InetAddress> answer = null;
+                if (before != null && before.cluster.dnsFamily() == cluster.dnsFamily()) {
+                    List<UpstreamCluster.Endpoint> were = before.cluster.endpoints();
+                    for (int i = 0; i < were.size() && answer == null; i++) {
+                        if (were.get(i).host().equalsIgnoreCase(e.host())) answer = before.answered.get(i);
+                    }
+                }
+                answered.add(answer);
+            }
         }
 
         /** {@return why its last lookup failed; null if it did not} */
@@ -224,8 +250,9 @@ final class ClusterDns implements AutoCloseable {
         }
     }
 
-    private final List<Target> targets;
-    private final List<ClusterBalancer> all;
+    /** Both change with the routes, while {@link #changes} is held. */
+    private volatile List<Target> targets;
+    private volatile List<ClusterBalancer> all;
     private final Lookup lookup;
     private final Admission admission;
     private final Retirer retirer;
@@ -242,11 +269,141 @@ final class ClusterDns implements AutoCloseable {
      * @return the lookups of the strict DNS clusters among {@code all}; null if there are none
      */
     static ClusterDns of(Collection<ClusterBalancer> all, Lookup lookup, Admission admission, Retirer retirer) {
+        ClusterDns dns = ofAny(all, lookup, admission, retirer);
+        return dns.targets.isEmpty() ? null : dns;
+    }
+
+    /** As {@link #of}, also if there are no such clusters: a reload may bring some ({@link #prepare}). */
+    static ClusterDns ofAny(Collection<ClusterBalancer> all, Lookup lookup, Admission admission, Retirer retirer) {
         List<Target> targets = new ArrayList<>();
         for (ClusterBalancer b : all) {
             if (b.cluster().discovery() == UpstreamCluster.Discovery.STRICT_DNS) targets.add(new Target(b));
         }
-        return targets.isEmpty() ? null : new ClusterDns(targets, all, lookup, admission, retirer);
+        return new ClusterDns(targets, all, lookup, admission, retirer);
+    }
+
+    /** What the next routes need looked up: those {@code targets}, of which {@code made} are new, for {@code all} their clusters. */
+    record Prepared(List<Target> targets, List<Target> made, List<ClusterBalancer> all) {}
+
+    /**
+     * Makes the strict DNS clusters among {@code next} ready, which are not in use yet: looks up the names of those
+     * that are not as they were, for up to {@link #FIRST_LOOKUP_WAIT}. Changes nothing that is in use.
+     *
+     * @param by judges the addresses, by the settings that come with these clusters
+     * @throws IllegalStateException if one of them would have no members
+     */
+    Prepared prepare(Collection<ClusterBalancer> next, Admission by) {
+        List<Target> then = new ArrayList<>();
+        List<Target> made = new ArrayList<>();
+        for (ClusterBalancer b : next) {
+            if (b.cluster().discovery() != UpstreamCluster.Discovery.STRICT_DNS) continue;
+            Target t = target(b.name());
+            if (t == null || t.balancer != b) made.add(t = new Target(b, t));
+            then.add(t);
+        }
+        if (made.size() > 0) resize(then.size());
+        CountDownLatch first = new CountDownLatch(made.size());
+        for (Target t : made) {
+            t.judgedBy = policies.get();
+            t.balancer.replace(members(t, by));
+            t.inFlight.set(true);
+            try {
+                lookups.execute(() -> {
+                    try {
+                        String failure = lookUp(t);
+                        boolean used;
+                        changes.lock();
+                        try {
+                            used = targets.contains(t);
+                            if (!used) t.balancer.replace(members(t, by));
+                        } finally {
+                            changes.unlock();
+                        }
+                        // (It came late, and the routes are in use: a change as any other.)
+                        if (used) judge(t);
+                        ended(t, failure);
+                    } finally {
+                        t.inFlight.set(false);
+                        first.countDown();
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                first.countDown(); // stopping
+            }
+        }
+        try {
+            first.await(FIRST_LOOKUP_WAIT.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("nothing was changed: interrupted while the clusters' names were looked up", e);
+        }
+        for (Target t : made) {
+            if (t.balancer.members().isEmpty()) {
+                throw new IllegalStateException("nothing was changed: the cluster " + t.cluster.name() + " would have no members: "
+                        + (t.lastError != null ? t.lastError : "its names have not answered, or no address that is allowed"));
+            }
+        }
+        return new Prepared(List.copyOf(then), made, List.copyOf(next));
+    }
+
+    /**
+     * The routes that {@code next} was made for are in use: looks after its clusters from now on, and no more after
+     * those that are gone. Returns what retires the connections to members that left every cluster.
+     */
+    Runnable use(Prepared next) {
+        Runnable retire;
+        List<Target> dropped;
+        changes.lock();
+        try {
+            List<ClusterBalancer> were = all;
+            dropped = new ArrayList<>(targets);
+            dropped.removeAll(next.targets());
+            targets = next.targets();
+            all = next.all();
+            Gone gone = left(were, all);
+            retire = gone.isEmpty() ? () -> { } : retirer.retiring(gone);
+        } finally {
+            changes.unlock();
+        }
+        for (Target t : dropped) {
+            ScheduledFuture<?> due = t.next;
+            if (due != null) due.cancel(false);
+        }
+        resize(targets.size());
+        for (Target t : next.made()) schedule(t);
+        return retire;
+    }
+
+    /** What is a member of {@code before}'s clusters, and of none of {@code after}'s. */
+    private static Gone left(List<ClusterBalancer> before, List<ClusterBalancer> after) {
+        Set<String> addresses = new LinkedHashSet<>();
+        for (ClusterBalancer b : before) addresses.addAll(b.hostsAndPorts());
+        java.util.Map<String, Set<String>> names = new java.util.LinkedHashMap<>();
+        for (ClusterBalancer b : before) names(b).forEach((h, n) -> names.computeIfAbsent(h, k -> new LinkedHashSet<>()).addAll(n));
+        for (ClusterBalancer b : after) {
+            addresses.removeAll(b.hostsAndPorts());
+            names(b).forEach((h, n) -> names.getOrDefault(h, new HashSet<>()).removeAll(n));
+        }
+        names.keySet().removeAll(addresses); // (retired whole)
+        names.values().removeIf(Set::isEmpty);
+        return new Gone(addresses, names);
+    }
+
+    private void resize(int targets) {
+        ThreadPoolExecutor pool = (ThreadPoolExecutor) lookups;
+        int threads = Math.max(1, Math.min(targets, MAX_LOOKUP_THREADS));
+        if (threads > pool.getMaximumPoolSize()) {
+            pool.setMaximumPoolSize(threads);
+            pool.setCorePoolSize(threads);
+        } else {
+            pool.setCorePoolSize(threads);
+            pool.setMaximumPoolSize(threads);
+        }
+    }
+
+    /** {@return the lookups scheduled and not yet due (for tests)} */
+    int scheduled() {
+        return (int) ((ScheduledThreadPoolExecutor) timer).getQueue().stream().filter(f -> !((ScheduledFuture<?>) f).isCancelled()).count();
     }
 
     private ClusterDns(List<Target> targets, Collection<ClusterBalancer> all, Lookup lookup, Admission admission,
@@ -258,7 +415,7 @@ final class ClusterDns implements AutoCloseable {
         this.retirer = retirer;
         AtomicInteger n = new AtomicInteger();
         this.timer = new ScheduledThreadPoolExecutor(1, r -> daemon(r, "cluster-dns-timer"));
-        int threads = Math.min(targets.size(), MAX_LOOKUP_THREADS);
+        int threads = Math.max(1, Math.min(targets.size(), MAX_LOOKUP_THREADS));
         this.lookups = new ThreadPoolExecutor(threads, threads, 0, TimeUnit.NANOSECONDS, new LinkedBlockingQueue<>(),
                 r -> daemon(r, "cluster-dns-" + n.incrementAndGet()));
     }
@@ -327,6 +484,14 @@ final class ClusterDns implements AutoCloseable {
 
     /** Registers each cluster's {@code cluster.<name>.update_*} counters and its {@code membership_total}. */
     void register(StatsRegistry registry) {
+        register(registry, targets);
+    }
+
+    /** What {@link #register} registers for a cluster, after its {@code cluster.<name>.}. */
+    static final List<String> METRICS = List.of("update_attempt", "update_success", "update_failure", "update_no_rebuild",
+            "membership_total");
+
+    static void register(StatsRegistry registry, List<Target> targets) {
         for (Target t : targets) {
             String p = "cluster." + TagExtractor.sanitize(t.cluster.name()) + ".";
             registry.counter(p + "update_attempt", "DNS lookups of the cluster's names", t.attempts::get);
@@ -368,6 +533,7 @@ final class ClusterDns implements AutoCloseable {
     }
 
     private void submit(Target t, CountDownLatch first) {
+        if (!targets.contains(t)) return; // (its cluster is gone)
         try {
             lookups.execute(() -> {
                 try {
@@ -383,12 +549,14 @@ final class ClusterDns implements AutoCloseable {
     }
 
     private void schedule(Target t) {
-        if (closed) return;
+        if (closed || !targets.contains(t)) return;
         long refresh = t.cluster.dnsRefresh().toNanos();
         long base = delayNanos(refresh, t.failuresInARow);
         long delay = base + ThreadLocalRandom.current().nextLong(base / 10 + 1);
         try {
-            timer.schedule(() -> submit(t, null), delay, TimeUnit.NANOSECONDS);
+            ScheduledFuture<?> next = timer.schedule(() -> submit(t, null), delay, TimeUnit.NANOSECONDS);
+            t.next = next;
+            if (!targets.contains(t)) next.cancel(false);
         } catch (RejectedExecutionException e) {
             // (Closed meanwhile.)
         }
@@ -416,49 +584,95 @@ final class ClusterDns implements AutoCloseable {
     boolean refresh(Target t) {
         if (!t.inFlight.compareAndSet(false, true)) return false;
         try {
-            t.attempts.incrementAndGet();
-            String failure = null;
-            List<UpstreamCluster.Endpoint> endpoints = t.cluster.endpoints();
-            for (int i = 0; i < endpoints.size(); i++) {
-                UpstreamCluster.Endpoint e = endpoints.get(i);
-                InetAddress literal = DestinationPolicy.parseLiteral(e.host());
-                if (literal != null) {
-                    t.answered.set(i, List.of(literal));
-                    continue;
-                }
-                try {
-                    List<InetAddress> answer = family(lookup.addresses(e.host(), t.cluster.dnsFamily()), t.cluster.dnsFamily());
-                    if (answer.isEmpty()) {
-                        throw new UnknownHostException(e.host() + " has no address of the family "
-                                + t.cluster.dnsFamily().name().toLowerCase(java.util.Locale.ROOT));
-                    }
-                    t.answered.set(i, answer);
-                } catch (UnknownHostException | RuntimeException ex) {
-                    if (failure == null) failure = "the lookup of " + e.host() + " failed: " + ex.getMessage();
-                }
-            }
-            List<ClusterBalancer.Member> next = members(t);
-            update(t, next);
-            if (failure == null) {
-                t.successes.incrementAndGet();
-                if (t.failuresInARow > 0) {
-                    LOG.log(Level.INFO, "the cluster " + t.cluster.name() + "'s names answer again");
-                }
-                t.failuresInARow = 0;
-                t.lastError = null;
-            } else {
-                t.failures.incrementAndGet();
-                if (t.failuresInARow == 0) {
-                    LOG.log(Level.WARNING, "the cluster " + t.cluster.name() + ": " + failure + "; keeping what it"
-                            + " answered last (" + t.balancer.members().size() + " members)");
-                }
-                t.failuresInARow = t.failuresInARow + 1;
-                t.lastError = failure;
-            }
+            String failure = lookUp(t);
+            judge(t);
+            ended(t, failure);
             return true;
         } finally {
             t.inFlight.set(false);
+            // (The policy changed as this ended: nobody else judges by the new one.)
+            if (t.judgedBy != policies.get()) judgeAgain(t);
         }
+    }
+
+    /** Asks for the names of {@code t}'s cluster, whose answers it keeps. Returns what failed, or null. */
+    private String lookUp(Target t) {
+        t.attempts.incrementAndGet();
+        String failure = null;
+        List<UpstreamCluster.Endpoint> endpoints = t.cluster.endpoints();
+        for (int i = 0; i < endpoints.size(); i++) {
+            UpstreamCluster.Endpoint e = endpoints.get(i);
+            InetAddress literal = DestinationPolicy.parseLiteral(e.host());
+            if (literal != null) {
+                t.answered.set(i, List.of(literal));
+                continue;
+            }
+            try {
+                List<InetAddress> answer = family(lookup.addresses(e.host(), t.cluster.dnsFamily()), t.cluster.dnsFamily());
+                if (answer.isEmpty()) {
+                    throw new UnknownHostException(e.host() + " has no address of the family "
+                            + t.cluster.dnsFamily().name().toLowerCase(java.util.Locale.ROOT));
+                }
+                t.answered.set(i, answer);
+            } catch (UnknownHostException | RuntimeException ex) {
+                if (failure == null) failure = "the lookup of " + e.host() + " failed: " + ex.getMessage();
+            }
+        }
+        return failure;
+    }
+
+    /** A lookup of {@code t} is over, with {@code failure}, or null for none: counted, and said once. */
+    private void ended(Target t, String failure) {
+        if (failure == null) {
+            t.successes.incrementAndGet();
+            if (t.failuresInARow > 0) {
+                LOG.log(Level.INFO, "the cluster " + t.cluster.name() + "'s names answer again");
+            }
+            t.failuresInARow = 0;
+            t.lastError = null;
+        } else {
+            t.failures.incrementAndGet();
+            if (t.failuresInARow == 0) {
+                LOG.log(Level.WARNING, "the cluster " + t.cluster.name() + ": " + failure + "; keeping what it"
+                        + " answered last (" + t.balancer.members().size() + " members)");
+            }
+            t.failuresInARow = t.failuresInARow + 1;
+            t.lastError = failure;
+        }
+    }
+
+    /** How often the destination policy has changed. */
+    private final AtomicLong policies = new AtomicLong();
+
+    /** The destination policy is another one now: what the names answered last is judged by it, with no lookup. */
+    void policyChanged() {
+        policies.incrementAndGet();
+        for (Target t : targets) judgeAgain(t);
+    }
+
+    /** Unless a lookup of {@code t} is in progress, which does it. */
+    private void judgeAgain(Target t) {
+        while (t.judgedBy != policies.get() && t.inFlight.compareAndSet(false, true)) {
+            try {
+                judge(t);
+            } finally {
+                t.inFlight.set(false);
+            }
+        }
+    }
+
+    /** Makes what the names of {@code t} answered its members, as far as the policy in use admits it. Has {@code inFlight}. */
+    private void judge(Target t) {
+        long by;
+        do {
+            by = policies.get();
+            if (t.judgedBy != by) t.refused = Set.of();
+            List<ClusterBalancer.Member> next = members(t);
+            Runnable hook = judged;
+            if (Tls.TEST_HOOKS && hook != null) hook.run();
+            update(t, next);
+            t.judgedBy = by;
+        } while (policies.get() != by);
     }
 
     /**
@@ -470,6 +684,7 @@ final class ClusterDns implements AutoCloseable {
         Runnable retire = null;
         changes.lock();
         try {
+            if (!targets.contains(t)) return; // (its cluster is gone)
             Set<String> before = new LinkedHashSet<>(t.balancer.hostsAndPorts());
             java.util.Map<String, Set<String>> namesBefore = names(t.balancer);
             if (!t.balancer.replace(next)) {
@@ -519,6 +734,10 @@ final class ClusterDns implements AutoCloseable {
 
     /** The members the answers of {@code t}'s endpoints make. */
     private List<ClusterBalancer.Member> members(Target t) {
+        return members(t, admission);
+    }
+
+    private List<ClusterBalancer.Member> members(Target t, Admission admission) {
         Map<String, ClusterBalancer.Member> byKey = new LinkedHashMap<>();
         Map<String, InetAddress> addresses = new LinkedHashMap<>();
         List<UpstreamCluster.Endpoint> endpoints = t.cluster.endpoints();

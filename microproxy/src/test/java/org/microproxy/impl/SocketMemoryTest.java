@@ -251,6 +251,31 @@ class SocketMemoryTest {
         assertEquals(1, logged(false, l -> l.sockets(PLAIN, "do that", told)).size());
     }
 
+    /** A breaker that lets more connections be, or a way to more servers: said as it comes, and once. */
+    @Test
+    void aReloadThatLetsMoreConnectionsBeIsSaid() {
+        HttpProxyServer server = MicroProxy.bootstrap().withPort(0).withGlobalDownstreamMaxConnections(20)
+                .withReverseProxy("http://origin.test").withCircuitBreakers(breaker(20)).start();
+        try {
+            long heap = DefaultHttpProxyServer.maxHeap();
+            // (Room for about a hundred pairs with buffers of 20 MB.)
+            ((DefaultHttpProxyServer) server).socketMemory = new SocketMemory(heap + heap / 16 + 150 * MB + 2200 * MB, 6 * MB, 4 * MB);
+            assertEquals(List.of(), logged(false, l -> server.reload(b -> b.withCircuitBreakers(breaker(30)))));
+            assertEquals(1, logged(false, l -> server.reload(b -> b.withCircuitBreakers(breaker(300)))).size());
+            assertEquals(List.of(), logged(false, l -> server.reload(b -> b.withAllowTrace(true))));
+            assertEquals(List.of(), logged(false, l -> {
+                server.reload(b -> b.withCircuitBreakers(breaker(30)));
+                server.reload(b -> b.withCircuitBreakers(breaker(300)));
+            }));
+        } finally {
+            server.abort();
+        }
+    }
+
+    private static CircuitBreakers breaker(int connections) {
+        return CircuitBreakers.of(CircuitBreakers.Thresholds.parse("max_connections=" + connections));
+    }
+
     @Test
     void aLoggerThatFailsKeepsNoProxyFromStarting() {
         assertEquals(1, logged(true, l -> l.sockets(PLAIN, "do this", new HashSet<>())).size());

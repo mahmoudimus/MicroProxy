@@ -107,6 +107,13 @@ through `Exchange.channel`:
 - the proxy's header rewriting (`Via`, hop-by-hop, `Alt-Svc` h3 stripping), `ResponseSource`,
   timings and trackers.
 
+### The settings of a request: `LiveSettings`
+
+The routes, path rules, login, filters, retry policy, protocol policies and header rules are in one immutable `LiveSettings`.
+`handleRequest` takes the one in use (`DefaultHttpProxyServer.live()`) and the `Exchange` keeps it: from there on, what judges
+or changes the request reads `ex.live`, or gets it as a parameter. The channels ask the server themselves for the limits and
+timeouts they read heads and bodies with, as does what belongs to no request (a connection's lifetime, a refused stream).
+
 ## The server side: `ServerConnection`
 
 The exchange logic writes the request and reads the response through `ServerConnection`'s methods

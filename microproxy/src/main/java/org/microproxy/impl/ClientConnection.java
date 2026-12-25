@@ -306,14 +306,14 @@ final class ClientConnection implements Runnable {
                 || !asked.containsValue(HttpHeaderNames.UPGRADE, to.getFirst(), true)) {
             throw switchRefused(ex, "the server switched to a protocol that the request did not ask for");
         }
-        if (!to.getFirst().equalsIgnoreCase("websocket") && looksAtTraffic()) {
+        if (!to.getFirst().equalsIgnoreCase("websocket") && looksAtTraffic(ex.live)) {
             throw switchRefused(ex, "the server switched to a protocol that the proxy cannot show its filters");
         }
     }
 
     /** Whether something here is to judge requests or the bytes of tunnels, which a relay of an unknown protocol would pass by. */
-    private boolean looksAtTraffic() {
-        return server.filtersSource.getClass() != HttpFiltersSourceAdapter.class || server.proxyAuthenticator != null
+    private boolean looksAtTraffic(LiveSettings live) {
+        return live.filtersSource.getClass() != HttpFiltersSourceAdapter.class || live.proxyAuthenticator != null
                 || server.tcpInterceptor != null;
     }
 
@@ -441,6 +441,24 @@ final class ClientConnection implements Runnable {
      * websocket.*}: opened, open, and, for tunnels, the bytes it carried and how long it was open.
      */
     private void relayCounted(ClientChannel channel, Exchange ex, ServerConnection conn, WebSocketRelay webSocket,
+            TcpSession tcp, String name, org.microproxy.stats.Counter kind) {
+        // (Recorded or not by now, it lasts.)
+        admitted(ex, ex.admittedTo != null ? ex.admittedTo : conn.hostAndPort, conn.chainedProxy == null ? conn.remoteAddress : null, conn::close);
+        ex.lasts = true;
+        hold(ex);
+        try {
+            if (disallowedNow(ex)) {
+                conn.close();
+                channel.close();
+                return;
+            }
+            relayHeld(channel, ex, conn, webSocket, tcp, name, kind);
+        } finally {
+            server.held.remove(ex.held);
+        }
+    }
+
+    private void relayHeld(ClientChannel channel, Exchange ex, ServerConnection conn, WebSocketRelay webSocket,
             TcpSession tcp, String name, org.microproxy.stats.Counter kind) {
         ProxyStats stats = server.stats;
         if (!stats.enabled) {
@@ -667,6 +685,8 @@ final class ClientConnection implements Runnable {
         final ClientChannel channel;
         /** The record of this exchange (timings, upstream status), which flow contexts show. */
         final ClientFlowContext flow;
+        /** The settings the exchange goes by, whatever is in use since. */
+        final LiveSettings live;
         /** The protocol policy of the client's protocol ({@link org.microproxy.ProtocolPolicy}). */
         final EffectivePolicy policy;
         /** Starts the exchange's log lines: {@code [conn <id>] }, or {@code [conn <id> stream <s>] }. */
@@ -729,6 +749,10 @@ final class ClientConnection implements Runnable {
          * these are failovers between proxies, apart from the few retries a stale connection gets.
          */
         int unprocessedFailovers;
+        /** How many reloads it went along with that took its server away ({@link #followsReload}). */
+        int followed;
+        /** How often it was not sent on a connection it had, for such a reload. */
+        int turnedBack;
         /** How many chained proxies the exchange's first route offered: what bounds its {@link #unprocessedFailovers}. */
         int candidatesOffered;
         /**
@@ -764,7 +788,7 @@ final class ClientConnection implements Runnable {
         /** The attempt's chained proxy has opened the tunnel ({@link #tunnelOpened}): nothing that fails from then on is its. */
         boolean tunnelStands;
         /** The response was written in full ({@link HttpFilters#proxyToClientResponseSent} called). */
-        boolean completed;
+        volatile boolean completed;
         /**
          * The server connection that {@link #releaseBeforeEnd} made reusable once the response on it
          * had been read: another exchange may own it now, so this one must not close it.
@@ -940,7 +964,13 @@ final class ClientConnection implements Runnable {
         /** The JSON Web Tokens the request arrived with ({@link JwtAuthentication}); null where none are looked for. */
         JwtAuthentication.Tokens tokens;
         /** The rule for them that the request has met ({@link ClientConnection#authorize}); null before one was looked at. */
-        org.microproxy.ReverseRoutes.JwtRule jwtRule;
+        volatile org.microproxy.ReverseRoutes.JwtRule jwtRule;
+        /** What the rule of the route it arrived on was asked about, and that rule: asked again when the settings change. */
+        volatile Arrived arrived;
+
+        /** @param identity whom the rule found it to be from; null for no one */
+        private record Arrived(HttpRequest request, org.microproxy.ReverseRoutes.JwtRule rule,
+                org.microproxy.VerifiedIdentity identity) {}
         /** The scheme a reverse proxy's client used ({@link ClientConnection#clientScheme}), for its routes; null without routes. */
         String clientScheme;
         /** Whether that scheme is {@code https}, with routes or without: a cookie for the client is {@code Secure} then. */
@@ -1071,19 +1101,53 @@ final class ClientConnection implements Runnable {
          * none, or once the exchange gave it back. Guarded by {@link #durationLock}.
          */
         ServerConnection durationUpstream;
+        /** What the client logged in with, for {@code live}'s authenticator to be asked again; null for nothing. */
+        volatile String loginWith;
+        /** The authenticator that confirmed its login after a change; null for {@code live}'s. */
+        volatile org.microproxy.ProxyAuthenticator loginBy;
+        /** Whom it logged in as; null for nobody. */
+        volatile String loggedInAs;
+        /** The server the exchange has been let through to, {@code host:port}; null before. */
+        volatile String admittedTo;
+        /** The address connected to, or null: through a chained proxy, or not connected yet. */
+        volatile InetSocketAddress admittedAt;
+        /** What is open to it: closed as the exchange ends for a change of settings. */
+        volatile AutoCloseable opened;
+        volatile boolean admittedUdp;
+        /** It goes on after its response: a tunnel, or another protocol. */
+        volatile boolean lasts;
+        /** The settings changed, and do not allow it any more. */
+        volatile boolean disallowed;
+
+        /**
+         * Whether its client's stream is over, or is about to be, as the settings do not allow it any more ({@link #end}):
+         * the connection to its server, which goes first then, has not failed.
+         */
+        boolean cancelled() {
+            return disallowed || channel.cancelled();
+        }
+        /** Its entry in {@link DefaultHttpProxyServer#held}. */
+        DefaultHttpProxyServer.Held held;
+
         /** Orders the {@code max_stream_duration} timer's action against the exchange's own steps. */
         final java.util.concurrent.locks.ReentrantLock durationLock = new java.util.concurrent.locks.ReentrantLock();
 
         Exchange(ClientChannel channel, HttpRequest request, MessageBody body, boolean clientKeepAlive,
-                EffectivePolicy policy) {
+                LiveSettings live) {
             this.channel = channel;
             this.flow = channel.flowContext();
-            this.policy = policy;
+            this.live = live;
+            this.policy = live.policy(flow.getHttpVersion().majorVersion());
             this.log = channel.logPrefix();
             this.request = request;
             this.originalUri = request.uri();
             this.body = body;
             this.clientKeepAlive = clientKeepAlive;
+        }
+
+        /** Whether it has been judged by who its client is: before that there is nothing to judge again. */
+        boolean loginJudged() {
+            return loggedInAs != null || loginWith != null || admittedTo != null;
         }
 
         /** Its body if it is decompressed, to release the decoders at the end; else null. */
@@ -1585,7 +1649,7 @@ final class ClientConnection implements Runnable {
         this.owner = this;
         this.flowContext = new ClientFlowContext(id, clientDetails::getClientAddress, () -> sslSession, clientDetails);
         this.http1 = new Http1ClientChannel(server, socket, flowContext, logPrefix, this::close);
-        http1.headRoom(new HeadRoom(server, this::permit, DownstreamConnectionLimits.Limits.ORDINARY_HEAD));
+        http1.headRoom(new HeadRoom(server, this::permit, server.coveredHead()));
     }
 
     /**
@@ -1613,7 +1677,7 @@ final class ClientConnection implements Runnable {
         parent.flowContext.socksVersion().ifPresent(flowContext::socksVersion);
         copyAddresses(parent);
         this.http1 = new Http1ClientChannel(server, tunnel, flowContext, logPrefix, this::close);
-        http1.headRoom(new HeadRoom(server, this::permit, DownstreamConnectionLimits.Limits.ORDINARY_HEAD));
+        http1.headRoom(new HeadRoom(server, this::permit, server.coveredHead()));
     }
 
     /**
@@ -1628,7 +1692,7 @@ final class ClientConnection implements Runnable {
         clientDetails.setClientAddress(clientAddress);
         this.flowContext = new ClientFlowContext(id, clientDetails::getClientAddress, () -> sslSession, clientDetails);
         this.http1 = new Http1ClientChannel(server, rawSocket, flowContext, logPrefix, this::close);
-        http1.headRoom(new HeadRoom(server, this::permit, DownstreamConnectionLimits.Limits.ORDINARY_HEAD));
+        http1.headRoom(new HeadRoom(server, this::permit, server.coveredHead()));
     }
 
     /**
@@ -1673,6 +1737,28 @@ final class ClientConnection implements Runnable {
         flowContext.localAddress(parent.flowContext.localAddress());
         flowContext.clientCertificate(parent.flowContext.listenerClientCertificate());
         flowContext.proxyProtocolDestination(parent.flowContext.getProxyProtocolDestinationAddress());
+    }
+
+    /**
+     * Has the connection's place count for whom its address stands for by the settings in use, with all it holds, its tunnels
+     * and its connections to servers; one that others share moves with its next request. If that client has no room for it,
+     * the connection is told to go away: what is open on it goes on. Agents' connections are not a client's, and stay as they
+     * are.
+     */
+    void judgePlaceAgain() {
+        DownstreamConnectionLimits.Permit place = admission;
+        if (place == null || !place.isOf(server.downstreamLimits)) return;
+        if (place.judgeAgain() == DownstreamConnectionLimits.Permit.Again.BEYOND_ITS_SHARE) beyondItsShare();
+    }
+
+    /** A reload made its client one that has no room for what the connection holds: it is told to go away. */
+    private void beyondItsShare() {
+        LOG.log(Level.DEBUG, logPrefix + "told to go away: its client has more than its share, as the trusted proxies changed");
+        // (An HTTP/1 connection says so with its next answer, and closes then.)
+        if (markDrained() && (http2 != null || http3 != null)) {
+            // (Its GOAWAY may wait for a client that reads nothing: the reload does not.)
+            Thread.ofVirtual().name(server.name + "-drain").start(this::stopGracefully);
+        }
     }
 
     /** This connection, accepted by a listener, holds {@code permit}'s slot until it ends ({@link #releaseAdmission}). */
@@ -1793,6 +1879,7 @@ final class ClientConnection implements Runnable {
         } else if (h3 != null) {
             h3.stopGracefully();
         } else {
+            // (One whose HTTP/3 has not begun is closed too: its client has sent no request that was read.)
             return idle;
         }
         return false;
@@ -1959,7 +2046,7 @@ final class ClientConnection implements Runnable {
         }
         if (reason != Retirement.OVERLOAD && drainTimerArmed.compareAndSet(false, true)) {
             int version = http2 != null ? 2 : http3 != null ? 3 : 1;
-            drainTimer = scheduleLifetime(() -> drainTimedOut(reason), server.policy(version).drainTimeout());
+            drainTimer = scheduleLifetime(() -> drainTimedOut(reason), server.live().policy(version).drainTimeout());
         }
         if (reason != Retirement.MAX_DURATION && http2 != null) {
             // Http2Connection.onHeaders wrote GOAWAY already, and the connection closes a grace period
@@ -1990,7 +2077,7 @@ final class ClientConnection implements Runnable {
 
     /** The {@code max_requests_per_connection} of this connection when it speaks HTTP {@code version}; 0 for none. */
     int maxRequestsPerConnection(int version) {
-        return hasLifetimeLimits() ? server.policy(version).maxRequestsPerConnection() : 0;
+        return hasLifetimeLimits() ? server.live().policy(version).maxRequestsPerConnection() : 0;
     }
 
     /**
@@ -2001,7 +2088,7 @@ final class ClientConnection implements Runnable {
     private void armLifetime(int version) {
         if (lifetimeArmed || !hasLifetimeLimits()) return;
         lifetimeArmed = true;
-        java.time.Duration max = server.policy(version).maxConnectionDuration();
+        java.time.Duration max = server.live().policy(version).maxConnectionDuration();
         if (max.isZero()) return;
         long left = ConnectionLifetimes.nanos(max) - (System.nanoTime() - createdNanos);
         durationTimer = scheduleLifetime(() -> retire(Retirement.MAX_DURATION), java.time.Duration.ofNanos(Math.max(0, left)));
@@ -2191,16 +2278,21 @@ final class ClientConnection implements Runnable {
      * exchanges end.
      */
     Runnable leftClusters(ClusterDns.Gone hostsAndPorts) {
+        return leftClusters(c -> hostsAndPorts.of(c.hostAndPort, c.key));
+    }
+
+    /** As {@link #leftClusters(ClusterDns.Gone)}, of those that {@code leave}. */
+    Runnable leftClusters(java.util.function.Predicate<ServerConnection> leave) {
         List<ServerConnection> leaving = new ArrayList<>();
         for (ServerConnection c : List.copyOf(serverConnections.values())) {
-            if (!hostsAndPorts.of(c.hostAndPort, c.key)) continue;
+            if (!leave.test(c)) continue;
             if (!c.leaveCluster(this)) continue;
             serverConnections.remove(c.key, c);
             leaving.add(c);
         }
         // (An HTTP/2 or HTTP/3 client's streams keep theirs apart.)
         StreamServerConnections streams = streamConnections;
-        Runnable theirs = streams != null ? streams.leftClusters(hostsAndPorts) : () -> {};
+        Runnable theirs = streams != null ? streams.leftClusters(leave) : () -> {};
         return () -> {
             ServerConnection.forEachOnItsOwn(leaving, ServerConnection::close);
             theirs.run();
@@ -2301,6 +2393,8 @@ final class ClientConnection implements Runnable {
             }
             server.trackers.fire(t -> t.clientConnected(flowContext));
             connectedFired = true;
+            // (A reload may have come since: what waits for the first bytes has the idle timeout of now.)
+            http1.readTimeout(server.clientIdleTimeoutMillis());
             if (server.sslContextSource != null) {
                 SSLSocket tls = handshakeWithClient(server.sslContextSource.getSslContext(),
                         server.authenticateSslClients, s -> {
@@ -2598,38 +2692,40 @@ final class ClientConnection implements Runnable {
      * request without the field. An accepted client is authenticated as an HTTP client is.
      */
     private SocksHandshake.Authenticator socksAuthenticator() {
+        LiveSettings live = server.live(); // (one for the whole handshake: a login it was told of is there to be asked)
         return new SocksHandshake.Authenticator() {
             @Override
             public boolean required() {
-                return server.proxyAuthenticator != null;
+                return live.proxyAuthenticator != null;
             }
 
             @Override
             public boolean acceptsWithout() {
-                return socksAuthenticate(null);
+                return socksAuthenticate(live, null);
             }
 
             @Override
             public boolean accepts(String user, String password) {
-                return socksAuthenticate("Basic " + Base64.getEncoder().encodeToString((user + ":" + password).getBytes(UTF_8)));
+                return socksAuthenticate(live, "Basic " + Base64.getEncoder().encodeToString((user + ":" + password).getBytes(UTF_8)));
             }
         };
     }
 
-    private boolean socksAuthenticate(String authorization) {
+    private boolean socksAuthenticate(LiveSettings live, String authorization) {
         HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.CONNECT, SOCKS_UNKNOWN_TARGET);
         request.headers().set(HttpHeaderNames.HOST, SOCKS_UNKNOWN_TARGET);
         if (authorization != null) request.headers().set(HttpHeaderNames.PROXY_AUTHORIZATION, authorization);
         AuthResult result;
         try {
-            result = server.proxyAuthenticator.authenticate(request, flowContext);
+            result = live.proxyAuthenticator.authenticate(request, flowContext);
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, logPrefix + "proxy authenticator threw; refusing the SOCKS client", e);
             return false;
         }
-        boolean accepted = recordAuthentication(result);
+        boolean accepted = recordAuthentication(live, result);
+        if (accepted) authenticatedWith = authorization;
         if (!accepted) {
-            try (DecisionLog.Scope serving = server.decisions.enter(flowContext)) {
+            try (DecisionLog.Scope serving = server.decisions.enter(flowContext, live)) {
                 authFailed(request);
             }
         }
@@ -2643,6 +2739,8 @@ final class ClientConnection implements Runnable {
     private void serveRequests() throws IOException {
         preCxDone();
         armLifetime(1);
+        // (What the socket has is the one from when the connection was accepted: a reload may have come since.)
+        int idleTimeout = -1;
         while (!closed) {
             idle = true;
             if (server.isStopping() || drained.get()) {
@@ -2650,8 +2748,10 @@ final class ClientConnection implements Runnable {
             }
             HttpRequest request;
             try {
-                if (server.overload.reducesTimeouts() && hasLifetimeLimits()) {
-                    // reduce_timeouts: the idle timeout as it is now, for this wait and this request's reads.
+                int idleNow = server.idleTimeoutMillis();
+                if ((server.overload.reducesTimeouts() || idleNow != idleTimeout) && hasLifetimeLimits()) {
+                    idleTimeout = idleNow;
+                    // reduce_timeouts, or a reload: the idle timeout as it is now, for this wait and this request's reads.
                     http1.readTimeout(server.clientIdleTimeoutMillis());
                 }
                 // Wait for the next request without holding a buffer: idle connections are cheap.
@@ -2905,12 +3005,13 @@ final class ClientConnection implements Runnable {
      */
     private boolean handleRequest(ClientChannel channel, HttpRequest request) throws IOException {
         ClientFlowContext flow = channel.flowContext();
-        deriveClientAddress(flow, request);
+        LiveSettings live = server.live();
+        deriveClientAddress(live, flow, request);
         // The request this thread serves, for the log of policy decisions and the credential's binding.
         InetSocketAddress client = flow.getClientAddress();
-        try (DecisionLog.Scope serving = server.decisions.enter(flow);
+        try (DecisionLog.Scope serving = server.decisions.enter(flow, live);
                 HeldBytes.Share held = server.bodiesOf(client == null ? null : client.getAddress(), bodyFloor).enter()) {
-            return serveRequest(channel, request);
+            return serveRequest(live, channel, request);
         } finally {
             // (Whatever ended it, even unexpectedly while it was no one's: the connection is its user's again.)
             flow.authenticated();
@@ -2921,27 +3022,27 @@ final class ClientConnection implements Runnable {
 
     /**
      * Gives the exchange the client address that a trusted hop's forwarding header (the one
-     * {@code --trusted-proxy-header} names) carries, when the peer is a trusted proxy ({@link DefaultHttpProxyServer#trustedProxies}):
+     * {@code --trusted-proxy-header} names) carries, when the peer is a trusted proxy ({@link LiveSettings#trustedProxies}):
      * the right-most untrusted address. Requests in a session (a {@code CONNECT} was judged) and made-up
      * ones (SOCKS, transparent) carry no such header, and keep what the connection has.
      */
     /** Whether this connection's requests each derive their client address from a trusted hop's fields ({@link #deriveClientAddress}). */
-    private boolean derivesClientAddress() {
-        return !(server.trustedProxies.none() || mitmHostAndPort != null || implicitConnect || socksConnect != 0);
+    private boolean derivesClientAddress(LiveSettings live) {
+        return !(live.trustedProxies.none() || mitmHostAndPort != null || implicitConnect || socksConnect != 0);
     }
 
-    private void deriveClientAddress(ClientFlowContext flow, HttpRequest request) {
-        if (!derivesClientAddress()) return;
+    private void deriveClientAddress(LiveSettings live, ClientFlowContext flow, HttpRequest request) {
+        if (!derivesClientAddress(live)) return;
         InetSocketAddress peer = flow.connectionClientAddress();
-        InetSocketAddress derived = ClientAddresses.derive(peer, server.trustedProxies, server.trustedProxyHeader,
+        InetSocketAddress derived = ClientAddresses.derive(peer, live.trustedProxies, live.trustedProxyHeader,
                 request.headers().getAll("X-Forwarded-For"), request.headers().getAll("Forwarded"));
         flow.derivedClientAddress(derived == peer ? null : derived);
     }
 
     /** Handles one request, as {@link #handleRequest} says, with the decision log and the client address in place. */
-    private boolean serveRequest(ClientChannel channel, HttpRequest request) throws IOException {
+    private boolean serveRequest(LiveSettings live, ClientChannel channel, HttpRequest request) throws IOException {
         // Before anything is added to the request: the client's Connection field is about its own fields.
-        applyConnectionTokens(request);
+        applyConnectionTokens(live, request);
         // First, for whatever judges or records it (trackers, filters, scripts, the access log): the
         // Host of an absolute-form request is its target's. (One to refuse for its Host keeps it.)
         if (ProxyUtils.oneHost(request.headers())
@@ -2949,15 +3050,15 @@ final class ClientConnection implements Runnable {
             ProxyUtils.hostFromTarget(request);
         }
         // Before anything reads its URL: a token in it is taken out.
-        JwtAuthentication.Tokens tokens = server.jwt == null || implicitConnect || socksConnect != 0
-                || ProxyUtils.isCONNECT(request) ? null : server.jwt.arrived(request);
+        JwtAuthentication.Tokens tokens = live.jwt == null || implicitConnect || socksConnect != 0
+                || ProxyUtils.isCONNECT(request) ? null : live.jwt.arrived(request);
         if (!agentTunnel) {
             // (Logs take it for the path the client asked for, and only a proxy that rewrote that one may say so.
             // Down an agent's tunnel, the relay has seen to it.)
             request.headers().removeIf(name -> TunnelIdentity.sameField(name, RouteTable.ORIGINAL_PATH));
         }
-        if (server.proxyAuthenticator != null && mitmHostAndPort == null
-                && (channel.multiplexed() || mustAuthenticate(request, implicitConnect || socksConnect != 0))) {
+        if (live.proxyAuthenticator != null && mitmHostAndPort == null
+                && (channel.multiplexed() || mustAuthenticate(live, request, implicitConnect || socksConnect != 0))) {
             // To be authenticated: refused before that (its fields, its framing, its target, its
             // Host, overload, path normalization, ...), it is logged and counted as no one's, not as
             // the user of the request before it.
@@ -2972,7 +3073,7 @@ final class ClientConnection implements Runnable {
         // only the proxy's own fields.)
         HeadersWithUnderscoresAction underscores = implicitConnect || socksConnect != 0
                 ? HeadersWithUnderscoresAction.ALLOW
-                : server.policy(channel.flowContext().getHttpVersion().majorVersion()).headersWithUnderscoresAction();
+                : live.policy(channel.flowContext().getHttpVersion().majorVersion()).headersWithUnderscoresAction();
         if (!HeaderNameRules.admit(underscores, request.headers(), server.stats.http)) {
             channel.flowContext().addResponseFlag(ResponseFlag.DOWNSTREAM_PROTOCOL_ERROR);
             channel.flowContext().setResponseCodeDetails(HeaderNameRules.UNEXPECTED_UNDERSCORE);
@@ -2980,15 +3081,15 @@ final class ClientConnection implements Runnable {
             recordRejected(channel.flowContext(), kind(channel), request, HttpResponseStatus.BAD_REQUEST);
             return false;
         }
-        String usedScheme = server.reverseProxy == null ? null : clientScheme(channel, request.headers());
+        String usedScheme = server.reverseProxy == null ? null : clientScheme(live, channel, request.headers());
         java.util.function.Predicate<String> unwanted = null;
         if (server.reverseProxy != null && !agentTunnel && mitmHostAndPort == null) {
             // Now, for all that judges, changes or records the request: nothing of it is a client's word on itself.
-            boolean trusted = server.trustedProxies.trusts(flowContext.connectionClientAddress());
-            boolean tells = server.forwardedHeaders != org.microproxy.ForwardedHeadersAction.KEEP;
-            channel.flowContext().forwardedFields(ForwardedHeaders.apply(server.forwardedHeaders, request.headers(),
-                    new ForwardedHeaders.Client(channel.flowContext().connectionClientAddress(), trusted, server.trustedProxies, usedScheme),
-                    server.trustedProxyHeader, this::forwardedHost));
+            boolean trusted = live.trustedProxies.trusts(flowContext.connectionClientAddress());
+            boolean tells = live.forwardedHeaders != org.microproxy.ForwardedHeadersAction.KEEP;
+            channel.flowContext().forwardedFields(ForwardedHeaders.apply(live.forwardedHeaders, request.headers(),
+                    new ForwardedHeaders.Client(channel.flowContext().connectionClientAddress(), trusted, live.trustedProxies, usedScheme),
+                    live.trustedProxyHeader, host -> forwardedHost(live, host)));
             unwanted = name -> tells && ForwardedHeaders.tells(name) || !trusted && ProtectedHeaders.namesClientCertificate(name);
         }
         // A CONNECT or an absolute-form request inside a session goes to the session's server,
@@ -3017,7 +3118,7 @@ final class ClientConnection implements Runnable {
         }
         if (snapshot != null) body = new CountedBody(body, channel.flowContext());
         // Its trailers too, once read, before they go on (outermost, for HeaderNameRules.refused).
-        java.util.function.Predicate<String> not = tokens == null ? unwanted : unwanted == null ? server.jwt::writes : unwanted.or(server.jwt::writes);
+        java.util.function.Predicate<String> not = tokens == null ? unwanted : unwanted == null ? live.jwt::writes : unwanted.or(live.jwt::writes);
         body = HeaderNameRules.checkTrailers(underscores, not, body, channel.flowContext(), server.stats.http);
         // (From here on, what is changed in the head is taken out of the trailers: trailersToServer. What was taken out
         // before is judged by its own rules: above, by TunnelIdentity.arrived, and the path before a rewrite here.)
@@ -3046,12 +3147,13 @@ final class ClientConnection implements Runnable {
         // trackers' snapshot above keeps it as sent), and before the exchange keeps its URI.
         // (A target that is refused is so before normalization could answer it with a redirect.)
         String badTarget = ProxyUtils.clientTargetRefusal(request);
-        PathNormalizer.Result pathResult = badTarget == null ? normalizePath(request) : null;
+        PathNormalizer.Result pathResult = badTarget == null ? normalizePath(live, request) : null;
         Exchange ex = new Exchange(channel, request, body, keepAlive,
-                server.policy(channel.flowContext().getHttpVersion().majorVersion()));
+                live);
         ex.trace = trace;
         ex.logRequest = snapshot;
         ex.tokens = tokens;
+        hold(ex);
         ex.kind = kind(channel);
         ex.implicit = implicitConnect;
         ex.socks = socksConnect;
@@ -3098,8 +3200,8 @@ final class ClientConnection implements Runnable {
         if (server.reverseProxy != null && !ex.implicit && !ProxyUtils.isCONNECT(request)) {
             String badHost = ProxyUtils.reverseHostRefusal(request);
             if (badHost != null) return refuseTarget(ex, badHost);
-            reverseProxyTarget(request);
-            if (server.routes != null) ex.clientScheme = usedScheme;
+            reverseProxyTarget(live, request);
+            if (live.routes != null) ex.clientScheme = usedScheme;
             ex.clientHttps = "https".equals(usedScheme);
             ex.originalUri = request.uri();
             ex.filtersHost = request.headers().get(HttpHeaderNames.HOST);
@@ -3136,7 +3238,7 @@ final class ClientConnection implements Runnable {
                 }
             }
         }
-        if (server.reverseProxy != null && !agentTunnel && mitmHostAndPort == null) removeClientCertificateFields(request);
+        if (server.reverseProxy != null && !agentTunnel && mitmHostAndPort == null) removeClientCertificateFields(live, request);
         TunnelTcp tcp = agentTcp;
         if (tcp != null && ProxyUtils.isCONNECT(request)) {
             // The relay names the backend: the agent's filters see the host the port is opened on.
@@ -3144,7 +3246,7 @@ final class ClientConnection implements Runnable {
         }
 
         // Before a login is asked for, by the proxy or by a filter: over http its password would be in clear.
-        RouteTable.Answered secure = ex.clientScheme == null ? null : server.routes.redirectToHttps(request, ex.clientScheme);
+        RouteTable.Answered secure = ex.clientScheme == null ? null : live.routes.redirectToHttps(request, ex.clientScheme);
         if (secure != null) {
             requestStarted(ex);
             try {
@@ -3158,14 +3260,27 @@ final class ClientConnection implements Runnable {
         // (A stream's user is known from here: the bytes it carried so far are reported as its. On a
         // relay without a proxy authenticator, once its backend's access rule decided it:
         // authorizeTunnelBackend.)
-        if (server.proxyAuthenticator == null && server.relay == null) ex.flow.settleBytes();
-        if (server.proxyAuthenticator != null) {
+        if (live.proxyAuthenticator == null && server.relay == null) ex.flow.settleBytes();
+        if (live.proxyAuthenticator != null) {
             // Requests in an intercepted session (HTTP/2 streams included) are covered by the
             // CONNECT that started it. Streams of an h2c connection, which run concurrently,
             // each authenticate on their own. On a relay, withProxyAuthenticator applies globally
             // to every backend before routing; per-backend authentication (RelayOptions.userAuthenticator
             // and RelayOptions.Access) cannot be combined with it and runs after routing instead.
             HttpResponse refusal = null;
+            if (mitmHostAndPort != null && !stillLoggedIn(live)) {
+                // The user who opened the session is gone, or logs in otherwise now; and nobody can log in inside it.
+                ex.flow.setResponseCodeDetails("session_login_changed");
+                requestStarted(ex);
+                try {
+                    FullHttpResponse forbidden = errorResponse(ex, HttpResponseStatus.FORBIDDEN, "Forbidden");
+                    HttpUtil.setKeepAlive(forbidden, false);
+                    respondDirect(ex, forbidden, false, ResponseSource.PROXY);
+                    return false;
+                } finally {
+                    recordExchange(ex);
+                }
+            }
             // (Over HTTP/1 the authenticator sees whom the connection authenticated as before; an
             // HTTP/2 or HTTP/3 stream it sees as no one's, its flow being its own: streamOpened.)
             ex.flow.authenticated();
@@ -3187,9 +3302,20 @@ final class ClientConnection implements Runnable {
                 }
             }
             ex.flow.ownUser(clientDetails.getUserName());
+            String presentedLogin = mitmHostAndPort == null && channel.multiplexed()
+                    ? request.headers().get(HttpHeaderNames.PROXY_AUTHORIZATION) : authenticatedWith;
             // The credentials were for this proxy, whatever their scheme: never forward them. Inside
             // an intercepted session they are the intercepted server's (a CONNECT forwarded there).
             if (mitmHostAndPort == null) request.headers().remove(HttpHeaderNames.PROXY_AUTHORIZATION);
+            ex.loginWith = presentedLogin;
+            ex.loggedInAs = ex.flow.principal();
+            judged("login");
+            if (disallowedNow(ex)) {
+                // (Its filters are not made yet: nothing else would record it.)
+                requestStarted(ex);
+                recordExchange(ex);
+                throw disallowed();
+            }
             // The credential may be used from some addresses only: judged on every request, as a hop in front
             // may send requests of different clients on one connection. (A session's CONNECT was judged.)
             HttpResponse sourceRefusal = mitmHostAndPort == null ? refuseSource(ex) : null;
@@ -3219,7 +3345,8 @@ final class ClientConnection implements Runnable {
             // Before the request counts as let in, or takes a place; and before the filters, which know who it
             // is then, and answer (a cache) only whom the route lets in.
             // (Nor one whose path hides which route that is: no filter answers it.)
-            RouteTable.Arrival arrival = server.routes.arriving(request, ex.clientScheme);
+            RouteTable.Arrival arrival = live.routes.arriving(request, ex.clientScheme);
+            HttpRequest arrived = copy(request);
             HttpResponse refusal = arrival.refused() ? errorResponse(ex, HttpResponseStatus.BAD_REQUEST,
                     "Bad Request: the route of the request is ambiguous")
                     : arrival.route() == null ? null : authorize(ex, arrival.route());
@@ -3232,6 +3359,7 @@ final class ClientConnection implements Runnable {
                     recordExchange(ex);
                 }
             }
+            ex.arrived = new Exchange.Arrived(arrived, ex.jwtRule, ex.flow.verifiedIdentity().orElse(null));
         }
 
         if (!placeForTunnel(ex)) {
@@ -3248,7 +3376,7 @@ final class ClientConnection implements Runnable {
         org.microproxy.VerifiedIdentity identity = ex.flow.verifiedIdentity().orElse(null);
         // (Whom a token names is somebody else than a user of the same name.)
         if (user == null && identity != null) user = identity.id().map(id -> new TokensUser(id)).orElse(null);
-        if (server.relay == null && !letIn(ex, server.proxyAuthenticator != null || identity != null, user)) {
+        if (server.relay == null && !letIn(ex, live.proxyAuthenticator != null || identity != null, user)) {
             requestStarted(ex);
             try {
                 return placeLost(ex);
@@ -3268,7 +3396,7 @@ final class ClientConnection implements Runnable {
 
         // With no filters configured, skip the request copy the filters API hands them.
         HttpFilters filters = NOOP;
-        if (server.filtersSource.getClass() != HttpFiltersSourceAdapter.class) {
+        if (live.filtersSource.getClass() != HttpFiltersSourceAdapter.class) {
             HttpRequest original = copy(request);
             ex.reached = new ClientFlowContext.Reached() {
                 @Override
@@ -3283,14 +3411,14 @@ final class ClientConnection implements Runnable {
             };
             ex.flow.reached(ex.reached);
             ex.flow.openFilterConfigs();
-            RouteTable routes = server.routes;
+            RouteTable routes = live.routes;
             // The route as the request arrived, for the filters (a script's filter_config), looked for when asked.
             if (routes != null) {
                 HttpRequest arrived = copy(request);
                 String scheme = ex.clientScheme;
                 ex.flow.arrivingRoute(() -> routes.arriving(arrived, scheme));
             }
-            filters = server.filtersSource.filterRequest(original, ex.flow);
+            filters = live.filtersSource.filterRequest(original, ex.flow);
             // Built filters that a source (such as a lambda) returned as they are still get the
             // per-exchange state their logger needs; bound ones return themselves.
             if (filters instanceof HttpFiltersBuilder.Built built) filters = built.filterRequest(original, ex.flow);
@@ -3341,9 +3469,9 @@ final class ClientConnection implements Runnable {
      *
      * @return the outcome, or null when paths are left alone
      */
-    private PathNormalizer.Result normalizePath(HttpRequest request) {
-        if (server.pathNormalizer == null || ProxyUtils.isCONNECT(request)) return null;
-        PathNormalizer.Result result = server.pathNormalizer.normalize(request.uri());
+    private PathNormalizer.Result normalizePath(LiveSettings live, HttpRequest request) {
+        if (live.pathNormalizer == null || ProxyUtils.isCONNECT(request)) return null;
+        PathNormalizer.Result result = live.pathNormalizer.normalize(request.uri());
         if (result.verdict() != PathNormalizer.Verdict.REJECT && !result.uri().equals(request.uri())) {
             request.setUri(result.uri());
         }
@@ -3359,7 +3487,7 @@ final class ClientConnection implements Runnable {
      * ({@link ProtectedHeaders#CLIENT_CERTIFICATE}), unless the peer is a trusted proxy: a client's own
      * word for who it is does not pass. (On an agent's tunnel the relay has judged them.)
      */
-    private void removeClientCertificateFields(HttpRequest request) {
+    private void removeClientCertificateFields(LiveSettings live, HttpRequest request) {
         List<String> named = null;
         for (Map.Entry<String, String> field : request.headers()) {
             if (!ProtectedHeaders.namesClientCertificate(field.getKey())) continue;
@@ -3367,7 +3495,7 @@ final class ClientConnection implements Runnable {
             named.add(field.getKey());
         }
         if (named == null) return;
-        if (server.trustedProxies.trusts(flowContext.connectionClientAddress())) return;
+        if (live.trustedProxies.trusts(flowContext.connectionClientAddress())) return;
         named.forEach(request.headers()::remove);
     }
 
@@ -3405,7 +3533,7 @@ final class ClientConnection implements Runnable {
                     "Loop Detected: this request has already been through this proxy");
         }
         boolean trace = HttpMethod.TRACE.equals(request.method());
-        if (trace && !server.allowTrace) {
+        if (trace && !ex.live.allowTrace) {
             stats.rqTraceRefused.inc();
             ex.flow.setResponseCodeDetails("trace_refused");
             refused(DecisionLog.Kind.TRACE, "not_allowed", request);
@@ -3445,7 +3573,7 @@ final class ClientConnection implements Runnable {
             return echo;
         }
         FullHttpResponse options = errorResponse(ex, HttpResponseStatus.OK, null);
-        options.headers().set("Allow", ALLOWED_METHODS + (server.allowTrace ? ", TRACE" : ""));
+        options.headers().set("Allow", ALLOWED_METHODS + (ex.live.allowTrace ? ", TRACE" : ""));
         return options;
     }
 
@@ -3720,6 +3848,7 @@ final class ClientConnection implements Runnable {
         DownstreamConnectionLimits.Permit place = connection.tunnel();
         if (place.admitted()) {
             ex.flow.tunnelPlace(place);
+            if (place.beyondItsShare()) owner.beyondItsShare();
             return true;
         }
         server.overflowed(place, clientDetails.getClientAddress());
@@ -3829,6 +3958,7 @@ final class ClientConnection implements Runnable {
         if (ex.recorded) return;
         ex.recorded = true;
         if (!ex.ended) whereItWent(ex);
+        server.held.remove(ex.held);
         // (A stream's bytes are all reported before its record: later ones are the connection's.)
         ex.flow.endBytes();
         if (ex.counted) server.overload.requestEnded();
@@ -3838,6 +3968,9 @@ final class ClientConnection implements Runnable {
             // Abandoned without a reason of its own: the client side ended it.
             flow.addResponseFlag(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION);
             flow.defaultResponseCodeDetails(disconnected(ex));
+        }
+        if (ex.disallowed && (!ex.completed || ex.lasts || ProxyUtils.isCONNECT(ex.request))) {
+            settingsEnd(flow);
         }
         countExchange(ex);
         try {
@@ -3926,7 +4059,7 @@ final class ClientConnection implements Runnable {
         ProxyStats stats = server.stats;
         if (!stats.enabled) return;
         ClientFlowContext flow = ex.flow;
-        countCredential(flow);
+        countCredential(ex.live, flow);
         HttpResponse sent = ex.sentResponse;
         int status = sent == null ? 0 : sent.status().code();
         long start = flow.startNanos();
@@ -3955,9 +4088,9 @@ final class ClientConnection implements Runnable {
      * Counts the exchange against the credential its client authenticated with: its request and its
      * bytes, in the credential's own series if the authenticator is configured with it, else in {@code other}.
      */
-    private void countCredential(ClientFlowContext flow) {
+    private void countCredential(LiveSettings live, ClientFlowContext flow) {
         String principal = flow.principal();
-        org.microproxy.ProxyAuthenticator authenticator = server.proxyAuthenticator;
+        org.microproxy.ProxyAuthenticator authenticator = live.proxyAuthenticator;
         if (principal == null || authenticator == null) return;
         ProtocolStats.CredentialStats.Series series = server.stats.credentials.of(principal, authenticator.credentials());
         series.requests.inc();
@@ -3975,9 +4108,10 @@ final class ClientConnection implements Runnable {
      * the connection is its user's again, for what follows its refusal.
      */
     private void refuseUnreadHead(HttpResponseStatus status) throws IOException {
+        LiveSettings live = server.live();
         // (Inside a session, the session's client address stays: no request derives one there.)
-        if (derivesClientAddress()) flowContext.derivedClientAddress(null);
-        if (server.proxyAuthenticator != null && mitmHostAndPort == null && mustAuthenticateAnyway(false)) {
+        if (derivesClientAddress(live)) flowContext.derivedClientAddress(null);
+        if (live.proxyAuthenticator != null && mitmHostAndPort == null && mustAuthenticateAnyway(live, false)) {
             flowContext.unauthenticated();
         }
         try {
@@ -3994,7 +4128,7 @@ final class ClientConnection implements Runnable {
      * proxy authenticator would authenticate it, not the user another stream set on the connection.
      */
     void refusingStream(ClientFlowContext flow) {
-        if (server.proxyAuthenticator != null && mitmHostAndPort == null) flow.unauthenticated();
+        if (server.live().proxyAuthenticator != null && mitmHostAndPort == null) flow.unauthenticated();
     }
 
     /**
@@ -4003,7 +4137,7 @@ final class ClientConnection implements Runnable {
      * intercepted session is the session's opening CONNECT's user's, as the connection is.)
      */
     ClientFlowContext streamOpened(ClientFlowContext flow) {
-        if (server.proxyAuthenticator != null && mitmHostAndPort == null) flow.ownStream();
+        if (server.live().proxyAuthenticator != null && mitmHostAndPort == null) flow.ownStream();
         return flow;
     }
 
@@ -4136,16 +4270,16 @@ final class ClientConnection implements Runnable {
         ex.retryPolicy = retryPolicy(ex);
         // The route the request takes as it comes, for its body read ahead (replayBytes): its
         // duration limit counts over that read already.
-        RouteTable.Early early = server.routes == null ? RouteTable.Early.NONE
-                : server.routes.early(ex.request, ex.clientScheme, ex.retryPolicy != null);
+        RouteTable.Early early = ex.live.routes == null ? RouteTable.Early.NONE
+                : ex.live.routes.early(ex.request, ex.clientScheme, ex.retryPolicy != null);
         ex.earlyRoute = early.route();
         ex.earlyRefused = early.refused();
         if (ex.earlyRoute != null && !ex.ownMaxDuration && ex.earlyRoute.maxStreamDuration().isPresent()) {
             armDuration(ex, ex.earlyRoute.maxStreamDuration().get());
         }
         HttpRequest request = ex.request;
-        List<List<String>> sent = server.routes == null ? null : RouteFraming.of(request.headers());
-        int maxBuffer = server.filtersSource.getMaximumRequestBufferSizeInBytes();
+        List<List<String>> sent = ex.live.routes == null ? null : RouteFraming.of(request.headers());
+        int maxBuffer = ex.live.filtersSource.getMaximumRequestBufferSizeInBytes();
         if (maxBuffer <= 0 && !ProxyUtils.isCONNECT(request)) {
             maxBuffer = ex.filters.requestBufferSizeInBytes(request);
         }
@@ -4166,7 +4300,7 @@ final class ClientConnection implements Runnable {
 
         ex.cacheUrls = r -> cacheUrl(ex, r);
         ex.flow.sharedCacheUrls(ex.cacheUrls);
-        ex.flow.otherUsers(server.otherUsers);
+        ex.flow.otherUsers(ex.live.otherUsers);
         boolean asterisk = ex.request.uri().equals("*");
         HttpResponse shortCircuit = requestHook(ex.filters, ex.request, false);
         if (shortCircuit != null) {
@@ -4242,7 +4376,7 @@ final class ClientConnection implements Runnable {
         if (server.reverseProxy != null && mitmHostAndPort == null && !redirected(ex)) {
             // A relay's go down the tunnels of their backend.
             if (server.relay != null) return proxyToTunnel(ex);
-            if (server.routes != null) return proxyToCluster(ex);
+            if (ex.live.routes != null) return proxyToCluster(ex);
             // Every request goes to the one upstream, unless a filter pointed it at an absolute URI
             // of its own (as in an intercepted session, below); its TLS is set up as an
             // intercepted server's.
@@ -4452,7 +4586,7 @@ final class ClientConnection implements Runnable {
     private String cacheUrl(Exchange ex, HttpRequest request) {
         org.microproxy.CredentialBinding binding = server.destinations.binding();
         // (The start refuses a cache with such routes, but does not see one within another's filter source.)
-        if (mitmHostAndPort == null && server.routesBeyondUrl) return null;
+        if (mitmHostAndPort == null && ex.live.routesBeyondUrl) return null;
         // (Another client's answer may be from an address of the name that this credential may not reach.)
         if (binding != null && binding.upstream().hasAddresses()) return null;
         String url = mitmHostAndPort != null ? sessionCacheUrl(ex, request) : ex.flow.ownUrl(request);
@@ -4485,7 +4619,7 @@ final class ClientConnection implements Runnable {
         String sent = ex.goesTo;
         if (sent != null) return ex.pinned && pinnedServer != null ? null : sent;
         if (goesToOperatorsServer(ex, request)) {
-            return server.routes != null || server.relay != null ? null : server.reverseProxy.hostAndPort();
+            return ex.live.routes != null || server.relay != null ? null : server.reverseProxy.hostAndPort();
         }
         String uri = request.uri();
         boolean chosen = ProxyUtils.hasHttpScheme(uri) && !uri.equals(ex.originalUri);
@@ -4603,17 +4737,17 @@ final class ClientConnection implements Runnable {
      * Host} unless {@code keepHostHeader} (as mitmproxy's reverse mode does, before any hook), or,
      * with routes, the client's, which an absolute-form target's authority replaces.
      */
-    private void reverseProxyTarget(HttpRequest request) {
+    private void reverseProxyTarget(LiveSettings live, HttpRequest request) {
         String uri = request.uri();
         if (ProxyUtils.isAbsoluteUri(uri)) {
             String authority = ProxyUtils.parseHostAndPort(uri);
             request.setUri(ProxyUtils.serverTarget(request.method(), uri));
-            if ((server.keepHostHeader || server.routes != null) && authority != null && !authority.isEmpty()) {
+            if ((server.keepHostHeader || live.routes != null) && authority != null && !authority.isEmpty()) {
                 request.headers().set(HttpHeaderNames.HOST, authority);
             }
         }
         // (With routes, the filters and the routes see the client's: the endpoint's replaces it once one is picked.)
-        if (!server.keepHostHeader && server.routes == null) {
+        if (!server.keepHostHeader && live.routes == null) {
             request.headers().set(HttpHeaderNames.HOST, server.reverseProxy.hostHeader());
         }
     }
@@ -4632,7 +4766,7 @@ final class ClientConnection implements Runnable {
         // (On the framing fields the client sent, where the filters kept those the read ahead made.)
         List<String> restore = ex.framing == null ? List.of() : ex.framing.asSent(ex.request.headers());
         try {
-            decision = server.routes.route(ex.request, ex.clientScheme);
+            decision = ex.live.routes.route(ex.request, ex.clientScheme);
         } finally {
             if (ex.framing != null) ex.framing.restore(ex.request.headers(), restore);
         }
@@ -4702,10 +4836,10 @@ final class ClientConnection implements Runnable {
      * The name to tell the server for the {@code Host} the client sent, or null: whatever it is if the operator
      * wants that, else one that a route is for, without the port, which no route looks at.
      */
-    private String forwardedHost(String host) {
-        if (server.forwardedHost) return host.isBlank() ? null : host.strip();
-        String name = server.routes == null ? null : TunnelRouter.host(host);
-        return name != null && server.routes.names(name) ? name : null;
+    private String forwardedHost(LiveSettings live, String host) {
+        if (live.forwardedHost) return host.isBlank() ? null : host.strip();
+        String name = live.routes == null ? null : TunnelRouter.host(host);
+        return name != null && live.routes.names(name) ? name : null;
     }
 
     /**
@@ -4713,10 +4847,10 @@ final class ClientConnection implements Runnable {
      * on TLS and over HTTP/3, or what a trusted proxy in front says ({@link ClientAddresses#scheme}).
      * The connection's when it does not say, and for whom is not trusted, whatever that one sends.
      */
-    private String clientScheme(ClientChannel channel, HttpHeaders headers) {
+    private String clientScheme(LiveSettings live, ClientChannel channel, HttpHeaders headers) {
         ClientFlowContext flow = channel.flowContext();
-        if (derivesClientAddress() && server.trustedProxies.trusts(flow.connectionClientAddress())) {
-            String said = ClientAddresses.scheme(server.trustedProxyHeader, headers.getAll("X-Forwarded-Proto"),
+        if (derivesClientAddress(live) && live.trustedProxies.trusts(flow.connectionClientAddress())) {
+            String said = ClientAddresses.scheme(live.trustedProxyHeader, headers.getAll("X-Forwarded-Proto"),
                     headers.getAll("Forwarded"));
             if (said != null) return said;
         }
@@ -4736,10 +4870,10 @@ final class ClientConnection implements Runnable {
         if (ex.logRequest != null && !rule.providers().isEmpty()) {
             // (The access log's own copy: what trackers were given stays theirs.)
             HttpRequest logged = copy(ex.logRequest);
-            server.jwt.hide(rule, logged.headers());
+            ex.live.jwt.hide(rule, logged.headers());
             ex.logRequest = logged;
         }
-        JwtAuthentication.Outcome outcome = server.jwt.authorize(rule, ex.tokens, ex.request, ex.body != null && ex.body.hasBody(),
+        JwtAuthentication.Outcome outcome = ex.live.jwt.authorize(rule, ex.tokens, ex.request, ex.body != null && ex.body.hasBody(),
                 ex.flow.getClientAddress());
         ex.flow.verifiedIdentity(outcome.identity());
         JwtToken.Status status = outcome.status();
@@ -4814,7 +4948,7 @@ final class ClientConnection implements Runnable {
      */
     private void routeSettings(Exchange ex, org.microproxy.ReverseRoutes.Route route) {
         if (!ex.ownRetryPolicy && route.retryPolicy().isPresent()) {
-            ex.retryPolicy = withServerBudget(route.retryPolicy().get());
+            ex.retryPolicy = withServerBudget(ex.live, route.retryPolicy().get());
         }
         if (!ex.ownMaxDuration && route.maxStreamDuration().isPresent()) {
             armDuration(ex, route.maxStreamDuration().get());
@@ -4836,16 +4970,17 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Marks {@code conn}, made for the exchange's member of a strict DNS cluster, so that it is not
+     * Marks {@code conn}, made for the exchange's member of a cluster, so that it is not
      * kept or pooled once that {@code host:port} is no cluster's member ({@link
      * ServerConnection#stillMember}): one made as the member left, after the connections to it
      * were closed ({@link #leftClusters}), is closed as its exchange ends.
      */
     private void member(Exchange ex, ServerConnection conn) {
+        // (And by the settings: it may be kept for others, who go by later ones.)
+        conn.judgedBy = ex.live;
+        conn.stillAllowed = server::keeps;
         ClusterTarget target = ex.clusterTarget;
-        if (target != null && target.cluster().cluster().discovery() == org.microproxy.UpstreamCluster.Discovery.STRICT_DNS) {
-            conn.stillMember = server::clusterMember;
-        }
+        if (target != null) conn.stillMember = server::clusterMember; // (its names answer others, or a reload)
     }
 
     /** What failures call a cluster none of whose endpoints can be named. */
@@ -4860,11 +4995,74 @@ final class ClientConnection implements Runnable {
      */
     private boolean endpointInService(Exchange ex, String hostAndPort) {
         if (!outlierEjected(null, hostAndPort)) return true;
-        if (server.chainProxyManager == null) return false;
+        if (ex.live.chainProxyManager == null) return false;
         // (Only asked: no attempt takes this route, so outlier detection is not given it, nor is it
         // kept for the attempt, whose request is not yet the endpoint's.)
         List<ChainedProxy> route = askFor(ex, hostAndPort);
         return route == null || healthyRoute(route, hostAndPort) != null;
+    }
+
+    /**
+     * Whether a reload has taken {@code hostAndPort}, a member of the cluster {@code ex}'s request was routed to and which it is
+     * not at yet, away from its route: asked by that route, as others may lead there still.
+     */
+    private boolean serverLeft(Exchange ex, String hostAndPort) {
+        ClusterTarget target = ex.clusterTarget;
+        LiveSettings now = server.live();
+        if (target == null || now == ex.live) return false;
+        ClusterBalancer cluster = now.routes.now(ex.routed, target.cluster());
+        return cluster != target.cluster() && (cluster == null || !cluster.has(hostAndPort));
+    }
+
+    /**
+     * The cluster of {@code ex}'s request as {@code now} has it, if the request may go to any member of that: what has been done to
+     * it was by the settings of then, so only if its route does all the same now, and no other setting is another, whichever it is.
+     * Null if it may not: the server it chose as it began, it may go on to.
+     */
+    private ClusterBalancer clusterOf(Exchange ex, LiveSettings now) {
+        ClusterBalancer was = ex.clusterTarget.cluster();
+        if (now == ex.live) return was;
+        ClusterBalancer cluster = now.routes.now(ex.routed, was);
+        if (cluster == was) return was;
+        // (Providers of tokens are settings too.)
+        return cluster != null && ex.followed < MOST_FOLLOWED && now.routes.doesTheSame(ex.routed)
+                && java.util.Set.of("reverseRoutes").containsAll(LiveFields.differing(ex.live.config, now.config)) ? cluster : null;
+    }
+
+    /** Whether {@code ex}'s request, which is not at {@code hostAndPort} yet, is to go to another member, as that one has left. */
+    private boolean goesElsewhere(Exchange ex, String hostAndPort) {
+        return serverLeft(ex, hostAndPort) && clusterOf(ex, server.live()) != null;
+    }
+
+    /** Has the next member that {@code ex}'s request goes to be one of its cluster as that is now ({@link #clusterOf}); false if it may not. */
+    private boolean followsReload(Exchange ex) {
+        ClusterTarget target = ex.clusterTarget;
+        if (target == null) return true;
+        LiveSettings now = server.live();
+        ClusterBalancer cluster = clusterOf(ex, now);
+        if (cluster == null) return false;
+        if (cluster == target.cluster()) return true;
+        ex.followed++;
+        target.follow(cluster, () -> server.decisions.enter(ex.flow, now));
+        return true;
+    }
+
+    /** How many reloads a request goes along with. After so many it goes on to the server it has. */
+    private static final int MOST_FOLLOWED = 3;
+
+    /** Answers {@code ex}, whose server did not take it and has left, and which may go to no other: asked again, it goes by the settings of now. */
+    private boolean endedByReload(Exchange ex) throws IOException {
+        ex.flow.setResponseCodeDetails("settings_changed");
+        return respondDirect(ex, errorResponse(ex, HttpResponseStatus.SERVICE_UNAVAILABLE, "Service Unavailable"), false,
+                ResponseSource.PROXY);
+    }
+
+    /** Closes {@code conn}, kept under {@code key} or not, and keeps it no more. */
+    private void forgotten(String key, ServerConnection conn) {
+        serverConnections.remove(key, conn);
+        StreamServerConnections streams = streamConnections;
+        if (streams != null) streams.remove(conn);
+        conn.close();
     }
 
     /**
@@ -5008,7 +5206,7 @@ final class ClientConnection implements Runnable {
         // connectionKey: the same at every site that looks one up or keeps one.
         String keyExtras = "";
         if (ex.proxyForm && !(ex.pinned && mode == Mode.PLAIN)
-                && (usesPool(mode) || mode == Mode.PLAIN && server.chainProxyManager != null && via == null)) {
+                && (usesPool(mode) || mode == Mode.PLAIN && ex.live.chainProxyManager != null && via == null)) {
             // A proxy request carries the client's credentials for the session's server: it goes on
             // connections of the client's own, never pooled, nor ones that hand an HTTP chained
             // proxy their requests (the proxy request is the session's server's). (A pinned plain
@@ -5053,7 +5251,7 @@ final class ClientConnection implements Runnable {
         // hop), once for every tunnel to it the request may open (hopRoute). (A pinned session's
         // request is asked about as the session's CONNECT was, by its target and port: not by the
         // Host the client sends.)
-        boolean askFirst = ex.tunnelBackend == null && server.chainProxyManager != null
+        boolean askFirst = ex.tunnelBackend == null && ex.live.chainProxyManager != null
                 && !(pooled && leasesPerRequest(mode));
         List<ChainedProxy> asked = null;
         Map<String, ChainedProxy> askedIdentities = null;
@@ -5179,7 +5377,7 @@ final class ClientConnection implements Runnable {
         // (Proxy-Authorization is hop-by-hop too, but a proxy request's is for the server it goes to.)
         List<String> credentials = ex.proxyForm ? ex.request.headers().getAll(HttpHeaderNames.PROXY_AUTHORIZATION)
                 : List.of();
-        modifyRequestHeadersToReflectProxying(ex.request, nextHopOrigin, webSocket);
+        modifyRequestHeadersToReflectProxying(ex.live, ex.request, nextHopOrigin, webSocket);
         // (Only once the headers are done: an absolute-form target's authority would replace the Host to keep.
         // An origin-form request to a forward proxy goes to an HTTP chained proxy by its Host.)
         if (ex.upstreamAuthority != null
@@ -5227,7 +5425,7 @@ final class ClientConnection implements Runnable {
         HttpResponse shortCircuit;
         try {
             shortCircuit = requestHook(ex.filters, ex.request, true);
-            applyConnectionTokens(ex.request);
+            applyConnectionTokens(ex.live, ex.request);
         } catch (RuntimeException | Error e) {
             giveBack(conn);
             throw e;
@@ -5241,10 +5439,10 @@ final class ClientConnection implements Runnable {
                 || !Objects.equals(hostBefore, ex.request.headers().get(HttpHeaderNames.HOST))) {
             ex.flow.ownUpstream();
             // (No filter makes it a request that another route asks other tokens for, once its own has let it in.)
-            int other = ex.routed == null || ex.tokens == null ? 0 : server.routes.otherRuleOf(ex.routed, ex.request, ex.clientScheme);
+            int other = ex.routed == null || ex.tokens == null ? 0 : ex.live.routes.otherRuleOf(ex.routed, ex.request, ex.clientScheme);
             if (other > 0) {
                 giveBack(conn);
-                return denyOtherRule(ex, server.routes.number(ex.routed), other);
+                return denyOtherRule(ex, ex.live.routes.number(ex.routed), other);
             }
         }
         // A relay's MicroProxy-User is its own, whatever proxyToServerRequest filters set.
@@ -5405,6 +5603,14 @@ final class ClientConnection implements Runnable {
                 // failed, unless the cluster is in panic.)
                 if (ex.clusterTarget != null && !ex.clusterTarget.memberEligible()) reselect = true;
             }
+            // (Its filters, its body, or a retry's time may have taken as long as a reload.)
+            if (reselect && !followsReload(ex)) return endedByReload(ex);
+            if (!reselect && goesElsewhere(ex, hostAndPort) && followsReload(ex)) {
+                if (conn != null) forgotten(key, conn);
+                conn = null;
+                route = null;
+                reselect = true;
+            }
             if (reselect) {
                 reselect = false;
                 if (ex.clusterTarget != null) {
@@ -5493,7 +5699,7 @@ final class ClientConnection implements Runnable {
                 // (One the manager no longer routes a hop's tunnels for is retired, if idle; one its
                 // first proxy does not go through is left to its idle timeout.)
                 boolean retireRefused = true;
-                if (http2Key != null && server.chainProxyManager != null) {
+                if (http2Key != null && ex.live.chainProxyManager != null) {
                     if (via != null) {
                         List<ChainedProxy> now = hopRoute(ex, outer);
                         if (now == null) return respondFailure(ex, new ProxyFailure.NoRoute(outer.proxy), false);
@@ -5517,6 +5723,11 @@ final class ClientConnection implements Runnable {
                         matchedRoute(ex, route.getFirst(), conn);
                     } catch (IOException e) {
                         LOG.log(Level.DEBUG, ex.log + "no HTTP/2 stream to " + hostAndPort + ": " + e.getMessage());
+                        if (serverLeft(ex, hostAndPort)) {
+                            route = null;
+                            reselect = true;
+                            continue;
+                        }
                         clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                         return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                     }
@@ -5547,6 +5758,11 @@ final class ClientConnection implements Runnable {
                     } catch (SharedConnectionPool.PoolExhaustedException e) {
                         LOG.log(Level.DEBUG, ex.log + e.getMessage());
                         if (ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
+                        if (serverLeft(ex, hostAndPort)) {
+                            route = null;
+                            reselect = true;
+                            continue;
+                        }
                         clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                         return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                     } catch (ClientFailure e) {
@@ -5560,6 +5776,12 @@ final class ClientConnection implements Runnable {
                         // The duration limit ended the attempts (in a backoff, say): no retry is
                         // judged, nor counted exhausted, after it.
                         if (ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
+                        // (What went wrong with a server that has left is not the request's.)
+                        if (serverLeft(ex, hostAndPort)) {
+                            route = null;
+                            reselect = true;
+                            continue;
+                        }
                         ProxyFailure failure = connectFailure(hostAndPort, e);
                         if (ex.retries != null && (failure instanceof ProxyFailure.ConnectFailed
                                 || failure instanceof ProxyFailure.TlsFailed)
@@ -5593,6 +5815,11 @@ final class ClientConnection implements Runnable {
                                     carrier.chainedProxy != null ? carrier.chainedProxy
                                             : ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
                             if (conn == null) {
+                                if (serverLeft(ex, hostAndPort)) {
+                                    route = null;
+                                    reselect = true;
+                                    continue;
+                                }
                                 return respondFailure(ex, new ProxyFailure.BadServerResponse(hostAndPort, e), false);
                             }
                         }
@@ -5634,6 +5861,12 @@ final class ClientConnection implements Runnable {
             }
             // (A connection that {@link #connect} did not make, a pooled one or a stream, took over.)
             handOver(ex, hostAndPort, true);
+            admitted(ex, hostAndPort, conn.chainedProxy == null ? conn.remoteAddress : null, conn::close);
+            judged("connected");
+            if (disallowedNow(ex)) {
+                conn.close();
+                throw disallowed();
+            }
             releasePending(ex);
             if (webSocket && ex.tunnelBackend != null && !conn.supportsWebSockets()) {
                 // The tunnel is the only way to the backend.
@@ -5685,13 +5918,13 @@ final class ClientConnection implements Runnable {
                 retrying = true;
             } catch (ServerConnection.NotSent e) {
                 LOG.log(Level.DEBUG, ex.log + "nothing sent on " + conn + ": " + e.getMessage());
-                conn.closedByServer = true;
+                if (!e.left) conn.closedByServer = true;
                 conn.close();
                 ex.undoHopChanges();
                 conn = null;
                 route = null;
                 staleRetry = true;
-                foundClosed++;
+                if (!e.left) foundClosed++;
                 attempt--;
             } catch (StaleConnection e) {
                 if (clientGone(ex)) {
@@ -5791,7 +6024,7 @@ final class ClientConnection implements Runnable {
         if (server.relay != null) {
             ex.flow.relayed();
             ex.flow.exchangeUser(ex.streamAuthenticated ? ex.streamUser
-                    : server.proxyAuthenticator != null ? clientDetails.getUserName() : null);
+                    : ex.live.proxyAuthenticator != null ? clientDetails.getUserName() : null);
         }
         String tunnelName = agentTunnelName;
         if (server.agent != null && tunnelName != null) {
@@ -6050,9 +6283,9 @@ final class ClientConnection implements Runnable {
         // What the agent is asked for: its backend's port, which it maps to its own host.
         HostAndPort agentTarget = new HostAndPort(backend, target.port());
         String hostAndPort = agentTarget.toString();
-        modifyRequestHeadersToReflectProxying(ex.request, false, false);
+        modifyRequestHeadersToReflectProxying(ex.live, ex.request, false, false);
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(ex.request);
-        applyConnectionTokens(ex.request);
+        applyConnectionTokens(ex.live, ex.request);
         if (shortCircuit != null) {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
@@ -6185,8 +6418,10 @@ final class ClientConnection implements Runnable {
      * ({@link Retries#forRequest}), also as the last attempt wrote it, and no part of the response has reached the client, not even
      * an interim one.
      */
-    private static boolean retriable(Exchange ex) {
-        return ex.retries != null && ex.wroteRetriable && !ex.responseStarted && !ex.interimRelayed;
+    private boolean retriable(Exchange ex) {
+        return ex.retries != null && ex.wroteRetriable && !ex.responseStarted && !ex.interimRelayed
+                // (Else what this attempt came to stands: it may go to no other by the settings of now.)
+                && (ex.clusterTarget == null || clusterOf(ex, server.live()) != null);
     }
 
     /**
@@ -6271,7 +6506,7 @@ final class ClientConnection implements Runnable {
      */
     private HttpResponse readPerTry(Exchange ex, ServerConnection conn) throws IOException {
         try {
-            return conn.readResponseBy(server.limits, ex.perTryDeadline);
+            return conn.readResponseBy(ex.live.limits, ex.perTryDeadline);
         } catch (ByteReader.ResponseDeadlineException e) {
             // (Any other timeout is the connection's own read timeout, shorter than what was left: the idle timeout.)
             throw new PerTryTimeout(ex.retries == null ? 0 : ex.retries.perTryTimeoutNanos() / 1_000_000);
@@ -6465,7 +6700,7 @@ final class ClientConnection implements Runnable {
             return send(ex, conn, retryAllowed);
         } catch (ServerConnection.NotSent e) {
             // (Or closed for the client's side as it was looked at: the caller finds that too.)
-            error = ex.channel.cancelled() ? "downstream_disconnect" : "stale_connection";
+            error = ex.cancelled() ? "downstream_disconnect" : e.left ? "settings_changed" : "stale_connection";
             throw e;
         } catch (StaleConnection e) {
             error = e.getCause() instanceof Misdirected ? "misdirected_request" : "stale_connection";
@@ -6523,7 +6758,7 @@ final class ClientConnection implements Runnable {
 
     /** Puts the exchange's trace context on a request head about to be written upstream. */
     private void traceUpstream(Exchange ex, HttpHeaders headers) {
-        if (ex.trace != FlowTrace.NONE) ex.trace.injectUpstream(headers, server.stripsTracingHeaders);
+        if (ex.trace != FlowTrace.NONE) ex.trace.injectUpstream(headers, ex.live.stripsTracingHeaders);
     }
 
     /** Puts on {@code request} what {@code conn}'s chained proxy is to get: its credentials, and its own changes. */
@@ -6541,7 +6776,7 @@ final class ClientConnection implements Runnable {
      * stream ended, which closed it too.
      */
     private static boolean resendable(Exchange ex, ServerConnection conn, IOException e) {
-        return conn.retryable(e) && !ex.durationUp() && !ex.channel.cancelled()
+        return conn.retryable(e) && !ex.durationUp() && !ex.cancelled()
                 && (conn.multiplexed() || ex.wroteIdempotent && !ex.hintRelayed);
     }
 
@@ -6586,7 +6821,7 @@ final class ClientConnection implements Runnable {
             filters.proxyToServerRequestSending();
             if (ex.trace != FlowTrace.NONE) ex.trace.upstreamRequest(upstreamTls(ex, conn), upstreamVersion(conn));
             Runnable finish = () -> {
-                stripRequestHeaders(request.headers());
+                stripRequestHeaders(ex.live, request.headers());
                 traceUpstream(ex, request.headers());
                 if (request instanceof FullHttpRequest full) trailersToServer(ex, full.trailingHeaders());
                 HttpCodec.frame(request, !conn.multiplexed());
@@ -6603,6 +6838,13 @@ final class ClientConnection implements Runnable {
                 ex.wroteRetriable = ex.retries == null || Retries.mayRetry(ex.retries.policy(), request);
                 // (Once more: a hook may have changed the method, or taken long.)
                 if (!retryAllowed || !ex.wroteIdempotent) conn.checkStillOpen();
+                // (Its connection may have taken as long as a reload. From here on the server has the request.)
+                // (Turned back a few times at most, whatever comes: no request makes connections without end.)
+                if (ex.clusterTarget != null && ex.turnedBack < MOST_FOLLOWED
+                        && goesElsewhere(ex, ex.clusterTarget.endpoint().hostAndPort())) {
+                    ex.turnedBack++;
+                    throw new ServerConnection.NotSent(ex.clusterTarget.endpoint().hostAndPort());
+                }
                 ex.headSent = System.nanoTime();
                 conn.writeRequestHead(request, streamingBody, ex.trailersAccepted);
             } catch (ServerConnection.NotSent e) {
@@ -6766,7 +7008,7 @@ final class ClientConnection implements Runnable {
             if (ex.durationUp()) return durationReached(ex, conn);
             if (pump != null && pump.clientFailed()) return clientLeft(ex, conn, pump);
             IOException reason = e.reason();
-            if (ex.channel.cancelled()) {
+            if (ex.cancelled()) {
                 // The client reset its stream, or the proxy ended it for the client's side, which closed the
                 // server's: no failure of the server's, to retry or count, and no result for outlier detection.
                 conn.close();
@@ -7461,7 +7703,7 @@ final class ClientConnection implements Runnable {
                     }
                 }
                 response = ex.perTryDeadline != 0 ? readPerTry(ex, conn)
-                        : inTurns != null ? conn.readResponseInTurns(server.limits, inTurns) : conn.readResponse(server.limits);
+                        : inTurns != null ? conn.readResponseInTurns(ex.live.limits, inTurns) : conn.readResponse(ex.live.limits);
             } catch (SocketTimeoutException e) {
                 throw new ServerTimeout(e);
             } catch (HttpParseException e) {
@@ -7480,7 +7722,7 @@ final class ClientConnection implements Runnable {
                 throw new StaleConnection(new Misdirected(conn.hostAndPort));
             }
             if (code >= 100 && code < 200 && code != 101
-                    && !ex.interims.add(response.headers(), conn.maxHeadBytes(server.limits))) {
+                    && !ex.interims.add(response.headers(), conn.maxHeadBytes(ex.live.limits))) {
                 throw tooManyInterims(ex, conn);
             }
             if (code == 100 && stopAtContinue) {
@@ -7512,7 +7754,7 @@ final class ClientConnection implements Runnable {
      */
     private void interimToClient(Exchange ex, HttpResponse response) {
         HttpHeaders headers = response.headers();
-        applyConnectionTokens(response);
+        applyConnectionTokens(ex.live, response);
         if (ex.filters != NOOP) headers.removeIf(name -> !name.equalsIgnoreCase("Link"));
         if (ex.routed != null) {
             // (A 100 asks for the body and says no more: nothing is added to it.)
@@ -7539,7 +7781,7 @@ final class ClientConnection implements Runnable {
             server.http3Origins.learn(conn.hostAndPort, response.headers());
         }
         // (As a request's: before anything sees the response, or adds to it.)
-        applyConnectionTokens(response);
+        applyConnectionTokens(ex.live, response);
         server.trackers.fire(t -> t.responseReceivedFromServer(conn.flowContext, response));
         if (ex.forwarding != null && response.status().code() / 100 == 2) {
             // The intercepted proxy opened the tunnel: forwardConnect takes it from here.
@@ -7583,7 +7825,7 @@ final class ClientConnection implements Runnable {
         boolean switching = response.status().code() == 101;
         String upgrade = response.headers().get(HttpHeaderNames.UPGRADE);
 
-        MessageBody body = switching ? null : conn.responseBody(framing, server.limits);
+        MessageBody body = switching ? null : conn.responseBody(framing, ex.live.limits);
         if (body != null && body.hasBody() && ex.channel instanceof Http1ClientChannel h1) {
             body = new WatchedBody(body, h1, conn, pump);
         }
@@ -7593,9 +7835,9 @@ final class ClientConnection implements Runnable {
         }
         HttpObject head = response;
         ArrayDeque<HttpContent> prefetched = new ArrayDeque<>();
-        int maxBuffer = server.filtersSource.getMaximumResponseBufferSizeInBytes();
+        int maxBuffer = ex.live.filtersSource.getMaximumResponseBufferSizeInBytes();
         // What is held of the response counts for its server too, where the client chose it.
-        if (server.reverseProxy == null && server.routes == null) HeldBytes.party(conn.hostAndPort);
+        if (server.reverseProxy == null && ex.live.routes == null) HeldBytes.party(conn.hostAndPort);
         if (maxBuffer > 0 && !switching) {
             head = aggregateResponse(ex, response, framing, body, maxBuffer, request.method(), null, false);
             body = null;
@@ -7641,7 +7883,7 @@ final class ClientConnection implements Runnable {
         boolean closeClient = !ex.clientKeepAlive || ex.bodyAbandoned || (!switching && goingAwayAfter(ex));
         // The transport decides how the body is delimited, which may mean closing after it.
         closeClient |= ex.channel.adaptFraming(res, bodyAllowed && !switching && !(res instanceof FullHttpMessage));
-        modifyResponseHeadersToReflectProxying(res, ex.forwarding != null || ex.proxyForm);
+        modifyResponseHeadersToReflectProxying(ex.live, res, ex.forwarding != null || ex.proxyForm);
         if (stripsAltSvcH3(ex)) {
             AltSvc.stripHttp3(res.headers());
         }
@@ -7668,7 +7910,7 @@ final class ClientConnection implements Runnable {
         // clients; and not when the response sets a cookie of that name itself, the server's being
         // the one the client keeps. On a copy: a filter (the cache among them) may give the response
         // it returns to other clients too.
-        HttpResponse acted = tokensApplied(hooked);
+        HttpResponse acted = tokensApplied(ex.live, hooked);
         HttpResponse finalResponse = ex.hashCookie == null
                 || RequestHash.sets(acted.headers().getAll("Set-Cookie"), RequestHash.name(ex.hashCookie)) ? acted
                 : withHeaders(acted, acted.headers().copy().add("Set-Cookie", ex.hashCookie));
@@ -8165,11 +8407,11 @@ final class ClientConnection implements Runnable {
         offered(ex, route);
         route = withoutExhausted(ex, route, hostAndPort);
         if (route == null) return exhaustedEverywhere(ex, hostAndPort);
-        modifyRequestHeadersToReflectProxying(request, false, false);
+        modifyRequestHeadersToReflectProxying(ex.live, request, false, false);
         // (Settled: the filters that see it now change its target for nobody but the record.)
         ex.goesTo = hostAndPort;
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(request);
-        applyConnectionTokens(request);
+        applyConnectionTokens(ex.live, request);
         if (shortCircuit != null) {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
@@ -8404,7 +8646,7 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, new ProxyFailure.NoRoute(hostAndPort), false);
         }
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(ex.request);
-        applyConnectionTokens(ex.request);
+        applyConnectionTokens(ex.live, ex.request);
         if (shortCircuit != null) {
             server.stats.masque.rejectedPolicy.inc();
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
@@ -8484,6 +8726,15 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, connectFailure(hostAndPort, e), false);
         }
         Http3Options options = server.http3Options;
+        admitted(ex, hostAndPort, address, socket);
+        ex.admittedUdp = true;
+        ex.lasts = true;
+        judged("connected");
+        if (disallowedNow(ex)) {
+            socket.close();
+            place.release();
+            throw disallowed();
+        }
         UdpFlow flow = new UdpFlow(client, socket, target, address, ex.flow, ex.log, server.udpInterceptor,
                 options.connectUdpIdleTimeout(), options.connectUdpMaxQueued(), options.connectUdpMaxQueuedBytes(),
                 server.stats.hooks.udp, server.hookFailures, place);
@@ -8639,6 +8890,7 @@ final class ClientConnection implements Runnable {
 
     /** Completes the CONNECT exchange whose answer was written earlier (see {@link Exchange#connectResponse}). */
     private void completeConnect(Exchange ex) {
+        judged("connected");
         HttpResponse response = ex.connectResponse;
         if (response != null) {
             ex.connectResponse = null;
@@ -8779,6 +9031,7 @@ final class ClientConnection implements Runnable {
             TcpSession tcp = tcpSession(ex.flow, target, decrypted);
             if (tcp != null) ex.kind = FlowRecord.Kind.TCP;
             if (!holdForTunnel(ex, conn)) return false;
+            judged("connected");
             relayCounted(ex.channel, ex, conn, null, tcp, server.name + "-tunnel-" + id,
                     rawTcp ? server.stats.tunnel.raw : tunnelKind(ex, conn));
             conn.close();
@@ -9663,10 +9916,10 @@ final class ClientConnection implements Runnable {
             return refuseUndecided(ex);
         }
         List<String> credentials = request.headers().getAll(HttpHeaderNames.PROXY_AUTHORIZATION);
-        modifyRequestHeadersToReflectProxying(request, false, false);
+        modifyRequestHeadersToReflectProxying(ex.live, request, false, false);
         for (String credential : credentials) request.headers().add(HttpHeaderNames.PROXY_AUTHORIZATION, credential);
         HttpResponse shortCircuit = ex.filters.proxyToServerRequest(request);
-        applyConnectionTokens(request);
+        applyConnectionTokens(ex.live, request);
         if (shortCircuit != null) {
             return respondDirect(ex, shortCircuit, true, ResponseSource.FILTER);
         }
@@ -9761,7 +10014,7 @@ final class ClientConnection implements Runnable {
                 connected(ex, conn);
             }
             if (!server.transparent) {
-                modifyResponseHeadersToReflectProxying(established, true);
+                modifyResponseHeadersToReflectProxying(ex.live, established, true);
             }
             ex.flow.hookSource(ResponseSource.SERVER);
             HttpObject o = ex.filters.serverToProxyResponse(established);
@@ -9778,7 +10031,7 @@ final class ClientConnection implements Runnable {
                 closeAtLimit(conn);
                 return durationReachedUnsent(ex);
             }
-            applyConnectionTokens(response);
+            applyConnectionTokens(ex.live, response);
             ex.responseStarted = true;
             writeToClient(ex.channel, () -> ex.channel.writeHead(response, response.status().code() / 100 != 2));
             ResponseSource source = source(ResponseSource.SERVER, established, established.status().code(), response);
@@ -9902,12 +10155,12 @@ final class ClientConnection implements Runnable {
             // manager still routes the outermost hop's tunnels for: routedBy.)
             java.util.function.Predicate<Http2UpstreamConnection> eligible = null;
             boolean retireRefused = true;
-            if (hop.parent != null && server.chainProxyManager != null) {
+            if (hop.parent != null && ex.live.chainProxyManager != null) {
                 Hop outer = outermost(hop);
                 List<ChainedProxy> now = hopRoute(ex, outer);
                 if (now == null) throw new ConnectException("no route to " + outer.proxy);
                 eligible = routedBy(now, hop.parent);
-            } else if (server.chainProxyManager != null) {
+            } else if (ex.live.chainProxyManager != null) {
                 eligible = goesThrough(route);
                 retireRefused = false;
             }
@@ -10014,10 +10267,10 @@ final class ClientConnection implements Runnable {
             HttpRequest connect = hop.connectTo(hostAndPort);
             // (As the first one: for the chained proxy this connection goes through, if any.)
             if (tunnel.chainedProxy != null) changeForChainedProxy(connect, tunnel);
-            stripRequestHeaders(connect.headers());
+            stripRequestHeaders(ex.live, connect.headers());
             traceUpstream(ex, connect.headers());
             tunnel.writeRequestHead(connect, false, false);
-            reply = connectAnswer(tunnel, tunnelAnswerMillis(ex), server.limits);
+            reply = connectAnswer(tunnel, tunnelAnswerMillis(ex), ex.live.limits);
             if (reply == null) throw new EOFException(hop.proxy + " closed the connection");
         } catch (IOException | RuntimeException | Error e) {
             tunnel.close();
@@ -10248,6 +10501,9 @@ final class ClientConnection implements Runnable {
         ClientConnection inner = new ClientConnection(this, tunnel, via);
         inner.tunnelPlace = ex.flow.tunnelPlace();
         inner.inheritClient(ex.flow);
+        inner.authenticatedWith = ex.loginWith;
+        inner.authenticatedBy = ex.live.proxyAuthenticator;
+        inner.acceptedUser = ex.flow.principal();
         LOG.log(Level.DEBUG, ex.log + "intercepting " + hostAndPort + " inside the stream: " + inner.logPrefix.strip());
         inner.serveTunnel(ex, conn, serverSession, serverAlpn, target, hostAndPort, route, http2Key);
         return false;
@@ -10387,6 +10643,9 @@ final class ClientConnection implements Runnable {
         serveHttp3(quic, true);
     }
 
+    /** Run, with {@link Tls#TEST_HOOKS}, as a connection is about to have its {@link Http3Connection}. */
+    static volatile Runnable http3Begins;
+
     /**
      * Serves HTTP/3 to a QUIC connection, as {@link #serveHttp3(io.github.mahmoudimus.quic.QuicConnection)}
      * does; {@code connected} is false when trackers were told of the client before (a transparent
@@ -10415,6 +10674,8 @@ final class ClientConnection implements Runnable {
             Http3Connection.Role role = !connected ? Http3Connection.Role.INTERCEPTED
                     : server.reverseProxy != null ? Http3Connection.Role.REVERSE : Http3Connection.Role.FORWARD;
             HostAndPort target = role == Http3Connection.Role.INTERCEPTED ? HostAndPort.parse(mitmHostAndPort, 443) : null;
+            Runnable hook = http3Begins;
+            if (Tls.TEST_HOOKS && hook != null) hook.run();
             Http3Connection h3 = new Http3Connection(server, this, quic, flowContext, logPrefix, role, target);
             http3 = h3;
             armLifetime(3);
@@ -10531,23 +10792,26 @@ final class ClientConnection implements Runnable {
 
     private QuicDecision decideQuic(HttpRequest connect, ClientHello hello, String hostAndPort, boolean canIntercept)
             throws Undecided {
+        LiveSettings live = server.live();
+        quicBy = live;
+        quicLoginBy = live.proxyAuthenticator;
         if (!server.trackers.isEmpty()) {
             HttpRequest snapshot = copy(connect);
             server.trackers.fire(t -> t.requestReceivedFromClient(flowContext, snapshot));
         }
-        if (server.proxyAuthenticator != null && !authenticated
-                && !recordAuthentication(server.proxyAuthenticator.authenticate(connect, flowContext))) {
+        if (live.proxyAuthenticator != null && !authenticated
+                && !recordAuthentication(live, live.proxyAuthenticator.authenticate(connect, flowContext))) {
             // A redirected client cannot send credentials (as over transparent TLS).
             flowContext.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
             return new QuicDecision(QuicVerdict.DROP, "the authenticator refused a client without credentials");
         }
         String principal = flowContext.principal();
-        if (principal != null && server.proxyAuthenticator != null) {
+        if (principal != null && live.proxyAuthenticator != null) {
             // The credential may be used from some addresses only, as for any request (and its upstream list is
             // judged where the flow's datagrams are sent, in this client's scope: see QuicFlows).
-            org.microproxy.CredentialBinding binding = server.proxyAuthenticator.credentials().get(principal);
+            org.microproxy.CredentialBinding binding = live.proxyAuthenticator.credentials().get(principal);
             if (binding != null && !binding.permitsSource(flowContext.getClientAddress())) {
-                try (DecisionLog.Scope serving = server.decisions.enter(flowContext)) {
+                try (DecisionLog.Scope serving = server.decisions.enter(flowContext, live)) {
                     HostAndPort named = HostAndPort.parse(hostAndPort, 443);
                     server.destinations.sourceDenied(named.host(), named.port());
                 }
@@ -10555,10 +10819,10 @@ final class ClientConnection implements Runnable {
             }
         }
         HttpFilters filters = NOOP;
-        if (server.filtersSource.getClass() != HttpFiltersSourceAdapter.class) {
+        if (live.filtersSource.getClass() != HttpFiltersSourceAdapter.class) {
             HttpRequest original = copy(connect);
             flowContext.openFilterConfigs();
-            filters = server.filtersSource.filterRequest(original, flowContext);
+            filters = live.filtersSource.filterRequest(original, flowContext);
             if (filters instanceof HttpFiltersBuilder.Built built) filters = built.filterRequest(original, flowContext);
             if (filters == null) filters = NOOP;
         }
@@ -10650,6 +10914,7 @@ final class ClientConnection implements Runnable {
             server.trackers.fire(t -> t.connectionExceptionCaught(flowContext, e));
         } finally {
             try {
+                releaseQuic();
                 closed = true;
                 quic.close();
                 upstream.close();
@@ -10686,6 +10951,7 @@ final class ClientConnection implements Runnable {
      * until idle, dropped, or intercepted but never connected. Tells the filters and trackers.
      */
     void endTransparentQuic(boolean completed) {
+        releaseQuic();
         closed = true;
         releaseAdmission();
         endQuicFilters(completed);
@@ -10695,6 +10961,85 @@ final class ClientConnection implements Runnable {
                     quicServerFlow);
         }
         server.trackers.fire(t -> t.clientDisconnected(flowContext, null));
+    }
+
+    /** The settings a transparent QUIC flow was decided by, and what judges it again while it lasts. */
+    private volatile LiveSettings quicBy;
+    private volatile org.microproxy.ProxyAuthenticator quicLoginBy;
+    private volatile DefaultHttpProxyServer.Held quicHeld;
+
+    /**
+     * Has this transparent QUIC flow, let through to {@code hostAndPort} at {@code remote}, judged again when the settings
+     * change, until it ends; {@code ends} ends it. False if they have changed since it was decided on, and do not allow it.
+     *
+     * @param masque whether it came in a CONNECT-UDP flow, whose exchange answers for the login
+     */
+    boolean holdQuic(String hostAndPort, InetSocketAddress remote, boolean masque, Runnable ends) {
+        DefaultHttpProxyServer.Held held = new DefaultHttpProxyServer.Held() {
+            @Override
+            public DefaultHttpProxyServer.Judged judgeAgain(LiveSettings now) {
+                DefaultHttpProxyServer.Judged judged = judgeQuic(now, hostAndPort, remote, masque);
+                if (judged != DefaultHttpProxyServer.Judged.GOES_ON) {
+                    settingsEnd(flowContext);
+                    ends.run();
+                }
+                return judged;
+            }
+
+            @Override
+            public String toString() {
+                return "a QUIC flow of client connection " + id;
+            }
+        };
+        quicHeld = held;
+        server.held.add(held);
+        // (It has ended as it began: endTransparentQuic found nothing to release.)
+        if (closed) releaseQuic();
+        LiveSettings now = server.live();
+        if (now == quicBy || judgeQuic(now, hostAndPort, remote, masque) == DefaultHttpProxyServer.Judged.GOES_ON) return true;
+        settingsEnd(flowContext);
+        releaseQuic();
+        return false;
+    }
+
+    private void releaseQuic() {
+        DefaultHttpProxyServer.Held held = quicHeld;
+        if (held != null) server.held.remove(held);
+    }
+
+    private DefaultHttpProxyServer.Judged judgeQuic(LiveSettings now, String hostAndPort, InetSocketAddress remote, boolean masque) {
+        try (DecisionLog.Scope judging = server.decisions.enter(flowContext, now);
+                DestinationGuard.Scope extra = server.destinations.allowance(quicDestinationAllowance)) {
+            org.microproxy.ProxyAuthenticator login = now.proxyAuthenticator;
+            if (login != null && !masque) {
+                // (Such a client cannot send a login: it was let in without.)
+                if (login != quicLoginBy && !now.loginsAgain.letsIn(null, flowContext.principal(), flowContext)) {
+                    return DefaultHttpProxyServer.Judged.ENDED;
+                }
+                quicLoginBy = login;
+                if (!permitsSource(login, flowContext.principal(), flowContext)) return DefaultHttpProxyServer.Judged.ENDED;
+            }
+            return server.destinations.admits(hostAndPort, remote, false, true) ? DefaultHttpProxyServer.Judged.GOES_ON
+                    : DefaultHttpProxyServer.Judged.ENDED;
+        } catch (java.util.concurrent.TimeoutException e) {
+            return DefaultHttpProxyServer.Judged.UNJUDGED;
+        } catch (LoginsAgain.ReplacedException e) {
+            return judgeQuic(server.live(), hostAndPort, remote, masque);
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, logPrefix + "judging a QUIC flow by changed settings failed; ending it", e);
+            return DefaultHttpProxyServer.Judged.ENDED;
+        }
+    }
+
+    private static boolean permitsSource(org.microproxy.ProxyAuthenticator login, String user, ClientFlowContext flow) {
+        org.microproxy.CredentialBinding binding = user == null ? null : login.credentials().get(user);
+        return binding == null || binding.permitsSource(flow.getClientAddress());
+    }
+
+    /** The record of {@code flow} says that changed settings end it, whatever it is called as it ends. */
+    private static void settingsEnd(ClientFlowContext flow) {
+        flow.addResponseFlag(ResponseFlag.DOWNSTREAM_CONNECTION_TERMINATION);
+        flow.setResponseCodeDetails("settings_changed");
     }
 
     /** Extra destination CIDR blocks granted to this transparent QUIC flow by its made-up {@code CONNECT}'s filters. */
@@ -11601,12 +11946,12 @@ final class ClientConnection implements Runnable {
 
     /** The chained proxy manager's routes for {@code request}, as {@link #lookupRoute}. */
     private List<ChainedProxy> chainedRoute(HttpRequest request, Exchange ex) {
-        if (server.chainProxyManager == null) {
+        if (ex.live.chainProxyManager == null) {
             return DIRECT;
         }
         Queue<ChainedProxy> queue = new ArrayDeque<>();
         // (The exchange's details: an HTTP/2 or HTTP/3 stream's user is its own.)
-        server.chainProxyManager.lookupChainedProxies(request, queue, ex.flow.getClientDetails());
+        ex.live.chainProxyManager.lookupChainedProxies(request, queue, ex.flow.getClientDetails());
         return queue.isEmpty() ? null : new ArrayList<>(queue);
     }
 
@@ -12132,7 +12477,7 @@ final class ClientConnection implements Runnable {
 
     /** Whether nobody is there any more to answer {@code ex}: its stream has ended, or the client connection is closed. */
     private boolean clientGone(Exchange ex) {
-        return ex.channel.cancelled() || closedByProxy();
+        return ex.cancelled() || closedByProxy();
     }
 
     /**
@@ -12589,7 +12934,7 @@ final class ClientConnection implements Runnable {
      * for none. A policy with a budget has the circuit breakers count requests from now on.
      */
     private org.microproxy.RetryPolicy retryPolicy(Exchange ex) {
-        org.microproxy.RetryPolicy policy = server.retryPolicy;
+        org.microproxy.RetryPolicy policy = ex.live.retryPolicy;
         org.microproxy.RetryPolicy own = null;
         try {
             own = ex.filters.retryPolicy();
@@ -12597,12 +12942,12 @@ final class ClientConnection implements Runnable {
             LOG.log(Level.WARNING, ex.log + "retryPolicy threw; using the server's", e);
         }
         ex.ownRetryPolicy = own != null;
-        return own != null ? withServerBudget(own) : counted(policy);
+        return own != null ? withServerBudget(ex.live, own) : counted(policy);
     }
 
     /** {@code own}, with the server policy's retry budget when it has none of its own; counted ({@link #counted}). */
-    private org.microproxy.RetryPolicy withServerBudget(org.microproxy.RetryPolicy own) {
-        org.microproxy.RetryPolicy policy = server.retryPolicy;
+    private org.microproxy.RetryPolicy withServerBudget(LiveSettings live, org.microproxy.RetryPolicy own) {
+        org.microproxy.RetryPolicy policy = live.retryPolicy;
         return counted(own.budget().isEmpty() && policy != null && policy.budget().isPresent()
                 ? own.toBuilder().budget(policy.budget().get()).build() : own);
     }
@@ -12994,6 +13339,9 @@ final class ClientConnection implements Runnable {
             long connectStart = cluster.enabled ? ClientFlowContext.now() : 0;
             // The address connected to, not the name: judged right here (a chained proxy's was, resolved).
             if (proxy == null) server.destinations.verifyConnect(addresses.first(), target.host());
+            admitted(ex, hostAndPort, proxy == null ? addresses.first() : null, null);
+            judged("destination");
+            judgedAgain(ex);
             ex.attemptBegun = ex.limitLeft() > 0;
             HappyEyeballs.Race race = server.happyEyeballs.race(addresses,
                     dial(target.host(), addresses.host() == null ? target.host() : addresses.host(), given, local,
@@ -13017,7 +13365,11 @@ final class ClientConnection implements Runnable {
             }
             InetSocketAddress remote = race.address();
             FullFlowContext serverContext = ex.attempt;
-            if (!remote.equals(addresses.first())) cluster.cxOtherAddress.inc();
+            if (!remote.equals(addresses.first())) {
+                cluster.cxOtherAddress.inc();
+                // (A reload has judged the first address until now.)
+                if (proxy == null) admitted(ex, hostAndPort, remote, null);
+            }
             long connectNanos = cluster.enabled ? ClientFlowContext.now() - connectStart : -1;
             ex.flow.mark(ClientFlowContext.CONNECT_END);
             try {
@@ -13118,7 +13470,7 @@ final class ClientConnection implements Runnable {
             if (type == ChainedProxyType.HTTP && mode != Mode.PLAIN) {
                 HttpRequest connectRequest = upstreamConnectRequest(ex.request, hostAndPort, seen);
                 proxy.filterRequest(connectRequest);
-                stripRequestHeaders(connectRequest.headers());
+                stripRequestHeaders(ex.live, connectRequest.headers());
                 traceUpstream(ex, connectRequest.headers());
                 HttpResponse reply;
                 ex.proxyReached = true;
@@ -13130,7 +13482,7 @@ final class ClientConnection implements Runnable {
                     reader.beginResponseDeadline(active, deadline);
                     try (RateLimiter.Bound bound = RateLimiter.bound(deadline)) {
                         do {
-                            reply = HttpCodec.readResponse(reader, server.limits);
+                            reply = HttpCodec.readResponse(reader, ex.live.limits);
                             reader.checkRequestHeadDeadline();
                         } while (interim(reply));
                     } finally {
@@ -13521,14 +13873,14 @@ final class ClientConnection implements Runnable {
             HttpRequest connect = proxy != null ? upstreamConnectRequest(ex.request, hostAndPort, as != null ? as : proxy)
                     : connectRequest(hostAndPort);
             if (proxy != null) proxy.filterRequest(connect);
-            stripRequestHeaders(connect.headers());
+            stripRequestHeaders(ex.live, connect.headers());
             traceUpstream(ex, connect.headers());
             HttpResponse reply;
             ex.attemptBegun = ex.limitLeft() > 0;
             ex.proxyReached = true;
             try {
                 stream.writeRequestHead(connect, false, false);
-                reply = connectAnswer(stream, tunnelAnswerMillis(ex), server.limits);
+                reply = connectAnswer(stream, tunnelAnswerMillis(ex), ex.live.limits);
             } catch (Http2UpstreamConnection.Unprocessed e) {
                 throw e; // sent again on another connection (connectViaHttp2)
             } catch (IOException e) {
@@ -13920,8 +14272,8 @@ final class ClientConnection implements Runnable {
     }
 
     /** Removes the headers configured with {@code withStrippedRequestHeaders}, after every filter. */
-    private void stripRequestHeaders(HttpHeaders headers) {
-        for (String name : server.strippedRequestHeaders) {
+    private void stripRequestHeaders(LiveSettings live, HttpHeaders headers) {
+        for (String name : live.strippedRequestHeaders) {
             headers.remove(name);
         }
     }
@@ -13977,33 +14329,33 @@ final class ClientConnection implements Runnable {
      * field, which the next hop would then be told to remove: no filters, tracer, chained proxies,
      * tunnels or routes.
      */
-    private boolean appliesConnectionTokens() {
-        return !server.transparent || server.filtersSource.getClass() != HttpFiltersSourceAdapter.class
-                || server.tracer != FlowTracer.NOOP || server.chainProxyManager != null || server.relay != null
-                || server.agent != null || server.routes != null;
+    private boolean appliesConnectionTokens(LiveSettings live) {
+        return !server.transparent || live.filtersSource.getClass() != HttpFiltersSourceAdapter.class
+                || server.tracer != FlowTracer.NOOP || live.chainProxyManager != null || server.relay != null
+                || server.agent != null || live.routes != null;
     }
 
-    private void applyConnectionTokens(HttpRequest request) {
-        if (!appliesConnectionTokens()) return;
-        int kept = ProxyUtils.applyConnectionTokens(request.headers(), server.protectedHeaders);
+    private void applyConnectionTokens(LiveSettings live, HttpRequest request) {
+        if (!appliesConnectionTokens(live)) return;
+        int kept = ProxyUtils.applyConnectionTokens(request.headers(), live.protectedHeaders);
         if (kept > 0) server.stats.http.rqProtectedHeaderKept.add(kept);
     }
 
-    private void applyConnectionTokens(HttpResponse response) {
-        if (!appliesConnectionTokens()) return;
-        int kept = ProxyUtils.applyConnectionTokens(response.headers(), server.protectedHeaders);
+    private void applyConnectionTokens(LiveSettings live, HttpResponse response) {
+        if (!appliesConnectionTokens(live)) return;
+        int kept = ProxyUtils.applyConnectionTokens(response.headers(), live.protectedHeaders);
         if (kept > 0) server.stats.http.rsProtectedHeaderKept.add(kept);
     }
 
     /** {@code response} as the tokens a filter wrote leave it: a copy if they name a field, as others may be given the same response. */
-    private HttpResponse tokensApplied(HttpResponse response) {
-        if (!appliesConnectionTokens() || !ProxyUtils.namesFields(response.headers())) return response;
+    private HttpResponse tokensApplied(LiveSettings live, HttpResponse response) {
+        if (!appliesConnectionTokens(live) || !ProxyUtils.namesFields(response.headers())) return response;
         HttpResponse copy = withHeaders(response, response.headers().copy());
-        applyConnectionTokens(copy);
+        applyConnectionTokens(live, copy);
         return copy;
     }
 
-    private void modifyRequestHeadersToReflectProxying(HttpRequest request, boolean nextHopOrigin, boolean webSocket) {
+    private void modifyRequestHeadersToReflectProxying(LiveSettings live, HttpRequest request, boolean nextHopOrigin, boolean webSocket) {
         if (!ProxyUtils.isCONNECT(request) && ProxyUtils.isAbsoluteUri(request.uri())) {
             // Again, as a filter may have changed either since the request came (serveRequest).
             ProxyUtils.hostFromTarget(request);
@@ -14014,7 +14366,7 @@ final class ClientConnection implements Runnable {
         if (!server.transparent) {
             HttpHeaders headers = request.headers();
             ProxyUtils.removeSdchEncoding(headers);
-            int kept = ProxyUtils.stripConnectionTokens(headers, server.protectedHeaders);
+            int kept = ProxyUtils.stripConnectionTokens(headers, live.protectedHeaders);
             if (kept > 0) server.stats.http.rqProtectedHeaderKept.add(kept);
             ProxyUtils.stripHopByHopHeaders(headers);
             if (webSocket) {
@@ -14028,9 +14380,9 @@ final class ClientConnection implements Runnable {
             // Left alone, except that no Connection token may name a protected field for the next hop to remove,
             // and that a client's offer to go on in HTTP/2, which some make by themselves, is not made to the
             // server when what looks at the requests here would not see those (checkSwitch).
-            int dropped = ProxyUtils.dropProtectedConnectionTokens(request.headers(), server.protectedHeaders);
+            int dropped = ProxyUtils.dropProtectedConnectionTokens(request.headers(), live.protectedHeaders);
             if (dropped > 0) server.stats.http.rqProtectedHeaderKept.add(dropped);
-            if (looksAtTraffic()) ProxyUtils.dropHttp2Offer(request.headers());
+            if (looksAtTraffic(live)) ProxyUtils.dropHttp2Offer(request.headers());
         }
     }
 
@@ -14069,16 +14421,16 @@ final class ClientConnection implements Runnable {
      *     proxy request: its {@code Proxy-Authenticate} challenges are for the client, which takes
      *     that server for its proxy
      */
-    private void modifyResponseHeadersToReflectProxying(HttpResponse response, boolean forwarded) {
+    private void modifyResponseHeadersToReflectProxying(LiveSettings live, HttpResponse response, boolean forwarded) {
         HttpHeaders headers = response.headers();
         if (server.transparent) {
             // Left alone, except that no Connection token may name a protected field for the next hop to remove.
-            int dropped = ProxyUtils.dropProtectedConnectionTokens(headers, server.protectedHeaders);
+            int dropped = ProxyUtils.dropProtectedConnectionTokens(headers, live.protectedHeaders);
             if (dropped > 0) server.stats.http.rsProtectedHeaderKept.add(dropped);
             return;
         }
         List<String> challenges = forwarded ? headers.getAll(HttpHeaderNames.PROXY_AUTHENTICATE) : List.of();
-        int kept = ProxyUtils.stripConnectionTokens(headers, server.protectedHeaders);
+        int kept = ProxyUtils.stripConnectionTokens(headers, live.protectedHeaders);
         if (kept > 0) server.stats.http.rsProtectedHeaderKept.add(kept);
         ProxyUtils.stripHopByHopHeaders(headers);
         for (String challenge : challenges) headers.add(HttpHeaderNames.PROXY_AUTHENTICATE, challenge);
@@ -14320,9 +14672,9 @@ final class ClientConnection implements Runnable {
                 keepAlive &= HttpUtil.isKeepAlive(response);
             }
         }
-        applyConnectionTokens(res);
+        applyConnectionTokens(ex.live, res);
         if (rewriteHeaders) {
-            modifyResponseHeadersToReflectProxying(res, false);
+            modifyResponseHeadersToReflectProxying(ex.live, res, false);
         }
         if (rewriteHeaders && stripsAltSvcH3(ex)) {
             AltSvc.stripHttp3(res.headers());
@@ -14553,7 +14905,7 @@ final class ClientConnection implements Runnable {
     private HttpResponse refuseSource(Exchange ex) {
         String principal = ex.flow.principal();
         if (principal == null) return null;
-        org.microproxy.CredentialBinding binding = server.proxyAuthenticator.credentials().get(principal);
+        org.microproxy.CredentialBinding binding = ex.live.proxyAuthenticator.credentials().get(principal);
         if (binding == null || binding.permitsSource(ex.flow.getClientAddress())) return null;
         HostAndPort target = targetOf(ex.request);
         server.destinations.sourceDenied(target == null ? null : target.host(), target == null ? -1 : target.port());
@@ -14599,12 +14951,12 @@ final class ClientConnection implements Runnable {
      * no credentials of its own, and keeps what the handshake decided.
      */
     private boolean mustAuthenticate(Exchange ex) {
-        return mustAuthenticate(ex.request, ex.socks != 0 || ex.implicit);
+        return mustAuthenticate(ex.live, ex.request, ex.socks != 0 || ex.implicit);
     }
 
     /** As {@link #mustAuthenticate(Exchange)}, before the exchange is made; {@code madeUp} for SOCKS or transparent. */
-    private boolean mustAuthenticate(HttpRequest request, boolean madeUp) {
-        if (mustAuthenticateAnyway(madeUp)) return true;
+    private boolean mustAuthenticate(LiveSettings live, HttpRequest request, boolean madeUp) {
+        if (mustAuthenticateAnyway(live, madeUp)) return true;
         if (madeUp) return false;
         String presented = request.headers().get(HttpHeaderNames.PROXY_AUTHORIZATION);
         return presented != null && !presented.equals(authenticatedWith);
@@ -14614,19 +14966,42 @@ final class ClientConnection implements Runnable {
      * Whether the next request is authenticated whatever it presents: the conditions of {@link
      * #mustAuthenticate(HttpRequest, boolean)} that no header decides.
      */
-    private boolean mustAuthenticateAnyway(boolean madeUp) {
-        org.microproxy.ProxyAuthenticator authenticator = server.proxyAuthenticator;
-        if (!authenticated) return true;
+    private boolean mustAuthenticateAnyway(LiveSettings live, boolean madeUp) {
+        org.microproxy.ProxyAuthenticator authenticator = live.proxyAuthenticator;
+        if (!authenticated || !stillLoggedIn(live)) return true;
         if (authenticator.authenticateEveryRequest()) return true;
         if (madeUp) return false;
         if (authenticator.hasBindings()) return true;
-        return !server.trustedProxies.none() && server.trustedProxies.trusts(flowContext.connectionClientAddress());
+        return !live.trustedProxies.none() && live.trustedProxies.trusts(flowContext.connectionClientAddress());
+    }
+
+    /** The authenticator that let the connection's client in. */
+    private volatile org.microproxy.ProxyAuthenticator authenticatedBy;
+
+    /**
+     * Whether the client that this connection logged in is let in by {@code live}'s authenticator too, if that is not the one
+     * that did: a user who is gone, or has another password, logs in anew.
+     */
+    private boolean stillLoggedIn(LiveSettings live) {
+        org.microproxy.ProxyAuthenticator authenticator = live.proxyAuthenticator;
+        if (authenticatedBy == authenticator) return true;
+        // (Nobody was asked for a login before: that is none.)
+        if (authenticatedBy == null) return false;
+        try {
+            if (!live.loginsAgain.letsIn(authenticatedWith, acceptedUser, flowContext)) return false;
+        } catch (java.util.concurrent.TimeoutException e) {
+            return false;
+        } catch (LoginsAgain.ReplacedException e) {
+            return stillLoggedIn(server.live());
+        }
+        authenticatedBy = authenticator;
+        return true;
     }
 
     /** Asks the authenticator about {@code ex}'s request: null if it may proceed, else the answer. */
     private HttpResponse authenticate(Exchange ex) {
-        AuthResult result = server.proxyAuthenticator.authenticate(ex.request, ex.flow);
-        if (recordAuthentication(result)) {
+        AuthResult result = ex.live.proxyAuthenticator.authenticate(ex.request, ex.flow);
+        if (recordAuthentication(ex.live, result)) {
             authenticatedWith = ex.request.headers().get(HttpHeaderNames.PROXY_AUTHORIZATION);
             return null;
         }
@@ -14634,7 +15009,7 @@ final class ClientConnection implements Runnable {
         authFailed(ex.request);
         HttpResponse challenge = result instanceof AuthResult.Rejected rejected ? rejected.challenge() : null;
         if (challenge == null) {
-            return authenticationRequired();
+            return authenticationRequired(ex.live);
         }
         if (challenge instanceof FullHttpMessage full) {
             challenge.headers().remove(HttpHeaderNames.TRANSFER_ENCODING);
@@ -14644,7 +15019,138 @@ final class ClientConnection implements Runnable {
     }
 
     /** Records the authenticator's decision about the connection's client; returns whether it accepted it. */
-    private boolean recordAuthentication(AuthResult result) {
+    // ---------------------------------------------------------------------------------------
+    // Settings that change while an exchange goes on
+    // ---------------------------------------------------------------------------------------
+
+    /** Has {@code ex} judged again when the settings change, until it is recorded (or its tunnel is over). */
+    private void hold(Exchange ex) {
+        if (ex.held == null) {
+            ex.held = new DefaultHttpProxyServer.Held() {
+                @Override
+                public DefaultHttpProxyServer.Judged judgeAgain(LiveSettings now) {
+                    // (Its response is through, and it holds nothing any more, but a tunnel.)
+                    if (ex.completed && !ex.lasts) return DefaultHttpProxyServer.Judged.GOES_ON;
+                    DefaultHttpProxyServer.Judged judged = judge(now, ex);
+                    if (judged != DefaultHttpProxyServer.Judged.GOES_ON) {
+                        ex.disallowed = true;
+                        end(ex);
+                    }
+                    return judged;
+                }
+
+                @Override
+                public String toString() {
+                    return "a request of client connection " + id;
+                }
+            };
+        }
+        server.held.add(ex.held);
+    }
+
+    /** {@code ex} has been let through to {@code hostAndPort}, at {@code remote} if that is known, by {@code opened} if it is open. */
+    private static void admitted(Exchange ex, String hostAndPort, InetSocketAddress remote, AutoCloseable opened) {
+        ex.admittedAt = remote;
+        ex.admittedTo = hostAndPort;
+        if (opened != null) ex.opened = opened;
+    }
+
+    /**
+     * Whether {@code ex}, which has just been judged for something by its own settings, is not allowed that by
+     * those in use now, if they are others. (Whatever changes after this look finds {@code ex} held.)
+     */
+    private boolean disallowedNow(Exchange ex) {
+        LiveSettings now = server.live();
+        if (now != ex.live && judge(now, ex) != DefaultHttpProxyServer.Judged.GOES_ON) ex.disallowed = true;
+        return ex.disallowed;
+    }
+
+    private void judgedAgain(Exchange ex) throws ClientFailure {
+        if (disallowedNow(ex)) throw disallowed();
+    }
+
+    private static ClientFailure disallowed() {
+        return new ClientFailure(new java.net.SocketException("the settings changed, and do not allow the request any more"));
+    }
+
+    /** Whether {@code now} would let {@code ex}'s client log in as it did, and through to where it is. */
+    private DefaultHttpProxyServer.Judged judge(LiveSettings now, Exchange ex) {
+        org.microproxy.ProxyAuthenticator login = now.proxyAuthenticator;
+        org.microproxy.ProxyAuthenticator by = ex.loginBy != null ? ex.loginBy : ex.live.proxyAuthenticator;
+        try (DecisionLog.Scope judging = server.decisions.enter(ex.flow, now);
+                DestinationGuard.Scope extra = server.destinations.allowance(ex.destinationAllowance)) {
+            // (Asked only of another authenticator than the one that let it in.)
+            if (login != null && login != by && server.relay == null && ex.loginJudged()) {
+                if (!now.loginsAgain.letsIn(ex.loginWith, ex.loggedInAs, ex.flow)) return DefaultHttpProxyServer.Judged.ENDED;
+                ex.loginBy = login;
+            }
+            if (login != null && !permitsSource(login, ex.loggedInAs, ex.flow)) return DefaultHttpProxyServer.Judged.ENDED;
+            if (!tokensHold(now, ex)) return DefaultHttpProxyServer.Judged.ENDED;
+            String to = ex.admittedTo;
+            return to == null || server.relay != null || server.agent != null || server.reverseProxy != null
+                    || server.destinations.admits(to, ex.admittedAt, ProxyUtils.isCONNECT(ex.request) && ex.socks == 0, ex.admittedUdp)
+                    ? DefaultHttpProxyServer.Judged.GOES_ON : DefaultHttpProxyServer.Judged.ENDED;
+        } catch (java.util.concurrent.TimeoutException e) {
+            LOG.log(Level.DEBUG, ex.log + "the new authenticator did not confirm the login in time");
+            return DefaultHttpProxyServer.Judged.UNJUDGED;
+        } catch (LoginsAgain.ReplacedException e) {
+            return judge(server.live(), ex);
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, ex.log + "judging a request by changed settings failed; ending it", e);
+            return DefaultHttpProxyServer.Judged.ENDED;
+        }
+    }
+
+    /**
+     * Whether {@code now}'s routes let {@code ex} in with the tokens it arrived with, as whom they did: asked again if the
+     * rule of its route is another now, or one of the rule's providers is, also under the same name.
+     */
+    private boolean tokensHold(LiveSettings now, Exchange ex) {
+        JwtAuthentication was = ex.live.jwt;
+        if (now.jwt == null || now.jwt == was && now.routes == ex.live.routes) return true;
+        if (ex.implicit || ex.socks != 0 || ProxyUtils.isCONNECT(ex.request)) return true;
+        // (Nobody was asked for a token before: that is none, as for a login.)
+        if (was == null) return false;
+        Exchange.Arrived arrived = ex.arrived;
+        if (arrived == null) return true; // (not let in yet: it is judged again as it holds something)
+        org.microproxy.ReverseRoutes.JwtRule last = ex.jwtRule;
+        if (last != null && !last.equals(arrived.rule()) && !now.jwt.same(last, was)) return false; // (that of a route its filters chose)
+        RouteTable.Arrival arrival = now.routes.arriving(arrived.request(), ex.clientScheme);
+        if (arrival.refused()) return false;
+        if (arrival.route() == null) return true; // (it is on no route any more, and goes on as those of a server that left)
+        org.microproxy.ReverseRoutes.JwtRule rule = RouteTable.rule(arrival.route());
+        if (rule.providers().isEmpty()) return true; // (open to anybody)
+        if (rule.equals(arrived.rule()) && now.jwt.same(rule, was)) return true;
+        JwtAuthentication.Outcome outcome = now.jwt.authorize(rule, ex.tokens, copy(arrived.request()),
+                ex.body != null && ex.body.hasBody(), ex.flow.getClientAddress());
+        return outcome.status() == JwtToken.Status.OK && Objects.equals(id(outcome.identity()), id(arrived.identity()));
+    }
+
+    private static String id(org.microproxy.VerifiedIdentity identity) {
+        return identity == null ? null : identity.id().orElse("");
+    }
+
+    /** Ends {@code ex}, on another thread than its own: the connection to its server, and its client's stream, or connection. */
+    private void end(Exchange ex) {
+        AutoCloseable opened = ex.opened;
+        try {
+            if (opened != null) opened.close();
+        } catch (Exception e) {
+            LOG.log(Level.DEBUG, ex.log + "closing what the settings do not allow any more: " + e);
+        }
+        if (ex.channel.multiplexed()) ex.channel.close();
+        else close();
+    }
+
+    /** Told, with {@link Tls#TEST_HOOKS}, of each step an exchange has just been judged for: its login, its destination, its connection. */
+    static volatile java.util.function.Consumer<String> judged;
+
+    private static void judged(String step) {
+        var hook = judged;
+        if (Tls.TEST_HOOKS && hook != null) hook.accept(step);
+    }
+
+    private boolean recordAuthentication(LiveSettings by, AuthResult result) {
         if (result instanceof AuthResult.Accepted ok) {
             if (accepted && !Objects.equals(acceptedUser, ok.userName())) {
                 // Another user on the same connection: its server connections were routed for the
@@ -14653,6 +15159,7 @@ final class ClientConnection implements Runnable {
             }
             accepted = true;
             acceptedUser = ok.userName();
+            authenticatedBy = by.proxyAuthenticator;
             clientDetails.setUserName(ok.userName());
             flowContext.principal(ok.userName());
             authenticated = true;
@@ -14669,7 +15176,7 @@ final class ClientConnection implements Runnable {
      * authentication state, which concurrent streams would share: null if it may proceed.
      */
     private HttpResponse authenticateStream(Exchange ex) {
-        AuthResult result = server.proxyAuthenticator.authenticate(ex.request, ex.flow);
+        AuthResult result = ex.live.proxyAuthenticator.authenticate(ex.request, ex.flow);
         if (result instanceof AuthResult.Accepted ok) {
             // The stream's own: concurrent streams share the connection's details, which stay
             // no one's, so that the connection's own bytes (and an ended stream's late ones) are
@@ -14685,7 +15192,7 @@ final class ClientConnection implements Runnable {
         authFailed(ex.request);
         HttpResponse challenge = result instanceof AuthResult.Rejected rejected ? rejected.challenge() : null;
         if (challenge == null) {
-            return authenticationRequired();
+            return authenticationRequired(ex.live);
         }
         if (challenge instanceof FullHttpMessage full) {
             challenge.headers().remove(HttpHeaderNames.TRANSFER_ENCODING);
@@ -14790,8 +15297,8 @@ final class ClientConnection implements Runnable {
         return sb.toString();
     }
 
-    private FullHttpResponse authenticationRequired() {
-        String realm = server.proxyAuthenticator.getRealm();
+    private FullHttpResponse authenticationRequired(LiveSettings live) {
+        String realm = live.proxyAuthenticator.getRealm();
         FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1,
                 HttpResponseStatus.PROXY_AUTHENTICATION_REQUIRED,
                 "Proxy Authentication Required\n");

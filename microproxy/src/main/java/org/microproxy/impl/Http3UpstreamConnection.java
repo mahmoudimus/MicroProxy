@@ -82,6 +82,10 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     final String key;
     final String hostAndPort;
     final InetSocketAddress remote;
+    /** The reverse proxy's cluster it was made for; null for none. */
+    final String routed;
+    /** The settings it was made or last looked at under. */
+    volatile LiveSettings judgedBy;
     private final Http3Frames.Origin origin;
     /** The cluster whose stats count the connection and its streams' requests. */
     final ProxyStats.ClusterStats cluster;
@@ -144,6 +148,9 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         this.key = key;
         this.hostAndPort = hostAndPort;
         this.remote = quic.remoteAddress();
+        this.routed = routed;
+        LiveSettings by = server.decisions.live();
+        this.judgedBy = by != null ? by : server.live();
         this.origin = new Http3Frames.Origin(-1, null, hostAndPort);
         this.uploads = new UploadRoom(server.downstreamLimits);
         quic.growSendWindow(Http3Listener.MOST_SENT, uploads);
@@ -440,7 +447,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
                     throw new Unprocessed("GOAWAY from " + hostAndPort);
                 }
                 streams.put(s.id(), stream);
-                if (file != null) file.begin(stream.user = flow.place());
+                if (file != null) stream.user = file.begin(flow.place());
                 if (flow instanceof ClientFlowContext client) uploads.begin(s.id(), client.place());
                 served = true;
                 vainAt = null;

@@ -740,12 +740,20 @@ final class QuicFlows implements AutoCloseable {
         String hostAndPort = destination.toString();
         InetSocketAddress address = null;
         // As the client's own request: its credential's binding and exchange allowance apply to where it is sent.
-        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext());
+        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext(), server.live());
                 DestinationGuard.Scope allowed = server.destinations.allowance(client.quicDestinationAllowance())) {
             address = flow.origin.address(destination);
             server.destinations.verifyDatagrams(address, destination.host());
             Duration timeout = options.transparentPendingTimeout();
-            return client.connectQuic(hello, destination, address, timeout);
+            QuicSession.Upstream upstream = client.connectQuic(hello, destination, address, timeout);
+            if (!client.holdQuic(hostAndPort, address, flow.origin.masque(), () -> {
+                upstream.close();
+                client.close();
+            })) {
+                upstream.close();
+                throw new IOException("the settings changed, and do not allow it any more");
+            }
+            return upstream;
         } catch (IOException | RuntimeException e) {
             LOG.log(Level.DEBUG, () -> flow.log() + "cannot connect to " + hostAndPort + " (" + e + "); dropping");
             FullFlowContext serverFlow = new FullFlowContext(client.connectionFlowContext(), hostAndPort, null, address);
@@ -828,7 +836,7 @@ final class QuicFlows implements AutoCloseable {
         if (byOrigin) return;
         InetSocketAddress remote;
         DatagramChannel channel;
-        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext());
+        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext(), server.live());
                 DestinationGuard.Scope allowed = server.destinations.allowance(client.quicDestinationAllowance())) {
             remote = flow.origin.address(destination);
             server.destinations.verifyDatagrams(remote, destination.host());
@@ -885,6 +893,10 @@ final class QuicFlows implements AutoCloseable {
         if (!started) {
             closeQuietly(channel);
             client.endTransparentQuic(false);
+            return;
+        }
+        if (!client.holdQuic(hostAndPort, remote, flow.origin.masque(), () -> endNow(flow))) {
+            endNow(flow);
             return;
         }
         InetSocketAddress local = null;
@@ -1162,9 +1174,21 @@ final class QuicFlows implements AutoCloseable {
         remove(f);
     }
 
+    /** Ends a relayed flow, if it has not ended. */
+    private void endNow(Flow f) {
+        lock.lock();
+        try {
+            if (isGone(f)) return;
+            endRelay(f);
+        } finally {
+            lock.unlock();
+        }
+        relayEnded(f);
+    }
+
     /** Tells trackers and filters that a relayed flow ended. */
     private void relayEnded(Flow f) {
-        LOG.log(Level.DEBUG, () -> f.log() + "relay idle; closed");
+        LOG.log(Level.DEBUG, () -> f.log() + "relay closed");
         server.trackers.fire(t -> t.serverDisconnected(f.serverFlow, f.serverFlow.getRemoteAddress()));
         f.connection.endTransparentQuic(true);
     }

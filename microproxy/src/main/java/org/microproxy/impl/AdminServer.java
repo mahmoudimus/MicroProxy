@@ -175,6 +175,8 @@ final class AdminServer {
                         + "went (JSON)", GET, (p, m) -> Reply.json(ListenerCertificates.describe(server.sslContextSource))),
                 new Endpoint("/reload_certs", "POST: read the TLS listener's certificate files again now", POST,
                         (p, m) -> reloadCerts()),
+                new Endpoint("/reload_config", "POST: read the file of --config again now, and take what changed: all of it "
+                        + "or nothing (JSON)", POST, (p, m) -> reloadConfig()),
                 new Endpoint("/logging", "the loggers and their levels; POST ?level=<level> sets them all, "
                         + "POST ?<logger>=<level> one", GET_POST, this::logging),
                 new Endpoint("/healthcheck/fail", "POST: fail the health check (/ready and the health-check path "
@@ -554,6 +556,27 @@ final class AdminServer {
         }
     }
 
+    /** How long {@code /reload_config} waits for the reload, which looks names up and checks servers and logins. */
+    private static final long RELOAD_WAIT_SECONDS = 60;
+
+    private Reply reloadConfig() {
+        ConfigReloader reloader = server.configReloader;
+        if (reloader == null) return Reply.text(400, "the proxy was started without --config: there is no file to read again\n");
+        ConfigReloader.Result result;
+        try {
+            result = reloader.request().get(RELOAD_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            return Reply.text(202, "the reload goes on: /config_dump says how it ended\n");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Reply.text(503, "the proxy is stopping\n");
+        } catch (java.util.concurrent.ExecutionException e) {
+            return Reply.text(500, "the reload failed\n");
+        }
+        return new Reply(result.outcome() == ConfigReloader.Outcome.REFUSED ? 409 : 200, JSON,
+                AdminJson.write(ConfigReloader.described(result)), Map.of());
+    }
+
     private Reply healthCheck(boolean fail) {
         server.setHealthCheckFailed(fail);
         return Reply.text(200, "OK\n");
@@ -648,6 +671,7 @@ final class AdminServer {
 
     /** What the proxy does, by Envoy-like feature name. */
     private Map<String, Object> features() {
+        LiveSettings live = server.live();
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("http1", true);
         // Served inside intercepted TLS and on the TLS listener: on by default, it is in use only
@@ -667,12 +691,12 @@ final class AdminServer {
         f.put("reverse_proxy", server.reverseProxy != null && server.relay == null);
         f.put("tls_listener", server.sslContextSource != null);
         f.put("proxy_protocol", server.acceptProxyProtocol || server.sendProxyProtocol);
-        f.put("proxy_authentication", server.proxyAuthenticator != null);
-        f.put("chained_proxies", server.chainProxyManager != null);
+        f.put("proxy_authentication", live.proxyAuthenticator != null);
+        f.put("chained_proxies", live.chainProxyManager != null);
         f.put("shared_pool", server.pool != null);
         f.put("cache", server.config.httpCache != null);
-        f.put("replay", hasFilter(server.filtersSource, "org.microproxy.extras.ServerReplay"));
-        f.put("scripting", hasFilter(server.filtersSource, "org.microproxy.starlark."));
+        f.put("replay", hasFilter(live.filtersSource, "org.microproxy.extras.ServerReplay"));
+        f.put("scripting", hasFilter(live.filtersSource, "org.microproxy.starlark."));
         f.put("dnssec", server.config.serverResolver instanceof DnssecHostResolver);
         f.put("metrics", registry().enabled());
         f.put("tracing", server.tracer != FlowTracer.NOOP);
@@ -771,6 +795,7 @@ final class AdminServer {
 
     /** The clusters with stats (the fixed ones when configured or used), with their stats, health and pool. */
     private List<Map<String, Object>> clusterList() {
+        LiveSettings live = server.live();
         Map<String, Map<String, Object>> statsByCluster = new TreeMap<>();
         for (Metric m : registry().metrics()) {
             String name = m.name();
@@ -789,8 +814,8 @@ final class AdminServer {
         // members: with its stats, under its stats' name, if it has any.)
         Map<String, ClusterBalancer> listed = new java.util.LinkedHashMap<>();
         ClusterDns dns = server.clusterDns;
-        if (server.routes != null) {
-            for (ClusterBalancer b : server.routes.balancers()) {
+        if (live.routes != null) {
+            for (ClusterBalancer b : live.routes.balancers()) {
                 if (b.cluster().healthCheck() != null) listed.put(TagExtractor.sanitize(b.cluster().name()), b);
             }
         }
@@ -802,7 +827,7 @@ final class AdminServer {
             Map<String, Object> stats = statsByCluster.getOrDefault(c.name(), Map.of());
             boolean configured = switch (c.kind()) {
                 case ProxyStats.CACHE -> server.config.httpCache != null;
-                case ProxyStats.REPLAY -> hasFilter(server.filtersSource, "org.microproxy.extras.ServerReplay");
+                case ProxyStats.REPLAY -> hasFilter(live.filtersSource, "org.microproxy.extras.ServerReplay");
                 default -> true;
             };
             if (!configured && stats.values().stream().noneMatch(v -> v instanceof Long l && l != 0)) continue;

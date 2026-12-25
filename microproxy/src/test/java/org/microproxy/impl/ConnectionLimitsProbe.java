@@ -172,4 +172,79 @@ public final class ConnectionLimitsProbe {
     public static int users(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).downstreamLimits.trackedUsers();
     }
+
+    /** What the accounts of {@code proxy}'s clients say that cannot be; null for nothing. */
+    public static String wrong(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).downstreamLimits.wrong();
+    }
+
+    /** Which connection to a server counts for a client of {@code proxy} that has no request on it, while others have; null for none. */
+    public static String wrongShared(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).downstreamLimits.wrongShared();
+    }
+
+    /** Has the open QUIC connections of {@code proxy} be from {@code address}, as no PROXY header can say. */
+    public static void quicFrom(HttpProxyServer proxy, String address) throws java.net.UnknownHostException {
+        java.net.InetAddress a = java.net.InetAddress.getByName(address);
+        for (ClientConnection c : ((DefaultHttpProxyServer) proxy).connections) {
+            if (c.permit() != null) c.permit().client(a, false);
+        }
+    }
+
+    /** How many of its client connections were told to go away. */
+    public static long goingAway(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).connections.stream().filter(ClientConnection::goingAway).count();
+    }
+
+    /** Takes {@code n} places for the client at {@code address}, until it is closed. */
+    public static AutoCloseable places(HttpProxyServer proxy, String address, int n) throws java.net.UnknownHostException {
+        DownstreamConnectionLimits limits = ((DefaultHttpProxyServer) proxy).downstreamLimits;
+        java.util.List<DownstreamConnectionLimits.Permit> taken = new java.util.ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            DownstreamConnectionLimits.Permit p = limits.admit(java.net.InetAddress.getByName(address));
+            if (!p.admitted()) throw new IllegalStateException(p.refusal() + " after " + i);
+            taken.add(p);
+        }
+        return () -> taken.forEach(DownstreamConnectionLimits.Permit::release);
+    }
+
+    /** Tells all of {@code proxy}'s client connections to go away, as a drain does. */
+    public static void drain(HttpProxyServer proxy) {
+        ((DefaultHttpProxyServer) proxy).connections.forEach(ClientConnection::drain);
+    }
+
+    /**
+     * Has {@code act} run once, as a client's QUIC connection is accepted and has no HTTP/3 yet; or, {@code made}, as that is there
+     * and has not opened its control stream.
+     */
+    public static AutoCloseable asHttp3Begins(boolean made, Runnable act) {
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable hook = () -> {
+            if (once.compareAndSet(false, true)) act.run();
+        };
+        if (made) Http3Connection.starts = hook;
+        else ClientConnection.http3Begins = hook;
+        return () -> {
+            Http3Connection.starts = null;
+            ClientConnection.http3Begins = null;
+        };
+    }
+
+    /** Has {@code act} run once, as a tunnel in a stream has its place and does not go along with its connection's yet. */
+    public static AutoCloseable asATunnelIsAdmitted(Runnable act) {
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        DownstreamConnectionLimits.Permit.tunnelAdmitted = () -> {
+            if (once.compareAndSet(false, true)) act.run();
+        };
+        return () -> DownstreamConnectionLimits.Permit.tunnelAdmitted = null;
+    }
+
+    /** Has {@code act} run once, as a place was judged and does not count for whom its address stands for yet. */
+    public static AutoCloseable asAPlaceIsJudged(Runnable act) {
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        DownstreamConnectionLimits.Permit.placeJudged = () -> {
+            if (once.compareAndSet(false, true)) act.run();
+        };
+        return () -> DownstreamConnectionLimits.Permit.placeJudged = null;
+    }
 }

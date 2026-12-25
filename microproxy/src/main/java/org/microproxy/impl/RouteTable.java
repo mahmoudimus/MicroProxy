@@ -122,6 +122,14 @@ final class RouteTable {
 
     /** @param keepHostHeader whether servers get the client's {@code Host}, unless a route says otherwise */
     RouteTable(ReverseRoutes options, ClusterBalancer.Random random, PathNormalizer normalizer, boolean keepHostHeader) {
+        this(options, random, normalizer, keepHostHeader, null);
+    }
+
+    /**
+     * @param before the table in use until now, or null: a cluster that is as it was there keeps its {@link
+     *     ClusterBalancer}, and with it its members, their health and requests, and whoever looks after them
+     */
+    RouteTable(ReverseRoutes options, ClusterBalancer.Random random, PathNormalizer normalizer, boolean keepHostHeader, RouteTable before) {
         this.keepHostHeader = keepHostHeader;
         this.routes = options.routes();
         this.normalizer = normalizer;
@@ -129,11 +137,13 @@ final class RouteTable {
         this.random = random;
         this.ownSettings = routes.stream().anyMatch(r -> r.retryPolicy().isPresent() || r.maxStreamDuration().isPresent());
         Map<UpstreamCluster, ClusterBalancer> balancers = new HashMap<>();
+        if (before != null) before.balancers.forEach(b -> balancers.put(b.cluster(), b));
         boolean paths = false;
         for (Route route : routes) {
             List<ClusterBalancer> to = new ArrayList<>();
             for (WeightedCluster c : route.clusters()) {
-                to.add(balancers.computeIfAbsent(c.cluster(), k -> new ClusterBalancer(k, random)));
+                to.add(balancers.computeIfAbsent(c.cluster(), k -> new ClusterBalancer(k, random,
+                        before == null ? null : before.cluster(k.name()))));
             }
             clusters.add(List.copyOf(to));
             paths |= route.path().isPresent() || route.pathPrefix().isPresent() || route.pathRegex().isPresent()
@@ -155,6 +165,15 @@ final class RouteTable {
      * (requests without a hash) and {@code lb_hash_walked} (requests whose member could not be had).
      */
     void register(org.microproxy.stats.StatsRegistry registry) {
+        register(registry, balancers);
+    }
+
+    /** What {@link #register} registers for a cluster, after its {@code cluster.<name>.}. */
+    static final List<String> METRICS = List.of("ring_hash_lb.size", "ring_hash_lb.min_hashes_per_host",
+            "ring_hash_lb.max_hashes_per_host", "maglev_lb.min_entries_per_host", "maglev_lb.max_entries_per_host",
+            "lb_hash_random", "lb_hash_walked");
+
+    static void register(org.microproxy.stats.StatsRegistry registry, List<ClusterBalancer> balancers) {
         for (ClusterBalancer b : balancers) {
             UpstreamCluster.LoadBalancing lb = b.cluster().loadBalancing();
             if (!lb.hashes()) continue;
@@ -254,6 +273,63 @@ final class RouteTable {
     /** Whether a route is for the host {@code name}, as {@link TunnelRouter#host} gives it. */
     boolean names(String name) {
         return hosts.contains(name);
+    }
+
+    /**
+     * The cluster named as {@code cluster} that the first route here for the same requests as {@code route}, one of a table before
+     * this, leads to: that one itself, if the reload has left it as it is. Null if there is none, or if its servers are spoken to
+     * otherwise.
+     */
+    ClusterBalancer now(Route route, ClusterBalancer cluster) {
+        int i = forTheSame(route);
+        if (i < 0) return null;
+        return clusters.get(i).stream().filter(c -> c.name().equals(cluster.name())
+                && c.cluster().scheme().equals(cluster.cluster().scheme())).findFirst().orElse(null);
+    }
+
+    /**
+     * Whether the first route here for the same requests as {@code route}, one of a table before this, does all the same with them,
+     * but for what members its clusters have. (Else what has been done to a request is for the members there were.)
+     */
+    boolean doesTheSame(Route route) {
+        int i = forTheSame(route);
+        if (i < 0) return false;
+        Route r = routes.get(i);
+        return rewrite(r).equals(rewrite(route)) && r.hostRewriteLiteral().equals(route.hostRewriteLiteral())
+                && r.autoHostRewrite().equals(route.autoHostRewrite()) && rule(r).equals(rule(route))
+                && r.requestHeadersToRemove().equals(route.requestHeadersToRemove())
+                && r.requestHeadersToAdd().equals(route.requestHeadersToAdd())
+                && r.responseHeadersToRemove().equals(route.responseHeadersToRemove())
+                && r.responseHeadersToAdd().equals(route.responseHeadersToAdd()) && r.hashPolicies().equals(route.hashPolicies())
+                && r.retryPolicy().equals(route.retryPolicy()) && r.maxStreamDuration().equals(route.maxStreamDuration())
+                && leadsTo(r).equals(leadsTo(route));
+    }
+
+    private static List<Object> leadsTo(Route route) {
+        return route.clusters().stream().<Object>map(c -> List.of(c.cluster().name(), c.weight(), c.cluster().scheme(),
+                c.cluster().loadBalancing(), c.cluster().connectTimeout())).toList();
+    }
+
+    /** The first route here for the same requests as {@code route}, whatever it does with them; -1 for none. */
+    private int forTheSame(Route route) {
+        for (int i = 0; i < routes.size(); i++) if (sameRequests(routes.get(i), route)) return i;
+        return -1;
+    }
+
+    /** Whether {@code a} and {@code b} are for the same requests, whatever they do with them. */
+    private static boolean sameRequests(Route a, Route b) {
+        return a.scheme().equals(b.scheme()) && a.host().equals(b.host()) && a.path().equals(b.path())
+                && a.pathPrefix().equals(b.pathPrefix()) && a.headers().equals(b.headers())
+                && text(a.pathRegex().orElse(null)).equals(text(b.pathRegex().orElse(null)));
+    }
+
+    /** What {@code route} makes of a path: an expression counts by its text. */
+    private static List<String> rewrite(Route route) {
+        return route.pathRewrite().map(r -> java.util.Arrays.asList(r.prefix(), text(r.regex()), r.substitution())).orElse(List.of());
+    }
+
+    private static String text(Pattern regex) {
+        return regex == null ? "" : regex.flags() + " " + regex.pattern();
     }
 
     /** The cluster named {@code name}; null for none. */

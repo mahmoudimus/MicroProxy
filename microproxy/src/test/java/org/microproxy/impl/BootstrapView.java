@@ -315,6 +315,12 @@ public record BootstrapView(
         return List.of(b.upstreamMaxRequestsPerConnection, b.upstreamMaxConnectionDuration, b.upstreamDrainTimeout);
     }
 
+    /** How a reload checks logins as configured: {most at a time, longest in all}. */
+    public static List<Object> reloadLogins(HttpProxyServerBootstrap bootstrap) {
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) bootstrap;
+        return List.of(b.reloadMaxLoginChecks, b.reloadLoginTimeout);
+    }
+
     /** The HTTP/3 options as configured. */
     public static org.microproxy.Http3Options http3Options(HttpProxyServerBootstrap bootstrap) {
         return ((DefaultHttpProxyServerBootstrap) bootstrap).http3Options;
@@ -352,7 +358,7 @@ public record BootstrapView(
 
     /** The filters a running server runs: its filters sources, then the request mirror, then the cache. */
     public static HttpFiltersSource serverFilters(HttpProxyServer server) {
-        return ((DefaultHttpProxyServer) server).filtersSource;
+        return ((DefaultHttpProxyServer) server).live().filtersSource;
     }
 
     /** The settings a running server was started with. */

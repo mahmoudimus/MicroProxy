@@ -191,6 +191,10 @@ class ServerConnection {
      * Null for any other connection.
      */
     volatile java.util.function.Predicate<String> stillMember;
+    /** The settings the connection was made or last looked at under; null where they do not matter. */
+    volatile LiveSettings judgedBy;
+    /** Whether it may serve requests under the settings in use ({@link DefaultHttpProxyServer#keeps}); null where that does not matter. */
+    volatile java.util.function.Predicate<ServerConnection> stillAllowed;
 
     /** The upstream limits retired the connection: it is closed, never reused ({@link #retireIfDue}). */
     private final AtomicBoolean retired = new AtomicBoolean();
@@ -386,8 +390,18 @@ class ServerConnection {
 
     /** Nothing of the request was written to the connection, so it may go on another, whatever its method. */
     static final class NotSent extends IOException {
+        /** The server has left its cluster: nothing is wrong with the connection. */
+        final boolean left;
+
         NotSent(String message, IOException cause) {
             super(message, cause);
+            this.left = false;
+        }
+
+        /** For {@code hostAndPort}, which a reload took out of the clusters. */
+        NotSent(String hostAndPort) {
+            super(hostAndPort + " has left its cluster");
+            this.left = true;
         }
     }
 
@@ -1009,6 +1023,11 @@ class ServerConnection {
         java.util.function.Predicate<String> member = stillMember;
         if (member != null && !member.test(hostAndPort)) {
             // (Its member left every cluster: see ClientConnection#leftClusters.)
+            retired.set(true);
+            return true;
+        }
+        java.util.function.Predicate<ServerConnection> allowed = stillAllowed;
+        if (allowed != null && !allowed.test(this)) {
             retired.set(true);
             return true;
         }

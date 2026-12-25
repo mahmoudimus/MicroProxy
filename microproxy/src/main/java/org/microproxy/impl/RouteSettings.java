@@ -77,7 +77,7 @@ public final class RouteSettings {
      * The properties of a file, which refuses a second value for one cluster or route: {@link
      * Properties} would keep the last, and so lose a route without a word.
      */
-    static final class FileProperties extends Properties {
+    public static final class FileProperties extends Properties {
         @Override
         public synchronized Object put(Object key, Object value) {
             if (containsKey(key) && (key.toString().startsWith(CLUSTER_KEY) || key.toString().startsWith(ROUTE_KEY)

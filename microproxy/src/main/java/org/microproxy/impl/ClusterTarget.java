@@ -14,7 +14,7 @@ import org.microproxy.ReverseProxyMode;
  */
 final class ClusterTarget implements AutoCloseable {
 
-    private final ClusterBalancer cluster;
+    private ClusterBalancer cluster;
     private final DestinationGuard destinations;
     /** The request's hash, for a cluster that balances by hash. */
     private final RequestHash hash;
@@ -35,6 +35,19 @@ final class ClusterTarget implements AutoCloseable {
 
     ClusterBalancer cluster() {
         return cluster;
+    }
+
+    /** Opens a scope of the settings that have {@link #cluster}, if a reload has it instead of the one before; null for the request's own. */
+    private java.util.function.Supplier<DecisionLog.Scope> by;
+    private DecisionLog.Scope judgedBy = () -> { };
+
+    /**
+     * The next member is one of {@code cluster}'s, which other settings have than the request goes by. While it is the target,
+     * destinations are judged by those, as they are what says that it is the operator's own.
+     */
+    void follow(ClusterBalancer cluster, java.util.function.Supplier<DecisionLog.Scope> by) {
+        this.cluster = cluster;
+        this.by = by;
     }
 
     /** The member picked last: where its connection goes. */
@@ -71,6 +84,7 @@ final class ClusterTarget implements AutoCloseable {
         ClusterBalancer.Member member = lease.member();
         tried.add(member.key());
         // (An address a name was looked up to is the operator's destination as that name's: see DestinationGuard#member.)
+        if (by != null) judgedBy = by.get();
         scope = member.name() == null ? destinations.operator(member.mode().host(), member.mode().port())
                 : destinations.member(member.name(), member.mode().host(), member.mode().port());
         return true;
@@ -80,6 +94,8 @@ final class ClusterTarget implements AutoCloseable {
     public void close() {
         scope.close();
         scope = DestinationGuard.Scope.NONE;
+        judgedBy.close();
+        judgedBy = () -> { };
         if (lease != null) lease.close();
     }
 }

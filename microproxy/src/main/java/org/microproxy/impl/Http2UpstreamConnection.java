@@ -259,7 +259,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         /** Signalled when a response head, data, trailers or a reset arrive. */
         final Condition changed = stateLock.newCondition();
         /** Whose request it is ({@link DownstreamConnectionLimits.Server#begin}); null for nobody's. */
-        DownstreamConnectionLimits.Permit user;
+        DownstreamConnectionLimits.Server.Using user;
         final boolean headRequest;
         final String logPrefix;
         /** The exchange's server side, for the bytes trackers count. */
@@ -384,7 +384,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         // (A tunnel on another HTTP/2 connection's stream is no connection of the cluster's: that one is.)
         if (!carrier.overHttp2Stream()) carrier.cluster.cxHttp2.inc();
         this.maxHeaderListSize = options.maxHeaderListSize() > 0 ? options.maxHeaderListSize()
-                : clamped(server.limits.maxHeadSize());
+                : clamped(server.live().limits.maxHeadSize());
         // (Last, once nothing here can fail: its carrier is told disconnected once the connection's last
         // bytes are reported, by start or the reading thread; see closeTracked.)
         carrier.disconnectsLater = true;
@@ -1239,7 +1239,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 reserved++;
                 lastActiveNanos = System.nanoTime();
                 s = new StreamState(headRequest, logPrefix, flowContext);
-                if (file != null && flowContext.getClientContext() instanceof ClientFlowContext of) file.begin(s.user = of.place());
+                if (file != null && flowContext.getClientContext() instanceof ClientFlowContext of) s.user = file.begin(of.place());
                 if (limits.exhausted(++streamsTaken) && !tunnel) {
                     retiring = retired = UpstreamConnectionLimits.Reason.MAX_REQUESTS;
                 }

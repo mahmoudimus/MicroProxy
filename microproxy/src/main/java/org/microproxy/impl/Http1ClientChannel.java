@@ -170,7 +170,7 @@ final class Http1ClientChannel implements ClientChannel {
     private boolean trailersAccepted;
     /**
      * A request arrived with both {@code Transfer-Encoding} and {@code Content-Length} ({@link
-     * DefaultHttpProxyServer#allowChunkedLength}): the connection closes after its response.
+     * EffectivePolicy#allowChunkedLength}): the connection closes after its response.
      */
     private boolean closeAfterResponse;
     /** When the first record of the request {@link #awaitRequest} waits for began, over TLS; 0 if not known. */
@@ -569,9 +569,10 @@ final class Http1ClientChannel implements ClientChannel {
         requestVersion = request.protocolVersion();
         HttpHeaders headers = request.headers();
         trailersAccepted = acceptsTrailers(headers);
-        boolean chunkedLength = server.allowChunkedLength && headers.contains(HttpHeaderNames.TRANSFER_ENCODING)
+        boolean allowed = server.policy(1).allowChunkedLength();
+        boolean chunkedLength = allowed && headers.contains(HttpHeaderNames.TRANSFER_ENCODING)
                 && headers.contains(HttpHeaderNames.CONTENT_LENGTH);
-        Framing framing = Framing.forRequest(request, server.allowChunkedLength);
+        Framing framing = Framing.forRequest(request, allowed);
         if (chunkedLength) {
             // Accepted as RFC 9112 section 6.1 allows, its Content-Length gone: the connection
             // closes after the response, whatever the client asked, so that bytes another hop may

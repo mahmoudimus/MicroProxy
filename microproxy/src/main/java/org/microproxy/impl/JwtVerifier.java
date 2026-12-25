@@ -155,6 +155,14 @@ final class JwtVerifier implements AutoCloseable {
         }
     }
 
+    /** As {@link #close}, but waits for no fetch. */
+    void end() {
+        keys.stop();
+        synchronized (known) {
+            known.clear();
+        }
+    }
+
     @Override
     public void close() {
         keys.close();
