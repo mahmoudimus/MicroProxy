@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -226,7 +227,10 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
 
     /** Tells {@code others} of a QUIC server's connections, and gives their handshakes the time that TLS over TCP has. */
     static QuicConnection.Observer deadline(DefaultHttpProxyServer server, List<QuicConnection.Observer> others) {
-        Duration limit = server.tlsHandshakeTimeout;
+        return deadline(server.tlsHandshakeTimeout, Http2Endpoint.TIMERS, others);
+    }
+
+    static QuicConnection.Observer deadline(Duration limit, ScheduledExecutorService timers, List<QuicConnection.Observer> others) {
         return new QuicConnection.Observer() {
             private final ConcurrentHashMap<QuicConnection, ScheduledFuture<?>> deadlines = new ConcurrentHashMap<>();
 
@@ -234,10 +238,11 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
             public void opened(QuicConnection c) {
                 for (QuicConnection.Observer o : others) o.opened(c);
                 if (limit.isZero()) return;
-                // (A connection tells of itself on one thread, in order: its end cannot come before this.)
-                deadlines.put(c, Http2Endpoint.TIMERS.schedule(() -> {
+                // (A connection tells of itself on one thread, in order: its end, which takes this away, cannot come before. The time
+                // may be up before it is noted here, so that it asks the connection and not this.)
+                deadlines.put(c, timers.schedule(() -> {
                     // (Not on the timers' thread: each of these takes the connection's lock.)
-                    if (deadlines.remove(c) != null) Thread.ofVirtual().start(() -> {
+                    Thread.ofVirtual().start(() -> {
                         if (!c.isHandshakeComplete()) c.close(0x0100, "handshake timeout");
                     });
                 }, limit.toNanos(), TimeUnit.NANOSECONDS));

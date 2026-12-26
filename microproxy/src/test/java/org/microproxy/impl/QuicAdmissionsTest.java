@@ -6,7 +6,9 @@ import static org.microproxy.TestSupport.eventually;
 
 import com.sun.net.httpserver.HttpServer;
 import io.github.mahmoudimus.quic.QuicClient;
+import io.github.mahmoudimus.quic.QuicConnection;
 import io.github.mahmoudimus.quic.connection.ClientConfig;
+import io.github.mahmoudimus.quic.connection.ConnectionError;
 import io.github.mahmoudimus.quic.tls.TlsConfig;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -15,6 +17,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
@@ -114,6 +118,31 @@ class QuicAdmissionsTest {
         eventually("a connection", () -> stat("quic.downstream.connections_total") == 1);
         eventually("which ends", () -> stat("quic.downstream.connections_active") == 0);
         eventually("and its place", () -> proxy.downstreamLimits.current() == 0);
+    }
+
+    /** The time may be up before whoever set it has noted that: the handshake ends all the same, and not with the idle timeout. */
+    @Test
+    void aDeadlineThatIsUpBeforeItIsNotedCounts() throws Exception {
+        start(b -> b.withTlsHandshakeTimeout(Duration.ZERO));
+        try (ScheduledThreadPoolExecutor atOnce = new ScheduledThreadPoolExecutor(1) {
+            @Override
+            public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+                command.run();
+                return super.schedule(() -> { }, 0, unit);
+            }
+        }) {
+            java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
+            proxy.http3Listener().quic.observe(QuicAdmissions.deadline(Duration.ofSeconds(1), atOnce, List.of(
+                    proxy.http3Listener().admissions, new QuicConnection.Observer() {
+                        @Override
+                        public void closed(QuicConnection c, QuicConnection.Stats stats, ConnectionError reason, boolean completed) {
+                            closed.countDown();
+                        }
+                    })));
+            send(socket(), initials(1).getFirst());
+            assertTrue(closed.await(20, TimeUnit.SECONDS), "the connection ends");
+            eventually("and its place", () -> proxy.downstreamLimits.current() == 0 && proxy.http3Listener().admissions.pending() == 0);
+        }
     }
 
     @Test
