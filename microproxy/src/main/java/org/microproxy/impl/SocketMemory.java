@@ -27,10 +27,10 @@ record SocketMemory(long limit, long receive, long send) {
     /** What {@link #advice} says to set both to. */
     static final int ADVISED = 256 * 1024;
     /**
-     * Beside the heap: the JVM's own memory, measured at 80 to 95 MB with a heap of up to 600 MB, and the image's
-     * health check, a JVM of 40 MB for a moment.
+     * Beside the heap: the JVM's own memory, measured at 80 to 95 MB with a heap of up to 600 MB, and at 135 with TLS and
+     * HTTP/3; and the image's health check, a JVM of 40 MB for a moment.
      */
-    private static final long BESIDE = 150 * MB;
+    private static final long BESIDE = 180 * MB;
     /** With a larger heap than this the JVM takes another collector, which keeps books on it: 1/16 of it at most. */
     private static final long SMALL_HEAP = 768 * MB;
     /** With room for no more pairs than this it is memory that is missing, or smaller buffers. */
