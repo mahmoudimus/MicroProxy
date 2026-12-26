@@ -56,6 +56,16 @@ final class ConnectionLifetimes {
         }
     }
 
+    /** {@return the tasks that are planned} For tests. */
+    int scheduled() {
+        lock.lock();
+        try {
+            return timer == null ? 0 : timer.getQueue().size();
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** Stops the scheduler: its timers are cancelled, and no more are made. */
     void close() {
         lock.lock();

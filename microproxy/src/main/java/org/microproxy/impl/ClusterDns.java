@@ -20,7 +20,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
@@ -260,7 +259,7 @@ final class ClusterDns implements AutoCloseable {
     private volatile java.util.function.Consumer<ClusterBalancer> listener = b -> { };
     /** Taken by the lookups only, never by a request: one change of members is made at a time. */
     private final ReentrantLock changes = new ReentrantLock();
-    private final ScheduledExecutorService timer;
+    private final ScheduledThreadPoolExecutor timer;
     private final ExecutorService lookups;
     private volatile boolean closed;
 
@@ -401,9 +400,9 @@ final class ClusterDns implements AutoCloseable {
         }
     }
 
-    /** {@return the lookups scheduled and not yet due (for tests)} */
+    /** {@return the lookups scheduled and not yet due, with any that were cancelled and are kept (for tests)} */
     int scheduled() {
-        return (int) ((ScheduledThreadPoolExecutor) timer).getQueue().stream().filter(f -> !((ScheduledFuture<?>) f).isCancelled()).count();
+        return timer.getQueue().size();
     }
 
     private ClusterDns(List<Target> targets, Collection<ClusterBalancer> all, Lookup lookup, Admission admission,
@@ -415,6 +414,8 @@ final class ClusterDns implements AutoCloseable {
         this.retirer = retirer;
         AtomicInteger n = new AtomicInteger();
         this.timer = new ScheduledThreadPoolExecutor(1, r -> daemon(r, "cluster-dns-timer"));
+        // (Else the lookup of a cluster that is gone keeps all of that until it would have been due.)
+        timer.setRemoveOnCancelPolicy(true);
         int threads = Math.max(1, Math.min(targets.size(), MAX_LOOKUP_THREADS));
         this.lookups = new ThreadPoolExecutor(threads, threads, 0, TimeUnit.NANOSECONDS, new LinkedBlockingQueue<>(),
                 r -> daemon(r, "cluster-dns-" + n.incrementAndGet()));

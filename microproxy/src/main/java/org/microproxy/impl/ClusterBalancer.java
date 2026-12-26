@@ -96,8 +96,8 @@ final class ClusterBalancer {
         /** Why its last check failed; null if it passed. */
         volatile String lastFailure;
         /** Failed checks in a row while healthy, passed ones while not: the check in progress's alone. */
-        int failures;
-        int passes;
+        volatile int failures;
+        volatile int passes;
         /** A check is in progress. */
         final AtomicBoolean checking = new AtomicBoolean();
         /** Its checks have been started. */
@@ -108,8 +108,38 @@ final class ClusterBalancer {
         volatile boolean retired;
         /** The thread of its check in progress (or waiting for room), interrupted when it is retired; null for none. */
         volatile Thread thread;
+        /**
+         * Held while its next check is planned, or taken away as its member or its cluster goes: so that each check in the timer is
+         * {@link #next}, or is none of a member's. And while a verdict is given on it, or it is handed on ({@link #handOn}): the
+         * next cluster knows a verdict, or it is none.
+         */
+        final ReentrantLock planning = new ReentrantLock();
         /** Its next check, cancelled when it is retired; null before the first is scheduled. */
         volatile java.util.concurrent.ScheduledFuture<?> next;
+
+        /**
+         * {@return one that begins as this is now, for a cluster that takes the member over} Nothing is planned for it yet; it has
+         * had its first check if there is a verdict. No more verdicts are given on this one.
+         */
+        Health handOn() {
+            Health h = new Health();
+            planning.lock();
+            try {
+                retired = true;
+                h.healthy = healthy;
+                h.pending = pending;
+                h.lastFailure = lastFailure;
+                h.failures = failures;
+                h.passes = passes;
+            } finally {
+                planning.unlock();
+            }
+            if (!h.pending) {
+                h.scheduled.set(true);
+                h.firstDone.countDown();
+            }
+            return h;
+        }
 
         /**
          * Envoy's {@code health_flags} for it: {@code healthy}, {@code /failed_active_hc}, with
@@ -133,6 +163,16 @@ final class ClusterBalancer {
         final int[] weights;
         /** Null unless the cluster balances by hash and has members. */
         final HashTable table;
+
+        /** The same members, who have another health each: all that goes by who they are stays. */
+        Members(Members as, List<Member> list) {
+            this.list = List.copyOf(list);
+            this.keys = as.keys;
+            this.keySet = as.keySet;
+            this.credit = as.credit;
+            this.weights = as.weights;
+            this.table = as.table;
+        }
 
         Members(List<Member> list, UpstreamCluster cluster) {
             this.list = List.copyOf(list);
@@ -359,6 +399,32 @@ final class ClusterBalancer {
             }
             members = new Members(keeping(next, now.list), cluster);
             return true;
+        } finally {
+            changing.unlock();
+        }
+    }
+
+    /**
+     * Has each member whose health is not one of {@code own} begin with a copy of that ({@link Health#handOn}): the cluster before
+     * this one may have the member still, be told that it left, or have a check of it in progress, and none of that is about this
+     * one's.
+     *
+     * @return those that have another now
+     */
+    List<Member> ownHealths(Predicate<Health> own) {
+        changing.lock();
+        try {
+            List<Member> list = new ArrayList<>(members.list.size());
+            List<Member> made = new ArrayList<>();
+            for (Member m : members.list) {
+                if (m.health() != null && !own.test(m.health())) {
+                    m = new Member(m.mode(), m.name(), m.weight(), m.active(), m.health().handOn());
+                    made.add(m);
+                }
+                list.add(m);
+            }
+            if (!made.isEmpty()) members = new Members(members, list);
+            return made;
         } finally {
             changing.unlock();
         }

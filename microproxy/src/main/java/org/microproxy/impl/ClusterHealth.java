@@ -206,17 +206,12 @@ final class ClusterHealth implements AutoCloseable {
         gone.removeAll(next.targets());
         targets = next.targets();
         for (Target t : next.made()) {
-            // Members that stay, with the health they had: this one's to check now.
-            for (ClusterBalancer.Member m : t.balancer.members()) {
-                ClusterBalancer.Health h = m.health();
-                for (Target before : gone) {
-                    if (!before.known.remove(h)) continue;
-                    ScheduledFuture<?> due = h.next;
-                    t.known.add(h);
-                    before.over = true;
-                    if (due != null) due.cancel(false);
-                    schedule(t, m, ThreadLocalRandom.current().nextLong(t.check.interval().toNanos()));
-                }
+            // Members that stay, as healthy as they were: this one's to check now.
+            for (ClusterBalancer.Member m : t.balancer.ownHealths(t.known::contains)) {
+                // (One without a verdict yet as any that is new: it waits for room, and not for the next interval.)
+                if (firstCheck(t, m) != null) continue;
+                t.known.add(m.health());
+                schedule(t, m, ThreadLocalRandom.current().nextLong(t.check.interval().toNanos()));
             }
         }
         for (Target t : gone) end(t);
@@ -398,10 +393,14 @@ final class ClusterHealth implements AutoCloseable {
     /** Ends {@code h}'s checks: its member left. */
     private static void retire(Target t, ClusterBalancer.Health h) {
         // (Retired first: a check that starts after it sees it, and one that started before is found here.)
-        h.retired = true;
+        h.planning.lock();
+        try {
+            h.retired = true;
+            if (h.next != null) h.next.cancel(false);
+        } finally {
+            h.planning.unlock();
+        }
         t.known.remove(h);
-        ScheduledFuture<?> next = h.next;
-        if (next != null) next.cancel(false);
         Thread thread = h.thread;
         if (thread != null) thread.interrupt();
         // (The first round waits for it no more, even while a check that does not stop for the
@@ -464,16 +463,24 @@ final class ClusterHealth implements AutoCloseable {
         return done;
     }
 
+    /** Run, with {@link Tls#TEST_HOOKS}, as a member's next check is in the timer, and nobody else knows of it yet. */
+    static volatile Runnable planned;
+
     private void schedule(Target t, ClusterBalancer.Member m, long delayNanos) {
         ClusterBalancer.Health h = m.health();
-        if (closed || h.retired || t.over) return;
+        h.planning.lock();
         try {
+            if (closed || h.retired || t.over) return;
             ScheduledFuture<?> next = timer.schedule(() -> fire(t, m), delayNanos, TimeUnit.NANOSECONDS);
+            Runnable hook = planned;
+            if (Tls.TEST_HOOKS && hook != null) hook.run();
             h.next = next;
-            // (Retired meanwhile: retire() may have cancelled the one before.)
-            if (h.retired || t.over) next.cancel(false);
+            // (Its cluster is gone meanwhile, which did not know of this member yet.)
+            if (t.over) next.cancel(false);
         } catch (RejectedExecutionException e) {
             // stopping
+        } finally {
+            h.planning.unlock();
         }
     }
 
@@ -533,6 +540,11 @@ final class ClusterHealth implements AutoCloseable {
      * @return whether the check passed
      */
     boolean check(Target t, ClusterBalancer.Member m) {
+        return check(t, m, 2);
+    }
+
+    /** @param again how often more it is checked if its address is another name's by the time of the verdict */
+    private boolean check(Target t, ClusterBalancer.Member m, int again) {
         ClusterBalancer.Health h = m.health();
         Thread self = Thread.currentThread();
         if (self.isVirtual()) running.add(self);
@@ -590,11 +602,28 @@ final class ClusterHealth implements AutoCloseable {
         }
         // (Stopping, or the member left meanwhile, which may have interrupted the check: nothing counts.)
         if (closed || h.retired) return failure == null;
-        if (failure == null) passed(t, m, h);
-        else failed(t, m, h, failure, network);
-        return failure == null;
+        // (The verdict is on the member as it was asked: by that name, which tells the server and its certificate.)
+        ClusterBalancer.Member asked = m;
+        String failed = failure;
+        boolean late = network;
+        boolean[] counts = new boolean[1];
+        t.balancer.whileMember(h, now -> {
+            if (!now.mode().equals(asked.mode()) || !java.util.Objects.equals(now.name(), asked.name())) return;
+            counts[0] = true;
+            h.planning.lock();
+            try {
+                // (Another cluster has it by now, with what was known: nothing counts, as above.)
+                if (h.retired) return;
+                if (failed == null) passed(t, asked, h);
+                else failed(t, asked, h, failed, late);
+            } finally {
+                h.planning.unlock();
+            }
+        });
+        return counts[0] || again == 0 ? failure == null : check(t, m, again - 1);
     }
 
+    /** Holds the cluster's members as they are ({@link ClusterBalancer#whileMember}), and {@code h}, as {@link #failed} does. */
     private void passed(Target t, ClusterBalancer.Member m, ClusterBalancer.Health h) {
         t.successes.incrementAndGet();
         h.failures = 0;
@@ -610,9 +639,9 @@ final class ClusterHealth implements AutoCloseable {
         }
         h.pending = false;
         if (t.check.uneject()) {
-            // (Only while the health is a member's, and its address that member's: one that left, and
-            // another member since at its address, keeps its ejection.)
-            t.balancer.whileMember(h, now -> uneject.uneject(now.key()));
+            // (The health is a member's still, and its address that member's: one that left, and another member since at its
+            // address, keeps its ejection.)
+            uneject.uneject(m.key());
         }
     }
 

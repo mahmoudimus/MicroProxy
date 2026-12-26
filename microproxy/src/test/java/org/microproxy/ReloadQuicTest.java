@@ -41,6 +41,8 @@ class ReloadQuicTest {
         origin = new H3TestOrigin(ORIGIN_CA);
         HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).withTransparent(true).withTransparentTlsPort(origin.port())
                 .withTransparentQuicPort(0).withServerResolver(TransparentQuicTest.TEST_HOSTS).withHttp3Upstream(true)
+                // (A second, unless told, after which it goes over TCP.)
+                .withHttp3Options(Http3Options.builder().upstreamHandshakeTimeout(java.time.Duration.ofSeconds(30)).build())
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(PROXY_CA, ORIGIN_CA.clientContext())).plusActivityTracker(flows);
         if (flow == Flow.RELAYED) b.withIgnoreHosts("^origin\\.test:");
         if (flow == Flow.STREAMS) b.withQuicHosts("^origin\\.test");

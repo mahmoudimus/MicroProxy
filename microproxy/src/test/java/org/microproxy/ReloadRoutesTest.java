@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.impl.ClusterDnsProbe;
+import org.microproxy.impl.ClusterHealthProbe;
 import org.microproxy.impl.ReloadProbe;
 
 /** Routes and clusters that change while the proxy runs: what stays keeps its state, and what leaves ends. */
@@ -187,29 +188,19 @@ class ReloadRoutesTest {
                     sent.incrementAndGet();
                     if (meanwhile == Meanwhile.A_RETRY) change.run();
                     TestSupport.write(s.getOutputStream(), "HTTP/1.1 " + (retried ? 503 : 200) + " x\r\nContent-Length: 1\r\n\r\na");
-                    if (meanwhile != Meanwhile.BEFORE_ITS_RETRY) continue;
-                    try {
-                        // (It is to go again after two seconds.)
-                        Thread.sleep(500);
-                    } catch (InterruptedException e) {
-                        return;
-                    }
-                    change.run();
                 }
             } finally {
                 connected.decrementAndGet();
             }
         });
         closing.add(server);
-        // (Nobody listens where it is to fail.)
-        if (meanwhile == Meanwhile.ITS_CONNECTION_FAILS) server.close();
-        leaves.set("http://127.0.0.1:" + server.port());
+        leaves.set("http://127.0.0.1:" + (meanwhile == Meanwhile.ITS_CONNECTION_FAILS ? TestSupport.refusingPort(closing) : server.port()));
         RecordedFlows flows = new RecordedFlows();
         start(x -> {
             x.plusActivityTracker(flows);
             if (retried) {
                 x.withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.FIVE_XX).numRetries(1)
-                        .backoff(RetryBackoff.fixed(java.time.Duration.ofMillis(meanwhile == Meanwhile.A_RETRY ? 1 : 2000))).build());
+                        .backoff(RetryBackoff.fixed(java.time.Duration.ofMillis(1))).build());
                 return;
             }
             x.withFiltersSource((request, flow) -> new HttpFiltersAdapter(request, flow) {
@@ -231,6 +222,8 @@ class ReloadRoutesTest {
                 }
             });
         }, "/x web=" + leaves.get(), "/ web=" + leaves.get());
+        // (Its time before it goes again is as long as this takes.)
+        if (meanwhile == Meanwhile.BEFORE_ITS_RETRY) org.microproxy.impl.BackoffProbe.sleeper(proxy, nanos -> change.run());
         String got;
         try (Socket client = RawProxyClient.open(proxy.getListenAddress())) {
             String request = "GET / HTTP/1.1\r\nHost: client.test\r\n\r\n";
@@ -517,28 +510,36 @@ class ReloadRoutesTest {
         Origin b = new Origin("b");
         Origin c = new Origin("c");
         b.health = 503;
-        String check = " health_check:type=http,path=/healthz,interval_ms=200,timeout_ms=200,unhealthy_threshold=1,healthy_threshold=1"
-                + " healthy_panic_threshold:0";
+        // (Checked as a server comes, and then as the test says: no answer has to be there in time.)
+        String check = " health_check:type=http,path=/healthz,interval_ms=600000,timeout_ms=600000,healthy_threshold=1 healthy_panic_threshold:0";
         start(x -> { }, "/ web=" + a.at() + check);
         assertEquals("200 a", get("/"));
         reload("/ web=" + a.at() + ", " + b.key() + check);
         for (int i = 0; i < 6; i++) assertEquals("200 a", get("/"));
         assertTrue(b.checks.get() > 0);
         b.health = 200;
-        TestSupport.eventually("b used once it is healthy", () -> {
-            try {
-                return get("/").equals("200 b");
-            } catch (IOException e) {
-                return false;
-            }
-        });
+        ClusterHealthProbe.checkAll(proxy, "web");
+        java.util.Set<String> answers = new java.util.TreeSet<>();
+        for (int i = 0; i < 6; i++) answers.add(get("/"));
+        assertEquals(java.util.Set.of("200 a", "200 b"), answers);
         reload("/ web=" + c.at() + check);
         assertEquals("200 c", get("/"));
-        TestSupport.eventually("only c is checked", () -> ReloadProbe.checksScheduled(proxy) == 1);
-        int checked = a.checks.get() + b.checks.get();
-        int cs = c.checks.get();
-        TestSupport.eventually("c goes on being checked", () -> c.checks.get() > cs + 3);
-        assertTrue(a.checks.get() + b.checks.get() <= checked + 1, "still checked");
+        assertEquals(1, ReloadProbe.checksScheduled(proxy), "only c is checked");
+    }
+
+    /** The servers of a cluster are checked again and again, by themselves, and those that are gone are not. */
+    @Test
+    void onlyTheServersThereAreAreChecked() throws Exception {
+        Origin a = new Origin("a");
+        Origin b = new Origin("b");
+        String check = " health_check:type=http,path=/healthz,interval_ms=100,timeout_ms=100";
+        start(x -> { }, "/ web=" + a.at() + check);
+        TestSupport.eventually("a is checked", () -> a.checks.get() > 3);
+        reload("/ web=" + b.at() + check);
+        int checked = a.checks.get();
+        TestSupport.eventually("b is checked", () -> b.checks.get() > 5);
+        // (One may have been on its way.)
+        assertTrue(a.checks.get() <= checked + 1, "still checked");
     }
 
     /** Taken into use as at a start, as a check may be wrong, but named, in the answer and in the log: a port may be. */
@@ -547,7 +548,7 @@ class ReloadRoutesTest {
         Origin a = new Origin("a");
         Origin b = new Origin("b");
         b.health = 503;
-        String check = " health_check:type=http,path=/healthz,interval_ms=60000,timeout_ms=1000";
+        String check = " health_check:type=http,path=/healthz,interval_ms=600000,timeout_ms=600000";
         start(x -> { }, "/ web=" + a.at() + check);
         try (LogLines log = new LogLines("org.microproxy.impl.DefaultHttpProxyServer")) {
             HttpProxyServer.Reloaded reloaded = reload("/ web=" + b.at() + check, "/a fine=" + a.at() + check);
@@ -651,7 +652,7 @@ class ReloadRoutesTest {
         Origin a = new Origin("a");
         Origin b = new Origin("b");
         names.put("web.test", List.of(InetAddress.getLoopbackAddress()));
-        String check = " health_check:type=http,path=/healthz,interval_ms=60000,timeout_ms=1000";
+        String check = " health_check:type=http,path=/healthz,interval_ms=600000,timeout_ms=600000";
         String[] first = {"/ web=" + a.at() + check};
         String[] second = {"/a named=http://web.test:" + b.server.port() + " discovery:strict_dns" + check,
             "/ web=" + a.at() + ", " + b.key() + check};
