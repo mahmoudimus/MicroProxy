@@ -416,6 +416,7 @@ final class Http3Connection extends Http3Endpoint {
         Http3StreamChannel stream = new Http3StreamChannel(this, reader, writer, flow);
         channel[0] = stream;
         writer.onUnjudged = reader::unjudged;
+        reader.onNoBody = () -> noBody(stream);
         stream.charged = StreamCharge.of(0);
         reader.charges = new Http3StreamReader.Charges() {
             @Override
@@ -542,6 +543,8 @@ final class Http3Connection extends Http3Endpoint {
             return null;
         }
         s.bodyCharged = body > 0;
+        // (Its end, read since: whoever read it may have found nothing taken yet.)
+        if (reader.endedWithoutBody()) noBody(s);
         RequestHeaders request;
         try {
             request = Http3Headers.toRequest(s.id, head.fields(), true);
@@ -621,13 +624,40 @@ final class Http3Connection extends Http3Endpoint {
         return http1;
     }
 
+    /** {@return what the open streams are charged} For tests. */
+    long charged() {
+        stateLock.lock();
+        try {
+            return charge.used();
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
     /** As {@link Http2Connection#longResponse}. */
     void longResponse(Http3StreamChannel s) {
         stateLock.lock();
         try {
-            if (s.bodyCharged || streams.get(s.id) != s || !charge.add(StreamCharge.BODY)) return;
-            s.charged += StreamCharge.BODY;
-            s.bodyCharged = true;
+            if (streams.get(s.id) != s) return;
+            if (!s.bodyCharged) {
+                if (!charge.add(StreamCharge.BODY)) return;
+                s.charged += StreamCharge.BODY;
+                s.bodyCharged = true;
+            }
+            s.longResponse = true;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** As {@link Http2Connection#noBody}. The thread that reads the stream may find its end before its head is charged, or after. */
+    private void noBody(Http3StreamChannel s) {
+        stateLock.lock();
+        try {
+            if (!s.bodyCharged || s.longResponse || streams.get(s.id) != s) return;
+            charge.remove(StreamCharge.BODY);
+            s.charged -= StreamCharge.BODY;
+            s.bodyCharged = false;
         } finally {
             stateLock.unlock();
         }

@@ -56,5 +56,10 @@ final class H3TestClients {
             out.write(b, off, len);
             out.flush();
         }
+
+        @Override
+        public void close() throws IOException {
+            stream.getOutputStream().close();
+        }
     }
 }

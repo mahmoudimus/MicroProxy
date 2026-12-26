@@ -44,6 +44,11 @@ final class StreamCharge {
         return size * 3 / 2;
     }
 
+    /** {@return what the requests are charged, the first {@link #FREE} bytes included} */
+    long used() {
+        return used;
+    }
+
     /** {@return whether a request charged {@code n} has room} */
     boolean add(long n) {
         long missing = used + n - FREE - taken;

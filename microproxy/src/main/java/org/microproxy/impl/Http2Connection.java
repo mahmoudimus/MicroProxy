@@ -1047,6 +1047,7 @@ final class Http2Connection extends Http2Endpoint {
         try {
             stream.charged = cost;
             stream.bodyCharged = !endStream;
+            stream.tunnel = head.isConnect();
             streams.put(id, stream);
             flow.addStream(id);
             activeStreams = streams.size();
@@ -1100,6 +1101,16 @@ final class Http2Connection extends Http2Endpoint {
         return n;
     }
 
+    /** {@return what the open streams are charged} For tests. */
+    long charged() {
+        stateLock.lock();
+        try {
+            return charge.used();
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
     /**
      * {@code s}'s response is a long one, which is charged as a body is, once. Without room it goes on all the same: its
      * request may have been processed, and a client would send one refused again.
@@ -1107,12 +1118,27 @@ final class Http2Connection extends Http2Endpoint {
     void longResponse(Http2StreamChannel s) {
         stateLock.lock();
         try {
-            if (s.bodyCharged || streams.get(s.id) != s || !charge.add(StreamCharge.BODY)) return;
-            s.charged += StreamCharge.BODY;
-            s.bodyCharged = true;
+            if (streams.get(s.id) != s) return;
+            if (!s.bodyCharged) {
+                if (!charge.add(StreamCharge.BODY)) return;
+                s.charged += StreamCharge.BODY;
+                s.bodyCharged = true;
+            }
+            s.longResponse = true;
         } finally {
             stateLock.unlock();
         }
+    }
+
+    /**
+     * The end of {@code s}'s request has been read, and nothing of a body before it: what was taken for one goes back, unless
+     * a long response needs it by now. Holds stateLock.
+     */
+    private void noBody(Http2StreamChannel s) {
+        if (!s.bodyCharged || s.longResponse || s.tunnel) return;
+        charge.remove(StreamCharge.BODY);
+        s.charged -= StreamCharge.BODY;
+        s.bodyCharged = false;
     }
 
     /**
@@ -1359,6 +1385,7 @@ final class Http2Connection extends Http2Endpoint {
             stats.trailers.inc();
             s.trailers = trailers;
             s.remoteClosed = true;
+            if (s.received == 0) noBody(s);
             udpFlowEnded(s);
             s.changed.signalAll();
         } finally {
@@ -1415,6 +1442,7 @@ final class Http2Connection extends Http2Endpoint {
                 }
                 if (endStream) {
                     s.remoteClosed = true;
+                    if (s.received == 0) noBody(s);
                     // The client's END_STREAM ends a CONNECT-UDP flow (RFC 9298 section 3).
                     udpFlowEnded(s);
                 }

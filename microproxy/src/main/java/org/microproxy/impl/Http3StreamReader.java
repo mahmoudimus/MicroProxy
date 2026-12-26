@@ -127,6 +127,8 @@ final class Http3StreamReader {
     private long buffered;
     private IOException failure;
     private boolean ended;
+    /** The message has ended, and nothing of a body came. */
+    private boolean withoutBody;
     private boolean aborted;
     /** Who ended the stream, or its connection. */
     final EndedBy endedBy = new EndedBy(this::connectionEndedBy);
@@ -157,6 +159,8 @@ final class Http3StreamReader {
 
     /** Null for nobody. Set before {@link #start}. */
     Charges charges;
+    /** Told when a request has ended without a body ({@link #endedWithoutBody}); null for nobody. Set before {@link #start}. */
+    Runnable onNoBody;
     /** What the frame being read was charged, until a head or trailers take it over; the reading thread's. */
     private long frameCharged;
 
@@ -276,11 +280,14 @@ final class Http3StreamReader {
             lock.lock();
             try {
                 ended = true;
+                withoutBody = received == 0 && !connect;
                 events.addLast(new End());
                 changed.signalAll();
             } finally {
                 lock.unlock();
             }
+            Runnable none = onNoBody;
+            if (none != null && withoutBody) none.run();
             awaitStopped();
         } catch (Http3Exception e) {
             if (e.isConnectionError()) {
@@ -673,6 +680,16 @@ final class Http3StreamReader {
         lock.lock();
         try {
             return events.peekFirst() instanceof End;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Whether the end of the message has been read, and nothing of a body before it; false for a {@code CONNECT}. */
+    boolean endedWithoutBody() {
+        lock.lock();
+        try {
+            return withoutBody;
         } finally {
             lock.unlock();
         }

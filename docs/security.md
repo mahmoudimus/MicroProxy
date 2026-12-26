@@ -1132,8 +1132,10 @@ What these rules cannot do:
   ends the whole connection when there is no room, with the other requests on it. If a load balancer puts many users on one
   connection, keep the header limits below that. A lower limit makes a connection count for less.
 - **An HTTP/2 or HTTP/3 request** counts as 12 KB and one and a half times its head, beyond the first 32 KB of a
-  connection's. With a body, or once 4 KB of its response have gone out or wait to, it counts as 20 KB. A request without room is refused unprocessed (`REFUSED_STREAM`, `H3_REQUEST_REJECTED`), which clients may
-  send again, and counts in `http.<name>.downstream_rq_memory_overflow`. One that has been passed on is never refused.
+  connection's. With a body, or once 4 KB of its response have gone out or wait to, it counts as 20 KB. A request without room is refused
+  unprocessed (`REFUSED_STREAM`, `H3_REQUEST_REJECTED`), which clients may send again, and counts in
+  `http.<name>.downstream_rq_memory_overflow`. One that has been passed on is never refused: without room its long response
+  goes on and counts as before.
 - **Bodies that pass through** hold no buffer while the proxy waits for more of them. A body in motion has 64 KB at a time,
   which count for the client. Without room it goes on with 4 KB at a time, more slowly.
 - **The large receive window comes with the first request that is let in.** Until then an HTTP/2 client can send 64 KB ahead.
