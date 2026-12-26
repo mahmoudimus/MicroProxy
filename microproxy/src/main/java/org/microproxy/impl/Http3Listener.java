@@ -71,7 +71,7 @@ final class Http3Listener implements AutoCloseable {
     private static final int DATAGRAM_BUFFER = 1024 * 1024;
 
     private final DefaultHttpProxyServer server;
-    private final QuicServer quic;
+    final QuicServer quic;
     private final Thread acceptor;
     private final AcceptLoop<QuicConnection> accepts;
     /** {@link #close} was called. While a drain refuses connections the loop goes on, to refuse them. */
