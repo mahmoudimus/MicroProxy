@@ -152,6 +152,8 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
     long charged;
     /** That is as for a request with a body, or with a long response; written with the connection's stateLock. */
     volatile boolean bodyCharged;
+    /** It is charged so for a long response; as {@link #bodyCharged}. */
+    volatile boolean longResponse;
     /** The bytes of the response's body so far. */
     private long sent;
 
@@ -338,7 +340,7 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
 
     /** {@code n} bytes more of the response's body go out: what a client that takes none of a long one has the proxy hold is charged. */
     private void sending(int n) {
-        if (!bodyCharged && (sent += n) >= RelayBuffers.SMALL) connection.longResponse(this);
+        if (!longResponse && (sent += n) >= RelayBuffers.SMALL) connection.longResponse(this);
     }
 
     @Override

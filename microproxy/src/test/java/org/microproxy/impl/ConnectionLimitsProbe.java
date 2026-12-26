@@ -21,6 +21,12 @@ public final class ConnectionLimitsProbe {
         return ((DefaultHttpProxyServer) proxy).downstreamLimits.bytes();
     }
 
+    /** What the HTTP/2 and HTTP/3 requests in progress are charged, to the byte: a connection takes it from its client's memory in steps. */
+    public static long requests(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).connections.stream()
+                .mapToLong(c -> (c.http2 == null ? 0 : c.http2.charged()) + (c.http3 == null ? 0 : c.http3.charged())).sum();
+    }
+
     /** The bytes that uploads to HTTP/3 servers hold beyond what those connections begin with. */
     public static long uploads(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).downstreamLimits.uploads().bytes();

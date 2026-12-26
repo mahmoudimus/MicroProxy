@@ -35,6 +35,14 @@ class WaitingBodiesTest {
     private static final int REQUESTS = 40;
 
     private final List<AutoCloseable> closing = new ArrayList<>();
+    /** So many bytes more come from {@link #startPieces}' servers then, which wait on. */
+    private int later;
+    /** The servers that wait do so until then. */
+    private final java.util.concurrent.CountDownLatch leave = new java.util.concurrent.CountDownLatch(1);
+    /** What ends each upload over HTTP/2 or HTTP/3. */
+    private final List<AutoCloseable> uploadEnds = new ArrayList<>();
+    /** The bodies whose end reached the server, where they come in chunks. */
+    private final AtomicInteger ended = new AtomicInteger();
     private final AtomicInteger waiting = new AtomicInteger();
     /** The bytes of bodies that reached the server. */
     private final AtomicInteger came = new AtomicInteger();
@@ -43,6 +51,7 @@ class WaitingBodiesTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        leave.countDown();
         for (AutoCloseable c : closing.reversed()) c.close();
     }
 
@@ -60,7 +69,10 @@ class WaitingBodiesTest {
             String head = readUntil(in, "\r\n\r\n");
             if (head.contains("/wait")) {
                 waiting.incrementAndGet();
-                for (int b; (b = in.read()) >= 0; ) if (b == 'x') came.incrementAndGet();
+                for (int b; (b = in.read()) >= 0; ) {
+                    if (b == 'x') came.incrementAndGet();
+                    if (b == '0') ended.incrementAndGet();
+                }
             } else if (head.contains("/stop")) {
                 write(out, "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nx");
                 waiting.incrementAndGet();
@@ -101,11 +113,19 @@ class WaitingBodiesTest {
             }
             case "h2" -> {
                 H2StreamClient c = closing(H2StreamClient.tls(proxy.getListenAddress(), H3TestClients.trust(TLS), "localhost"));
-                for (int i = 0; i < REQUESTS; i++) out.add(c.open(c.request("POST", "/wait"), false).out());
+                for (int i = 0; i < REQUESTS; i++) {
+                    H2StreamClient.Stream s = c.open(c.request("POST", "/wait"), false);
+                    out.add(s.out());
+                    uploadEnds.add(s::end);
+                }
             }
             default -> {
                 H3TestClient c = closing(H3TestClient.connect(proxy.getListenAddress(), "localhost", TLS.getCertificate()));
-                for (int i = 0; i < REQUESTS; i++) out.add(new H3TestClients.Upload(c, "/wait"));
+                for (int i = 0; i < REQUESTS; i++) {
+                    OutputStream s = new H3TestClients.Upload(c, "/wait");
+                    out.add(s);
+                    uploadEnds.add(s);
+                }
             }
         }
         eventually("all wait", () -> waiting.get() == REQUESTS);
@@ -231,12 +251,19 @@ class WaitingBodiesTest {
     }
 
     private void startPieces(java.util.function.UnaryOperator<HttpProxyServerBootstrap> more, int... sizes) throws IOException {
+        startPieces(more, false, sizes);
+    }
+
+    /** @param whole whether the response ends as it should once the servers {@link #leave}; else it is cut */
+    private void startPieces(java.util.function.UnaryOperator<HttpProxyServerBootstrap> more, boolean whole, int... sizes) throws IOException {
         TestSupport.RawServer server = closing(TestSupport.rawServer(s -> {
             readUntil(s.getInputStream(), "\r\n\r\n");
             s.setTcpNoDelay(true);
-            write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 9000000\r\n\r\n");
+            write(s.getOutputStream(), "HTTP/1.1 200 OK\r\n" + (whole ? "Transfer-Encoding: chunked" : "Content-Length: 9000000") + "\r\n\r\n");
             for (int n : sizes) {
+                if (whole) write(s.getOutputStream(), Integer.toHexString(n) + "\r\n");
                 s.getOutputStream().write(new byte[n]);
+                if (whole) write(s.getOutputStream(), "\r\n");
                 try {
                     Thread.sleep(5);
                 } catch (InterruptedException e) {
@@ -244,6 +271,10 @@ class WaitingBodiesTest {
                 }
             }
             waiting.incrementAndGet();
+            leave.await();
+            if (whole) write(s.getOutputStream(), "0\r\n\r\n");
+            if (later == 0) return;
+            s.getOutputStream().write(new byte[later]);
             while (s.getInputStream().read() >= 0) { }
         }));
         HttpProxyServerBootstrap b = more.apply(TestBootstrap.bootstrap().withPort(0).withReverseProxy("http://127.0.0.1:" + server.port()));
@@ -287,28 +318,234 @@ class WaitingBodiesTest {
     /** Over HTTP/3 as well. */
     @Test
     void aLongHttp3ResponseCountsAsOne() throws Exception {
-        long few = chargedForTenOverHttp3(100);
-        long many = chargedForTenOverHttp3(2000, 2000, 2000);
-        assertTrue(many - few >= 10 * 8 * 1024 - 32 * 1024, few + " and " + many + " bytes");
+        assertChargedForTenOverHttp3(false, 100);
+        assertChargedForTenOverHttp3(true, 2000, 2000, 2000);
     }
 
-    private long chargedForTenOverHttp3(int... sizes) throws Exception {
+    private void assertChargedForTenOverHttp3(boolean asLong, int... sizes) throws Exception {
         waiting.set(0);
         startPieces(b -> b.withHttp3(true).withSslContextSource(TLS), sizes);
         try (H3TestClient c = H3TestClient.connect(proxy.getListenAddress(), "localhost", TLS.getCertificate())) {
-            for (int i = 0; i < 10; i++) {
-                // (Its head ends the request: with an end that comes later it is charged for a body already.)
-                Thread.ofVirtual().start(() -> {
-                    try {
-                        c.get("/");
-                    } catch (IOException e) {
-                        // the end of the test
-                    }
-                });
-            }
+            for (int i = 0; i < 10; i++) c.send(c.head("GET", "/", List.of()), true);
             eventually("all sent", () -> waiting.get() == 10);
-            Thread.sleep(200); // (Passed on, too.)
-            return ConnectionLimitsProbe.bytes(proxy);
+            long each = price(c.head("GET", "/", List.of())) + (asLong ? BODY : 0);
+            // (The end of a request may come after its head, and the response after both.)
+            eventually(each + " bytes each", () -> ConnectionLimitsProbe.requests(proxy) == 10 * each);
+            Thread.sleep(200);
+            assertEquals(10 * each, ConnectionLimitsProbe.requests(proxy));
+        }
+    }
+
+    /** What a request is charged besides for a body, or a long response. */
+    private static final long BODY = 8 * 1024;
+
+    /** What a request without either is. */
+    private static long price(List<HeaderField> head) {
+        return price(head.stream().mapToLong(f -> f.name().length() + f.value().length() + 32).sum());
+    }
+
+    private static long price(long headBytes) {
+        return 12 * 1024 + headBytes * 3 / 2;
+    }
+
+    /** Ten requests whose heads leave open whether a body comes, on one connection. */
+    private final class Open implements AutoCloseable {
+        /** What each is charged without a body. */
+        final long price;
+        final List<InputStream> in = new ArrayList<>();
+        final List<AutoCloseable> ends = new ArrayList<>();
+        /** The same with trailers. */
+        final List<AutoCloseable> endsWithTrailers = new ArrayList<>();
+        final List<AutoCloseable> resets = new ArrayList<>();
+        private final AutoCloseable client;
+        private boolean over;
+
+        Open(String protocol, String connectTo) throws Exception {
+            if (protocol.equals("h2")) {
+                H2StreamClient c = H2StreamClient.tls(proxy.getListenAddress(), H3TestClients.trust(TLS), "localhost");
+                client = c;
+                var head = connectTo != null ? H2StreamClient.connect(connectTo) : c.request("GET", "/");
+                price = price(head.stream().mapToLong(f -> f.name().length() + f.value().length() + 32).sum());
+                for (int i = 0; i < 10; i++) {
+                    H2StreamClient.Stream s = c.open(head, false);
+                    in.add(s.in());
+                    // (An empty DATA frame with END_STREAM.)
+                    ends.add(s::end);
+                    endsWithTrailers.add(() -> s.trailers("x-t", "1"));
+                    resets.add(() -> s.reset(io.github.mahmoudimus.http2.ErrorCode.CANCEL));
+                }
+            } else {
+                H3TestClient c = H3TestClient.connect(proxy.getListenAddress(), "localhost", TLS.getCertificate());
+                client = c;
+                List<HeaderField> head = connectTo != null
+                        ? List.of(new HeaderField(":method", "CONNECT"), new HeaderField(":authority", connectTo))
+                        : c.head("GET", "/", List.of());
+                price = price(head);
+                for (int i = 0; i < 10; i++) {
+                    io.github.mahmoudimus.quic.QuicStream s = c.send(head, false);
+                    in.add(s.getInputStream());
+                    ends.add(s.getOutputStream()::close);
+                    endsWithTrailers.add(() -> {
+                        c.trailers(s, List.of(new HeaderField("x-t", "1")));
+                        s.getOutputStream().close();
+                    });
+                    resets.add(() -> {
+                        s.stopSending(io.github.mahmoudimus.http3.Http3ErrorCode.H3_REQUEST_CANCELLED.code());
+                        // (One that has ended has nothing left to reset.)
+                        if (!over) s.reset(io.github.mahmoudimus.http3.Http3ErrorCode.H3_REQUEST_CANCELLED.code());
+                    });
+                }
+            }
+        }
+
+        void end() throws Exception {
+            over = true;
+            for (AutoCloseable e : ends) e.close();
+        }
+
+        void charged(String what, long each) throws Exception {
+            eventually(what, () -> ConnectionLimitsProbe.requests(proxy) == 10 * each);
+        }
+
+        @Override
+        public void close() throws Exception {
+            client.close();
+            eventually("all is given back", () -> ConnectionLimitsProbe.requests(proxy) == 0 && ConnectionLimitsProbe.bytes(proxy) == 0);
+        }
+    }
+
+    private Open open(String protocol, int... sizes) throws Exception {
+        return open(protocol, false, sizes);
+    }
+
+    private Open open(String protocol, boolean whole, int... sizes) throws Exception {
+        startPieces(b -> b.withHttp3(true).withSslContextSource(TLS), whole, sizes);
+        Open open = new Open(protocol, null);
+        eventually("all sent", () -> waiting.get() == 10);
+        open.charged("each with a body", open.price + BODY);
+        return open;
+    }
+
+    /** The end that comes after the head shows that there is no body: none is charged any more, whatever comes then. */
+    @ParameterizedTest
+    @CsvSource({"h2, ''", "h3, ''", "h2, reset", "h3, reset", "h2, cut", "h3, cut", "h2, answered", "h3, answered"})
+    void aRequestThatEndsWithoutABodyIsChargedForNone(String protocol, String then) throws Exception {
+        try (Open open = open(protocol, then.equals("answered"), 100)) {
+            open.end();
+            open.charged("each without a body", open.price);
+            if (then.isEmpty()) return;
+            if (then.equals("reset")) for (AutoCloseable r : open.resets) r.close();
+            else leave.countDown();
+            open.charged("nothing any more", 0);
+        }
+    }
+
+    /** Trailers are charged as such, and are no body. */
+    @ParameterizedTest
+    @ValueSource(strings = {"h2", "h3"})
+    void aRequestWithTrailersAloneIsChargedForNoBody(String protocol) throws Exception {
+        try (Open open = open(protocol, 100)) {
+            for (AutoCloseable e : open.endsWithTrailers) e.close();
+            open.charged("each without a body", open.price + (3 + 1 + 32) * 3 / 2);
+        }
+    }
+
+    /** One that is reset, or whose response is over, before its end has come gives all back, once. */
+    @ParameterizedTest
+    @CsvSource({"h2, reset", "h3, reset", "h2, cut", "h3, cut", "h2, answered", "h3, answered"})
+    void aRequestThatIsOverBeforeItsEndIsChargedNothing(String protocol, String how) throws Exception {
+        try (Open open = open(protocol, how.equals("answered"), 100)) {
+            if (how.equals("reset")) for (AutoCloseable r : open.resets) r.close();
+            else leave.countDown();
+            open.charged("nothing any more", 0);
+            try {
+                open.end();
+            } catch (IOException e) {
+                // (Over here, too.)
+            }
+            Thread.sleep(100);
+            assertEquals(0, ConnectionLimitsProbe.requests(proxy));
+        }
+    }
+
+    /** An end that comes once much of the response has gone out leaves the charge: it is for that, too. */
+    @ParameterizedTest
+    @ValueSource(strings = {"h2", "h3"})
+    void aLongResponseStaysChargedWhenTheRequestEnds(String protocol) throws Exception {
+        try (Open open = open(protocol, 2000, 2000, 2000)) {
+            for (InputStream i : open.in) assertEquals(5500, i.readNBytes(5500).length);
+            open.end();
+            for (int i = 0; i < 10; i++) {
+                Thread.sleep(30);
+                assertEquals(10 * (open.price + BODY), ConnectionLimitsProbe.requests(proxy));
+            }
+        }
+    }
+
+    /** A response that becomes a long one after that is charged as any. */
+    @ParameterizedTest
+    @ValueSource(strings = {"h2", "h3"})
+    void aResponseThatIsLongOnlyAfterTheEndIsCharged(String protocol) throws Exception {
+        later = 6000;
+        try (Open open = open(protocol, 100)) {
+            open.end();
+            open.charged("each without a body", open.price);
+            leave.countDown();
+            open.charged("each with a long response", open.price + BODY);
+        }
+    }
+
+    /** One that is refused for its head was charged for no body, so that its end gives none back. */
+    @Test
+    void theEndOfARefusedRequestGivesNothingBack() throws Exception {
+        startPieces(false, 100);
+        // (A client that lets no text out: the refusal waits.)
+        try (H2StreamClient c = H2StreamClient.cleartext(proxy.getListenAddress(), "x", 0)) {
+            String[] many = new String[400];
+            for (int i = 0; i < many.length; i++) many[i] = i % 2 == 0 ? "x" + i : "";
+            H2StreamClient.Stream s = c.open(c.request("GET", "/", many), false);
+            assertEquals(431, s.status());
+            assertEquals(12 * 1024, ConnectionLimitsProbe.requests(proxy));
+            s.end();
+            // (Answered once the end before it has been read.)
+            assertEquals(200, c.open(c.request("GET", "/"), true).status());
+            long next = price(c.request("GET", "/").stream().mapToLong(f -> f.name().length() + f.value().length() + 32).sum());
+            assertEquals(12 * 1024 + next, ConnectionLimitsProbe.requests(proxy));
+        }
+    }
+
+    /** One byte is a body, and what was taken for it stays. */
+    @ParameterizedTest
+    @ValueSource(strings = {"h2", "h3"})
+    void aRequestWithABodyStaysCharged(String protocol) throws Exception {
+        start(0);
+        uploads(protocol, false, "x");
+        eventually("passed on", () -> came.get() == REQUESTS);
+        long before = ConnectionLimitsProbe.requests(proxy);
+        assertTrue(before >= REQUESTS * (12 * 1024 + BODY), before + " bytes");
+        for (AutoCloseable e : uploadEnds) e.close();
+        eventually("all ended", () -> ended.get() == REQUESTS);
+        assertEquals(before, ConnectionLimitsProbe.requests(proxy));
+    }
+
+    /** What a tunnel's client sends no more of is not its other direction. */
+    @ParameterizedTest
+    @ValueSource(strings = {"h2", "h3"})
+    void aTunnelStaysChargedWhenItsClientHasNothingToSend(String protocol) throws Exception {
+        TestSupport.RawServer server = closing(TestSupport.rawServer(s -> {
+            waiting.incrementAndGet();
+            leave.await();
+        }));
+        proxy = TestBootstrap.bootstrap().withPort(0).withHttp3(true).withSslContextSource(TLS).start();
+        closing.add(proxy::abort);
+        try (Open open = new Open(protocol, "127.0.0.1:" + server.port())) {
+            eventually("connected", () -> waiting.get() == 10);
+            open.charged("each with a body", open.price + BODY);
+            open.end();
+            for (int i = 0; i < 10; i++) {
+                Thread.sleep(30);
+                assertEquals(10 * (open.price + BODY), ConnectionLimitsProbe.requests(proxy));
+            }
         }
     }
 

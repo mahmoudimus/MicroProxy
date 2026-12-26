@@ -100,6 +100,10 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     long charged;
     /** That is as for a request with a body, or with a long response; written with the connection's stateLock. */
     volatile boolean bodyCharged;
+    /** It is charged so for a long response; as {@link #bodyCharged}. */
+    volatile boolean longResponse;
+    /** The request is a {@code CONNECT}: its end says nothing of the other direction. */
+    boolean tunnel;
     /** The bytes of the response's body so far. */
     private long sent;
     /** The request passed authentication, or needed none. */
@@ -849,7 +853,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
 
     /** {@code n} bytes more of the response's body go out: what a client that takes none of a long one has the proxy hold is charged. */
     private void sending(int n) {
-        if (!bodyCharged && (sent += n) >= RelayBuffers.SMALL) connection.longResponse(this);
+        if (!longResponse && (sent += n) >= RelayBuffers.SMALL) connection.longResponse(this);
     }
 
     private void sendData(byte[] data, int off, int len, boolean endStream, boolean flush) throws IOException {

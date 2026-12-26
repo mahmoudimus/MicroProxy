@@ -466,6 +466,11 @@ public final class H3TestClient implements AutoCloseable {
         return s;
     }
 
+    /** Sends {@code fields} as the trailers of the request on {@code s}. */
+    void trailers(QuicStream s, List<HeaderField> fields) throws IOException {
+        new Http3FrameWriter(s.getOutputStream()).writeHeaders(encode(s.id(), fields));
+    }
+
     /** Sends a request (body and trailers optional) and reads its response. */
     public Response request(String method, String path, List<HeaderField> fields, byte[] body, List<HeaderField> trailers)
             throws IOException {
