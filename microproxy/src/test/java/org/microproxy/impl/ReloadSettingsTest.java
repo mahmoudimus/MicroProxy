@@ -235,4 +235,47 @@ class ReloadSettingsTest {
             TestSupport.eventually("charged", () -> ConnectionLimitsProbe.bytes(proxy) >= place + 3 * 17 * 1024);
         }
     }
+
+    /** A clone, or another reload, may take a copy of what was logged while a reload goes on to log. */
+    @Test
+    void whatWasLoggedCanBeReadWhileMoreIs() {
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) org.microproxy.TestBootstrap.bootstrap().withPort(0)
+                .withDestinationPolicy(org.microproxy.DestinationPolicy.denyInternal())
+                .withIdleConnectionTimeout(java.time.Duration.ofSeconds(70)).withAllowChunkedLength(true).start();
+        java.util.List<String> there = new java.util.ArrayList<>();
+        java.util.concurrent.atomic.AtomicReference<java.util.Iterator<String>> copying = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.List<String> copied = new java.util.ArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                if (copying.get() != null) return;
+                // (One was logged at the start, and now the first of two: a copy begins here, as copy() makes it, and goes on later.)
+                there.addAll(server.live().config.securityWarningsTold);
+                copying.set(server.live().config.securityWarningsTold.iterator());
+                copied.add(copying.get().next());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(SecurityWarnings.class.getName());
+        logger.addHandler(handler);
+        try {
+            server.reload(b -> b.withDestinationPolicy(org.microproxy.DestinationPolicy.builder().permitAll(true).build())
+                    .withIdleConnectionTimeout(java.time.Duration.ZERO));
+            copying.get().forEachRemaining(copied::add);
+            // (Or more: under a memory limit the start has one about sockets.)
+            assertTrue(there.size() >= 2, there.toString());
+            assertTrue(copied.containsAll(there), copied.toString());
+            // Both are known to a clone: it logs neither again.
+            assertTrue(((DefaultHttpProxyServerBootstrap) server.clone()).securityWarningsTold
+                    .containsAll(java.util.List.of("allow_all_destinations", "idle_connection_timeout")));
+        } finally {
+            logger.removeHandler(handler);
+            server.abort();
+        }
+    }
 }

@@ -292,7 +292,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     /** Whether the loggers the command line and the properties file ask for show the values in URLs' queries. */
     boolean logQueryValues;
     /** The {@link SecurityWarnings} the servers this one is a clone of have logged. */
-    final java.util.Set<String> securityWarningsTold = new java.util.HashSet<>();
+    // (Alone of all here it changes while the settings are in use: a reload adds to it as a clone takes a copy.)
+    final java.util.Set<String> securityWarningsTold = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     DefaultHttpProxyServerBootstrap() {}
 
