@@ -607,6 +607,242 @@ class ClusterHealthTest {
         assertEquals(1, h.scheduled(), "only the member there is has a next check");
     }
 
+    /**
+     * Runs {@code act} on a thread of its own as the next check of a member is in the timer and nobody knows of it yet: until it is
+     * over, or waits for that. Both are over on return.
+     */
+    private static void asANextCheckIsPlanned(Runnable plans, Runnable act) throws Exception {
+        Thread acts = Thread.ofPlatform().unstarted(act);
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        CountDownLatch planned = new CountDownLatch(1);
+        ClusterHealth.planned = () -> {
+            if (!once.compareAndSet(false, true)) return;
+            acts.start();
+            TestSupport.eventually("it is over, or waits", () -> acts.getState() == Thread.State.TERMINATED
+                    || java.util.Arrays.stream(acts.getStackTrace()).anyMatch(f -> f.getClassName().endsWith("ReentrantLock")));
+            planned.countDown();
+        };
+        try {
+            plans.run();
+            assertTrue(planned.await(30, TimeUnit.SECONDS), "no check was planned");
+            assertTrue(acts.join(Duration.ofSeconds(30)), "it still waits");
+        } finally {
+            ClusterHealth.planned = null;
+        }
+    }
+
+    /** A member that leaves as its next check is planned: once that is said, there is none. */
+    @Test
+    void aMemberThatLeavesAsItsNextCheckIsPlannedHasNone() throws Exception {
+        ClusterBalancer b = dnsCluster("type=http,path=/h,interval_ms=3600000");
+        ClusterHealth h = health(b);
+        h.start();
+        b.replace(List.of(at("10.0.0.9")));
+        AtomicInteger left = new AtomicInteger(-1);
+        asANextCheckIsPlanned(() -> h.joined(b), () -> {
+            b.replace(List.of());
+            h.joined(b);
+            left.set(h.scheduled());
+        });
+        assertEquals(0, left.get(), "planned still as the member has left");
+        TestSupport.eventually("its thread done", () -> h.running.isEmpty());
+        assertEquals(0, h.scheduled());
+    }
+
+    /** A reload that takes a member over as its next check is planned: that one goes, and the member has one, now and after more. */
+    @Test
+    void aMemberTakenOverAsItsNextCheckIsPlannedHasOne() throws Exception {
+        ClusterBalancer[] b = new ClusterBalancer[4];
+        for (int i = 0; i < b.length; i++) {
+            // (Another cluster each time, with the same member.)
+            b[i] = new ClusterBalancer(UpstreamCluster.parse("web=http://10.0.0.1:80 connect_timeout_ms:" + (100 + i)
+                    + " health_check:type=http,path=/h,interval_ms=3600000"), bound -> 0, i == 0 ? null : b[i - 1]);
+        }
+        ClusterHealth h = health(b[0]);
+        asANextCheckIsPlanned(h::start, () -> h.use(h.prepare(List.of(b[1]))));
+        TestSupport.eventually("its thread done", () -> h.running.isEmpty());
+        assertEquals(1, h.scheduled());
+        for (int i = 2; i < b.length; i++) {
+            h.use(h.prepare(List.of(b[i])));
+            assertEquals(1, h.scheduled(), "after reload " + i);
+        }
+        // It is the one there is that is checked by the last cluster, and goes with it.
+        h.use(h.prepare(List.of()));
+        assertEquals(0, h.scheduled());
+    }
+
+    /** Waits for the first check of {@code b}'s only member to be all over: the next one is planned last. */
+    private static void firstCheckDone(ClusterBalancer b) {
+        TestSupport.eventually("its first check done, and the next planned", () -> member(b, 0).health().next != null);
+    }
+
+    /**
+     * A pass that the cluster before gives as the next one takes over is before that, or is none: it ends no ejection later, which
+     * both share.
+     */
+    @Test
+    void aVerdictAndATakeoverAreOneAfterTheOther() throws Exception {
+        ClusterBalancer before = new ClusterBalancer(UpstreamCluster.parse(
+                "web=http://10.0.0.1:80 health_check:type=http,path=/h,interval_ms=3600000"), bound -> 0);
+        ClusterBalancer after = new ClusterBalancer(sameButTimeout(before.cluster(), 100), bound -> 0, before);
+        List<String> events = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicReference<Thread> takes = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<ClusterHealth> of = new java.util.concurrent.atomic.AtomicReference<>();
+        ClusterHealth h = ClusterHealth.of(List.of(before), (c, m, k, d) -> probe.check(c, m, k, d), key -> {
+            if (takes.get() == null) return;
+            takes.get().start();
+            TestSupport.eventually("it is over, or waits", () -> takes.get().getState() == Thread.State.TERMINATED
+                    || java.util.Arrays.stream(takes.get().getStackTrace()).anyMatch(f -> f.getClassName().endsWith("ReentrantLock")));
+            events.add("unejected");
+        });
+        opened.add(h);
+        of.set(h);
+        h.start();
+        firstCheckDone(before);
+        ClusterHealth.Prepared prepared = h.prepare(List.of(after));
+        takes.set(Thread.ofPlatform().unstarted(() -> {
+            of.get().use(prepared);
+            events.add("taken over");
+        }));
+        h.check(h.targets().getFirst(), member(before, 0));
+        assertTrue(takes.get().join(Duration.ofSeconds(30)));
+        assertEquals(List.of("unejected", "taken over"), events);
+    }
+
+    /** A member without a verdict yet waits for room to be checked by the next cluster, as by the one before, and not for the next interval. */
+    @Test
+    void aMemberTakenOverBeforeItsFirstVerdictIsCheckedAsSoonAsThereIsRoom() throws Exception {
+        ClusterBalancer before = new ClusterBalancer(UpstreamCluster.parse(
+                "web=http://10.0.0.1:80 health_check:type=http,path=/h,interval_ms=3600000"), bound -> 0);
+        ClusterHealth h = health(before);
+        h.firstRoundWait = Duration.ofMillis(1);
+        h.room.acquire(ClusterHealth.MAX_CHECKS);
+        h.start();
+        ClusterBalancer.Health old = member(before, 0).health();
+        assertTrue(old.pending);
+        ClusterBalancer after = new ClusterBalancer(sameButTimeout(before.cluster(), 100), bound -> 0, before);
+        h.use(h.prepare(List.of(after)));
+        TestSupport.eventually("the first check before is over", () -> old.thread == null && !old.checking.get());
+        ClusterHealth.Target t = h.targets().getFirst();
+        TestSupport.eventually("it waits, or has been passed over", () -> member(after, 0).health().thread != null || t.skipped.get() > 0);
+        h.room.release(ClusterHealth.MAX_CHECKS);
+        TestSupport.eventually("checked", () -> member(after, 0).health().healthy);
+    }
+
+    /** {@code c} as another cluster, which differs in nothing that its checks are about. */
+    private static UpstreamCluster sameButTimeout(UpstreamCluster c, int millis) {
+        return UpstreamCluster.parse(c.toString().replaceAll(" connect_timeout_ms:\\d+", "") + " connect_timeout_ms:" + millis);
+    }
+
+    /**
+     * A reload takes a cluster over, and as it is made ready a lookup for the one before still finds a member gone: the new cluster
+     * has the member, and has it checked from then on.
+     */
+    @Test
+    void aMemberThatLeftTheClusterBeforeIsCheckedByTheNext() {
+        ClusterBalancer before = dnsCluster("type=http,path=/h,interval_ms=100,timeout_ms=100,unhealthy_threshold=1");
+        AtomicInteger checks = new AtomicInteger();
+        ClusterHealth h = health(before);
+        h.start();
+        before.replace(List.of(at("10.0.0.9")));
+        h.joined(before);
+        firstCheckDone(before);
+        assertTrue(member(before, 0).health().healthy);
+        ClusterBalancer after = new ClusterBalancer(sameButTimeout(before.cluster(), 100), bound -> 0, before);
+        after.replace(List.of(at("10.0.0.9")));
+        ClusterHealth.Prepared prepared = h.prepare(List.of(after));
+        before.replace(List.of());
+        h.joined(before);
+        h.use(prepared);
+        probe = (cluster, member, check, deadline) -> {
+            if (cluster == after) checks.incrementAndGet();
+            return "status 503";
+        };
+        TestSupport.eventually("checked again and again", () -> checks.get() > 4);
+        TestSupport.eventually("found unhealthy", () -> !member(after, 0).health().healthy);
+        // (With one in progress there is its timeout besides.)
+        TestSupport.eventually("one next check", () -> h.scheduled() == 1);
+    }
+
+    /** A check that began for the cluster before says nothing of the next one's member: it may have asked as another. */
+    @Test
+    void aCheckOfTheClusterBeforeSaysNothingOfTheNext() throws Exception {
+        ClusterBalancer before = new ClusterBalancer(UpstreamCluster.parse(
+                "web=http://10.0.0.1:80 health_check:type=http,path=/h,interval_ms=3600000,unhealthy_threshold=1"), bound -> 0);
+        CountDownLatch asked = new CountDownLatch(1);
+        CountDownLatch answer = new CountDownLatch(1);
+        ClusterHealth h = health(before);
+        h.start();
+        firstCheckDone(before);
+        ClusterBalancer.Health old = member(before, 0).health();
+        assertTrue(old.healthy);
+        probe = (cluster, member, check, deadline) -> {
+            asked.countDown();
+            for (boolean over = false; !over; ) {
+                try {
+                    answer.await();
+                    over = true;
+                } catch (InterruptedException e) {
+                    // (One that does not end for being told to.)
+                }
+            }
+            return "status 503";
+        };
+        ClusterHealth.Target t = h.targets().getFirst();
+        // (The one that is planned is due now.)
+        old.next.cancel(false);
+        h.fire(t, member(before, 0));
+        assertTrue(asked.await(30, TimeUnit.SECONDS));
+        ClusterBalancer after = new ClusterBalancer(sameButTimeout(before.cluster(), 100), bound -> 0, before);
+        h.use(h.prepare(List.of(after)));
+        answer.countDown();
+        // (This is said after the verdict.)
+        TestSupport.eventually("the check before done", () -> !old.checking.get());
+        assertTrue(member(after, 0).health().healthy, "what the check before found");
+        assertEquals(1, h.scheduled());
+    }
+
+    /** Failures in a row are counted on by the next cluster: a server that is down is found so, however often there is a reload. */
+    @Test
+    void theNextClusterCountsOn() {
+        ClusterBalancer b = new ClusterBalancer(UpstreamCluster.parse(
+                "web=http://10.0.0.1:80 health_check:type=http,path=/h,interval_ms=3600000,unhealthy_threshold=3"), bound -> 0);
+        ClusterHealth h = health(b);
+        h.start();
+        firstCheckDone(b);
+        probe = (cluster, member, check, deadline) -> "status 503";
+        ClusterBalancer now = b;
+        for (int i = 0; i < 3; i++) {
+            assertTrue(member(now, 0).health().healthy, "after " + i);
+            h.check(h.targets().getFirst(), member(now, 0));
+            now = new ClusterBalancer(sameButTimeout(b.cluster(), 100 + i), bound -> 0, now);
+            h.use(h.prepare(List.of(now)));
+        }
+        assertFalse(member(now, 0).health().healthy);
+    }
+
+    /** A verdict on an address that another name has by now is none on that one, which is asked for itself. */
+    @Test
+    void aMemberThatIsAnotherNamesMeanwhileIsAskedAgain() throws Exception {
+        ClusterBalancer b = dnsCluster("type=http,path=/h,interval_ms=3600000");
+        List<String> asked = new CopyOnWriteArrayList<>();
+        ClusterHealth h = health(b);
+        h.start();
+        ClusterBalancer.Member one = at("10.0.0.9");
+        probe = (cluster, member, check, deadline) -> {
+            asked.add(member.name());
+            if (asked.size() > 1) return "status 503";
+            b.replace(List.of(new ClusterBalancer.Member(one.mode(), "two.test", 1, new AtomicInteger())));
+            return null;
+        };
+        b.replace(List.of(new ClusterBalancer.Member(one.mode(), "one.test", 1, new AtomicInteger())));
+        h.joined(b);
+        firstCheckDone(b);
+        assertEquals(List.of("one.test", "two.test"), asked);
+        assertFalse(member(b, 0).health().healthy, "one.test was, and two.test is not");
+        assertEquals("status 503", member(b, 0).health().lastFailure);
+    }
+
     /** A first check waiting for room when its member leaves waits no more, and makes none. */
     @Test
     void aFirstCheckWaitingForRoomEndsWhenItsMemberLeaves() throws Exception {

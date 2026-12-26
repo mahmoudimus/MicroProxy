@@ -49,7 +49,8 @@ class ReloadLoadTest {
     @Test
     void noRequestIsLostAsServersChange() throws Exception {
         Load load = new Load(false);
-        for (int i = 1; i <= RELOADS; i++) {
+        // (Fewer than of the others: each waits for all clients.)
+        for (int i = 1; i <= RELOADS / 5; i++) {
             load.reload(i % 2);
             // (So no request meets more than a few of them.)
             int[] before = java.util.Arrays.stream(load.answered).mapToInt(AtomicInteger::get).toArray();

@@ -42,6 +42,9 @@ class ReloadPlacesTest {
 
     private final SelfSignedSslContextSource listener = new SelfSignedSslContextSource();
     private final List<AutoCloseable> closing = new CopyOnWriteArrayList<>();
+    /** The requests that a server has the head of, and those whose end an HTTP/3 client has sent. */
+    private final AtomicInteger heads = new AtomicInteger();
+    private final AtomicInteger answered = new AtomicInteger();
     private HttpProxyServer proxy;
     private TestSupport.RawServer server;
 
@@ -60,7 +63,12 @@ class ReloadPlacesTest {
                     write(s.getOutputStream(), said);
                     continue;
                 }
-                readUntil(s.getInputStream(), "\r\n\r\n");
+                String head = readUntil(s.getInputStream(), "\r\n\r\n");
+                heads.incrementAndGet();
+                // (No GET here has a body, but one whose end was not there yet is sent in chunks: the last one is all of it.)
+                if (head.toLowerCase(java.util.Locale.ROOT).contains("transfer-encoding: chunked")) {
+                    assertEquals("0\r\n\r\n", readUntil(s.getInputStream(), "\r\n\r\n"));
+                }
                 write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
             }
         });
@@ -132,10 +140,17 @@ class ReloadPlacesTest {
                 H3TestClient h3 = H3TestClient.connect(new InetSocketAddress(TestSupport.LOOPBACK, proxy.getListenAddress().getPort()), "localhost",
                         listener.getCertificate());
                 closing.add(h3);
-                Client client = new Client(() -> "HTTP/3 " + h3.readResponse(h3.send(List.of(new io.github.mahmoudimus.http3.HeaderField(":method", "GET"),
-                        new io.github.mahmoudimus.http3.HeaderField(":scheme", "http"),
-                        new io.github.mahmoudimus.http3.HeaderField(":authority", authority()),
-                        new io.github.mahmoudimus.http3.HeaderField(":path", "/")), true)).status(), h3);
+                Client client = new Client(() -> {
+                    // (The end of a request may come after its head, as here: the proxy sends it on as one with a body.)
+                    var request = h3.send(List.of(new io.github.mahmoudimus.http3.HeaderField(":method", "GET"),
+                            new io.github.mahmoudimus.http3.HeaderField(":scheme", "http"),
+                            new io.github.mahmoudimus.http3.HeaderField(":authority", authority()),
+                            new io.github.mahmoudimus.http3.HeaderField(":path", "/")), false);
+                    TestSupport.eventually("at the server, without its end", () -> heads.get() > answered.get());
+                    request.getOutputStream().close();
+                    answered.incrementAndGet();
+                    return "HTTP/3 " + h3.readResponse(request).status();
+                }, h3);
                 client.speak();
                 ConnectionLimitsProbe.quicFrom(proxy, from);
                 return client;

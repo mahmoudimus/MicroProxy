@@ -591,11 +591,15 @@ class ConfigReloadTest {
     }
 
     private void refusedByTheWatcher(Change change) throws IOException {
+        // (The settings of a reload are in use a moment before it is over, and its result is there.)
+        TestSupport.eventually("the one before is over", () -> ConfigReloadProbe.turns(proxy) == 0);
         ConfigReloader.Result before = ConfigReloadProbe.of(proxy).last();
+        long version = ReloadProbe.version(proxy);
         change.make();
         TestSupport.eventually("tried", () -> ConfigReloadProbe.of(proxy).last() != before);
         ConfigReloader.Result r = ConfigReloadProbe.of(proxy).last();
         assertEquals(ConfigReloader.Outcome.REFUSED, r.outcome(), r.toString());
+        assertEquals(version, ReloadProbe.version(proxy));
         assertTrue(r.reason().contains("kill -HUP"), r.reason());
     }
 

@@ -67,4 +67,31 @@ class ConnectionLifetimesTest {
         assertEquals(0, ConnectionLifetimes.nanos(Duration.ofMillis(-1)));
         assertEquals(5_000_000, ConnectionLifetimes.nanos(Duration.ofMillis(5)));
     }
+
+    /**
+     * A connection that closes as it is told to go away for its age: what ends it later is planned then, on another thread than its
+     * own, and does not hold the whole connection until its time is up.
+     */
+    @Test
+    void aConnectionThatClosesAsItsDrainIsPlannedLeavesNone() throws Exception {
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) org.microproxy.TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true)
+                .onAllProtocols(p -> p.maxConnectionDuration(Duration.ofMillis(200)).drainTimeout(Duration.ofHours(1))).start();
+        java.util.concurrent.atomic.AtomicInteger planned = new java.util.concurrent.atomic.AtomicInteger();
+        ClientConnection.lifetimePlanned = () -> {
+            // (The first is its age, on its own thread.)
+            if (planned.incrementAndGet() != 2) return;
+            server.connections.forEach(ClientConnection::close);
+            org.microproxy.TestSupport.eventually("closed", server.connections::isEmpty);
+            planned.incrementAndGet();
+        };
+        try (java.net.Socket client = new java.net.Socket(server.getListenAddress().getAddress(), server.getListenAddress().getPort())) {
+            // (HTTP/2, whose connection is not closed by being told so: its preface, and SETTINGS with nothing.)
+            client.getOutputStream().write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\4\0\0\0\0\0".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+            org.microproxy.TestSupport.eventually("told to go away, and closed", () -> planned.get() == 3);
+            org.microproxy.TestSupport.eventually("cancelled", () -> server.lifetimes.scheduled() == 0);
+        } finally {
+            ClientConnection.lifetimePlanned = null;
+            server.abort();
+        }
+    }
 }

@@ -74,8 +74,7 @@ class ReloadKeepsTest {
         }
 
         Server(String address) throws IOException {
-            listening = new ServerSocket(0, 50, InetAddress.getByName(address));
-            closing.add(listening);
+            listening = TestSupport.listener(address, closing);
             Thread.ofVirtual().start(() -> {
                 try {
                     while (true) {
@@ -269,22 +268,27 @@ class ReloadKeepsTest {
         }
     }
 
-    /** A port of the second address that leads to {@code port}, each connection once the gate there is as it comes is open. */
+    /**
+     * A port of the second address that leads to {@code port}, each connection once the gate there is as it comes is open. It counts
+     * in {@code dialed} once its client has begun to speak: that waits for nobody else any more.
+     */
     private ServerSocket way(int port, java.util.concurrent.atomic.AtomicReference<CountDownLatch> gate, AtomicInteger dialed) throws IOException {
-        ServerSocket way = new ServerSocket(0, 50, InetAddress.getByName(SECOND));
-        closing.add(way);
+        ServerSocket way = TestSupport.listener(SECOND, closing);
         Thread.ofVirtual().start(() -> {
             try {
                 while (true) {
                     Socket from = way.accept();
                     closing.add(from);
                     CountDownLatch open = gate.get();
-                    dialed.incrementAndGet();
                     Thread.ofVirtual().start(() -> {
-                        await(open);
                         try {
+                            int first = from.getInputStream().read();
+                            dialed.incrementAndGet();
+                            if (first < 0) return;
+                            await(open);
                             Socket to = new Socket("127.0.0.1", port);
                             closing.add(to);
+                            to.getOutputStream().write(first);
                             Thread.ofVirtual().start(() -> pass(to, from));
                             pass(from, to);
                         } catch (IOException e) {
@@ -481,6 +485,8 @@ class ReloadKeepsTest {
         ServerSocket way = way(server.port(), new java.util.concurrent.atomic.AtomicReference<>(through), dialed);
         start(bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(CA, CA.clientContext())).withHttp2Upstream(true)
                 .withPoolSharedMitmConnections(true)
+                // (The connection stands still for as long as the rest takes.)
+                .withTlsHandshakeTimeout(Duration.ofMinutes(1)).withConnectTimeout(60_000)
                 .withProxyAuthenticator(BasicCredentials.builder().add("alice", "pw").add("bob", "pw").build())
                 .withServerResolver((host, port) -> new InetSocketAddress(InetAddress.getByName(SECOND), port)));
         String authority = "second.test:" + way.getLocalPort();

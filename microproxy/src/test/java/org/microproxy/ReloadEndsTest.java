@@ -153,11 +153,21 @@ class ReloadEndsTest {
     private void servers() throws IOException {
         plainPort = server(false);
         tlsPort = server(true);
-        DatagramSocket udp = new DatagramSocket(new InetSocketAddress("127.0.0.2", 0));
-        closing.add(udp);
-        udpPort = udp.getLocalPort();
-        // (Bob's traffic goes to the first server, on the same port.)
-        DatagramSocket other = new DatagramSocket(new InetSocketAddress("127.0.0.1", udpPort));
+        DatagramSocket udp;
+        DatagramSocket other;
+        for (int tries = 0; ; tries++) {
+            udp = new DatagramSocket(new InetSocketAddress("127.0.0.2", 0));
+            closing.add(udp);
+            udpPort = udp.getLocalPort();
+            try {
+                // (Bob's traffic goes to the first server, on the same port.)
+                other = new DatagramSocket(new InetSocketAddress("127.0.0.1", udpPort));
+                break;
+            } catch (java.net.BindException e) {
+                // (Another process has it there.)
+                if (tries == 50) throw e;
+            }
+        }
         closing.add(other);
         for (DatagramSocket s : List.of(udp, other)) Thread.ofVirtual().start(() -> udp(s));
     }
@@ -180,8 +190,18 @@ class ReloadEndsTest {
     }
 
     private int server(boolean tls) throws IOException {
-        ServerSocket first = socket(tls, FIRST, 0);
-        ServerSocket second = socket(tls, SECOND, first.getLocalPort());
+        ServerSocket first;
+        ServerSocket second;
+        for (int tries = 0; ; tries++) {
+            first = socket(tls, FIRST, 0);
+            try {
+                second = socket(tls, SECOND, first.getLocalPort());
+                break;
+            } catch (java.net.BindException e) {
+                // (Another process has it there.)
+                if (tries == 50) throw e;
+            }
+        }
         for (ServerSocket listening : List.of(first, second)) {
             Thread.ofVirtual().start(() -> {
                 try {

@@ -518,6 +518,37 @@ public final class TestSupport {
      * Waits until {@code condition} holds, checking every 10 ms for up to 10 seconds; fails with
      * {@code what} otherwise. For state the proxy updates on its own threads.
      */
+    /**
+     * A listener at {@code address}, whose port nobody gets at 127.0.0.1 either, until {@code closing} is closed: a proxy there would
+     * take the listener for itself, as the same port at another loopback address may be its own.
+     */
+    static java.net.ServerSocket listener(String address, java.util.Collection<AutoCloseable> closing) throws IOException {
+        for (int tries = 0; ; tries++) {
+            java.net.ServerSocket listener = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName(address));
+            closing.add(listener);
+            if (listener.getInetAddress().equals(LOOPBACK)) return listener;
+            try {
+                keep(listener.getLocalPort(), closing);
+                return listener;
+            } catch (java.net.BindException e) {
+                // (Another process has it there.)
+                if (tries == 50) throw e;
+            }
+        }
+    }
+
+    /** A port at 127.0.0.1 where nobody listens, or comes to, until {@code closing} is closed. */
+    static int refusingPort(java.util.Collection<AutoCloseable> closing) throws IOException {
+        return keep(0, closing);
+    }
+
+    private static int keep(int port, java.util.Collection<AutoCloseable> closing) throws IOException {
+        java.net.Socket kept = new java.net.Socket();
+        closing.add(kept);
+        kept.bind(new InetSocketAddress(LOOPBACK, port));
+        return kept.getLocalPort();
+    }
+
     public static void eventually(String what, java.util.function.BooleanSupplier condition) {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (!condition.getAsBoolean()) {

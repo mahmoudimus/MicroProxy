@@ -2047,6 +2047,7 @@ final class ClientConnection implements Runnable {
         if (reason != Retirement.OVERLOAD && drainTimerArmed.compareAndSet(false, true)) {
             int version = http2 != null ? 2 : http3 != null ? 3 : 1;
             drainTimer = scheduleLifetime(() -> drainTimedOut(reason), server.live().policy(version).drainTimeout());
+            cancelIfClosed();
         }
         if (reason != Retirement.MAX_DURATION && http2 != null) {
             // Http2Connection.onHeaders wrote GOAWAY already, and the connection closes a grace period
@@ -2092,15 +2093,28 @@ final class ClientConnection implements Runnable {
         if (max.isZero()) return;
         long left = ConnectionLifetimes.nanos(max) - (System.nanoTime() - createdNanos);
         durationTimer = scheduleLifetime(() -> retire(Retirement.MAX_DURATION), java.time.Duration.ofNanos(Math.max(0, left)));
+        cancelIfClosed();
     }
 
-    /** Schedules a lifetime task ({@link ConnectionLifetimes}); cancelled at once if the connection closed meanwhile. */
+    /** Cancels the lifetime tasks of a connection that is closed: whoever closed it may have looked before one was noted. */
+    private void cancelIfClosed() {
+        if (!closed) return;
+        for (java.util.concurrent.ScheduledFuture<?> timer : new java.util.concurrent.ScheduledFuture<?>[] {durationTimer, drainTimer}) {
+            if (timer != null) timer.cancel(false);
+        }
+    }
+
+    /** Schedules a lifetime task ({@link ConnectionLifetimes}). Its caller notes it, and then calls {@link #cancelIfClosed}. */
     private java.util.concurrent.ScheduledFuture<?> scheduleLifetime(Runnable task, java.time.Duration delay) {
         ConnectionLifetimes lifetimes = server.lifetimes;
         java.util.concurrent.ScheduledFuture<?> timer = lifetimes == null ? null : lifetimes.schedule(task, delay);
-        if (timer != null && closed) timer.cancel(false);
+        Runnable hook = lifetimePlanned;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
         return timer;
     }
+
+    /** Run, with {@link Tls#TEST_HOOKS}, as a lifetime task is planned, and the connection does not know of it yet. */
+    static volatile Runnable lifetimePlanned;
 
     /**
      * The {@code drain_timeout} after {@code reason} retired the connection is up and the
@@ -2164,9 +2178,7 @@ final class ClientConnection implements Runnable {
         Http3Connection over3 = http3;
         if (over3 != null) over3.closingItself();
         closed = true;
-        for (java.util.concurrent.ScheduledFuture<?> timer : new java.util.concurrent.ScheduledFuture<?>[] {durationTimer, drainTimer}) {
-            if (timer != null) timer.cancel(false);
-        }
+        cancelIfClosed();
         Throwable failed = ServerConnection.step(null, () -> {
             Http2Connection h2 = http2;
             if (h2 != null) h2.beginClosed();

@@ -17,7 +17,11 @@ public final class RecordedFlows implements ActivityTracker {
 
     /** The first record that matches, once there is one (failing after a while). */
     public FlowRecord await(String what, Predicate<FlowRecord> matches) {
-        TestSupport.eventually(what + " in " + records, () -> records.stream().anyMatch(matches));
+        try {
+            TestSupport.eventually(what, () -> records.stream().anyMatch(matches));
+        } catch (AssertionError e) {
+            throw new AssertionError(e.getMessage() + " in " + records, e); // (as they are now)
+        }
         return records.stream().filter(matches).findFirst().orElseThrow();
     }
 

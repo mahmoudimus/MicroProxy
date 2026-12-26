@@ -93,6 +93,8 @@ final class JwksSource implements AutoCloseable {
     }
 
     private void next(Duration wait) {
+        // (One planned by a fetch that was over as this one began, or as the provider came into use.)
+        if (next != null) next.cancel(false);
         next = timer.schedule((java.util.concurrent.Callable<CompletableFuture<Void>>) this::refresh, wait.toMillis(), TimeUnit.MILLISECONDS);
     }
 
