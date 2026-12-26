@@ -90,7 +90,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 512m                            # these belong together: see How much memory
-    ulimits: {nofile: 260}
+    ulimits: {nofile: 180}
     sysctls: {net.ipv4.tcp_rmem: 4096 131072 262144, net.ipv4.tcp_wmem: 4096 16384 262144}
     restart: unless-stopped
 
@@ -205,16 +205,16 @@ the secret, and add `--mitm-ca /run/secrets/microproxy/microproxy-ca.p12`. Witho
 **Give a proxy that strangers can reach 512 MB at least, with these settings:**
 
 ```bash
-docker run --memory 512m --ulimit nofile=260 --restart unless-stopped \
+docker run --memory 512m --ulimit nofile=180 --restart unless-stopped \
     --sysctl net.ipv4.tcp_rmem="4096 131072 262144" --sysctl net.ipv4.tcp_wmem="4096 16384 262144" \
     ... ghcr.io/mahmoudimus/microproxy ...
 ```
 
 | `--memory` | `--ulimit nofile` | Client connections at once, each with one to a server |
 |---|---|---|
-| `512m` | `260` | 97 |
-| `1g` | `900` | 337 |
-| `2g` | `2000` | 750 |
+| `512m` | `180` | 67 |
+| `1g` | `830` | 311 |
+| `2g` | `1900` | 712 |
 
 **Without them clients that read or send slowly can get the proxy killed.** The memory limit of a container also counts the
 buffers of its sockets, which the kernel sizes: up to 6 MB to receive and 4 MB to send, for each socket. The proxy's
@@ -237,7 +237,7 @@ The sysctls are the container's own, so they do not go with `--network host`. Th
 A pod cannot limit its open files. Limit the connections to clients and to the server instead, for 512 MB with one server:
 
 ```yaml
-args: [--global-downstream-max-connections, "95", --circuit-breakers, "max_connections=95,max_requests=1000", ...]
+args: [--global-downstream-max-connections, "70", --circuit-breakers, "max_connections=70,max_requests=1000", ...]
 ```
 
 The limit to servers counts for each of them, so with several give each a part of it. The proxy cannot add them up then, and

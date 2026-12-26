@@ -127,25 +127,25 @@ class SocketMemoryTest {
     /** The table in docs/getting-started/docker.md, with half of the memory for the heap. */
     @Test
     void theDocumentedSettingsAreTheAdviceAndLessIsNotEnough() {
-        long[][] table = {{512, 260}, {1024, 900}, {2048, 2000}, {4096, 4300}};
+        long[][] table = {{512, 180}, {1024, 830}, {2048, 1900}, {4096, 4200}};
         for (long[] row : table) {
             String files = "allow at most " + row[1] + " open files (ulimit -n), or give it more memory";
             assertEquals(files, advice(new SocketMemory(row[0] * MB, 256 * KB, 256 * KB), row[0] / 2, 0, 0), row[0] + " MB");
         }
-        assertEquals(SYSCTLS + "allow at most 260 open files (ulimit -n), or give it more memory", advice(PLAIN, 256, 523_264, 0));
-        assertEquals(SYSCTLS + "or give it more memory", advice(PLAIN, 256, 195, 0));
+        assertEquals(SYSCTLS + "allow at most 180 open files (ulimit -n), or give it more memory", advice(PLAIN, 256, 523_264, 0));
+        assertEquals(SYSCTLS + "or give it more memory", advice(PLAIN, 256, 135, 0));
         assertEquals("set the last number of the sysctl net.ipv4.tcp_wmem to 262144, or give it more memory",
-                advice(new SocketMemory(512 * MB, 256 * KB, 4 * MB), 256, 195, 0));
-        // (260 descriptors, less the quarter that the proxy keeps; or 95 connections of clients and to the one server.)
-        assertNull(advice(SET, 256, 195, 0));
-        assertNull(advice(SET, 256, 523_264, 95));
-        assertNotNull(advice(SET, 256, 523_264, 100));
+                advice(new SocketMemory(512 * MB, 256 * KB, 4 * MB), 256, 135, 0));
+        // (180 descriptors, less the quarter that the proxy keeps; or 70 connections of clients and to the one server.)
+        assertNull(advice(SET, 256, 135, 0));
+        assertNull(advice(SET, 256, 523_264, 70));
+        assertNotNull(advice(SET, 256, 523_264, 75));
     }
 
     /** Whatever was set before: the advice, followed, ends the warning, and asks for no more than it needs. */
     @Test
     void whoeverFollowsTheAdviceIsNotWarnedAgain() {
-        for (long mb = 448; mb <= 65_536; mb += 64) {
+        for (long mb = 512; mb <= 65_536; mb += 64) {
             for (int byHand : new int[] {0, 500, 5000}) {
                 SocketMemory now = new SocketMemory(mb * MB, 6 * MB, 4 * MB);
                 String advice = now.advice(mb / 2 * MB, 1_000_000_000, 0, byHand, SocketBuffers.UNSET);
@@ -164,21 +164,21 @@ class SocketMemoryTest {
     @Test
     void whereTheHeapLeavesNoRoomMemoryIsWhatIsMissing() {
         assertEquals("it needs more memory than 256 MB, or less heap than 128 MB (-Xmx)",
-                advice(new SocketMemory(256 * MB, 256 * KB, 256 * KB), 128, 195, 0));
-        assertEquals("it needs more memory than 512 MB, or less heap than 2048 MB (-Xmx)", advice(PLAIN, 2048, 195, 0));
+                advice(new SocketMemory(256 * MB, 256 * KB, 256 * KB), 128, 135, 0));
+        assertEquals("it needs more memory than 512 MB, or less heap than 2048 MB (-Xmx)", advice(PLAIN, 2048, 135, 0));
     }
 
     /** Twice what was asked for is what the kernel keeps. Those that were not set are the kernel's to size. */
     @Test
     void buffersOfAFixedSizeCountAsWhatTheyAre() {
         SocketBuffers fixed = new SocketBuffers(65_536, 65_536, 65_536, 65_536);
-        assertEquals("allow at most 530 open files (ulimit -n), or give it more memory", PLAIN.advice(256 * MB, 10_000, 0, 0, fixed));
-        assertNull(PLAIN.advice(256 * MB, 390, 0, 0, fixed));
+        assertEquals("allow at most 380 open files (ulimit -n), or give it more memory", PLAIN.advice(256 * MB, 10_000, 0, 0, fixed));
+        assertNull(PLAIN.advice(256 * MB, 280, 0, 0, fixed));
         SocketBuffers three = fixed.withClientSend(0);
-        // (3 of 128 KB and one of 4 MB: 22 pairs fit, and 159 with the sysctl.)
-        assertEquals(SYSCTLS + "allow at most 420 open files (ulimit -n), or give it more memory", PLAIN.advice(256 * MB, 10_000, 0, 0, three));
-        assertNull(SET.advice(256 * MB, 315, 0, 0, three));
-        assertNotNull(SET.advice(256 * MB, 315, 0, 0, SocketBuffers.UNSET));
+        // (3 of 128 KB and one of 4 MB: 15 pairs fit, and 114 with the sysctl.)
+        assertEquals(SYSCTLS + "allow at most 300 open files (ulimit -n), or give it more memory", PLAIN.advice(256 * MB, 10_000, 0, 0, three));
+        assertNull(SET.advice(256 * MB, 225, 0, 0, three));
+        assertNotNull(SET.advice(256 * MB, 225, 0, 0, SocketBuffers.UNSET));
     }
 
     private static int pairs(Consumer<HttpProxyServerBootstrap> settings) {
@@ -259,7 +259,7 @@ class SocketMemoryTest {
         try {
             long heap = DefaultHttpProxyServer.maxHeap();
             // (Room for about a hundred pairs with buffers of 20 MB.)
-            ((DefaultHttpProxyServer) server).socketMemory = new SocketMemory(heap + heap / 16 + 150 * MB + 2200 * MB, 6 * MB, 4 * MB);
+            ((DefaultHttpProxyServer) server).socketMemory = new SocketMemory(heap + heap / 16 + 180 * MB + 2200 * MB, 6 * MB, 4 * MB);
             assertEquals(List.of(), logged(false, l -> server.reload(b -> b.withCircuitBreakers(breaker(30)))));
             assertEquals(1, logged(false, l -> server.reload(b -> b.withCircuitBreakers(breaker(300)))).size());
             assertEquals(List.of(), logged(false, l -> server.reload(b -> b.withAllowTrace(true))));
