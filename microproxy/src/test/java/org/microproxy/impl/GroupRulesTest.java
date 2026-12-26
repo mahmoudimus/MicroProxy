@@ -143,7 +143,7 @@ class GroupRulesTest {
                 RelayOptions.builder().tunnelPort(0).allowPlaintextForTests(true).authenticator(tunnel -> null).build(),
                 RequestDecompression.create(), ProxyProtocol.TrustedSources.ANY, CircuitBreakers.defaults(), RetryPolicy.builder().build(),
                 OutlierDetection.defaults(), RetryBackoff.fixed(Duration.ofSeconds(1)), Http2Options.builder().build(),
-                Http3Options.builder().build(), QuicFraming.defaults().withMaxMessageSize(7),
+                Http3Options.builder().build(), new SocketMemory(1, 1, 1), QuicFraming.defaults().withMaxMessageSize(7),
                 AgentOptions.builder().relay(java.net.URI.create("https://relay.test")).backend("b").token(() -> "t")
                         .target(ReverseProxyMode.parse("http://127.0.0.1:1")).build())) {
             if (type.isInstance(sample)) return sample;
@@ -195,10 +195,21 @@ class GroupRulesTest {
         assertEquals(Set.of("http1Policy"), GroupRules.refused(chunked));
     }
 
+    /** It limits the connections of all groups together, as the limit that is there without it does. */
+    @Test
+    void theMemoryLimitCanBeKeptToWithGroupsAndByAClone() {
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) plain().withFitMemoryLimit(true);
+        assertEquals(Set.of(), GroupRules.refused(b));
+        b.cloned = true;
+        b.clonedFit = new SocketMemory(512L << 20, 6L << 20, 4L << 20).fit(128L << 20, SocketBuffers.UNSET);
+        assertEquals(Set.of(), GroupRules.refused(b));
+        assertTrue(GroupRules.known(b.clonedFit.buffers()));
+    }
+
     /** These are held whole: what one of them can do is decided by whoever adds to it. */
     @Test
     void whatAnAllowedSettingIsMadeOfIsKnown() {
-        assertEquals("clientReceive clientSend upstreamReceive upstreamSend", parts(SocketBuffers.class));
+        assertEquals("clientReceive clientSend given upstreamReceive upstreamSend", parts(SocketBuffers.class));
         assertEquals("cidrs connectIpLiterals connectPorts connectUdpPorts denyCidrs denyHosts hosts permitAll", parts(DestinationPolicy.class));
         assertEquals("actions connections customMonitors failReadiness heap heapMaxBytes heapMaxFraction maxActiveRequests refreshInterval"
                 + " timerMinimums", parts(org.microproxy.OverloadManager.class));

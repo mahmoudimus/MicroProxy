@@ -303,6 +303,9 @@ public final class Launcher {
                                            underscore: allow, drop or reject (400);
                                            default drop for a reverse proxy and a relay, else
                                            allow
+              --fit-memory-limit           keep connections and the buffers of their sockets
+                                           within the memory limit of the container or service:
+                                           fewer connections, and buffers of 256 KB each
               --global-downstream-max-connections <n>  most client connections at once, TCP and
                                            HTTP/3 together; more are closed as accepted,
                                            before any read (default: from the heap and the
@@ -1288,6 +1291,7 @@ public final class Launcher {
                 case "--max-request-headers-kb" -> bootstrap.withMaxRequestHeadersKb(intValue(queue, arg));
                 case "--headers-with-underscores" -> bootstrap.withHeadersWithUnderscoresAction(
                         HeadersWithUnderscoresAction.parse(value(queue, arg)));
+                case "--fit-memory-limit" -> bootstrap.withFitMemoryLimit(true);
                 case "--global-downstream-max-connections" ->
                         bootstrap.withGlobalDownstreamMaxConnections(connectionLimit(queue, arg));
                 case "--max-held-body-bytes" -> bootstrap.withMaxHeldBodyBytes(longValue(queue, arg));

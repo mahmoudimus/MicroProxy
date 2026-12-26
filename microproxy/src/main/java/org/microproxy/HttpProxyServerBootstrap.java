@@ -776,6 +776,31 @@ public interface HttpProxyServerBootstrap {
     HttpProxyServerBootstrap withClientReceiveBufferSize(int bytes);
 
     /**
+     * Keeps connections and the buffers of their sockets within the memory limit of the process, a container's or a
+     * service's, whatever clients do: off by default. The kernel counts those buffers against that limit, and ends the
+     * process that passes it.
+     *
+     * <p>Each buffer then gets a fixed size of 256 KB, as Linux counts them, and there are as many connections as fit beside
+     * the heap with all buffers full. So there are far fewer than without this, idle ones among them, and one connection
+     * is slower to clients far away. What was set by hand stands, each by itself: the sizes, {@link
+     * #withGlobalDownstreamMaxConnections} and {@link #withMaxConnectionsPerClient}. Without a memory limit nothing changes.
+     * The proxy says at its start what it chose, by the memory it has then, or warns if that is too little.
+     *
+     * <p>A server and its clones share what there is. So this, the sizes and the limits are set on the first one: a clone that
+     * has others of its own does not start. Two servers that are no clones each take all of it: set it for one server of a process
+     * only. An agent ({@link #withAgent}) does not start with it, as nothing limits its connections,
+     * and a relay with agents not together with {@link #withGlobalDownstreamMaxConnections}. Not counted are the
+     * connections to the admin and stats listeners, which others should not reach, and the proxy's own for health checks,
+     * DNS over TCP, a mirror and external authorization.
+     *
+     * @param fit whether to
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withFitMemoryLimit(boolean fit) {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
      * The longest a TLS handshake may take, with clients, over QUIC too, and with servers (default 10
      * seconds; zero for no limit). The idle timeout alone does not bound it, since it restarts with every
      * byte received.

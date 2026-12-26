@@ -16,6 +16,8 @@ final class LimitLog {
     private static final System.Logger LOG = System.getLogger(LimitLog.class.getName());
     static final long EVERY_NANOS = TimeUnit.SECONDS.toNanos(10);
 
+    static final String HOW_MUCH_MEMORY = "https://mahmoudimus.github.io/MicroProxy/getting-started/docker/#how-much-memory";
+
     private final String name;
     private final boolean workedOut;
     /** The clock; for tests to change. */
@@ -50,6 +52,29 @@ final class LimitLog {
         }
     }
 
+    /** Says what the proxy chose for its memory limit ({@link SocketMemory#fit}), and what to do for more or faster connections. */
+    void fits(SocketMemory memory, SocketMemory.Fit fit, DownstreamConnectionLimits.Limits limits) {
+        if (fit == null) {
+            LOG.log(Level.INFO, "{0} runs under no memory limit that --fit-memory-limit could keep to", name);
+        } else if (!fit.enough()) {
+            LOG.log(Level.WARNING, "{0} has too little memory for --fit-memory-limit: {1} MB leave no room for the sockets of {2} client"
+                    + " connections beside the heap, and it takes that many all the same. So the kernel may end it under load. Give it"
+                    + " more memory, or less heap (-Xmx)", name, String.valueOf(memory.limit() >> 20), String.valueOf(limits.global()));
+        } else {
+            LOG.log(Level.INFO, "{0} chose for its memory limit of {1} MB (--fit-memory-limit): at most {2} client connections, idle ones"
+                    + " too, {3} of one address, and buffers of {4} for each. For more connections give it more memory or less heap"
+                    + " (-Xmx); for faster ones to clients far away set the sizes (--socket-client-send-buffer and the like), which"
+                    + " leaves room for fewer", name, String.valueOf(memory.limit() >> 20),
+                    limits.global() == 0 ? "any number of" : String.valueOf(limits.global()),
+                    limits.perClient() == 0 ? "any number" : String.valueOf(limits.perClient()), sizes(fit.buffers(), memory));
+        }
+    }
+
+    private static String sizes(SocketBuffers b, SocketMemory memory) {
+        java.util.SortedSet<Long> kb = memory.sizes(b);
+        return kb.size() == 1 ? kb.first() + " KB" : kb.first() + " to " + kb.last() + " KB";
+    }
+
     /**
      * Says what is missing for the memory of sockets to stay within the kernel's limit for this process ({@link
      * SocketMemory#advice}), if something is that is not among what was {@code told} of the server or of one it is a clone of.
@@ -59,7 +84,7 @@ final class LimitLog {
         try {
             LOG.log(Level.WARNING, "{0} may be ended by the kernel under load from slow clients: its memory limit, {1} MB, counts the"
                     + " buffers of sockets too, which the limits on connections and their memory do not. To keep them within it: {2}."
-                    + " See https://mahmoudimus.github.io/MicroProxy/getting-started/docker/#how-much-memory", name,
+                    + " See " + HOW_MUCH_MEMORY, name,
                     String.valueOf(memory.limit() >> 20), advice);
         } catch (RuntimeException | StackOverflowError e) {
             // (A logger that fails: the proxy serves already.)

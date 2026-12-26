@@ -131,7 +131,7 @@ class LauncherOptionsJudgedTest {
             "--tunnel-forward-user", "--statsd", "--dogstatsd", "--upstream-proxy", "--upstream-https-proxy", "--tunnel-via");
 
     /** Options that take no protection away: they add one, or change what no attacker gains by. */
-    private static final Set<String> HARMLESS = Set.of("--check-ready", "--happy-eyeballs-delay", "--no-happy-eyeballs",
+    private static final Set<String> HARMLESS = Set.of("--check-ready", "--fit-memory-limit", "--happy-eyeballs-delay", "--no-happy-eyeballs",
             // (Who can write the file decides at the next start anyway; one that others can write is not read again.)
             "--config-watch",
             // (With fewer at once, more logins are not confirmed in time, and what they have open ends.)

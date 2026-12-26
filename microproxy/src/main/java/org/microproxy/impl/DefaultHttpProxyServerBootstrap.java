@@ -195,6 +195,14 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     long maxHeldBodyBytes = -1;
     /** -1 for what the proxy works out ({@link DownstreamConnectionLimits.Limits#of}), 0 for no limit. */
     int globalDownstreamMaxConnections = -1;
+    boolean fitMemoryLimit;
+    /** What the process is under; null to look. For tests. */
+    SocketMemory socketMemoryForTests;
+    /** Whether it is a clone's, and what the server it was made from works with for its memory limit; null for nothing. */
+    boolean cloned;
+    SocketMemory.Fit clonedFit;
+    /** How many file descriptors the process may have; 0 to ask. For tests. */
+    long descriptorsForTests;
     /** Likewise. */
     int maxConnectionsPerClient = -1;
     /**
@@ -391,6 +399,11 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.maxConnections = maxConnections;
         c.maxHeldBodyBytes = maxHeldBodyBytes;
         c.globalDownstreamMaxConnections = globalDownstreamMaxConnections;
+        c.fitMemoryLimit = fitMemoryLimit;
+        c.socketMemoryForTests = socketMemoryForTests;
+        c.descriptorsForTests = descriptorsForTests;
+        c.cloned = cloned;
+        c.clonedFit = clonedFit;
         c.maxConnectionsPerClient = maxConnectionsPerClient;
         c.sharedDownstreamLimits = sharedDownstreamLimits;
         c.sharedAgentLimits = sharedAgentLimits;
@@ -698,6 +711,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         }
         if (p.containsKey("max_total_connections")) {
             withMaxConnections(Integer.parseInt(p.getProperty("max_total_connections").strip()));
+        }
+        if (p.containsKey("fit_memory_limit")) {
+            withFitMemoryLimit(Boolean.parseBoolean(p.getProperty("fit_memory_limit").strip()));
         }
         if (p.containsKey("global_downstream_max_connections")) {
             withGlobalDownstreamMaxConnections(
@@ -1556,6 +1572,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withClientSendBufferSize(int bytes) {
         this.socketBuffers = socketBuffers.withClientSend(bytes);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withFitMemoryLimit(boolean fit) {
+        this.fitMemoryLimit = fit;
         return this;
     }
 
