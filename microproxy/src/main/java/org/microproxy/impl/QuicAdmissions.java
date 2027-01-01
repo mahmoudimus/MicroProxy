@@ -163,7 +163,7 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
             }
         }
         // (What one handshake found is no other's: with groups each has a configuration of its own.)
-        AtomicReference<GroupConnections.Named> named = server.groupConnections == null ? null : new AtomicReference<>();
+        AtomicReference<GroupConnections.Named> named = server.groupConnections == null || server.groupsLogIn ? null : new AtomicReference<>();
         boolean large = window <= SMALL_WINDOW || permit != null && permit.takeSpare(window - SMALL_WINDOW);
         lock.lock();
         try {

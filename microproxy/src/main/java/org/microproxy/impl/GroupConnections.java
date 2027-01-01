@@ -14,10 +14,11 @@ import org.microproxy.GroupSettings;
 import org.microproxy.ReverseRoutes;
 
 /**
- * Whose the client connections of a proxy with {@code GroupDirection.INBOUND} are, by the server name that each asked for in
- * TLS, and what their requests go by: settings that have the routes and servers of that group and of no other.
+ * Whose the client connections of a proxy with groups are, and what their requests go by: settings that have what is that group's
+ * and no other's. With {@code GroupDirection.INBOUND} the server name says it that each asked for in TLS, with {@code OUTBOUND} the
+ * first login that is accepted.
  *
- * <p>A connection is bound once, before the proxy says anything to the client ({@link #bind}), and is its group's from then on.
+ * <p>A connection is bound once, before the proxy says anything to the client but that it has to log in ({@link #bind}), and is its group's from then on.
  * Nobody finds out the group of a request but through that {@link Binding}: no thread, header or text says it.
  *
  * <p>What a group has is asked for anew for each request and before each connection to a server ({@link Binding#live}). That
@@ -88,6 +89,8 @@ final class GroupConnections {
         /** The settings that have been seen to have {@link #serverName}. */
         private volatile GroupSettings named;
         private volatile Refusal ended;
+        /** What the group had as this was made. */
+        private LiveSettings first;
 
         private Binding(Kept kept, String serverName, ClientConnection connection) {
             this.kept = kept;
@@ -99,7 +102,7 @@ final class GroupConnections {
             return kept.group;
         }
 
-        /** The name that the client asked for, as it is compared. */
+        /** The name that the client asked for, as it is compared; null if it logs in. */
         String serverName() {
             return serverName;
         }
@@ -133,6 +136,15 @@ final class GroupConnections {
             return refusal;
         }
 
+        /** What a request goes by that made the connection its group's. */
+        LiveSettings first() {
+            return first;
+        }
+
+        boolean ended() {
+            return ended != null;
+        }
+
         /** The connection is over. */
         void release() {
             kept.connections.remove(this);
@@ -140,7 +152,7 @@ final class GroupConnections {
 
         private void end(Refusal why) {
             ended = why;
-            connection.endOfGroup();
+            connection.endOfGroup(this);
             say(Level.DEBUG, "ended client connection of group " + kept.group + ": " + why.code(), null);
         }
     }
@@ -160,7 +172,7 @@ final class GroupConnections {
     /**
      * Whose the name is that a client asks for, or why nobody's: found once in its handshake, and its from then on.
      *
-     * @param serverName the name as it is compared; null for none
+     * @param serverName the name as it is compared; null for none, and for a client that logged in
      */
     record Named(String serverName, Group group, Refusal refusal) {}
 
@@ -190,7 +202,18 @@ final class GroupConnections {
      */
     Named served(String serverName, long until) {
         GroupAnswers groups = all.get().groups.until(until);
-        Named named = named(serverName, groups);
+        return looked(named(serverName, groups), groups);
+    }
+
+    /**
+     * That somebody of {@code group} has logged in, and whether that may be served now. This comes before the connection is bound, as that is more
+     * work: who is refused is not to see from the time it took that the password was right.
+     */
+    Named loggedIn(Group group, GroupAnswers groups) {
+        return looked(new Named(null, group, null), groups);
+    }
+
+    private Named looked(Named named, GroupAnswers groups) {
         if (named.refusal() != null) return named;
         Refusal refusal;
         try {
@@ -202,10 +225,10 @@ final class GroupConnections {
         return refusal == null ? named : new Named(named.serverName(), named.group(), refusal);
     }
 
-    /** Why {@code own}, what a group has, is not for a client that asked for {@code serverName}; null if it is. */
+    /** Why {@code own}, what a group has, is not for a client that asked for {@code serverName}, or logged in if that is null; null if it is. */
     private static Refusal refusal(GroupSettings own, String serverName) {
         if (own == null || own.state() != GroupSettings.State.ACTIVE) return Refusal.SEALED;
-        return own.hasServerName(serverName) ? null : Refusal.UNKNOWN_SERVER_NAME;
+        return serverName == null || own.hasServerName(serverName) ? null : Refusal.UNKNOWN_SERVER_NAME;
     }
 
     /**
@@ -226,7 +249,8 @@ final class GroupConnections {
                 return its;
             });
             // (Now that whoever ends the group's connections finds this one.)
-            refusal = made[0].live().refused;
+            made[0].first = made[0].live();
+            refusal = made[0].first.refused;
             if (refusal == null) return made[0];
             made[0].release();
         }
@@ -478,7 +502,7 @@ final class GroupConnections {
     }
 
     /** Says why there is no answer, once in a while: it may be each request's. */
-    private void failed(Group group, RuntimeException e) {
+    void failed(Group group, RuntimeException e) {
         if (stopped) return;
         long now = System.nanoTime();
         long last = lastFailure.get();

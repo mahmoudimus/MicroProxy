@@ -184,7 +184,7 @@ final class Http3Listener implements AutoCloseable {
         TlsConfig.Builder tls = TlsConfig.builder()
                 .alpnProtocols("h3")
                 .certificateSelector(hello -> {
-                    if (groups) refuseNobodys(server, hello.serverName(), named, until);
+                    if (groups && !server.groupsLogIn) refuseNobodys(server, hello.serverName(), named, until);
                     KeyMaterial key = files == null ? keys.apply(hello.serverName())
                             : files.getKeyMaterial(hello.serverName(), its -> hello.signatureSchemes().stream()
                                     .anyMatch(scheme -> scheme.compatibleWith(its)));

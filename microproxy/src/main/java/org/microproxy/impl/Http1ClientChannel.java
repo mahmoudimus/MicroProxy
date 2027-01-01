@@ -1092,9 +1092,8 @@ final class Http1ClientChannel implements ClientChannel {
     }
 
     @Override
-    public void reject(HttpResponseStatus status) {
+    public void reject(FullHttpResponse response) {
         endedBy.by(EndedBy.Side.PROXY); // (before the client can close for it)
-        FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1, status, status.reasonPhrase());
         HttpUtil.setKeepAlive(response, false);
         try {
             writer.writeHead(response, true);

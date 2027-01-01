@@ -1497,6 +1497,20 @@ checks, and then `GroupRules.checkAvailable` refuses one with the direction outb
   ClientHello after a HelloRetryRequest, which the JDK takes with any name or none; the `SNIMatcher` a session that is resumed, as the
   JDK compares its name only if there is one. `DeadlineInput.noHandshake` ends a
   connection whose client renegotiates.
+- **Logging in.** With the direction outbound (`groupsLogIn`), `ClientConnection.loggedIn` is the one place that says whose a request is. `handleRequest` calls it
+  before it reads any settings, and `LiveSettings.someones` ends a request that would be served by settings that are no group's. It takes the
+  login out of the head, and the first one that is accepted binds the connection, as the last step of `login`. One login at a time is looked at until then, so there is no
+  race to lose. Every request has a login of its own (`Exchange.groupLogin`), which is never the connection's: streams are those of several
+  users. The watch does not close a connection for a binding that is not its own yet: that would show that the password was right.
+- **One answer.** Whatever is wrong with a login, the client gets the same `407`, and the reason is only in the log line, which comes after the answer. Add no
+  case that answers otherwise. There is one: `503` without an answer about the very login that was accepted last on the connection. After
+  `GroupLogin.MOST_REFUSED` refusals, none of which is forgiven, a connection takes no more streams, and what was under way is given back unprocessed, right or wrong. Nobody's connection
+  has `tls_handshake_timeout` for its handshake and as long again to log in. Nothing but that limit and a client's share of the connections
+  bounds how often one address may guess.
+- **Places for logins.** A connection that is a group's asks out of that group's places. Strangers share `GroupAnswers.LOGINS`, half the processors, since looking at a
+  password may be work. `GroupTable` is asked directly: one SHA-256, also for a user who is not there.
+- **Another password.** `judge` asks about the login again if the settings are others than those the request began with. A reload has every open request judged, so one that
+  changes only a login needs no more; `GroupSettings` may be the same object then. The watch sees only another `GroupSettings`, which is why `Groups.byLogin` asks for one.
 - **Each request.** `ClientConnection.live()` is a view of the settings with the group's routes and servers (`LiveSettings.group`),
   or one that refuses (`refused`). It asks `Groups.current` each time. `ofItsGroup` compares the host before anything else sees the
   request. It is asked again as a server is chosen and as the request is sent.

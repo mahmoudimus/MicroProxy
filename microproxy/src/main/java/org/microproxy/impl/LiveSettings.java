@@ -147,7 +147,7 @@ final class LiveSettings {
      * @param before those of the same group until now, whose clusters keep their places where they are equal; null for none
      */
     LiveSettings(LiveSettings all, org.microproxy.GroupSettings group, LiveSettings before) {
-        this(all, group, group.routes().orElse(GroupConnections.NOWHERE), before == null ? null : before.routes, null);
+        this(all, group, all.config.servesInboundGroups() ? group.routes().orElse(GroupConnections.NOWHERE) : null, before == null ? null : before.routes, null);
     }
 
     /** The settings {@code all} for what is nobody's, because of {@code refused}: they lead nowhere. */
@@ -161,7 +161,8 @@ final class LiveSettings {
         this.group = group;
         this.refused = refused;
         this.pathNormalizer = all.pathNormalizer;
-        this.routes = new RouteTable(routes, n -> ThreadLocalRandom.current().nextLong(n), pathNormalizer, all.config.keepHostHeader, before);
+        // (A group's clients that log in name their servers themselves.)
+        this.routes = routes == null ? null : new RouteTable(routes, n -> ThreadLocalRandom.current().nextLong(n), pathNormalizer, all.config.keepHostHeader, before);
         // (What may be connected to is the group's to say, by which the guard judges: see DestinationGuard#ownOperator.)
         this.servers = java.util.Set.of();
         this.proxyAuthenticator = all.proxyAuthenticator;
@@ -185,6 +186,11 @@ final class LiveSettings {
         this.chainProxyManager = all.chainProxyManager;
         this.destinations = all.destinations;
         this.config = all.config;
+    }
+
+    /** Fails if these are of a proxy with groups, and no group's: nobody's request is served by them. */
+    void someones() {
+        if (groups != null && group == null) throw new IllegalStateException("a request without a group");
     }
 
     /** The policy of clients that speak HTTP major version {@code version} (1, 2 or 3). */

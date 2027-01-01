@@ -23,8 +23,8 @@ import org.microproxy.Groups;
  *
  * <p>Somebody's own may hang. So each question is asked on a thread of its own, and who asked waits for {@link #WITHIN} at
  * most; an answer given after that is none, whoever wakes first. What is read of an answer is read by the question too. One that
- * hangs is interrupted, and has its place until it is over: there are {@link #OF_ONE} places for each group and {@link #NAMES} for
- * whose a name or a login is, {@link #ALL} together ({@link Places}). Who finds none waits for one within the same time. Without an
+ * hangs is interrupted, and has its place until it is over: there are {@link #OF_ONE} places for each group, {@link #NAMES} for
+ * whose a name is and {@link #LOGINS} for the logins of clients without a group, {@link #ALL} together ({@link Places}). Who finds none waits for one within the same time. Without an
  * answer, whatever the reason, there is a {@link NoAnswer}: a refusal. Who asks holds no lock of the proxy's. (A QUIC handshake
  * holds its own connection's.)
  *
@@ -34,8 +34,13 @@ final class GroupAnswers {
 
     /** How many questions about one group may be open: enough for answers from memory, and few enough to lose. */
     static final int OF_ONE = 8;
-    /** How many may be open about whose a server name or a login is, which is asked before there is a group. */
+    /** How many may be open about whose a server name is, which is asked before there is a group. */
     static final int NAMES = 64;
+    /**
+     * How many logins of clients without a group may be looked at together. That may be work, as a password's hash is meant to be, and
+     * anybody can have it done: half the processors are left to those who have logged in.
+     */
+    static final int LOGINS = Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, NAMES);
     /** How many may be open in all: more than a hundred groups have to hang before another one is refused for it. */
     static final int ALL = 1024;
     /** How long there is for an answer; a quarter of a handshake's time if that is less, as a handshake has up to three questions. */
@@ -54,6 +59,7 @@ final class GroupAnswers {
     private static final class Places {
         final Semaphore all = new Semaphore(ALL);
         final Semaphore names = new Semaphore(NAMES);
+        final Semaphore logins = new Semaphore(LOGINS);
         /** (As many as the operator has groups.) */
         final Map<Group, Semaphore> ofOne = new ConcurrentHashMap<>();
     }
@@ -98,9 +104,13 @@ final class GroupAnswers {
         return name == null ? Optional.empty() : ask(places.names, () -> groups.byServerName(name));
     }
 
-    /** The login of {@code user}; empty if there is none, or the password is another. */
-    Optional<Groups.Login> byLogin(String user, String password) {
-        return ask(places.names, () -> groups.byLogin(user, password)).map(login -> {
+    /**
+     * The login of {@code user}; empty if there is none, or the password is another.
+     *
+     * @param asking the group whose connection it came on, which has places of its own; null if that is nobody's
+     */
+    Optional<Groups.Login> byLogin(Group asking, String user, String password) {
+        return ask(asking == null ? places.logins : of(asking), () -> groups.byLogin(user, password)).map(login -> {
             if (!login.user().equals(user)) throw other("a login", "another user");
             return login;
         });

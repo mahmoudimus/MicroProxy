@@ -339,8 +339,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private volatile boolean drainImmediate;
     /** The admin listener, while it runs; null without one. */
     private volatile AdminServer admin;
-    /** Whose the client connections are, by server name; null where no connection is a group's. */
+    /** Whose the client connections are, by server name or by login; null where no connection is a group's. */
     final GroupConnections groupConnections;
+    /** Whether the clients of groups log in, and say by that whose they are. */
+    final boolean groupsLogIn;
     /** The read-only stats listener, while it runs; null without one. */
     private volatile AdminServer statsListener;
     /** The relay's or agent's reverse tunnels; null when the proxy is neither. */
@@ -464,7 +466,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // the agent (the tunnel's server is no host of its own to name).
         this.reverseProxy = b.relay != null ? RELAY_ORIGIN
                 : b.reverseRoutes != null || b.servesInboundGroups() ? ROUTES_ORIGIN : b.reverseProxy;
-        this.groupConnections = b.servesInboundGroups() ? new GroupConnections(this::live) : null;
+        this.groupConnections = b.groups != null ? new GroupConnections(this::live) : null;
+        this.groupsLogIn = b.groups != null && !b.servesInboundGroups();
         this.live = new LiveSettings(b, new MirrorTargets(), jwtOf(b, null));
         measureKeys(live);
         RouteTable routes = live.routes;
@@ -2195,7 +2198,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         LiveSettings now = groupConnections.now(group);
         if (now == null) return false;
         // (Though its own settings are the same, its address may be another group's by now.)
-        boolean kept = now.routes.balancers().stream().anyMatch(b -> b.has(conn.hostAndPort))
+        boolean kept = now.routes != null && now.routes.balancers().stream().anyMatch(b -> b.has(conn.hostAndPort))
                 && decisions.by(now).call(() -> destinations.notGroups(conn.hostAndPort, conn.remoteAddress)) == null;
         if (kept) conn.judgedBy = now;
         return kept;

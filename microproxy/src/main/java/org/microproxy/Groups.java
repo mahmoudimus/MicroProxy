@@ -112,7 +112,9 @@ public interface Groups {
     Optional<Group> byServerName(String serverName);
 
     /**
-     * The group of a login, sealed or not.
+     * The group of a login, sealed or not. Asked for each request of a client that logs in, and again for what is in progress once
+     * {@link #current} returns another object: return one if only a password changes, too. Logins of clients that have none yet are looked at a few at
+     * a time, as many as half the processors, so a check that takes long keeps others waiting.
      *
      * @param user the user's name
      * @param password the password

@@ -163,6 +163,15 @@ public final class ConnectionLimitsProbe {
         }
     }
 
+    /** Whether {@code address} has connections to {@code proxy} that have logged in. */
+    public static boolean knows(HttpProxyServer proxy, String address) {
+        try {
+            return ((DefaultHttpProxyServer) proxy).downstreamLimits.knows(java.net.InetAddress.getByName(address));
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }
+
     /** Lets connections of {@code proxy} make room at once. */
     public static void impatient(HttpProxyServer proxy) {
         java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
