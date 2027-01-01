@@ -28,6 +28,13 @@ public final class ConfigReloadProbe {
         return () -> ConfigReloader.prepared = null;
     }
 
+    /** Has {@code act} run after each look at a watched file, or nothing for null; what was run before is returned. */
+    public static Runnable looked(Runnable act) {
+        Runnable before = ConfigReloader.looked;
+        ConfigReloader.looked = act;
+        return before;
+    }
+
     /** Has {@code act} run after each look at a watched file. */
     public static AutoCloseable asItIsLookedAt(Runnable act) {
         ConfigReloader.looked = act;

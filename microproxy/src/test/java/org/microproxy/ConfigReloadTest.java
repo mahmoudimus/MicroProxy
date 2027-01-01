@@ -75,7 +75,13 @@ class ConfigReloadTest {
         write(config, lines.toArray(String[]::new));
         List<String> args = new ArrayList<>(List.of("--port", "0", "--config", config.toString()));
         args.addAll(List.of(flags));
-        proxy = Launcher.start(args.toArray(String[]::new), new PrintStream(new ByteArrayOutputStream()));
+        // (A watcher looks before the proxy is known here, and looks no more once what a test has it run failed.)
+        Runnable looked = ConfigReloadProbe.looked(null);
+        try {
+            proxy = Launcher.start(args.toArray(String[]::new), new PrintStream(new ByteArrayOutputStream()));
+        } finally {
+            ConfigReloadProbe.looked(looked);
+        }
         closing.add(proxy::abort);
     }
 
@@ -1226,7 +1232,8 @@ class ConfigReloadTest {
                         attempts[1] = now;
                         overtakes.set(false);
                     }
-                    if (until.get() < Integer.MAX_VALUE && n == until.get() + 4) attempts[2] = now;
+                    // (At the first look from there on at which no reload runs.)
+                    if (until.get() < Integer.MAX_VALUE && n >= until.get() + 4 && attempts[2] == 0) attempts[2] = now;
                 })) {
             start(base("connect_timeout=1000"), "--config-watch");
             change("connect_timeout=2000");
