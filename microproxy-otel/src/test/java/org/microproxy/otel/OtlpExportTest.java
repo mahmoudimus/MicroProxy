@@ -187,7 +187,13 @@ class OtlpExportTest {
         assertEquals(1, loopback.points().getFirst().value());
         assertEquals(1, metric(exported, "envoy.destination.denied").points().getFirst().value());
         for (org.microproxy.DestinationPolicy.Reason reason : org.microproxy.DestinationPolicy.Reason.values()) {
-            if (reason.denied()) metric(exported, "envoy.destination.denied." + reason.code());
+            String name = "envoy.destination.denied." + reason.code();
+            // (These two are of a proxy with groups only.)
+            if (List.of("another_group", "no_answer").contains(reason.code())) {
+                assertTrue(exported.stream().noneMatch(e -> e.name().equals(name)), name);
+            } else if (reason.denied()) {
+                metric(exported, name);
+            }
         }
         TestCollector.Metric requests = metric(exported, "envoy.credential.rq_total");
         assertTrue(requests.points().stream().anyMatch(p -> p.value() == 1
