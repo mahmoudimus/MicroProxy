@@ -149,7 +149,10 @@ class ReloadPlacesTest {
                     TestSupport.eventually("at the server, without its end", () -> heads.get() > answered.get());
                     request.getOutputStream().close();
                     answered.incrementAndGet();
-                    return "HTTP/3 " + h3.readResponse(request).status();
+                    String said = "HTTP/3 " + h3.readResponse(request).status();
+                    // (The next one is not to come while this one still holds memory: two take a piece that the connection keeps.)
+                    TestSupport.eventually("the request over", () -> ConnectionLimitsProbe.requests(proxy) == 0);
+                    return said;
                 }, h3);
                 client.speak();
                 ConnectionLimitsProbe.quicFrom(proxy, from);
