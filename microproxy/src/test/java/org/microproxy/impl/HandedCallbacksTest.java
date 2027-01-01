@@ -564,13 +564,13 @@ class HandedCallbacksTest {
     @Test
     void theConnectionsWindowGivenBackWaitsAsOneFrame() throws Exception {
         Thread writer = holdWrites();
-        for (int i = 0; i < 5 * HandedFrames.MAX; i++) endpoint.sendWindowUpdates(1, 0, 7);
+        for (int i = 0; i < 5 * HandedFrames.MAX; i++) endpoint.sendWindowUpdates(null, 1, 0, 7);
         endpoint.checkFlood();
-        endpoint.sendWindowUpdates(3, 11, 7);
+        endpoint.sendWindowUpdates(null, 3, 11, 7);
         assertEquals(2, endpoint.handed());
         release.countDown();
         writer.join();
-        endpoint.sendWindowUpdates(5, 0, 13);
+        endpoint.sendWindowUpdates(null, 5, 0, 13);
         TestSupport.eventually("the next", () -> endpoint.out.words().size() == 6);
         assertEquals(List.of(0, 7 * (5 * HandedFrames.MAX + 1), 3, 11, 0, 13), endpoint.out.words());
     }

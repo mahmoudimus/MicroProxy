@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.locks.ReentrantLock;
 import org.microproxy.FlowContext;
+import org.microproxy.FullFlowContext;
 
 /**
  * The bytes of a connection that carries several exchanges (an HTTP/2 or HTTP/3 client
@@ -168,12 +169,16 @@ final class TrackedBytes {
 
     /** An account of the bytes of the stream whose flow is {@code flow}, whose user is not known yet. */
     Account account(FlowContext flow) {
-        return new Account(flow);
+        return new Account(flow, null);
     }
 
-    /** An account of the bytes of the stream whose flow is {@code flow}, whose user is known. */
+    /**
+     * An account of the bytes of the stream to a server whose flow is {@code flow}, whose user is known. They count in
+     * the record of its client's exchange too, until that ends.
+     */
     Account settledAccount(FlowContext flow) {
-        Account a = new Account(flow);
+        Account a = new Account(flow, flow instanceof FullFlowContext f && f.getClientContext() instanceof ClientFlowContext c
+                ? c : null);
         a.settled = true;
         return a;
     }
@@ -269,6 +274,8 @@ final class TrackedBytes {
      */
     final class Account {
         private final FlowContext flow;
+        /** Whose record the bytes count in until the exchange ends: it may be the next exchange's after. Null for none. */
+        private final ClientFlowContext exchange;
         /** Held for the counts, the held bytes and those handed over only, never while a tracker runs. */
         private final Object state = new Object();
         /**
@@ -288,8 +295,9 @@ final class TrackedBytes {
         /** Reports from now on are the connection's. Guarded by {@link #reporting}. */
         private boolean reportedEnded;
 
-        private Account(FlowContext flow) {
+        private Account(FlowContext flow, ClientFlowContext exchange) {
             this.flow = flow;
+            this.exchange = exchange;
         }
 
         /** The stream's flow. */
@@ -301,6 +309,7 @@ final class TrackedBytes {
         void count(boolean received, long n) {
             if (n <= 0) return;
             synchronized (state) {
+                record(received, n);
                 if (ended) {
                     queue(connection, received, n);
                 } else if (settled) {
@@ -322,6 +331,7 @@ final class TrackedBytes {
         void sending(long n) {
             if (n <= 0) return;
             synchronized (state) {
+                record(false, n);
                 if (!settled) {
                     heldSent += n;
                 } else {
@@ -334,6 +344,13 @@ final class TrackedBytes {
                     last.sender = Thread.currentThread();
                 }
             }
+        }
+
+        /** Holds {@link #state}. */
+        private void record(boolean received, long n) {
+            if (ended || exchange == null) return;
+            if (received) exchange.addUpstreamReceived(n);
+            else exchange.addUpstreamSent(n);
         }
 
         /**

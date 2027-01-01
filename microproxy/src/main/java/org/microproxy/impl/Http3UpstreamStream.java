@@ -96,15 +96,11 @@ final class Http3UpstreamStream extends ServerConnection {
         if (account != null && flowContext.getClientContext() instanceof ClientFlowContext flow) flow.upstreamBytes(account);
         this.reader = new Http3StreamReader(connection, stream, true,
                 account == null ? null : n -> {
-                    if (this.flowContext.getClientContext() instanceof ClientFlowContext flow) flow.addUpstreamReceived(n);
                     account.count(true, n);
                     tracked.drain();
                 }, null);
         this.writer = new Http3MessageWriter(connection, stream, false,
-                account == null ? null : n -> {
-                    if (this.flowContext.getClientContext() instanceof ClientFlowContext flow) flow.addUpstreamSent(n);
-                    account.count(false, n);
-                });
+                account == null ? null : n -> account.count(false, n));
         if (tracked != null) writer.afterWrite = tracked::drain;
         writer.onUnjudged = reader::unjudged;
         reader.headRequest = headRequest;

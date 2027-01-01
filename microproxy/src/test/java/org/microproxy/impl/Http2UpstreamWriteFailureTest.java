@@ -59,9 +59,15 @@ class Http2UpstreamWriteFailureTest {
         final java.util.concurrent.BlockingQueue<byte[]> input = new java.util.concurrent.LinkedBlockingQueue<>();
         final java.io.ByteArrayOutputStream written = new java.io.ByteArrayOutputStream();
         volatile Runnable beforeWrite = () -> {};
+        volatile Flushing flushing = () -> {};
         volatile SocketException writeFailure;
         /** Once set, what is written past this many bytes in all fails with {@link #writeFailure}. */
         volatile int failPast = -1;
+
+        /** Run by each flush. */
+        interface Flushing {
+            void run() throws IOException;
+        }
 
         FakeSocket() {
             input.add(EMPTY_SETTINGS);
@@ -136,6 +142,11 @@ class Http2UpstreamWriteFailureTest {
                         written.write(bytes, off, room);
                         if (room < len) throw failure;
                     }
+                }
+
+                @Override
+                public void flush() throws IOException {
+                    flushing.run();
                 }
             };
         }

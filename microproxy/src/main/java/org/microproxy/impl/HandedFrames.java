@@ -44,11 +44,19 @@ final class HandedFrames {
     /**
      * @param frames writes them
      * @param done run once, with no lock of a connection held, when they were written or dropped; may be null
+     * @param answer their length, if they are an answer the peer can ask for any number of; or else 0
+     * @param asked whether the peer brought them about: {@link #offer}ed
      */
-    record Entry(Frames frames, Runnable done) {}
+    record Entry(Frames frames, Runnable done, int answer, boolean asked) {
+        Entry(Frames frames, Runnable done) {
+            this(frames, done, 0, false);
+        }
+    }
 
     private final ConcurrentLinkedQueue<Entry> queue = new ConcurrentLinkedQueue<>();
     private final AtomicInteger size = new AtomicInteger();
+    /** Those of them that were {@link #offer}ed. */
+    private final AtomicInteger asked = new AtomicInteger();
     /** Whether the thread started to write them runs. */
     private final AtomicBoolean writing = new AtomicBoolean();
     private final ReentrantLock writeLock;
@@ -65,18 +73,17 @@ final class HandedFrames {
         this.write = write;
     }
 
-    /** Adds {@code entry}, waiting for nothing; false, and it is not added, if {@link #MAX} wait. */
+    /** Adds {@code entry}, waiting for nothing; false, and it is not added, if {@link #MAX} that came so wait. */
     boolean offer(Entry entry) {
-        if (size.incrementAndGet() > MAX) {
-            size.decrementAndGet();
+        if (asked.incrementAndGet() > MAX) {
+            asked.decrementAndGet();
             return false;
         }
-        queue.add(entry);
-        wake();
+        add(new Entry(entry.frames, entry.done, entry.answer, true));
         return true;
     }
 
-    /** {@link #offer}, for a connection's last frame: added however many wait. */
+    /** {@link #offer}, for what the peer did not bring about, and a connection's last frame: added however many wait. */
     void add(Entry entry) {
         size.incrementAndGet();
         queue.add(entry);
@@ -86,7 +93,10 @@ final class HandedFrames {
     /** Takes the first, to write or drop it; null if there is none. */
     Entry poll() {
         Entry entry = queue.poll();
-        if (entry != null) size.decrementAndGet();
+        if (entry != null) {
+            size.decrementAndGet();
+            if (entry.asked) asked.decrementAndGet();
+        }
         return entry;
     }
 

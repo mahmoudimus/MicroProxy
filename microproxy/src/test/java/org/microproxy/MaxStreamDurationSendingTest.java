@@ -39,6 +39,7 @@ import org.microproxy.frames.Http2Frame;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
+import org.microproxy.impl.ConnectionLimitsProbe;
 import org.microproxy.impl.ExchangeDeadlinesView;
 import org.microproxy.impl.Http2Probe;
 import org.microproxy.impl.RateLimiterProbe;
@@ -73,6 +74,8 @@ class MaxStreamDurationSendingTest {
     private final RecordedFlows flows = new RecordedFlows();
     private final List<AutoCloseable> closing = new CopyOnWriteArrayList<>();
     private final CountDownLatch waitsOver = new CountDownLatch(1);
+    /** The server may send {@code /large}. */
+    private final CountDownLatch large = new CountDownLatch(1);
     /** The requests the server has the head of. */
     private final AtomicInteger heads = new AtomicInteger();
     /** The first window of {@link #http2}'s streams; null for the default. */
@@ -209,6 +212,17 @@ class MaxStreamDurationSendingTest {
         options.initialWindowSize = window;
         http2 = closing(new H2TestOrigin(null, options, stream -> {
             heads.incrementAndGet();
+            String path = stream.header(":path").replaceFirst("^http://[^/]*", "");
+            if (path.equals("/held")) {
+                waitsOver.await();
+                return;
+            }
+            if (path.equals("/large")) {
+                large.await();
+                stream.respond(200, false, "content-length", Integer.toString(LARGE));
+                stream.data(new byte[LARGE], true);
+                return;
+            }
             boolean early = "/early".equals(stream.header(":path"));
             if (early) stream.respond(200, false);
             stream.readBody();
@@ -306,6 +320,200 @@ class MaxStreamDurationSendingTest {
         write(client, length);
         assertEnds(client);
         assertGoesOn();
+    }
+
+    /**
+     * The client sends no body, and the limit's timer runs late: the thread that reads the client finds the limit up
+     * and ends the request to the server. Nothing waits for throttling to let that go: not the record, nor the client's
+     * connection, nor that thread.
+     */
+    @ParameterizedTest
+    @EnumSource
+    void aThrottledEndByTheBodysThread(To to) throws Exception {
+        start(to, Seen.NOT);
+        Socket client = client();
+        assertAnswered(client);
+        CountDownLatch timer = new CountDownLatch(1);
+        closing.add(timer::countDown);
+        ExchangeDeadlinesView.hold(proxy, timer);
+        TestSupport.write(client.getOutputStream(), post(10, limited(1_000)));
+        TestSupport.eventually("the head", () -> heads.get() == 2);
+        proxy.setThrottle(0, 1);
+        owe();
+        assertEnds(client);
+        assertHoldsNothing();
+        timer.countDown();
+        assertGoesOn();
+    }
+
+    /** Has throttling hold back what is written from now on, as another client's upload does. */
+    private void owe() {
+        RateLimiterProbe.owe(proxy, 60_000);
+    }
+
+    /** No client's connection is left, nor a thread for a request's body. */
+    private void assertHoldsNothing() {
+        TestSupport.eventually("the client's connection is over", () -> ConnectionLimitsProbe.current(proxy) == 0);
+        TestSupport.eventually("no thread for a body", () -> bodyThreads() == 0);
+    }
+
+    private static long bodyThreads() {
+        try {
+            java.nio.file.Path file = java.nio.file.Files.createTempDirectory("threads").resolve("dump.txt");
+            try {
+                java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class)
+                        .dumpThreads(file.toString(), com.sun.management.HotSpotDiagnosticMXBean.ThreadDumpFormat.TEXT_PLAIN);
+                try (var lines = java.nio.file.Files.lines(file)) {
+                    return lines.filter(l -> l.contains("-request-body-")).count();
+                }
+            } finally {
+                java.nio.file.Files.deleteIfExists(file);
+                java.nio.file.Files.delete(file.getParent());
+            }
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** The server does not answer in time, and its stream is reset: the client has its 504 before throttling lets that go. */
+    @ParameterizedTest
+    @EnumSource(names = {"HTTP2", "HTTP2_PROXY"})
+    void aThrottledResetAfterTheServersTimeout(To to) throws Exception {
+        start(to, Seen.NOT, b -> b.withIdleConnectionTimeout(Duration.ofSeconds(1)));
+        Socket client = unansweredAndThrottled();
+        assertEquals(504, RawProxyClient.read(client.getInputStream(), false).status());
+        client.close();
+        assertEquals(504, flows.await("a 504 record", r -> r.responseCode() == 504).responseCode());
+        assertHoldsNothing();
+        assertGoesOn();
+    }
+
+    /** The client leaves, and the stream to the server is reset for it. */
+    @ParameterizedTest
+    @EnumSource(names = {"HTTP2", "HTTP2_PROXY"})
+    void aThrottledResetAfterTheClientLeft(To to) throws Exception {
+        start(to, Seen.NOT);
+        unansweredAndThrottled().close();
+        flows.await("the record", r -> r.request() != null && r.request().uri().endsWith("/held"));
+        assertHoldsNothing();
+        assertGoesOn();
+    }
+
+    /** A request that the server has, and does not answer, on a connection where throttling holds writes back from now on. */
+    private Socket unansweredAndThrottled() throws IOException {
+        Socket client = client();
+        assertAnswered(client);
+        TestSupport.write(client.getOutputStream(), "GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        TestSupport.eventually("the head", () -> heads.get() == 2);
+        proxy.setThrottle(0, 1);
+        owe();
+        return client;
+    }
+
+    /** What is owed for one client's upload does not keep the server from hearing that another's stream is reset. */
+    @Test
+    void theServerHearsOfAResetAtOnce() throws Exception {
+        start(To.HTTP2, Seen.NOT);
+        unansweredAndThrottled().close();
+        TestSupport.eventually("the reset", () -> http2.resets.size() == 1);
+        assertGoesOn();
+    }
+
+    /** Another's frame has the writer, and waits for throttling: whoever gives up a stream does not wait for its turn. */
+    @Test
+    void aResetWhileAnotherWaitsWithTheWriter() throws Exception {
+        start(To.HTTP2, Seen.NOT);
+        Socket other = client();
+        TestSupport.write(other.getOutputStream(), post(60_000));
+        TestSupport.eventually("the other request", () -> heads.get() == 1);
+        Socket client = client();
+        TestSupport.write(client.getOutputStream(), "GET /held HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        TestSupport.eventually("the head", () -> heads.get() == 2);
+        proxy.setThrottle(0, 1);
+        write(other, 60_000);
+        TestSupport.eventually("the writer is taken", () -> Http2Probe.writerTaken(proxy));
+        client.close();
+        flows.await("the record", r -> r.request() != null && r.request().uri().endsWith("/held"));
+        assertTrue(Http2Probe.writerTaken(proxy), "the writer was free meanwhile");
+        waitsOver.countDown();
+        assertEquals(200, RawProxyClient.read(other.getInputStream(), false).status());
+        TestSupport.eventually("the reset", () -> http2.resets.size() == 1);
+        assertGoesOn();
+    }
+
+    /** What the proxy owes the server's window for a response's body does not wait, though uploads do. */
+    @Test
+    void aResponseGoesOnThoughWritesAreThrottled() throws Exception {
+        start(To.HTTP2, Seen.NOT);
+        Socket client = client();
+        assertAnswered(client);
+        TestSupport.write(client.getOutputStream(), "GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        TestSupport.eventually("the head", () -> heads.get() == 2);
+        proxy.setThrottle(0, 1);
+        owe();
+        large.countDown();
+        RawProxyClient.Response response = RawProxyClient.read(client.getInputStream(), false);
+        assertEquals(LARGE, response.body().length());
+        assertGoesOn();
+    }
+
+    /**
+     * A client's tunnel goes on a stream to a chained proxy, and the client leaves, or ends what it sends: what ends
+     * the stream does not wait for throttling, and neither do the record and the client's connection. While another
+     * client's tunnel has the writer they wait as long as its frame does, as the server is to hear of the end first.
+     */
+    @ParameterizedTest
+    @CsvSource({"true, false, false", "false, false, false", "true, true, false", "true, true, true", "true, false, true",
+        "false, false, true", "false, true, false"})
+    void aThrottledEndOfATunnel(boolean leaves, boolean behindAnother, boolean intercepted) throws Exception {
+        HttpProxyServer outer = TestBootstrap.bootstrap().withPort(0).withHttp2Cleartext(true).start();
+        closing.add(outer::abort);
+        HttpProxyServerBootstrap b = TestBootstrap.bootstrap().withPort(0).plusActivityTracker(flows)
+                .withIdleConnectionTimeout(OTHERS)
+                .withChainProxyManager(ChainTestSupport.always(chained(outer.getListenAddress())));
+        if (intercepted) b = b.withFrameInterceptor((frame, direction, context) -> frame);
+        proxy = b.start();
+        int server = http1(false);
+        Socket client = client();
+        assertEquals(200, RawProxyClient.connect(client, "localhost:" + server).status());
+        assertAnswered(client);
+        Socket other = behindAnother ? client() : null;
+        if (behindAnother) assertEquals(200, RawProxyClient.connect(other, "localhost:" + server).status());
+        proxy.setThrottle(0, 1);
+        owe();
+        if (behindAnother) {
+            TestSupport.write(other.getOutputStream(), GET);
+            TestSupport.eventually("the writer is taken", () -> Http2Probe.writerTaken(proxy));
+        }
+        if (leaves) {
+            if (behindAnother) client.setSoLinger(true, 0);
+            client.close();
+        } else {
+            client.shutdownOutput();
+        }
+        if (behindAnother) {
+            TestSupport.eventually("the end waits", () -> Http2Probe.writersWait(proxy));
+            assertTrue(flows.records.isEmpty());
+            waitsOver.countDown();
+        }
+        if (!leaves) assertEquals(-1, client.getInputStream().read(), "the server's end, once it has the client's");
+        flows.await("the tunnel's record", r -> r.responseCode() == 200 || leaves);
+        TestSupport.eventually("the client's connection is over",
+                () -> ConnectionLimitsProbe.current(proxy) == (behindAnother ? 1 : 0));
+    }
+
+    /** The proxy stops, and does not wait for what throttling holds back. */
+    @Test
+    void aStopWhileWritesAreThrottled() throws Exception {
+        start(To.HTTP2, Seen.NOT);
+        Socket other = client();
+        TestSupport.write(other.getOutputStream(), post(60_000));
+        TestSupport.eventually("the other request", () -> heads.get() == 1);
+        proxy.setThrottle(0, 1);
+        write(other, 60_000);
+        TestSupport.eventually("the writer is taken", () -> Http2Probe.writerTaken(proxy));
+        Thread stopping = Thread.ofVirtual().start(proxy::abort);
+        assertTrue(stopping.join(Duration.ofMillis(LATE_MILLIS)), "the stop waits");
     }
 
     /** The answer to a request sent, held back in the same way. */
