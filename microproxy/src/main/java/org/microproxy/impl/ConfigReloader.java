@@ -258,6 +258,11 @@ public final class ConfigReloader implements AutoCloseable {
 
     // ---- one reload -----------------------------------------------------------------------------
 
+    /** Ends a reload because another one was taken since it began. */
+    private static final class Overtaken extends RuntimeException {
+        private static final long serialVersionUID = 1;
+    }
+
     /** Refuses a reload, with a reason of our own: what others say of a file may have its values. */
     private static final class Refused extends Exception {
         private static final long serialVersionUID = 1;
@@ -269,6 +274,17 @@ public final class ConfigReloader implements AutoCloseable {
 
     private Result reload(boolean asked) {
         attempts.incrementAndGet();
+        for (int i = 0; i < READS; i++) {
+            Result result = reloadOnce(asked);
+            if (result != null) return result;
+        }
+        return done(refused("other reloads changed the settings each time this one was ready. Ask for it again: " + ASK,
+                List.of(), List.of()));
+    }
+
+    /** @return null if the settings in use became others meanwhile: the files may have been read before those were made */
+    private Result reloadOnce(boolean asked) {
+        long version = server.version();
         List<String> changed = List.of();
         try {
             Properties next = read(asked);
@@ -308,28 +324,36 @@ public final class ConfigReloader implements AutoCloseable {
                 // (No key changed, but what a file says that one names.)
                 if (changed.isEmpty() && !fields.isEmpty()) changed = List.of("proxy_auth_file (its content)");
                 else if (changed.isEmpty() && otherKeys) changed = List.of("jwt_provider (its files)");
-                reloaded = take(then, fields, changed, asked);
+                Runnable hook = prepared;
+                if (Tls.TEST_HOOKS && hook != null) hook.run();
+                reloaded = take(version, then, fields, changed, asked);
             }
             inUse = next;
             parsed = then;
             return done(new Result(same ? Outcome.UNCHANGED : Outcome.APPLIED, Instant.now(), server.version(), changed,
                     withoutEffect, List.of(), null, reloaded));
+        } catch (Overtaken e) {
+            return null;
         } catch (Refused e) {
             return done(refused(e.getMessage(), changed, List.of()));
         }
     }
 
-    private HttpProxyServer.Reloaded take(DefaultHttpProxyServerBootstrap then, Set<String> fields, List<String> changed,
-            boolean asked) throws Refused {
+    private HttpProxyServer.Reloaded take(long version, DefaultHttpProxyServerBootstrap then, Set<String> fields,
+            List<String> changed, boolean asked) throws Refused {
         boolean[] open = new boolean[1];
         try {
             return server.reload(b -> {
+                // (No other reload runs now.)
+                if (server.version() != version) throw new Overtaken();
                 DefaultHttpProxyServerBootstrap settings = (DefaultHttpProxyServerBootstrap) b;
                 LiveFields.take(then, settings, fields);
                 open[0] = true;
                 settings.refuseOpenProxy();
                 open[0] = false;
             }, !asked);
+        } catch (Overtaken e) {
+            throw e;
         } catch (DefaultHttpProxyServer.WeakerException e) {
             throw new Refused("these would take a protection away: " + String.join(", ", e.settings) + ". If that is meant, ask for it: "
                     + ASK);
@@ -592,6 +616,9 @@ public final class ConfigReloader implements AutoCloseable {
 
     /** Run once the file has been read, before it is looked at again, with {@link Tls#TEST_HOOKS}. */
     static volatile Runnable fileRead;
+
+    /** Run once the settings of a reload are made, before they are taken, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable prepared;
 
     /**
      * The file's settings, read whole: one that changes meanwhile, or that a link leads to that changes, is read again,

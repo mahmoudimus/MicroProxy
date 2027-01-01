@@ -72,7 +72,9 @@ mv next.properties proxy.properties
 ```
 
 A file that is written in place is half there for a moment, and half a file can be valid: the rule in its last line is
-only missing. A file that changes while it is read is read again, and given up after three times.
+only missing. A file that changes while it is read is read again, and given up after three times. So is the whole
+reload if another one, by `server.reload(...)` in Java, is taken meanwhile. What was read before that is dropped, and what
+has changed in the file as it is read then is applied on top: if both set the same thing, the file's is in use.
 
 ### What only you can ask for
 

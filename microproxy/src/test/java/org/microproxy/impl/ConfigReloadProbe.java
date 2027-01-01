@@ -16,6 +16,12 @@ public final class ConfigReloadProbe {
         return () -> ConfigReloader.fileRead = null;
     }
 
+    /** Has {@code act} run each time the settings of a reload are made, before they are taken. */
+    public static AutoCloseable asItIsPrepared(Runnable act) {
+        ConfigReloader.prepared = act;
+        return () -> ConfigReloader.prepared = null;
+    }
+
     /** Has {@code act} run after each look at a watched file. */
     public static AutoCloseable asItIsLookedAt(Runnable act) {
         ConfigReloader.looked = act;

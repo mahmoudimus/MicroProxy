@@ -179,6 +179,45 @@ class ConfigReloadTest {
         assertEquals(login("bob", "s3cret-b"), ReloadProbe.authenticator(proxy));
     }
 
+    /** A login that another reload took away meanwhile does not come back with what was read before that. */
+    @Test
+    void whatWasReadBeforeAnotherReloadIsReadAgain() throws Exception {
+        start(base());
+        write(logins, "alice:s3cret-a", "bob:s3cret-b");
+        AtomicInteger times = new AtomicInteger();
+        try (AutoCloseable hook = ConfigReloadProbe.asItIsPrepared(() -> {
+            if (times.getAndIncrement() > 0) return;
+            try {
+                write(logins, "alice:s3cret-a");
+                BasicCredentials now = BasicCredentials.load(logins);
+                proxy.reload(b -> b.withProxyAuthenticator(now));
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        })) {
+            reload();
+        }
+        assertEquals(login("alice", "s3cret-a"), ReloadProbe.authenticator(proxy));
+    }
+
+    /** Others that reload all the time do not keep it busy for ever: it is refused, and can be asked for again. */
+    @Test
+    void aReloadThatOthersKeepOvertakingIsRefused() throws Exception {
+        start(base("connect_timeout=1000"));
+        change("connect_timeout=2000");
+        AtomicInteger times = new AtomicInteger();
+        try (AutoCloseable hook = ConfigReloadProbe.asItIsPrepared(() ->
+                proxy.reload(b -> b.withIdleConnectionTimeout(100 + times.incrementAndGet())))) {
+            ConfigReloader.Result r = reload();
+            assertEquals(ConfigReloader.Outcome.REFUSED, r.outcome());
+            assertTrue(r.toString().contains("other reloads"), r.toString());
+        }
+        assertEquals(3, times.get());
+        assertEquals(1000, proxy.getConnectTimeout());
+        assertEquals(ConfigReloader.Outcome.APPLIED, reload().outcome());
+        assertEquals(2000, proxy.getConnectTimeout());
+    }
+
     /** The flags of the start win as they did then, and the answer says which keys that makes useless. */
     @Test
     void aFlagWinsOverTheFile() throws Exception {
