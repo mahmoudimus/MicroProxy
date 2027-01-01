@@ -12,6 +12,7 @@ import java.util.function.BiFunction;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.microproxy.CredentialBinding;
+import org.microproxy.impl.ScopedState.Within;
 
 /**
  * The proxy's one log of policy decisions: every refusal the destination policy, the {@code CONNECT}
@@ -155,42 +156,56 @@ final class DecisionLog {
     // The request being served
     // ---------------------------------------------------------------------------------------
 
-    /** The request a thread is serving: its flow, and so the client and the credential, and the settings it goes by. */
-    private record Current(DecisionLog log, ClientFlowContext flow, LiveSettings live) {}
+    /**
+     * The request a thread is serving: its flow, and so the client and the credential, and the settings it goes by.
+     *
+     * @param first those that come before {@code live} for as long as this gives any ({@link #enterWith}); null for none
+     */
+    private record Current(DecisionLog log, ClientFlowContext flow, LiveSettings live, Supplier<LiveSettings> first)
+            implements Within {
+        /** The settings the request goes by now. */
+        LiveSettings by() {
+            LiveSettings others = first == null ? null : first.get();
+            return others != null ? others : live;
+        }
 
-    private static final ThreadLocal<Current> CURRENT = new ThreadLocal<>();
-
-    /** A scope in which the calling thread serves a request; close it to leave. */
-    interface Scope extends AutoCloseable {
         @Override
-        void close();
+        public <R, X extends Throwable> R call(ScopedState.Body<R, X> body) throws X {
+            return CURRENT.call(this, body);
+        }
     }
 
-    /** Makes {@code flow} the request the calling thread is serving, by the settings {@code live}, until the scope is closed. */
-    Scope enter(ClientFlowContext flow, LiveSettings live) {
-        Current previous = CURRENT.get();
-        CURRENT.set(new Current(this, flow, live));
-        return () -> {
-            if (previous == null) CURRENT.remove();
-            else CURRENT.set(previous);
-        };
+    private static final ScopedState<Current> CURRENT = ScopedState.create();
+
+    /** {@return what has {@code flow} be the request the calling thread is serving, by the settings {@code live}} */
+    Within enter(ClientFlowContext flow, LiveSettings live) {
+        return new Current(this, flow, live, null);
     }
 
-    /** A scope in which the calling thread goes by the settings {@code live}, which may not be in use yet, for no request. */
-    Scope by(LiveSettings live) {
+    /**
+     * As {@link #enter}, but by the settings that {@code first} gives while it gives any, and else by {@code live}.
+     *
+     * @param first asked on the calling thread each time; null where there are none
+     */
+    Within enterWith(ClientFlowContext flow, LiveSettings live, Supplier<LiveSettings> first) {
+        return new Current(this, flow, live, first);
+    }
+
+    /** {@return what has the calling thread go by the settings {@code live}, which may not be in use yet, for no request} */
+    Within by(LiveSettings live) {
         return enter(null, live);
     }
 
     /** What the calling thread serves; null for no request. */
     private static Current serving() {
-        Current c = CURRENT.get();
+        Current c = CURRENT.orElse(null);
         return c == null || c.flow() == null ? null : c;
     }
 
     /** The settings the calling thread goes by; null for those in use. */
     LiveSettings live() {
-        Current c = CURRENT.get();
-        return c == null || c.log() != this ? null : c.live();
+        Current c = CURRENT.orElse(null);
+        return c == null || c.log() != this ? null : c.by();
     }
 
     /** The request this thread serves was refused a destination. */
@@ -199,13 +214,11 @@ final class DecisionLog {
         if (c != null && c.log() == this) c.flow().destinationDenied();
     }
 
-    /** {@return opens, on a thread that serves nothing yet, the scope this thread is in} */
-    Supplier<Scope> carry() {
-        Current c = CURRENT.get();
-        return () -> {
-            if (c != null) CURRENT.set(c);
-            return CURRENT::remove;
-        };
+    /** {@return what has another thread, which serves nothing yet, serve what this one does, by the settings it goes by now} */
+    Within carry() {
+        Current c = CURRENT.orElse(null);
+        if (c == null) return Within.HERE;
+        return c.first() == null ? c : new Current(c.log(), c.flow(), c.by(), null);
     }
 
     /** {@return the binding of the credential the request this thread serves authenticated with, or null for none} */
@@ -214,7 +227,7 @@ final class DecisionLog {
         if (c == null || c.log() != this) return null;
         String principal = c.flow().principal();
         if (principal == null) return null;
-        CredentialBinding b = bindings.apply(c.live(), principal);
+        CredentialBinding b = bindings.apply(c.by(), principal);
         return b == null || b.isUnrestricted() ? null : b;
     }
 
@@ -264,7 +277,7 @@ final class DecisionLog {
     void denied(Kind kind, String reason, String host, String upstream, String... extra) {
         if (kind == Kind.CREDENTIAL) {
             Current c = serving();
-            if (c != null && c.log() == this && c.flow().principal() != null) credentialRefused.accept(c.live(), c.flow().principal());
+            if (c != null && c.log() == this && c.flow().principal() != null) credentialRefused.accept(c.by(), c.flow().principal());
         }
         Window w = windows.get(kind);
         long now = clock.getAsLong();

@@ -154,11 +154,11 @@ final class JwksSource implements AutoCloseable {
 
     /** Fetches the keys, unless that is in progress; done when it is, however it went. */
     synchronized CompletableFuture<Void> refresh() {
-        return refresh(() -> () -> { });
+        return refresh(ScopedState.Within.HERE);
     }
 
-    /** @param by the scope that this fetch is made in, on its thread */
-    synchronized CompletableFuture<Void> refresh(java.util.function.Supplier<DecisionLog.Scope> by) {
+    /** @param by what this fetch is made with, on its thread */
+    synchronized CompletableFuture<Void> refresh(ScopedState.Within by) {
         if (fetch == null || closed) return CompletableFuture.completedFuture(null);
         if (inProgress != null) return inProgress;
         if (next != null) next.cancel(false);
@@ -167,8 +167,8 @@ final class JwksSource implements AutoCloseable {
         fetching = Thread.ofVirtual().name("microproxy-jwks-" + provider).unstarted(() -> {
             JwtKeys fetched = null;
             String problem = null;
-            try (DecisionLog.Scope scope = by.get()) {
-                fetched = JwtKeys.parse(fetch.get());
+            try {
+                fetched = by.call(() -> JwtKeys.parse(fetch.get()));
             } catch (IOException | RuntimeException e) {
                 problem = String.valueOf(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             }

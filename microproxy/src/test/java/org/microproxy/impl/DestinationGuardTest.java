@@ -152,38 +152,38 @@ class DestinationGuardTest {
         java.util.Map<String, String> dns = new java.util.HashMap<>(java.util.Map.of("backend.example", "10.1.2.3",
                 "other.example", "10.1.2.3", "localhost", "127.0.0.1", "meta.example", "169.254.169.254"));
         HostResolver resolver = guard.around(answering(dns));
-        try (DestinationGuard.Scope own = guard.operator("127.0.0.1", 8080)) {
+        guard.operator("127.0.0.1", 8080).run(() -> {
             assertEquals(8080, resolver.resolve("127.0.0.1", 8080).getPort());
-        }
-        try (DestinationGuard.Scope own = guard.operator("backend.example", 9000)) {
+        });
+        guard.operator("backend.example", 9000).run(() -> {
             assertEquals("10.1.2.3", resolver.resolve("backend.example", 9000).getAddress().getHostAddress());
-        }
-        try (DestinationGuard.Scope own = guard.operator("localhost", 7000)) {
+        });
+        guard.operator("localhost", 7000).run(() -> {
             assertEquals("127.0.0.1", resolver.resolve("localhost", 7000).getAddress().getHostAddress());
-        }
+        });
         // outside the scope, and in the scope of another destination, the same host and port are judged by the whole policy
         for (Object[] configured : new Object[][] {{"127.0.0.1", 8080}, {"backend.example", 9000}, {"localhost", 7000}}) {
             assertThrows(DestinationDeniedException.class, () -> resolver.resolve((String) configured[0], (Integer) configured[1]),
                     "not in the operator's scope: " + configured[0]);
         }
-        try (DestinationGuard.Scope own = guard.operator("127.0.0.1", 8080)) {
+        guard.operator("127.0.0.1", 8080).run(() -> {
             assertThrows(DestinationDeniedException.class, () -> resolver.resolve("backend.example", 9000));
-        }
+        });
         // the same host on another port, another address of the host, another name for the address: the whole policy, in any scope
         for (Object[] scope : new Object[][] {{"127.0.0.1", 8080}, {"backend.example", 9000}, {"localhost", 7000}}) {
-            try (DestinationGuard.Scope own = guard.operator((String) scope[0], (Integer) scope[1])) {
+            guard.operator((String) scope[0], (Integer) scope[1]).run(() -> {
                 for (Object[] denied : new Object[][] {{"127.0.0.1", 8081}, {"127.0.0.2", 8080}, {"backend.example", 9001},
                         {"other.example", 9000}, {"localhost", 7001}, {"127.1", 8080}, {"[::1]", 8080}, {"meta.example", 9000}}) {
                     assertThrows(DestinationDeniedException.class, () -> resolver.resolve((String) denied[0], (Integer) denied[1]),
                             denied[0] + ":" + denied[1]);
                 }
-            }
+            });
         }
         // a destination that was never configured gets no scope at all
-        try (DestinationGuard.Scope own = guard.operator("other.example", 9000)) {
+        guard.operator("other.example", 9000).run(() -> {
             assertThrows(DestinationDeniedException.class, () -> resolver.resolve("other.example", 9000));
-        }
-        try (DestinationGuard.Scope own = guard.operator("backend.example", 9000)) {
+        });
+        guard.operator("backend.example", 9000).run(() -> {
             // a configured name that comes to answer with the address of a metadata service is refused
             dns.put("backend.example", "169.254.169.254");
             assertEquals(Reason.LINK_LOCAL, assertThrows(DestinationDeniedException.class,
@@ -200,17 +200,17 @@ class DestinationGuardTest {
             assertThrows(DestinationDeniedException.class, () -> guard.verifyDatagrams(new InetSocketAddress(ip("10.1.2.3"), 11211), "backend.example"));
             guard.verifyDatagrams(new InetSocketAddress(ip("10.1.2.3"), 9000), "backend.example");
             guard.checkDestination("backend.example:9000", true);
-        }
-        try (DestinationGuard.Scope own = guard.operator("127.0.0.1", 8080)) {
+        });
+        guard.operator("127.0.0.1", 8080).run(() -> {
             guard.verifyDatagrams(new InetSocketAddress(ip("127.0.0.1"), 8080), "127.0.0.1");
             assertThrows(DestinationDeniedException.class, () -> guard.verifyDatagrams(new InetSocketAddress(ip("127.0.0.1"), 4433), "127.0.0.1"));
             guard.checkDestination("127.0.0.1:8080", true);
             assertThrows(DestinationDeniedException.class, () -> guard.checkDestination("127.0.0.1:8081", true));
-        }
-        try (DestinationGuard.Scope own = guard.operator("localhost", 7000)) {
+        });
+        guard.operator("localhost", 7000).run(() -> {
             guard.checkDestination("localhost:7000", true);
             assertThrows(DestinationDeniedException.class, () -> guard.checkDestination("localhost:7001", true));
-        }
+        });
         assertThrows(DestinationDeniedException.class, () -> guard.checkDestination("127.0.0.1:8080", true), "outside the scope");
     }
 
@@ -272,21 +272,21 @@ class DestinationGuardTest {
         guard.operatorConfigured("[fd00:ec2::254]", 80);
         guard.operatorConfigured("10.0.0.5", 80);
         for (String metadata : List.of("169.254.169.254", "168.63.129.16", "fd00:ec2::254")) {
-            try (DestinationGuard.Scope own = guard.operator(metadata.contains(":") ? "[" + metadata + "]" : metadata, 80)) {
+            guard.operator(metadata.contains(":") ? "[" + metadata + "]" : metadata, 80).run(() -> {
                 assertThrows(DestinationDeniedException.class, () -> guard.verifyConnect(new InetSocketAddress(ip(metadata), 80), metadata), metadata);
                 assertThrows(DestinationDeniedException.class, () -> guard.checkDestination("[" + metadata + "]:80", false), metadata);
-            }
+            });
         }
-        try (DestinationGuard.Scope own = guard.operator("10.0.0.5", 80)) {
+        guard.operator("10.0.0.5", 80).run(() -> {
             guard.verifyConnect(new InetSocketAddress(ip("10.0.0.5"), 80), "10.0.0.5");
-        }
+        });
         DestinationGuard allowed = guard(DestinationPolicy.builder().allow("169.254.169.254/32", "168.63.129.16/32").build());
         allowed.operatorConfigured("169.254.169.254", 80);
-        try (DestinationGuard.Scope own = allowed.operator("169.254.169.254", 80)) {
+        allowed.operator("169.254.169.254", 80).run(() -> {
             allowed.verifyConnect(new InetSocketAddress(ip("169.254.169.254"), 80), "169.254.169.254");
             allowed.checkDestination("169.254.169.254:80", false);
             assertThrows(DestinationDeniedException.class, () -> allowed.checkDestination("169.254.169.253:80", false));
-        }
+        });
     }
 
     @Test
@@ -306,12 +306,12 @@ class DestinationGuardTest {
         DestinationGuard guard = guard(DestinationPolicy.denyInternal());
         guard.operatorConfigured("127.0.0.1", 8080);
         guard.listensOn(() -> List.of(new InetSocketAddress(ip("0.0.0.0"), 8080)));
-        try (DestinationGuard.Scope own = guard.operator("127.0.0.1", 8080)) {
+        guard.operator("127.0.0.1", 8080).run(() -> {
             assertEquals(Reason.SELF_DESTINATION, assertThrows(DestinationDeniedException.class,
                     () -> guard.verifyConnect(guard.around(answering(java.util.Map.of())).resolve("127.0.0.1", 8080), "127.0.0.1"))
                     .verdict().reason());
             assertThrows(DestinationDeniedException.class, () -> guard.checkDestination("127.0.0.1:8080", true));
-        }
+        });
         // ... which is a startup error when it can be seen then
         assertThrows(IllegalStateException.class, () -> guard.refuseConfiguredSelf(List.of(new InetSocketAddress(ip("0.0.0.0"), 8080))));
         assertThrows(IllegalStateException.class, () -> guard.refuseConfiguredSelf(List.of(new InetSocketAddress(ip("127.0.0.1"), 8080))));

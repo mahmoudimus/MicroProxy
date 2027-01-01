@@ -48,22 +48,14 @@ final class BoundedOutput extends FilterOutputStream {
         }
     }
 
-    /** Ends {@link #limit}. */
-    interface Limit extends AutoCloseable {
-        @Override
-        void close();
-    }
-
     /** What an unlimited relay writes at once, too. */
     static final int PIECE = 65_536;
 
     private static final long NONE = 0;
     private static final long CUT = -1;
 
-    /** The limit of the calling thread's writes in milliseconds; null for none. */
-    private static final ThreadLocal<Integer> LIMIT = new ThreadLocal<>();
-    private static final Limit END = LIMIT::remove;
-    private static final Limit NO_LIMIT = () -> { };
+    /** The limit of the calling thread's writes in milliseconds, more than 0; unset for none. */
+    private static final ScopedState<Integer> LIMIT = ScopedState.create();
 
     /** Ends the output, so that a write in progress fails. */
     private final Runnable end;
@@ -104,19 +96,17 @@ final class BoundedOutput extends FilterOutputStream {
     }
 
     /**
-     * Until it is closed, the calling thread's writes to servers fail if one takes longer than {@code
-     * millis}; 0 for no limit. A write to a stream of an HTTP/2 connection has the idle timeout anyway, as it
+     * {@return what has the calling thread's writes to servers fail if one takes longer than {@code
+     * millis}; 0 for no limit} A write to a stream of an HTTP/2 connection has the idle timeout anyway, as it
      * waits for flow-control window.
      */
-    static Limit limit(int millis) {
-        if (millis <= 0) return NO_LIMIT;
-        LIMIT.set(millis);
-        return END;
+    static ScopedState.Within limit(int millis) {
+        return millis <= 0 ? ScopedState.Within.HERE : LIMIT.with(millis);
     }
 
     /** The {@link #limit} of the calling thread's writes, in milliseconds; 0 for none. */
     static int limitMillis() {
-        Integer limit = LIMIT.get();
+        Integer limit = LIMIT.orElse(null);
         return limit == null ? 0 : limit;
     }
 
@@ -127,7 +117,7 @@ final class BoundedOutput extends FilterOutputStream {
 
     @Override
     public void write(byte[] b, int off, int len) throws IOException {
-        Integer limit = LIMIT.get();
+        Integer limit = LIMIT.orElse(null);
         if (limit == null) {
             out.write(b, off, len);
             return;

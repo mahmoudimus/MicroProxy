@@ -124,6 +124,29 @@
                 </configuration>
             </plugin>
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <!-- On the finished -all jar: whether it has what the proxy uses from Java 25 on. -->
+                        <id>jar</id>
+                        <phase>integration-test</phase>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <failIfNoTests>true</failIfNoTests>
+                            <includes>
+                                <include>**/AllJarCheck.java</include>
+                            </includes>
+                            <systemPropertyVariables>
+                                <microproxy.jar>${project.build.directory}/${project.build.finalName}-all.jar</microproxy.jar>
+                            </systemPropertyVariables>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <!-- An executable jar with the proxy, the scripting module and Guava. -->
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>

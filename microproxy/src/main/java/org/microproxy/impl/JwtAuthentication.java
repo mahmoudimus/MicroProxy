@@ -217,10 +217,10 @@ final class JwtAuthentication implements AutoCloseable {
     /**
      * Fetches the keys of the providers that {@code before} does not have so, and waits for them, but not for long.
      *
-     * @param by the scope that each of these fetches is made in, and no later one
+     * @param by what each of these fetches is made with, and no later one
      * @return the names of those that have none after that
      */
-    List<String> startBeside(JwtAuthentication before, java.util.function.Supplier<DecisionLog.Scope> by) {
+    List<String> startBeside(JwtAuthentication before, ScopedState.Within by) {
         List<JwtVerifier> made = notIn(before);
         made.forEach(v -> v.keys.hold());
         JwksSource.await(CompletableFuture.allOf(made.stream().map(v -> v.keys.refresh(by)).toArray(CompletableFuture[]::new)));

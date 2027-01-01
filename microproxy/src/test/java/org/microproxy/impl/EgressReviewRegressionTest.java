@@ -66,7 +66,7 @@ class EgressReviewRegressionTest {
         guard.operatorConfigured("169.254.169.254", 80);
         InetSocketAddress configured = new InetSocketAddress(InetAddress.getByName("10.0.0.5"), 8080);
         assertThrows(DestinationDeniedException.class, () -> guard.checkDestination("10.0.0.5:8080", false), "a client's choice of it");
-        try (DestinationGuard.Scope own = guard.operator("10.0.0.5", 8080)) {
+        guard.operator("10.0.0.5", 8080).run(() -> {
             guard.checkDestination("10.0.0.5:8080", false);
             guard.verifyConnect(configured, "10.0.0.5");
             // another port of the same host (an agent's tcp ports are registered by themselves), and UDP on another port
@@ -74,19 +74,19 @@ class EgressReviewRegressionTest {
             assertThrows(DestinationDeniedException.class,
                     () -> guard.verifyDatagrams(new InetSocketAddress(InetAddress.getByName("10.0.0.5"), 11211), "10.0.0.5"));
             guard.verifyDatagrams(new InetSocketAddress(InetAddress.getByName("10.0.0.5"), 8080), "10.0.0.5");
-        }
+        });
         // a configured name: any address but metadata's, whatever the case or trailing dot
-        try (DestinationGuard.Scope own = guard.operator("backend.internal", 8080)) {
+        guard.operator("backend.internal", 8080).run(() -> {
             guard.verifyConnect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 8080), "BACKEND.internal.");
             assertThrows(DestinationDeniedException.class,
                     () -> guard.verifyConnect(new InetSocketAddress(InetAddress.getByName("169.254.169.254"), 8080), "backend.internal"));
-        }
+        });
         // a configured literal of a metadata endpoint, in any spelling: refused
-        try (DestinationGuard.Scope own = guard.operator("169.254.169.254", 80)) {
+        guard.operator("169.254.169.254", 80).run(() -> {
             assertThrows(DestinationDeniedException.class,
                     () -> guard.verifyConnect(new InetSocketAddress(InetAddress.getByName("169.254.169.254"), 80), "169.254.169.254"));
             assertThrows(DestinationDeniedException.class, () -> guard.checkDestination("[::ffff:a9fe:a9fe]:80", false));
-        }
+        });
         assertEquals(Reason.PLATFORM_ENDPOINT, POLICY.check(InetAddress.getByName("168.63.129.16")).reason());
         assertEquals(Reason.RESERVED, POLICY.check(InetAddress.getByName("2001:10::1")).reason());
         assertEquals(Reason.RESERVED, POLICY.check(InetAddress.getByName("5f00::1")).reason());

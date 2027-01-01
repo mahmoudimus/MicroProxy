@@ -40,9 +40,9 @@ class BytePipeTest {
     void aReaderThatTakesLittleDoesNotStretchTheLimit() throws Exception {
         CompletableFuture<Object> written = new CompletableFuture<>();
         Thread.ofVirtual().start(() -> {
-            try (BoundedOutput.Limit limit = BoundedOutput.limit(1_000)) {
+            try {
                 // (The first piece fills the pipe.)
-                written.complete(pipe.write(new byte[BytePipe.SIZE + 1_000], 0, BytePipe.SIZE + 1_000));
+                written.complete(BoundedOutput.limit(1_000).call(() -> pipe.write(new byte[BytePipe.SIZE + 1_000], 0, BytePipe.SIZE + 1_000)));
             } catch (Throwable t) {
                 written.complete(t);
             }

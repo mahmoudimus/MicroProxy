@@ -279,9 +279,9 @@ class TimedLookupsTest {
         CompletableFuture<InetSocketAddress> patient = ask("b", "a.test");
         running(1);
         UnknownHostException e = failure(UnknownHostException.class, on("a", () -> {
-            try (TimedLookups.Scope limit = lookups.within(() -> TimeUnit.MILLISECONDS.toNanos(50))) {
+            return lookups.within(() -> TimeUnit.MILLISECONDS.toNanos(50)).call(() -> {
                 return lookups.resolve("a.test", 80);
-            }
+            });
         }));
         assertEquals("a.test: not looked up within the request's duration limit", e.getMessage());
         assertEquals(List.of(), interrupted);
@@ -325,9 +325,9 @@ class TimedLookupsTest {
             String name = "n" + i;
             long nanos = TimeUnit.MICROSECONDS.toNanos(i % 20 * 20L + 1);
             failure(UnknownHostException.class, on("a", () -> {
-                try (TimedLookups.Scope limit = lookups.within(() -> nanos)) {
+                return lookups.within(() -> nanos).call(() -> {
                     return lookups.resolve(name, 80);
-                }
+                });
             }));
             answer("good" + i).countDown();
             assertEquals(80, ask("b", "good" + i).get(30, TimeUnit.SECONDS).getPort());
@@ -341,9 +341,9 @@ class TimedLookupsTest {
     @Test
     void aRequestDoesNotWaitForAnInterruptedLookup() throws Exception {
         failure(UnknownHostException.class, on("a", () -> {
-            try (TimedLookups.Scope limit = lookups.within(() -> TimeUnit.MILLISECONDS.toNanos(50))) {
+            return lookups.within(() -> TimeUnit.MILLISECONDS.toNanos(50)).call(() -> {
                 return lookups.resolve("a.test", 80);
-            }
+            });
         }));
         TestSupport.eventually("the interrupt", () -> interrupted.contains("a.test"));
         CompletableFuture<InetSocketAddress> next = ask("b", "a.test");
@@ -534,9 +534,9 @@ class TimedLookupsTest {
             for (int i = 0; i < 50; i++) {
                 String name = "n" + i;
                 all.add(on("a", () -> {
-                    try (TimedLookups.Scope limit = some.within(() -> nanos)) {
+                    return some.within(() -> nanos).call(() -> {
                         return some.resolve(name, 80);
-                    }
+                    });
                 }));
             }
             java.util.concurrent.locks.LockSupport.parkNanos(nanos);

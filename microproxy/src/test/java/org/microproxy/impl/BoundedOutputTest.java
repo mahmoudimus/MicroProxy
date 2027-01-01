@@ -80,9 +80,9 @@ class BoundedOutputTest {
     }
 
     private void write(int length) throws IOException {
-        try (BoundedOutput.Limit limit = BoundedOutput.limit(LIMIT)) {
+        BoundedOutput.limit(LIMIT).run(() -> {
             out.write(new byte[length], 0, length);
-        }
+        });
     }
 
     private void look() {
@@ -220,9 +220,9 @@ class BoundedOutputTest {
     @Test
     void withoutALimitNothingIsTimed() throws Exception {
         out.write(new byte[100_000]);
-        try (BoundedOutput.Limit limit = BoundedOutput.limit(0)) {
+        BoundedOutput.limit(0).run(() -> {
             out.write(new byte[100_000]);
-        }
+        });
         write(1);
         looks.clear();
         // (The limit ends with its scope.)

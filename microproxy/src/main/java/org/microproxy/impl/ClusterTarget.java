@@ -4,13 +4,13 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Predicate;
 import org.microproxy.ReverseProxyMode;
+import org.microproxy.impl.ScopedState.Within;
 
 /**
- * Where a request routed to a cluster goes now: its endpoint, counted there as in progress, and the
- * scope in which the exchange's thread may connect to exactly that {@code host:port} as the
- * operator's own destination ({@link DestinationGuard#operator}). A retry moves it on ({@link
- * #next}); closing it, however the exchange ends, gives both back. Used by the exchange's thread
- * only.
+ * Where a request routed to a cluster goes now: its endpoint, counted there as in progress. What is
+ * run {@link #within} it may connect to exactly that {@code host:port} as the operator's own
+ * destination ({@link DestinationGuard#operator}). A retry moves it on ({@link #next}); closing it,
+ * however the exchange ends, gives the endpoint back. Used by the exchange's thread only.
  */
 final class ClusterTarget implements AutoCloseable {
 
@@ -21,7 +21,8 @@ final class ClusterTarget implements AutoCloseable {
     /** The members tried, by {@code host:port}: the members may change between tries. */
     private final Set<String> tried = new HashSet<>();
     private ClusterBalancer.Lease lease;
-    private DestinationGuard.Scope scope = DestinationGuard.Scope.NONE;
+    /** The member picked last as the operator's destination; none between two members. */
+    private DestinationGuard.Own own = DestinationGuard.Own.NONE;
 
     ClusterTarget(ClusterBalancer cluster, DestinationGuard destinations) {
         this(cluster, destinations, RequestHash.NONE);
@@ -37,15 +38,24 @@ final class ClusterTarget implements AutoCloseable {
         return cluster;
     }
 
-    /** Opens a scope of the settings that have {@link #cluster}, if a reload has it instead of the one before; null for the request's own. */
-    private java.util.function.Supplier<DecisionLog.Scope> by;
-    private DecisionLog.Scope judgedBy = () -> { };
+    /** The settings that have {@link #cluster}, if a reload has it instead of the one before; null for the request's own. */
+    private LiveSettings by;
+    /** {@link #by} while a member picked by them is the target; null else. */
+    private LiveSettings judgedBy;
+
+    /**
+     * {@return what a request of {@code flow}'s, which goes by {@code live}, is run with: wherever this has it go meanwhile is the
+     * operator's own destination, judged by the settings that say so}
+     */
+    Within within(DecisionLog decisions, ClientFlowContext flow, LiveSettings live) {
+        return decisions.enterWith(flow, live, () -> judgedBy).and(() -> destinations.operators(() -> own));
+    }
 
     /**
      * The next member is one of {@code cluster}'s, which other settings have than the request goes by. While it is the target,
      * destinations are judged by those, as they are what says that it is the operator's own.
      */
-    void follow(ClusterBalancer cluster, java.util.function.Supplier<DecisionLog.Scope> by) {
+    void follow(ClusterBalancer cluster, LiveSettings by) {
         this.cluster = cluster;
         this.by = by;
     }
@@ -70,7 +80,7 @@ final class ClusterTarget implements AutoCloseable {
     }
 
     /**
-     * Picks an endpoint, one not tried yet if any is in service, and leaves the one before.
+     * Picks an endpoint, one not tried yet if any is in service, and leaves the one before. Called {@link #within} this.
      *
      * @param inService whether a {@code host:port} may be used now
      * @return whether there was one; if not, the request has no endpoint
@@ -84,18 +94,16 @@ final class ClusterTarget implements AutoCloseable {
         ClusterBalancer.Member member = lease.member();
         tried.add(member.key());
         // (An address a name was looked up to is the operator's destination as that name's: see DestinationGuard#member.)
-        if (by != null) judgedBy = by.get();
-        scope = member.name() == null ? destinations.operator(member.mode().host(), member.mode().port())
-                : destinations.member(member.name(), member.mode().host(), member.mode().port());
+        judgedBy = by;
+        own = member.name() == null ? destinations.ownOperator(member.mode().host(), member.mode().port())
+                : destinations.ownMember(member.name(), member.mode().host(), member.mode().port());
         return true;
     }
 
     @Override
     public void close() {
-        scope.close();
-        scope = DestinationGuard.Scope.NONE;
-        judgedBy.close();
-        judgedBy = () -> { };
+        own = DestinationGuard.Own.NONE;
+        judgedBy = null;
         if (lease != null) lease.close();
     }
 }

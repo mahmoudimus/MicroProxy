@@ -20,6 +20,11 @@ the same exchange logic concurrently, is described in
 [`microproxy/src/main/java/org/microproxy/impl/README.md`](https://github.com/mahmoudimus/MicroProxy/blob/main/microproxy/src/main/java/org/microproxy/impl/README.md).
 `AllocationTest` fails if a small keep-alive request starts allocating much more than it does now.
 
+The jars are compiled for Java 21 and are the same whichever JDK builds them. From Java 25 on, the core holds what a thread
+knows of the request it serves in scoped values, which it reaches without naming them in the source. `mvn verify` checks
+in the finished core and `-all` jars that this part is there and works (`JarCheck`), so a build that lost it fails, on JDK
+21 too.
+
 The JMH benchmarks against LittleProxy are a separate module built only with `-Pbench`; see
 [Benchmarks against LittleProxy](benchmarks.md).
 

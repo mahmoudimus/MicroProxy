@@ -50,7 +50,16 @@ public final class HeldBytes {
         private long used;
     }
 
-    private static final ThreadLocal<Share> CURRENT = new ThreadLocal<>();
+    /** What a thread serves. @param share null for nothing that is counted */
+    private record Serving(Share share) implements ScopedState.Within {
+        @Override
+        public <R, X extends Throwable> R call(ScopedState.Body<R, X> body) throws X {
+            return CURRENT.call(this, body);
+        }
+    }
+
+    private static final ScopedState<Serving> CURRENT = ScopedState.create();
+    private static final Serving NOTHING = new Serving(null);
 
     /** The most bytes at once; 0 for no limit. */
     private final long limit;
@@ -94,7 +103,7 @@ public final class HeldBytes {
      * @throws ExhaustedException if there is no room for them
      */
     public static void take(long n) {
-        Share share = CURRENT.get();
+        Share share = current();
         if (share != null && !share.offer(n)) throw new ExhaustedException();
     }
 
@@ -105,25 +114,25 @@ public final class HeldBytes {
      * @return false, and none taken, without room for them
      */
     public static boolean offer(long n) {
-        Share share = CURRENT.get();
+        Share share = current();
         return share == null || share.offer(n);
     }
 
     /** What the exchange this thread serves holds from now on counts for {@code party} too. */
     static void party(Object party) {
-        Share share = CURRENT.get();
+        Share share = current();
         if (share != null) share.party(party);
     }
 
     /** Gives back {@code n} of the bytes that the exchange this thread serves took. */
     static void give(long n) {
-        Share share = CURRENT.get();
+        Share share = current();
         if (share != null) share.give(n);
     }
 
     /** {@return the share of the exchange this thread serves, or null for none} */
     static Share current() {
-        return CURRENT.get();
+        return CURRENT.orElse(NOTHING).share();
     }
 
     /**
@@ -131,28 +140,13 @@ public final class HeldBytes {
      * the same client and server; null for none} Its owner closes it.
      */
     public static Share apart() {
-        Share share = CURRENT.get();
+        Share share = current();
         return share == null ? null : share.apart();
     }
 
-    /** This thread serves the exchange of {@code share} (null for none) too, until what it returns is closed. */
-    static Serving serve(Share share) {
-        Serving serving = new Serving(CURRENT.get());
-        set(share);
-        return serving;
-    }
-
-    private static void set(Share share) {
-        if (share == null) CURRENT.remove();
-        else CURRENT.set(share);
-    }
-
-    /** What a thread served before {@link #serve}. */
-    record Serving(Share before) implements AutoCloseable {
-        @Override
-        public void close() {
-            set(before);
-        }
+    /** {@return what has the calling thread serve the exchange of {@code share} (null for none): {@link #take} takes from that} */
+    static ScopedState.Within serving(Share share) {
+        return share == null ? NOTHING : new Serving(share);
     }
 
     /** An address, or a network around it, whose part of the budget is what is free divided by {@code divisor}. */
@@ -164,7 +158,6 @@ public final class HeldBytes {
         /** Whether its client has logged in. */
         private BooleanSupplier known = () -> false;
         private final Map<Object, Long> taken = new HashMap<>(4);
-        private Share outer;
         /** Null for none. */
         private Floor floor;
         /** The bytes taken, but for those on the floor. */
@@ -283,19 +276,9 @@ public final class HeldBytes {
             parties.computeIfPresent(party, (p, m) -> m > n ? m - n : null);
         }
 
-        /** This thread serves the exchange from now on, until {@link #close()}: {@link HeldBytes#take} takes from it. */
-        Share enter() {
-            outer = CURRENT.get();
-            CURRENT.set(this);
-            return this;
-        }
-
-        /** Gives back all that is held; on the thread that {@link #enter}ed, if one did. */
+        /** Gives back all that is held. */
         @Override
         public void close() {
-            if (CURRENT.get() == this) {
-                set(outer);
-            }
             lock.lock();
             try {
                 if (closed) return;

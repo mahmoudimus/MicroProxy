@@ -114,6 +114,35 @@ The routes, path rules, login, filters, retry policy, protocol policies and head
 or changes the request reads `ex.live`, or gets it as a parameter. The channels ask the server themselves for the limits and
 timeouts they read heads and bodies with, as does what belongs to no request (a connection's lifetime, a refused stream).
 
+### What a thread does its work for: `ScopedState`
+
+Resolvers, the destination checks and the policy log are called from many places, and by users' code in between. What they
+have to know of the request at hand is not passed to them but held for the thread, in a `ScopedState`:
+
+- `DecisionLog`: whose request it serves and by which settings, and so its credential's binding;
+- `DestinationGuard`: what it may connect to besides what the policy allows: the operator's own destination, the exchange's
+  allowance;
+- `TimedLookups`: how long its lookups may take, and whose they count as;
+- `HeldBytes`: whose share the bodies it buffers count in;
+- `BoundedOutput`: how long a write to a server may take;
+- `AdminRequests`: the admin request it answers.
+
+Such a value can only be given for the time of a call: `destinations.operator(host, port).run(() -> ...)`. There is nothing
+to close, so none is left behind for the next work of a thread. `operator`, `allowance` and the like return a `Within`,
+which does nothing until something is run with it; `a.and(() -> b)` is both. An inner call may have another value, also one
+that takes something away (`nobodys()`, `allowance(null)`, `serving(null)`), and the outer one is back after it.
+
+- **Another thread has none of it.** Whoever hands work over takes along what that work needs: `carry()` of the guard and the
+  log (`HappyEyeballs`), `HeldBytes.serving(held)` (the thread that sends a request's body), `onBehalfOf` (`RequestMirror`).
+- **Without a value** a thread connects for nobody: the policy alone counts, without exemption. But it also has no
+  credential's binding, no share to count bytes in and no limit on its writes. So a new way to serve a request has to start
+  with `DecisionLog.enter`.
+- **A request to a cluster** moves on to another server when one fails, in the middle of what is run for it. So what it runs with
+  asks its `ClusterTarget` which server is the operator's own now, and by which settings it was picked.
+
+From Java 25 on this is a `ScopedValue`, and on older ones a `ThreadLocal` that is always reset. Both are in the one class
+that is compiled for Java 21; it says why there is no multi-release jar.
+
 ## The server side: `ServerConnection`
 
 The exchange logic writes the request and reads the response through `ServerConnection`'s methods
