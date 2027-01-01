@@ -12,7 +12,7 @@ See [Quick start](../getting-started/quick-start.md), [configuration properties]
 | Flag | Meaning | Property |
 |---|---|---|
 | `--config <file>` | one properties file (docs/reference/properties.md); flags override it |  |
-| `--config-watch` | read the `--config` file again whenever it, or its `proxy_auth_file`, has changed and stayed the same for a second ([Changing settings while the proxy runs](../guides/reloading.md)) |  |
+| `--config-watch` | read the `--config` file again whenever it, its `proxy_auth_file`, or a file of its [groups](../guides/groups.md), has changed and stayed the same for a second ([Changing settings while the proxy runs](../guides/reloading.md)) |  |
 | `--port <port>` | listen port (default 8080) | `port` |
 | `--address <host:port>` | listen address | `address` |
 | `--server` | listen on all interfaces, not just loopback; a forward proxy then needs a login ([Who can use the proxy](../security.md#exposure-who-can-use-the-proxy)) | `allow_local_only=false` |

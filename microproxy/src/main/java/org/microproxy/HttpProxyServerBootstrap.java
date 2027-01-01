@@ -353,6 +353,26 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Serves {@linkplain Group groups} that must not reach, affect or learn about each other: each connection and
+     * each request belongs to one of them, and one that is nobody's is refused. This is about who can see what, not
+     * about fair shares: one group can use up the proxy's connections and memory.
+     *
+     * <p><strong>Not available yet:</strong> a proxy with groups checks them and its other settings, and then does not
+     * start. Until one does, this method, {@link Groups} and {@link GroupSettings} may change.
+     *
+     * <p>Groups need Java 25 or later at run time, and a TLS listener. Only settings that are known to keep groups
+     * apart go with them: with any other the proxy does not start, and says which it is.
+     *
+     * @param groups the groups; {@link Groups#fromFiles} reads them from files
+     * @param direction which way they are served
+     * @return this bootstrap
+     * @throws IllegalStateException if this bootstrap was made from a file without groups: put them into the file
+     */
+    default HttpProxyServerBootstrap withGroups(Groups groups, GroupDirection direction) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support groups");
+    }
+
+    /**
      * The providers whose JSON Web Tokens the {@linkplain #withReverseRoutes routes} can ask for
      * ({@link ReverseRoutes.RouteBuilder#jwt}). With one, every route to a cluster must say which
      * it takes, or {@link ReverseRoutes.JwtRule#NONE}: the proxy does not start otherwise.

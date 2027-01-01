@@ -82,6 +82,7 @@ final class LiveFields {
             live("http1Policy", b -> b.http1Policy.build(), (to, from) -> to.http1Policy = from.http1Policy),
             live("http2Policy", b -> b.http2Policy.build(), (to, from) -> to.http2Policy = from.http2Policy),
             live("http3Policy", b -> b.http3Policy.build(), (to, from) -> to.http3Policy = from.http3Policy),
+            live("groups", b -> b.groups, (to, from) -> to.groups = from.groups),
             restart("name", b -> b.name),
             restart("requestedAddress", b -> b.requestedAddress),
             restart("port", b -> b.port),
@@ -180,11 +181,19 @@ final class LiveFields {
             restart("readinessCheck", b -> b.readinessCheck),
             restart("overloadManager", b -> b.overloadManager),
             restart("commandLineOptions", b -> b.commandLineOptions),
+            restart("groupDirection", b -> b.groupDirection),
+            restart("fileWithoutGroups", b -> b.fileWithoutGroups),
             restart("logQueryValues", b -> b.logQueryValues));
 
     /** {@return the names of all settings (for tests)} */
     static List<String> names() {
         return ALL.stream().map(Setting::name).toList();
+    }
+
+    /** The value of the setting {@code name}, as it is compared. */
+    static Object value(String name, DefaultHttpProxyServerBootstrap of) {
+        for (Setting s : ALL) if (s.name().equals(name)) return s.get().apply(of);
+        throw new IllegalArgumentException("no setting " + name);
     }
 
     /** The names of the settings that differ in {@code to} and cannot change while the proxy runs; no values. */
@@ -195,6 +204,8 @@ final class LiveFields {
         }
         // (Its routes change, but not whether it is a reverse proxy by routes.)
         if ((from.reverseRoutes == null) != (to.reverseRoutes == null)) names.add("reverseRoutes");
+        // (Nor whether it has groups, by which everything else is judged.)
+        if ((from.groups == null) != (to.groups == null)) names.add("groups");
         return names;
     }
 

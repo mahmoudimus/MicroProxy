@@ -49,6 +49,7 @@ import org.microproxy.extras.ResponseCompressor;
 import org.microproxy.extras.ServerReplay;
 import org.microproxy.extras.StickyCookie;
 import org.microproxy.impl.ConfigReloader;
+import org.microproxy.impl.GroupRules;
 import org.microproxy.impl.KeyFiles;
 import org.microproxy.impl.ListenerCertificates;
 import org.microproxy.impl.NativeImage;
@@ -1014,15 +1015,16 @@ public final class Launcher {
 
     /** Parses {@code args} into a bootstrap without starting it; returns null if only help was printed. */
     static Parsed parse(String[] args, PrintStream console) throws IOException {
-        return parse(args, console, null);
+        return parse(args, console, null, false);
     }
 
     /**
      * @param again null for a start; else the settings of the {@code --config} file that can change while the proxy
      *     runs, for a reload: parsed with the flags as for a start, but nothing is made or opened, and the bootstrap is
      *     good for those settings only
+     * @param grouped for a reload, whether the proxy has groups
      */
-    private static Parsed parse(String[] args, PrintStream console, java.util.Properties again) throws IOException {
+    private static Parsed parse(String[] args, PrintStream console, java.util.Properties again, boolean grouped) throws IOException {
         Deque<String> queue = new ArrayDeque<>(List.of(args));
         List<LauncherExtension> extensions = ServiceLoader.load(LauncherExtension.class).stream()
                 .map(ServiceLoader.Provider::get)
@@ -1135,6 +1137,7 @@ public final class Launcher {
         List<Path> loginFiles = new ArrayList<>();
         // (What they were like as they were read, so that a change since is one that --config-watch sees.)
         java.util.Map<Path, Object> looks = new java.util.HashMap<>();
+        boolean groups = grouped;
         if (queue.contains("--config")) {
             List<String> all = List.copyOf(queue);
             int i = all.indexOf("--config");
@@ -1145,6 +1148,7 @@ public final class Launcher {
             }
             if (again == null) {
                 atStart = ConfigReloader.readSettings(config, looks);
+                groups = GroupRules.checkArguments(List.of(args), usage, atStart.stringPropertyNames());
             }
             bootstrap = tunnel.load(again != null ? again : atStart, routes, queue.contains("--log-query-values"));
         }
@@ -1826,7 +1830,8 @@ public final class Launcher {
             }
         }
         for (LauncherExtension extension : extensions) {
-            extension.configure(bootstrap, console);
+            // (An environment variable can turn one on, and none is known to go with groups.)
+            if (!groups) extension.configure(bootstrap, console);
         }
         if (localRateLimit != null) {
             // After the scripts, so a key a script computes (a header it sets) is there to read,
@@ -1884,8 +1889,9 @@ public final class Launcher {
         bootstrap.withFiltersSource(withCompressorLast(bootstrap.getFiltersSource(), compressor));
         // For the admin's /server_info, which redacts the secrets among them.
         bootstrap.withCommandLineOptions(List.of(args));
+        boolean withGroups = groups;
         ConfigReloader reloader = configFile == null ? null : new ConfigReloader(Path.of(configFile), atStart, parsed, bootstrap,
-                file -> parse(args, console, file).bootstrap(), loginFiles, looks);
+                file -> parse(args, console, file, withGroups).bootstrap(), loginFiles, looks);
         return new Parsed(bootstrap, List.copyOf(resources), plan, reloader, configWatch);
     }
 

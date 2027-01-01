@@ -94,7 +94,7 @@ public final class RelayOptions {
      * One or more {@code /segment}s of RFC 3986 path characters ({@code pchar}), whose
      * percent-encodings are well formed and in upper case.
      */
-    private static final Pattern PATH = Pattern.compile("(?:/(?:[A-Za-z0-9\\-._~!$&'()*+,;=:@]|%[0-9A-F]{2})+)+");
+    private static final Pattern PATH = Pattern.compile("(?:/(?:[A-Za-z0-9\\-._~!$&'()*+,;=:@]|%[0-9A-F]{2})++)++");
 
     private final int tunnelPort;
     private final boolean sameListener;

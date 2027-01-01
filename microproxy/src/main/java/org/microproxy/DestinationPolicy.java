@@ -464,15 +464,9 @@ public final class DestinationPolicy {
     public Verdict check(String host, InetAddress address, Allowance extra) {
         Objects.requireNonNull(address, "address");
         byte[] raw = address.getAddress();
-        InetAddress judged = address;
-        byte[] bytes = raw;
-        if (raw.length == 16) {
-            byte[] v4 = embeddedIpv4(raw);
-            if (v4 != null) {
-                bytes = v4;
-                judged = literal(v4);
-            }
-        }
+        byte[] v4 = raw.length == 16 ? embeddedIpv4(raw) : null;
+        InetAddress judged = v4 == null ? address : literal(v4);
+        byte[] bytes = v4 == null ? raw : v4;
         if (denylisted(host, raw, bytes)) return new Verdict(false, Reason.OWN_PLATFORM, address, judged);
         if (permitAll) return new Verdict(true, Reason.PERMIT_ALL, address, judged);
         Reason denial = bytes.length == 4 ? classify4(bytes) : classify6(bytes);
@@ -491,6 +485,13 @@ public final class DestinationPolicy {
             return new Verdict(true, Reason.ALLOWED_BY_EXCHANGE, address, judged);
         }
         return new Verdict(false, denial, address, judged);
+    }
+
+    /** What {@code address} is judged as: the IPv4 address that an IPv6 form of one embeds, else itself. */
+    private static InetAddress judged(InetAddress address) {
+        byte[] raw = address.getAddress();
+        byte[] v4 = raw.length == 16 ? embeddedIpv4(raw) : null;
+        return v4 == null ? address : literal(v4);
     }
 
     /**
@@ -535,6 +536,38 @@ public final class DestinationPolicy {
             if (Arrays.equals(address.getAddress(), bytes)) return true;
         }
         return false;
+    }
+
+    /** The internal addresses that a server of a group may be said to have. */
+    private static final List<Cidr> INTERNAL = java.util.stream.Stream.of("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+            "100.64.0.0/10", "127.0.0.0/8", "fc00::/7", "::1/128").map(Cidr::parse).toList();
+
+    /**
+     * A range of internal addresses in one spelling, for {@link GroupSettings}: {@code 10.0.0.0/8}.
+     *
+     * @return the range; null if {@code text} is none, has an address that is not internal or a bit after its prefix, or
+     *     starts where instance metadata services are
+     */
+    static String internalRange(String text) {
+        try {
+            Cidr c = Cidr.parse(text);
+            InetAddress first = parseLiteral(text.split("/", 2)[0]);
+            // (::ffff:10.0.0.0/8 is read as an IPv4 address, whose prefix would be another.)
+            if (text.indexOf(':') >= 0 && first != null && first.getAddress().length == 4) return null;
+            boolean internal = INTERNAL.stream().anyMatch(i -> i.length <= c.length && i.contains(c.network));
+            return internal && first != null && Arrays.equals(first.getAddress(), c.network) && serverProblem(first) == null
+                    ? c.toString() : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** Why {@code address} can be no server of a group, whoever says so, for {@link GroupSettings}; null if it can. */
+    static String serverProblem(InetAddress address) {
+        byte[] bytes = judged(address).getAddress();
+        Reason denial = bytes.length == 4 ? classify4(bytes) : classify6(bytes);
+        if (metadata(bytes, denial)) return "an address of an instance metadata service, or a form of one";
+        return denial == Reason.UNSPECIFIED || denial == Reason.THIS_NETWORK ? "no address of a server" : null;
     }
 
     /**

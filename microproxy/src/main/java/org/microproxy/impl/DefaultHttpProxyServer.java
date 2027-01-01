@@ -352,6 +352,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final long startNanos = System.nanoTime();
 
     DefaultHttpProxyServer(DefaultHttpProxyServerBootstrap b) {
+        GroupRules.check(b);
         if (!Http2Support.available()) {
             if (Boolean.TRUE.equals(b.http2) || Boolean.TRUE.equals(b.http2Upstream) || b.http2Cleartext
                     || b.http2CleartextOnly) {
@@ -431,6 +432,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.http3Keys = b.http3 ? http3Keys(b, () -> upstreamHost(live().config)) : null;
         this.http3ClientTrust = b.http3 && b.requiresClientCertificates()
                 ? http3ClientTrust(b.sslContextSource) : null;
+        GroupRules.checkAvailable(b);
         this.config = b;
         this.name = b.name;
         this.accepts = new AcceptLoop<>(name + " listener", () -> !refusesNewConnections(), this::acceptFailed);
@@ -1870,6 +1872,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         change.accept(changed);
         // (Its maker may keep it, and change it again.)
         DefaultHttpProxyServerBootstrap next = changed.copy();
+        GroupRules.check(next);
         java.util.Set<String> restart = LiveFields.needingRestart(before.config, next);
         if (!restart.isEmpty()) throw new NeedsRestartException(restart);
         checkTogether(next);

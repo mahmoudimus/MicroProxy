@@ -240,7 +240,7 @@ public final class ReverseRoutes {
      */
     public record Redirect(String scheme, String host, int port, String path, PathRewrite pathRewrite,
             int responseCode, boolean stripQuery) {
-        private static final Pattern QUERY = Pattern.compile("(?:[A-Za-z0-9\\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*");
+        private static final Pattern QUERY = Pattern.compile("(?:[A-Za-z0-9\\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*+");
 
         /**
          * Checks the parts.
@@ -894,10 +894,14 @@ public final class ReverseRoutes {
             return bare ? value : '"' + value.replace("\"", "\"\"") + '"';
         }
 
+        /** How much of a route an error has: {@link #HEADERS} takes the square of it. */
+        private static final int SHOWN = 500;
+
         /** A route's text for an error: up to the first value of a header it adds, which may be a secret. */
         static String shown(String text) {
-            java.util.regex.Matcher m = HEADERS.matcher(text);
-            return m.find() ? text.substring(0, m.end()) + " [...]" : text;
+            String start = text.length() > SHOWN ? text.substring(0, SHOWN) : text;
+            java.util.regex.Matcher m = HEADERS.matcher(start);
+            return m.find() ? start.substring(0, m.end()) + " [...]" : start.equals(text) ? text : start + " [...]";
         }
 
         Route parse(Collection<UpstreamCluster> clusters) {
@@ -1536,6 +1540,17 @@ public final class ReverseRoutes {
             } catch (PatternSyntaxException e) {
                 throw new IllegalArgumentException("a route's path expression is invalid: " + e.getMessage(), e);
             }
+            return this;
+        }
+
+        /**
+         * Matches paths by an expression that is compiled already, as {@link #pathRegex(String)} does.
+         *
+         * @param regex the expression; write flags into it ({@code (?i)}), as the route's text has the expression only
+         * @return this builder
+         */
+        public RouteBuilder pathRegex(Pattern regex) {
+            this.pathRegex = Objects.requireNonNull(regex, "regex");
             return this;
         }
 

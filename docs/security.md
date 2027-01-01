@@ -124,6 +124,7 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | A reverse proxy has one spelling for a path, and refuses `%2F` in it. | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` | [Paths](#paths-that-hide-from-your-rules) |
 | A reverse proxy drops headers with `_` in the name. | `--headers-with-underscores` | [Underscores](#header-names-with-underscores) |
 | With a provider of [tokens](guides/jwt.md), every route to a server says which it needs, or the proxy does not start. | `jwt:none` on the route | [JSON Web Tokens](guides/jwt.md) |
+| With [groups](guides/groups.md) (not available yet), the proxy does not start with a setting that is not known to keep them apart, and a name or login that is nobody's is refused. | nothing | [Groups](guides/groups.md) |
 | A reverse proxy tells servers the client's address itself. What a client says of itself stops there. | `--forwarded-headers` | [What servers are told](#what-your-servers-are-told) |
 | Clients cannot strip protected headers with `Connection`. | `--protected-headers` adds more | [Protected headers](#connection-tokens-and-protected-headers) |
 

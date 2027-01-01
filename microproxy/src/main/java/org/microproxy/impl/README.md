@@ -1465,6 +1465,40 @@ chained proxy would go there.
 `OutlierDetector.result` takes the cluster's endpoints as the group `max_ejection_percent` is of,
 for results of direct connections; through a chained proxy it is the request's routes, as always.
 
+## Groups: `GroupAnswers`, `GroupTable`, `GroupFiles`, `GroupNames`, `GroupRules`
+
+Not served yet: `DefaultHttpProxyServer`'s constructor has `GroupRules.check` judge the settings first, makes its ordinary
+checks, and then `GroupRules.checkAvailable` refuses any proxy with groups. What there is:
+
+- **Whose what is.** `Group` is only a name, and always an argument of its own: never a part of a text key, never bound to
+  a thread. What it has is in `GroupSettings`, found through the public `Groups`. Ask it by `GroupAnswers` only, which takes an
+  answer for what was asked and no other, and keeps nothing. Only `current` says what a group has and whether it is sealed: ask it
+  for each request. `GroupTable` is all
+  in memory and never changes: a reload makes another.
+- **One spelling.** `GroupNames` brings names and servers into the form in which they are compared, with
+  `DestinationHost`, as for destinations. `checkRoutes` makes each route and cluster again from the options that groups have,
+  and refuses it if that is another one: an option added to them is refused without a change there.
+- **Files.** What a group's file says is not trusted: there is a list of keys, and a limit on whatever costs more than its
+  size. No message has a login or a secret, nor another exception's text, nor is one long. Who can write the files is trusted, and
+  `KeyFiles.othersCanChange` sees to it that this is the operator. `ConfigReloader.guarded` says what a file is like and who can
+  change it. `GroupFiles` asks it before each file is read, and for all of them once more at the end: they are of one moment, or
+  read again. `GroupRules.read` does so for the configuration file. A mistake in the operator's is an exception; one in a
+  group's own leaves the group as it was, or sealed (`problems()`).
+- **Reload.** `ConfigReloader` takes the operator's file and the logins first, then the groups' own files, then the file of
+  `--config`, each by a reload of its own. What is wrong with a later one keeps no earlier one out. If the operator's changes as the groups'
+  are read, it begins again. In between, `GroupNames.narrowed` refuses what a group no longer has, without sealing it.
+- **Watching.** A reload keeps what each file and folder that it needed was like right before it was read (`ConfigReloader.Seen`),
+  a missing one too, however it ends. The watcher compares the files with that, not with what it saw itself: so nothing that
+  changes around a reload is lost. One look says who can change a file, which file it is and what is read. The operator's files
+  stand still apart from each group's. Only an attempt that did not learn what the files say is made again without a change.
+  `GroupReloadModelTest` changes files at random between all these steps: run it with `-Dmodel.seeds=2000` after a change here.
+- **Settings.** A field of the bootstrap is in `ALLOWED`, in `DEFAULT_ONLY`, or refused whatever it holds;
+  `GroupRulesTest` holds both lists to the real fields. Put a new setting into `ALLOWED` only if nothing one group does can
+  show through it to another. `right` looks closer at those that can hold more than one kind of thing, a protocol policy is
+  made again as routes are, and `PARTS` lists the fields of the other classes: one that gets another is refused until it is
+  there. `FLAGS` and `KEYS` refuse by name before a value is read, or a file, a folder or a connection is made.
+  A key may have no effect to see: so settings of a file without groups take none afterwards (`fileWithoutGroups`).
+
 ## A relay's user requests
 
 A relay (`withRelay`) serves its users as a reverse proxy does: `DefaultHttpProxyServer.reverseProxy`
