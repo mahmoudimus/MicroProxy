@@ -16,6 +16,12 @@ public final class ConfigReloadProbe {
         return () -> ConfigReloader.fileRead = null;
     }
 
+    /** Has {@code act} run each time the files with logins have been read, before they are looked at again. */
+    public static AutoCloseable asLoginsAreRead(Runnable act) {
+        ConfigReloader.loginsRead = act;
+        return () -> ConfigReloader.loginsRead = null;
+    }
+
     /** Has {@code act} run each time the settings of a reload are made, before they are taken. */
     public static AutoCloseable asItIsPrepared(Runnable act) {
         ConfigReloader.prepared = act;
@@ -26,6 +32,66 @@ public final class ConfigReloadProbe {
     public static AutoCloseable asItIsLookedAt(Runnable act) {
         ConfigReloader.looked = act;
         return () -> ConfigReloader.looked = null;
+    }
+
+    /** Has {@code act} run each time a file has been looked at, before anything more is done with it. */
+    public static AutoCloseable asAFileIsLookedAt(Runnable act) {
+        ConfigReloader.lookedAt = f -> act.run();
+        return () -> ConfigReloader.lookedAt = null;
+    }
+
+    /** Has {@code act} run, with its name, each time a reload has looked at a file, before anything more is done with it. */
+    public static AutoCloseable asAReloadLooksAt(java.util.function.Consumer<String> act) {
+        ConfigReloader.lookedAt = f -> {
+            if (Thread.currentThread().getName().equals("microproxy-reload")) act.accept(f.getFileName().toString());
+        };
+        return () -> ConfigReloader.lookedAt = null;
+    }
+
+    /** As {@link #asAReloadLooksAt}, of the watcher. */
+    public static AutoCloseable asAWatcherLooksAt(java.util.function.Consumer<String> act) {
+        ConfigReloader.lookedAt = f -> {
+            if (Thread.currentThread().getName().equals("microproxy-config-watch")) act.accept(f.getFileName().toString());
+        };
+        return () -> ConfigReloader.lookedAt = null;
+    }
+
+    /** Run with the name of each file that is about to be read. */
+    public interface Reads {
+        void of(String name) throws java.io.IOException;
+    }
+
+    public static AutoCloseable asAReloadReads(Reads act) {
+        ConfigReloader.opened = f -> act.of(f.getFileName().toString());
+        return () -> ConfigReloader.opened = null;
+    }
+
+    /** Has {@code act} run once, as it is known where a file called {@code name} is and nothing else of it. */
+    public static AutoCloseable asItIsFound(String name, Reads act) {
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
+        ConfigReloader.found = f -> {
+            if (f.getFileName().toString().equals(name) && once.getAndSet(false)) act.of(name);
+        };
+        return () -> ConfigReloader.found = null;
+    }
+
+    /** Has the next read of a file called {@code name} fail. */
+    public static AutoCloseable failsToRead(String name) {
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
+        ConfigReloader.opened = f -> {
+            if (f.getFileName().toString().equals(name) && once.getAndSet(false)) throw new java.io.IOException("for a test");
+        };
+        return () -> ConfigReloader.opened = null;
+    }
+
+    /** Whether the keys in use are those that {@code file} has. */
+    public static boolean usesKeysOf(HttpProxyServer proxy, java.nio.file.Path file) {
+        JwtAuthentication now = ((DefaultHttpProxyServer) proxy).live().jwt;
+        return now != null && now.files().containsValue(JwtAuthentication.digest(file));
+    }
+
+    public static long attempts(HttpProxyServer proxy) {
+        return of(proxy).attempts();
     }
 
     public static AutoCloseable looksEvery(long millis) {

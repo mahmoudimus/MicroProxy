@@ -387,16 +387,24 @@ class ReloadTokensTest {
         try (AutoCloseable often = ConfigReloadProbe.looksEvery(50)) {
             fromAFile("--allow-trace", "--config-watch");
             assertTrue(once.get());
-            TestSupport.eventually("the new keys", () -> {
-                try {
-                    return now(token(NEW, "a")) == 200;
-                } catch (Exception e) {
-                    throw new AssertionError(e);
-                }
-            });
+            seen("the new keys", NEW);
+            // (So is what changes after a reload.)
+            TestSupport.eventually("that reload is over", () -> ConfigReloadProbe.turns(proxy) == 0);
+            Files.writeString(keys, OLD.jwks());
+            seen("the old ones again", OLD);
         } finally {
             logger.removeHandler(changes);
         }
+    }
+
+    private void seen(String what, Signer key) {
+        TestSupport.eventually(what, () -> {
+            try {
+                return now(token(key, "a")) == 200;
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
     }
 
     private void fromAFile(String... flags) throws Exception {

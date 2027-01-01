@@ -122,11 +122,16 @@ public final class KeyFiles {
      * file a link leads to is judged, and both folders.
      */
     public static String changeableByAll(Path file) throws IOException {
-        if (Files.getFileAttributeView(file, PosixFileAttributeView.class) == null) return null;
-        if (Files.getPosixFilePermissions(file).contains(PosixFilePermission.OTHERS_WRITE)) {
+        return changeableByAll(file, file.toRealPath());
+    }
+
+    /** {@link #changeableByAll(Path)}, where {@code real} is the file that {@code file} led to: that is judged, wherever it leads now. */
+    static String changeableByAll(Path file, Path real) throws IOException {
+        if (Files.getFileAttributeView(real, PosixFileAttributeView.class) == null) return null;
+        if (Files.getPosixFilePermissions(real, LinkOption.NOFOLLOW_LINKS).contains(PosixFilePermission.OTHERS_WRITE)) {
             return "every user of this machine can change " + file.toAbsolutePath() + ": chmod o-w it";
         }
-        for (Path at : List.of(file.toAbsolutePath(), file.toRealPath())) {
+        for (Path at : List.of(file.toAbsolutePath(), real)) {
             Path folder = at.getParent();
             if (folder != null && openToAll(folder)) {
                 return "every user of this machine can replace " + file.toAbsolutePath() + ": chmod o-w " + folder;
