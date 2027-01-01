@@ -148,6 +148,22 @@ class TestSupportTest {
         }
     }
 
+    /** Nobody gets a reserved port until it is to refuse connections, whatever the system does for a port that is held. */
+    @Test
+    void aReservedPortIsKeptUntilItIsToRefuse() throws Exception {
+        List<AutoCloseable> closing = new ArrayList<>();
+        try {
+            Socket reserved = TestSupport.reservedPort(closing);
+            int port = reserved.getLocalPort();
+            assertThrows(java.net.BindException.class, () -> new java.net.ServerSocket(port, 1, TestSupport.LOOPBACK).close());
+            TestSupport.refuse(reserved);
+            assertThrows(ConnectException.class, () -> new Socket(TestSupport.LOOPBACK, port).close());
+            assertEquals(List.of(reserved), closing);
+        } finally {
+            for (AutoCloseable c : closing) c.close();
+        }
+    }
+
     /** Only a taken port is tried again, and an address the host lacks needs no holding. */
     @Test
     void whatElseFailsIsNotTriedAgain() throws Exception {

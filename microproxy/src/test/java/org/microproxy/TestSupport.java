@@ -654,11 +654,22 @@ public final class TestSupport {
         });
     }
 
-    /** The {@link #refusingPort()} that is closed with {@code closing}. */
-    static int refusingPort(java.util.Collection<AutoCloseable> closing) {
-        Socket refusing = refusingPort();
-        closing.add(refusing);
-        return refusing.getLocalPort();
+    /**
+     * A port at 127.0.0.1 that nobody gets, such as a proxy started later, until {@code closing} is closed or {@link
+     * #refuse} lets go of it: for a test that needs connections to it refused only once its proxy has started.
+     */
+    static Socket reservedPort(java.util.Collection<AutoCloseable> closing) throws IOException {
+        Socket reserved = boundUnlistened();
+        closing.add(reserved);
+        return reserved;
+    }
+
+    /**
+     * Has connections to {@code reserved} refused at once from now on. Where the system does not do so for a port that
+     * is held ({@link #refusingPort}), it is let go.
+     */
+    static void refuse(Socket reserved) throws IOException {
+        if (!BOUND_SOCKETS_REFUSE.get()) reserved.close();
     }
 
     public static void eventually(String what, java.util.function.BooleanSupplier condition) {
