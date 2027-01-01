@@ -44,7 +44,7 @@ class UpstreamLeaksTest {
     private final AtomicInteger connections = new AtomicInteger();
     private final TestSupport.RawServer origin = TestSupport.rawServer(s -> {
         connections.incrementAndGet();
-        while (!TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").isEmpty()) {
+        while (!TestSupport.readRequest(s.getInputStream()).isEmpty()) {
             TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         }
     });

@@ -248,6 +248,41 @@ public final class TestSupport {
         return buf.toString(StandardCharsets.ISO_8859_1);
     }
 
+    /**
+     * Reads the next request of a connection with its body, however that is framed: the head, or what there was of
+     * it when the connection ended. For a server that goes on to the next request, or records them: a request without a
+     * body that came over HTTP/3 goes on as a chunked one if its stream's end came later than its head by more than the
+     * proxy waits for it, and its last chunk is no request.
+     */
+    static String readRequest(InputStream in) throws IOException {
+        String head = readUntil(in, "\r\n\r\n");
+        if (head.endsWith("\r\n\r\n")) readBody(in, head);
+        return head;
+    }
+
+    /** Reads the body of the request with this {@code head}, or what there is of it when the connection ends. */
+    static byte[] readBody(InputStream in, String head) throws IOException {
+        int length = 0;
+        boolean chunked = false;
+        for (String line : head.split("\r\n")) {
+            if (line.regionMatches(true, 0, "Content-Length:", 0, 15)) length = Integer.parseInt(line.substring(15).strip());
+            if (line.regionMatches(true, 0, "Transfer-Encoding:", 0, 18)) chunked = line.substring(18).strip().equalsIgnoreCase("chunked");
+        }
+        if (!chunked) return in.readNBytes(length);
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        while (true) {
+            String size = readUntil(in, "\r\n");
+            if (!size.endsWith("\r\n")) return body.toByteArray();
+            int n = Integer.parseInt(size.strip().split(";")[0].strip(), 16);
+            if (n == 0) break;
+            body.write(in.readNBytes(n));
+            in.readNBytes(2);
+        }
+        // (Its trailers, up to an empty line.)
+        for (String line = "-"; !line.equals("\r\n") && !line.isEmpty(); ) line = readUntil(in, "\r\n");
+        return body.toByteArray();
+    }
+
     /** A single-connection raw origin: runs {@code handler} for each accepted socket. */
     public static RawServer rawServer(RawHandler handler) {
         return new RawServer(handler);

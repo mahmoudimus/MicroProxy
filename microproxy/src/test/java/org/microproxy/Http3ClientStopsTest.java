@@ -104,6 +104,7 @@ class Http3ClientStopsTest {
                 String head = readUntil(in, "\r\n\r\n");
                 if (!head.endsWith("\r\n\r\n")) return;
                 if (head.split("\r\n")[0].contains("/now")) {
+                    TestSupport.readBody(in, head);
                     write(s.getOutputStream(), OK);
                     continue;
                 }

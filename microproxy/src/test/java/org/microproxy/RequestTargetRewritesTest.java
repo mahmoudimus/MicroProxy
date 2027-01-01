@@ -52,7 +52,7 @@ class RequestTargetRewritesTest {
             }
             in.unread(first);
             while (true) {
-                String head = TestSupport.readUntil(in, "\r\n\r\n");
+                String head = TestSupport.readRequest(in);
                 if (head.isEmpty()) return;
                 lines.add(head.substring(0, head.indexOf("\r\n")));
                 TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");

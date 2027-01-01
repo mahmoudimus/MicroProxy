@@ -228,7 +228,7 @@ class OutlierDetectionClientLeavesTest {
 
             @Override
             public int status() throws IOException {
-                if (request == Request.GET) s.getOutputStream().close();
+                if (request == Request.GET) H3TestClient.end(s);
                 return h3.readResponse(s).status();
             }
         };

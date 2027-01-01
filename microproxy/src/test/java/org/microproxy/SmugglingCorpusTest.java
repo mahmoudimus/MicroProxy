@@ -748,7 +748,7 @@ class SmugglingCorpusTest {
                     QuicStream s = client.send(c.fields().apply(client), !c.data());
                     if (c.data()) {
                         new io.github.mahmoudimus.http3.Http3FrameWriter(s.getOutputStream()).writeData(c.body(), 0, c.body().length);
-                        s.getOutputStream().close();
+                        H3TestClient.end(s);
                     }
                     H3TestClient.Response r = client.readResponse(s);
                     observed = "status " + r.status();

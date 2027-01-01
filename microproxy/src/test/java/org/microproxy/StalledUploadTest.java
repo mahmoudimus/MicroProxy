@@ -169,11 +169,13 @@ class StalledUploadTest {
             case "h2" -> {
                 try (H2StreamClient c = H2StreamClient.tls(address(), trust(), "localhost")) {
                     H2StreamClient.Stream s = c.open(c.request(method, "/stall", "content-length", "10"), false);
-                    if (!body.isEmpty()) {
-                        s.out().write(body.getBytes(StandardCharsets.US_ASCII));
+                    byte[] bytes = body.getBytes(StandardCharsets.US_ASCII);
+                    if (bytes.length == 10) {
+                        s.end(bytes);
+                    } else if (bytes.length > 0) {
+                        s.out().write(bytes);
                         s.out().flush();
                     }
-                    if (body.length() == 10) s.end();
                     String status = "" + s.status();
                     // (Its end, the proxy's doing, comes before the client closes.)
                     s.awaitEnd();
@@ -319,12 +321,13 @@ class StalledUploadTest {
                 .withStreamIdleTimeout(Duration.ZERO));
         try (H2StreamClient c = H2StreamClient.tls(address(), trust(), "localhost")) {
             H2StreamClient.Stream s = c.open(c.request("PUT", "/stall", "content-length", "10"), false);
-            for (int i = 0; i < 10; i++) {
+            for (int i = 0; i < 9; i++) {
                 Thread.sleep(300);
                 s.out().write('x');
                 s.out().flush();
             }
-            s.end();
+            Thread.sleep(300);
+            s.end(new byte[] {'x'});
             assertEquals(200, s.status());
         }
     }
@@ -343,8 +346,7 @@ class StalledUploadTest {
         try (H2StreamClient c = H2StreamClient.tls(address(), trust(), "localhost")) {
             H2StreamClient.Stream s = c.open(c.request("PUT", "/stall", "content-length", "10"), false);
             Thread.sleep(1000);
-            s.out().write("0123456789".getBytes(StandardCharsets.US_ASCII));
-            s.end();
+            s.end("0123456789".getBytes(StandardCharsets.US_ASCII));
             assertEquals(200, s.status());
         }
         assertServerBlameless(false);
@@ -754,8 +756,7 @@ class StalledUploadTest {
         try (H2StreamClient c = H2StreamClient.tls(address(), trust(), "localhost")) {
             H2StreamClient.Stream s = c.open(c.request("PUT", "/stall", "content-length", "10"), false);
             Thread.sleep(pauseMillis);
-            s.out().write("0123456789".getBytes(StandardCharsets.US_ASCII));
-            s.end();
+            s.end("0123456789".getBytes(StandardCharsets.US_ASCII));
             return s.status();
         }
     }

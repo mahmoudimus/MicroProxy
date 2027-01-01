@@ -582,7 +582,7 @@ class WaitingBodiesTest {
                 H3TestClient c = closing(H3TestClient.connect(proxy.getListenAddress(), "localhost", TLS.getCertificate()));
                 io.github.mahmoudimus.quic.QuicStream s = c.send(c.head("POST", "/echo", List.of(new HeaderField("content-length", "1000000"))), false);
                 new io.github.mahmoudimus.http3.Http3FrameWriter(s.getOutputStream()).writeData(body, 0, body.length);
-                s.getOutputStream().close();
+                H3TestClient.end(s);
                 H3TestClient.Response r = c.readResponse(s);
                 assertEquals(200, r.status());
                 yield r.body();

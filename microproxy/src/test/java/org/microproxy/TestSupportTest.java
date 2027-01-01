@@ -205,4 +205,18 @@ class TestSupportTest {
                 java.net.InetAddress.getByName("192.0.2.1"), closing::add, at -> tried));
         assertEquals(List.of(), closing);
     }
+
+    /** A request is read with its body, however it is framed: what follows on the connection is the next one. */
+    @Test
+    void aRequestIsReadWithItsBody() throws Exception {
+        String chunked = "POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+        String counted = "PUT /b HTTP/1.1\r\ncontent-length: 4\r\n\r\n";
+        String none = "GET /c HTTP/1.1\r\n\r\n";
+        java.io.InputStream in = new java.io.ByteArrayInputStream((chunked + "0\r\n\r\n" + chunked + "3;x=y\r\nabc\r\nA\r\n0123\r\n\r\n89\r\n0\r\nT: 1\r\n\r\n"
+                + counted + "\r\n\r\n" + none + chunked + "5\r\nab").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+        for (String head : List.of(chunked, chunked, counted, none, chunked, "")) assertEquals(head, TestSupport.readRequest(in));
+        java.io.InputStream body = new java.io.ByteArrayInputStream("3\r\nabc\r\n2\r\nde\r\n0\r\n\r\nGET".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+        assertEquals("abcde", new String(TestSupport.readBody(body, chunked), java.nio.charset.StandardCharsets.ISO_8859_1));
+        assertEquals("GET", new String(body.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1));
+    }
 }
