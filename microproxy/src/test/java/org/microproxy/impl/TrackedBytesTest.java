@@ -28,6 +28,27 @@ class TrackedBytesTest {
         return flow == connection ? "connection" : flow == stream ? "stream" : "other";
     }
 
+    /** Each byte to or from a server is in the record of its exchange, unless it comes after that has ended. */
+    @Test
+    void whatComesAfterTheExchangeIsNotInTheNextOnesRecord() {
+        ClientFlowContext client = new ClientFlowContext(1, () -> null, () -> null, new org.microproxy.ClientDetails());
+        TrackedBytes.Account account = tracked.settledAccount(
+                new org.microproxy.FullFlowContext(client, "origin.test:443", null, null));
+        account.sending(5);
+        account.count(false, 1);
+        account.count(true, 3);
+        client.upstreamBytes(account);
+        client.endBytes();
+        account.sending(7);
+        account.count(false, 7);
+        account.count(true, 7);
+        drained();
+        assertEquals(6, client.upstreamSent());
+        assertEquals(3, client.upstreamReceived());
+        assertEquals(List.of("other out 5", "other out 1", "other in 3", "connection out 7", "connection out 7",
+                "connection in 7"), reported);
+    }
+
     /** Bytes about to be sent keep their place before the answer, and both are reported while their writer holds on. */
     @Test
     @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)

@@ -111,4 +111,57 @@ class RateLimiterDeadlineTest {
             assertEquals(10_000, shared.size());
         }
     }
+
+    /** What goes at once waits for nothing. What comes after it waits for it as well, for a second of it at most. */
+    @Test
+    void whatGoesAtOnceIsAccountedFor() throws IOException {
+        java.util.List<Long> waits = new java.util.ArrayList<>();
+        RateLimiter.sleeper = waits::add;
+        try {
+            for (int bytes : new int[] {5, 50_000}) {
+                waits.clear();
+                // (Ten bytes a second: nothing here takes long enough to matter.)
+                RateLimiter limiter = new RateLimiter(10);
+                ByteArrayOutputStream sent = new ByteArrayOutputStream();
+                OutputStream out = limiter.wrapShared(sent);
+                try (RateLimiter.Bound now = RateLimiter.atOnce()) {
+                    for (int i = 0; i < bytes; i++) out.write(0);
+                }
+                assertEquals(bytes, sent.size());
+                assertTrue(waits.isEmpty(), waits::toString);
+                out.write(new byte[1_000]);
+                assertEquals(1, waits.size());
+                // 100 s of its own, less a burst's 0.1 s.
+                long more = waits.getFirst() - Duration.ofMillis(99_900).toNanos();
+                long most = Duration.ofMillis(bytes == 5 ? 500 : 1_000).toNanos();
+                assertTrue(more <= most, bytes + ": " + more);
+                // (Less the time that the loop above took.)
+                assertTrue(more > 0, bytes + ": " + more);
+            }
+        } finally {
+            RateLimiter.sleeper = java.util.concurrent.TimeUnit.NANOSECONDS::sleep;
+        }
+    }
+
+    /** However much goes at once all the time, what waits has half the rate. */
+    @Test
+    void whatWaitsHasHalfTheRate() throws IOException {
+        long[] now = {0};
+        RateLimiter.sleeper = nanos -> now[0] += nanos;
+        try {
+            RateLimiter limiter = new RateLimiter(1_000, () -> now[0]);
+            OutputStream out = limiter.wrapShared(OutputStream.nullOutputStream());
+            for (int i = 0; i < 1_000; i++) {
+                try (RateLimiter.Bound none = RateLimiter.atOnce()) {
+                    out.write(new byte[10_000]);
+                }
+                out.write(new byte[100]);
+            }
+        } finally {
+            RateLimiter.sleeper = java.util.concurrent.TimeUnit.NANOSECONDS::sleep;
+        }
+        // (100 s alone. What counts of the rest is a second, and half the time: twice the 101 s.)
+        assertTrue(now[0] <= Duration.ofSeconds(202).toNanos(), now[0] + " ns");
+        assertTrue(now[0] >= Duration.ofSeconds(190).toNanos(), now[0] + " ns: what went at once did not count");
+    }
 }

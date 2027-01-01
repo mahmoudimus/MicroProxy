@@ -557,6 +557,17 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         }
     }
 
+    /** By the server's {@code --throttle}: here, or where a connection in a tunnel on another's stream is written. */
+    @Override
+    boolean throttled() {
+        return server.writeLimiter.rate() > 0;
+    }
+
+    @Override
+    boolean answerAtOnce(int bytes) {
+        return server.writeLimiter.answerAtOnce(bytes);
+    }
+
     private void startUp(long limitNanos) throws IOException {
         // (Nobody else has it yet: the limit of the request it is made for ends its writes.)
         shared = false;
@@ -1007,6 +1018,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     private void onData(int id, int length, byte[] data, boolean endStream) throws IOException {
         int credit;
         int streamCredit = 0;
+        StreamState s = null;
         Http2Exception streamError = null;
         stateLock.lock();
         try {
@@ -1020,7 +1032,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 buffer(id, length, data, endStream);
                 // Bytes the exchange will not read are credited back without waiting for its reads,
                 // which may never come (when an interceptor emptied the DATA, say).
-                StreamState s = streams.get(id);
+                s = streams.get(id);
                 if (s != null && !s.reset && !s.remoteClosed && s.unacked >= options.initialWindowSize() / 2) {
                     streamCredit = s.unacked;
                     s.unacked = 0;
@@ -1034,7 +1046,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
-        sendWindowUpdates(id, streamCredit, credit);
+        sendWindowUpdates(s, id, streamCredit, credit);
         if (streamError != null) throw streamError;
     }
 
@@ -1089,8 +1101,10 @@ final class Http2UpstreamConnection extends Http2Endpoint {
                 throw Http2Exception.connectionError(ErrorCode.PROTOCOL_ERROR, "RST_STREAM on idle stream " + id);
             }
             s = streams.get(id);
-            if (s == null || s.reset) return;
+            if (s == null) return;
+            // (Also if it is cancelled, and its RST_STREAM waits to be written: none goes out after the server's.)
             s.rstWritten = true;
+            if (s.reset) return;
             // REFUSED_STREAM: not processed at all, so it may be retried (RFC 9113 section 8.7).
             IOException cause = rst.error() == ErrorCode.REFUSED_STREAM
                     ? new Unprocessed("the server refused stream " + id)
@@ -1737,7 +1751,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
-        sendWindowUpdates(s.id, credit, 0);
+        sendWindowUpdates(s, s.id, credit, 0);
     }
 
     /** Takes the connection credit owed, once it is worth a WINDOW_UPDATE. Holds stateLock. */
@@ -2135,7 +2149,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     private void sendPing(long data) {
         if (frames != null) sentAnyway(null, new Http2Frame.Ping(false, data));
         try {
-            write(null, () -> writer.writePing(false, data), true);
+            writeOwn(() -> writer.writePing(false, data));
         } catch (IOException e) {
             // writeFailed closed the connection, or it was closed already
         }
@@ -2212,17 +2226,10 @@ final class Http2UpstreamConnection extends Http2Endpoint {
 
     /**
      * Adds {@code n} bytes of {@code ctx} for the trackers, to stream {@code s}'s account if it has
-     * one, and counts them in its exchange's record.
+     * one, which counts them in its exchange's record.
      */
     private void count(StreamState s, FullFlowContext ctx, boolean received, long n) {
         if (n <= 0) return;
-        if (ctx.getClientContext() instanceof ClientFlowContext flow) {
-            if (received) {
-                flow.addUpstreamReceived(n);
-            } else {
-                flow.addUpstreamSent(n);
-            }
-        }
         TrackedBytes.Account account = s != null ? s.account : null;
         if (account != null) {
             if (received) account.count(true, n);

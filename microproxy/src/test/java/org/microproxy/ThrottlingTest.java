@@ -17,6 +17,8 @@ import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.microproxy.tls.CertificateAuthority;
+import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /**
  * Global bandwidth limits on server traffic: "read" limits what the proxy reads from servers
@@ -155,5 +157,38 @@ class ThrottlingTest {
         long took = millisSince(start);
         assertTrue(took >= minimumMillis(2L * payload.length, 400_000),
                 "2 x 200 KB through a 400 KB/s limit took only " + took + " ms");
+    }
+
+    /** What a large download has the proxy write, to keep it going, holds neither it nor another client's upload up. */
+    @Test
+    void aDownloadDoesNotHoldUploadsUp() throws Exception {
+        int size = 32 << 20;
+        CertificateAuthority ca = CertificateAuthority.generate("Throttling CA");
+        try (H2TestOrigin server = new H2TestOrigin(ca.serverContext("localhost"), stream -> {
+            if (stream.readBody().length > 0) {
+                stream.respond(200, true);
+                return;
+            }
+            stream.respond(200, false);
+            byte[] piece = new byte[1 << 20];
+            for (int i = 1; i <= size / piece.length; i++) stream.data(piece, i * piece.length == size);
+        })) {
+            proxy = TestBootstrap.bootstrap().withPort(0).withHttp2Upstream(true)
+                    .withManInTheMiddle(new CertificateAuthorityMitmManager(ca, ca.clientContext()))
+                    .withReverseProxy("https://localhost:" + server.port()).withThrottling(0, 500).start();
+            URI uri = URI.create("http://127.0.0.1:" + proxy.getListenAddress().getPort() + "/");
+            HttpClient direct = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+            // (Some 4,000 bytes of WINDOW_UPDATE: 8 s.)
+            long start = System.nanoTime();
+            assertEquals(size, direct.send(HttpRequest.newBuilder(uri).build(), HttpResponse.BodyHandlers.ofByteArray()).body().length);
+            long download = millisSince(start);
+            start = System.nanoTime();
+            assertEquals(200, direct.send(HttpRequest.newBuilder(uri).POST(HttpRequest.BodyPublishers.ofByteArray(new byte[500])).build(),
+                    HttpResponse.BodyHandlers.discarding()).statusCode());
+            long upload = millisSince(start);
+            assertTrue(upload < 5_000, "the upload of 1 s took " + upload + " ms");
+            assertTrue(download < 6_000, "the download took " + download + " ms");
+            assertEquals(1, server.accepts.get(), "one connection");
+        }
     }
 }

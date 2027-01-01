@@ -112,6 +112,10 @@ abstract class Http2Endpoint {
     boolean writesFailed;
     /** What the reading thread left to be written: never waits for the socket. */
     final HandedFrames handed;
+    /** A stream wrote something that was not flushed with it, nor since. Guarded by writeLock. */
+    private boolean unflushed;
+    /** The write under way is to be flushed, though it was not asked to be. Guarded by writeLock. */
+    private boolean flushAsked;
     /** Handed frames were written since the last flush. Guarded by writeLock. */
     private boolean handedUnflushed;
     /** Writing handed frames failed: whoever lets the lock go tells the connection. Guarded by writeLock. */
@@ -187,6 +191,8 @@ abstract class Http2Endpoint {
         volatile boolean rstWritten;
         /** It has its id, and its HEADERS are still to be written. Guarded by {@link #writeLock}. */
         boolean unopened;
+        /** Window to give back to it in the one WINDOW_UPDATE that waits to be written; 0 if none does. */
+        final AtomicInteger creditLeft = new AtomicInteger();
         /**
          * An agent asked for a tunnel on it: the frame interceptor sees none of its frames, and its
          * bytes are its connection's for the trackers.
@@ -232,6 +238,16 @@ abstract class Http2Endpoint {
 
     /** Who is at the other end, for messages: {@code client} or {@code server}. */
     abstract String peer();
+
+    /**
+     * Whether a write may be held back by throttling, with {@link #writeLock} held. Then no thread waits for a frame that
+     * carries nothing of a request: it is left to be written ({@link #handed}), and goes out {@link RateLimiter#atOnce}.
+     * An END_STREAM alone goes out so too, but its thread waits for the lock.
+     * Heads and bodies are flushed with the write that makes them, and wait there: no such frame takes their bytes along.
+     */
+    boolean throttled() {
+        return false;
+    }
 
     /** A write failed: the connection is unusable. Called with no lock held. */
     abstract void writeFailed();
@@ -412,7 +428,7 @@ abstract class Http2Endpoint {
      * s} (if given) was reset, so nothing more is written for it.
      */
     final void write(Stream s, FrameWrite action, boolean flush) throws IOException {
-        write(s, action, flush, false);
+        write(s, action, flush, false, false);
     }
 
     /**
@@ -421,7 +437,7 @@ abstract class Http2Endpoint {
      * would otherwise name a stream the peer never saw opened, a connection error.
      */
     final void writeOpening(Stream s, FrameWrite action) throws IOException {
-        write(s, action, true, true);
+        write(s, action, true, true, false);
     }
 
     /**
@@ -436,7 +452,13 @@ abstract class Http2Endpoint {
      */
     static volatile java.util.function.ObjIntConsumer<Http2Endpoint> wrote = (endpoint, stream) -> {};
 
-    private void write(Stream s, FrameWrite action, boolean flush, boolean opening) throws IOException {
+    /**
+     * Writes {@code action}'s frames, and flushes them at most once: a flush after the one that sent them may find the
+     * connection closed, and the write would fail though it went out.
+     *
+     * @param atOnce whether they wait for the writer only, and for no throttling
+     */
+    private void write(Stream s, FrameWrite action, boolean flush, boolean opening, boolean atOnce) throws IOException {
         boolean failed = false;
         IOException failure = null;
         // (The connection's own frames, its window's credit say, are owed whatever the time.)
@@ -452,11 +474,17 @@ abstract class Http2Endpoint {
             writingFor = s;
             try {
                 if (Tls.TEST_HOOKS) writing.accept(this, opening);
-                action.run();
-                if (opening) s.unopened = false;
-                if (flush) {
-                    writer.flush();
-                    handedUnflushed = false;
+                boolean throttled = throttled();
+                if (atOnce && throttled) flushBefore();
+                try (RateLimiter.Bound now = atOnce && throttled ? RateLimiter.atOnce() : null) {
+                    flushAsked = flush || throttled;
+                    if (!flushAsked) unflushed = true;
+                    action.run();
+                    if (opening) s.unopened = false;
+                    if (flushAsked) {
+                        flushWriter();
+                        handedUnflushed = false;
+                    }
                 }
                 if (Tls.TEST_HOOKS) wrote.accept(this, s == null ? 0 : s.id);
             } catch (IOException e) {
@@ -555,7 +583,38 @@ abstract class Http2Endpoint {
         held(1);
         if (writeLock.getHoldCount() > 1) return;
         turnBefore = shared ? RateLimiter.turnBy(0) : RateLimiter.turnBy();
-        writeHanded();
+        // (Flushed by itself: what this thread has to write may wait for long.)
+        if (throttled()) writeHandedAtOnce();
+        else writeHanded();
+    }
+
+    private void flushWriter() throws IOException {
+        writer.flush();
+        unflushed = false;
+    }
+
+    /**
+     * Flushes what is in the writer's buffer from before the throttling began, by itself: it waits, also where this thread
+     * is writing another connection's frames {@link RateLimiter#atOnce}, through a tunnel on this one.
+     */
+    private void flushBefore() throws IOException {
+        if (!unflushed) return;
+        try (RateLimiter.Bound turn = RateLimiter.inTurn()) {
+            flushWriter();
+        }
+    }
+
+    /**
+     * Writes what was handed over, and flushes it, with no wait for throttling ({@link #throttled}): all of it, as the
+     * writer's buffer may be full before the end. Bytes of a stream that are in that, from before the throttling began, go
+     * first, and wait. Holds {@link #writeLock}.
+     */
+    private void writeHandedAtOnce() {
+        if (!writesFailed) handedWrite(this::flushBefore);
+        try (RateLimiter.Bound now = RateLimiter.atOnce()) {
+            writeHanded();
+            flushHanded();
+        }
     }
 
     /**
@@ -577,8 +636,12 @@ abstract class Http2Endpoint {
         Throwable thrown = null;
         if (writeLock.getHoldCount() == 1) {
             thrown = ServerConnection.step(null, () -> {
-                writeHanded();
-                flushHanded();
+                if (throttled()) {
+                    writeHandedAtOnce();
+                } else {
+                    writeHanded();
+                    flushHanded();
+                }
             });
             if (handedFailed || !handedDone.isEmpty()) {
                 done = new ArrayList<>(handedDone);
@@ -649,7 +712,12 @@ abstract class Http2Endpoint {
      * @param done run once they were written, or dropped as the connection closes; may be null
      */
     private void hand(FrameWrite frames, Runnable done) {
-        if (!handed.offer(new HandedFrames.Entry(frames::run, done))) {
+        hand(frames, done, 0);
+    }
+
+    /** {@link #hand(FrameWrite, Runnable)}, for {@code answer} bytes the peer can ask for again and again, if it is not 0. */
+    private void hand(FrameWrite frames, Runnable done, int answer) {
+        if (!handed.offer(new HandedFrames.Entry(frames::run, done, answer, true))) {
             if (flood == null) {
                 stats.outboundControlFlood.inc();
                 flood = Http2Exception.connectionError(ErrorCode.ENHANCE_YOUR_CALM, "the " + peer() + " reads no answers: "
@@ -661,9 +729,20 @@ abstract class Http2Endpoint {
         if (closed) dropHanded();
     }
 
-    /** Writes the connection's {@code frames}: at once, or if this is the reading thread, by {@link #hand}. */
-    private void writeOwn(FrameWrite frames) throws IOException {
-        if (Thread.currentThread() == reading) hand(frames, null);
+    /** {@link #writeOwn(FrameWrite, int)}, for frames that answer nothing. */
+    final void writeOwn(FrameWrite frames) throws IOException {
+        writeOwn(frames, 0);
+    }
+
+    /**
+     * Writes the connection's {@code frames}: at once, or if this is the reading thread, by {@link #hand}. While writes
+     * may be {@link #throttled} they are left to be written.
+     *
+     * @param answer their length, if the peer can ask for any number of them; or else 0
+     */
+    private void writeOwn(FrameWrite frames, int answer) throws IOException {
+        if (Thread.currentThread() == reading) hand(frames, null, answer);
+        else if (throttled()) leave(frames, null, answer);
         else write(null, frames, true);
     }
 
@@ -679,21 +758,41 @@ abstract class Http2Endpoint {
     private void writeHanded() {
         for (int n = handed.size(); n > 0; n--) {
             HandedFrames.Entry next = handed.poll();
-            if (next == null) return;
+            if (next == null) break;
             if (next.done() != null) handedDone.add(next.done());
             if (writesFailed || closed) continue;
-            handedWrite(() -> {
-                if (Tls.TEST_HOOKS) writing.accept(this, false);
-                next.frames().write();
-                handedUnflushed = true;
-            });
+            boolean waits = next.answer() > 0 && throttled() && !answerAtOnce(next.answer());
+            // (By itself: what is at once goes out first, and this waits as a request does.)
+            if (!waits) {
+                writeHanded(next);
+                continue;
+            }
+            flushHanded();
+            if (writesFailed || closed) continue;
+            try (RateLimiter.Bound turn = RateLimiter.inTurn()) {
+                writeHanded(next);
+                flushHanded();
+            }
         }
+    }
+
+    private void writeHanded(HandedFrames.Entry next) {
+        handedWrite(() -> {
+            if (Tls.TEST_HOOKS) writing.accept(this, false);
+            next.frames().write();
+            handedUnflushed = true;
+        });
+    }
+
+    /** Whether an answer of {@code bytes} need not wait for throttling ({@link RateLimiter#answerAtOnce}). */
+    boolean answerAtOnce(int bytes) {
+        return true;
     }
 
     private void flushHanded() {
         if (!handedUnflushed) return;
         handedUnflushed = false;
-        if (!writesFailed) handedWrite(writer::flush);
+        if (!writesFailed) handedWrite(this::flushWriter);
     }
 
     private void handedWrite(FrameWrite action) {
@@ -813,8 +912,9 @@ abstract class Http2Endpoint {
                     // (Before it is written: its WINDOW_UPDATE may be read right after.)
                     if (n > 0 && (n == whole || n >= COUNTED_CUT)) dataFramesSent++;
                     writer.writeData(s.id, data, at, n, end);
-                    if (!flushed && windowUsedUp(s)) writer.flush();
-                }, flushed);
+                    if (!flushAsked && windowUsedUp(s)) flushAsked = true;
+                    // (An END_STREAM alone waits for the writer only.)
+                }, flushed, false, end && n == 0);
             } finally {
                 // (Not written, whatever is thrown: the connection's window it took goes back, for the
                 // other streams. That ends the connection if its window overflows: the next write fails.)
@@ -825,6 +925,11 @@ abstract class Http2Endpoint {
             len -= n;
         } while (len > 0);
     }
+
+    /** The lengths of what answers a SETTINGS frame, a frame for a stream that is no more, and a PING. */
+    private static final int SETTINGS_ACK_BYTES = 9;
+    private static final int RESET_BYTES = 13;
+    private static final int PING_BYTES = 17;
 
     /**
      * Whether none is left of {@code s}'s window or of the connection's, so that somebody may wait
@@ -946,14 +1051,20 @@ abstract class Http2Endpoint {
     }
 
     /**
-     * {@link #writeReset(Stream, int, ErrorCode)}; the reading thread leaves it to be written.
+     * {@link #writeReset(Stream, int, ErrorCode)}; the reading thread leaves it to be written, and so does any other
+     * while writes may be {@link #throttled}.
      *
      * @param done run once it was written, or dropped as the connection closed, with no lock held; may be null
      */
     final void writeReset(Stream s, int id, ErrorCode code, Runnable done) {
         FrameWrite reset = reset(s, id, code);
         if (Thread.currentThread() == reading) {
-            hand(once(s, reset), done);
+            // (For a stream that is no more the server can have any number, and an interceptor may add to each.)
+            hand(once(s, reset), done, s != null ? 0 : frames == null ? RESET_BYTES : Integer.MAX_VALUE);
+            return;
+        }
+        if (throttled()) {
+            leave(once(s, reset), done);
             return;
         }
         writeReset(s, reset, done);
@@ -978,7 +1089,7 @@ abstract class Http2Endpoint {
             writeStartedNanos = nanoTime();
             try {
                 reset.run();
-                writer.flush();
+                flushWriter();
                 handedUnflushed = false;
             } catch (IOException e) {
                 writesFailed = true;
@@ -1007,7 +1118,16 @@ abstract class Http2Endpoint {
      * #writeGoAway} is: for a connection that is about to close. {@link #awaitHanded} waits for it.
      */
     final void leaveReset(Stream s, int id, ErrorCode code) {
-        handed.add(new HandedFrames.Entry(once(s, reset(s, id, code))::run, null));
+        leave(once(s, reset(s, id, code)), null);
+    }
+
+    /** {@link #hand}, however many wait: for frames of which the peer can ask for no more than its streams are. */
+    private void leave(FrameWrite frames, Runnable done) {
+        leave(frames, done, 0);
+    }
+
+    private void leave(FrameWrite frames, Runnable done, int answer) {
+        handed.add(new HandedFrames.Entry(frames::run, done, answer, false));
         if (closed) dropHanded();
     }
 
@@ -1025,11 +1145,11 @@ abstract class Http2Endpoint {
         };
     }
 
-    /** {@code reset}, unless a RST_STREAM was written for {@code s} (if given) by then. */
+    /** {@code reset}, unless a RST_STREAM was written for {@code s} (if given) by then, or its HEADERS never were. */
     private static FrameWrite once(Stream s, FrameWrite reset) {
         return () -> {
             if (s != null) {
-                if (s.rstWritten) return;
+                if (s.rstWritten || s.unopened) return;
                 s.rstWritten = true;
             }
             reset.run();
@@ -1042,8 +1162,11 @@ abstract class Http2Endpoint {
      * (the interceptor sees each part, as {@link org.microproxy.frames.FrameInterceptor} says):
      * a peer that sends small DATA frames for a stream that has ended is owed something for each,
      * and those are not to add up to a flood ({@link #checkFlood}).
+     *
+     * @param s the stream {@code streamId}, which gets none any more once it is reset; null if it is not known
      */
-    final void sendWindowUpdates(int streamId, int streamCredit, int connectionCredit) throws IOException {
+    final void sendWindowUpdates(Stream s, int streamId, int credit, int connectionCredit) throws IOException {
+        int streamCredit = s != null && s.rstWritten ? 0 : credit;
         if (streamCredit <= 0 && connectionCredit <= 0) return;
         if (frames != null) {
             // Read-only: the interceptor sees them, and they are sent as they are.
@@ -1051,14 +1174,33 @@ abstract class Http2Endpoint {
             if (connectionCredit > 0) sent(null, new Http2Frame.WindowUpdate(0, connectionCredit));
         }
         if (Thread.currentThread() == reading) {
-            if (streamCredit > 0) hand(() -> writer.writeWindowUpdate(streamId, streamCredit), null);
+            if (streamCredit > 0) {
+                hand(() -> {
+                    if (s == null || !s.rstWritten) writer.writeWindowUpdate(streamId, streamCredit);
+                }, null);
+            }
             if (connectionCredit > 0 && handedCredit.getAndAdd(connectionCredit) == 0) {
                 hand(() -> writer.writeWindowUpdate(0, handedCredit.getAndSet(0)), null);
             }
             return;
         }
+        if (throttled()) {
+            // (What waits is added up: the download's length says how many there are, and no throttling.)
+            if (s == null && streamCredit > 0) {
+                leave(() -> writer.writeWindowUpdate(streamId, streamCredit), null);
+            } else if (streamCredit > 0 && s.creditLeft.getAndAdd(streamCredit) == 0) {
+                leave(() -> {
+                    int all = s.creditLeft.getAndSet(0);
+                    if (!s.rstWritten) writer.writeWindowUpdate(streamId, all);
+                }, null);
+            }
+            if (connectionCredit > 0 && handedCredit.getAndAdd(connectionCredit) == 0) {
+                leave(() -> writer.writeWindowUpdate(0, handedCredit.getAndSet(0)), null);
+            }
+            return;
+        }
         write(null, () -> {
-            if (streamCredit > 0) writer.writeWindowUpdate(streamId, streamCredit);
+            if (streamCredit > 0 && (s == null || !s.rstWritten)) writer.writeWindowUpdate(streamId, streamCredit);
             if (connectionCredit > 0) writer.writeWindowUpdate(0, connectionCredit);
         }, true);
     }
@@ -1088,7 +1230,7 @@ abstract class Http2Endpoint {
             writer.setMaxFrameSize(next.maxFrameSize());
             encoder.setMaxHeaderTableSize(next.headerTableSize());
             writer.writeSettingsAck();
-        });
+        }, SETTINGS_ACK_BYTES);
         return next;
     }
 
@@ -1125,7 +1267,7 @@ abstract class Http2Endpoint {
     final void answerPing(Frame.Ping ping) throws IOException {
         if (!ping.ack()) {
             if (frames != null) sent(null, new Http2Frame.Ping(true, ping.opaqueData()));
-            writeOwn(() -> writer.writePing(true, ping.opaqueData()));
+            writeOwn(() -> writer.writePing(true, ping.opaqueData()), PING_BYTES);
         }
     }
 

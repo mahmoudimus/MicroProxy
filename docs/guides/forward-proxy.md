@@ -320,6 +320,22 @@ java -jar microproxy.jar --throttle 10000000 1000000
 In Java it is `withThrottling(read, write)`, and `HttpProxyServer.setThrottle(read, write)` changes it while the proxy
 runs. The properties are `throttle_read_bytes_per_second` and `throttle_write_bytes_per_second`.
 
+Over HTTP/2, the small frames that end a stream or keep a connection going are sent at once. They count towards the
+limit for up to half of it, and for a second's worth on top at the start, so that uploads have the other half. What is
+above that goes out on top of the limit:
+
+- for a download, at most 130 bytes per MiB with the default windows;
+- for each request, up to 22 bytes that end or cancel it.
+
+Answers that a server can ask for without end (to `PING` and `SETTINGS`, and `RST_STREAM` for a stream that is no more)
+are sent at once up to as much again. Beyond that they wait as requests do, and a server that asks for more while 1,000
+of its answers wait is disconnected.
+
+The end or the `RST_STREAM` of a stream still waits while another stream's `DATA` frame, or such an answer, is held back
+on the same connection. A `DATA` frame is at most 16,384 bytes, about 8 seconds at 2,000 bytes a second, and longer while
+other connections upload too. An end may wait for several of them while that stream goes on sending. The client and its
+record do not wait for a `RST_STREAM`. They do for the end of a tunnel, which the server is to hear of first.
+
 <a id="tls-origination-https-uris-without-connect"></a>
 
 ## Clients that send https:// URLs without CONNECT

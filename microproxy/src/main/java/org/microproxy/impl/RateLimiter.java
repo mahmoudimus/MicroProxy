@@ -9,6 +9,7 @@ import java.io.OutputStream;
 import java.net.SocketTimeoutException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 
 /**
  * A global bytes-per-second limiter shared by all connections. Waiting happens with {@link
@@ -21,10 +22,44 @@ final class RateLimiter {
 
     private final ReentrantLock lock = new ReentrantLock();
     private volatile long bytesPerSecond;
-    private long nextFreeNanos = System.nanoTime();
+    private final LongSupplier clock;
+    private long nextFreeNanos;
+
+    /** The most of a {@link Share} that is there in one go. */
+    private static final long MAX_SHARE_NANOS = TimeUnit.SECONDS.toNanos(1);
+
+    /** Half the rate, and a second of it in one go. Guarded by {@link #lock}. */
+    private final class Share {
+        private long left = MAX_SHARE_NANOS;
+        private long since = clock.getAsLong();
+
+        /** What is left of it at {@code now}. */
+        long left(long now) {
+            left = Math.min(MAX_SHARE_NANOS, left + (now - since) / 2);
+            since = now;
+            return left;
+        }
+    }
+
+    /**
+     * How much more of what goes {@link #atOnce} is accounted for: the rest has half the rate at least. What is over
+     * that is sent, and nobody waits for it.
+     */
+    private final Share atOnce;
+    /** What the answers that servers ask for may take ({@link #answerAtOnce}): apart, so that no download takes it from them. */
+    private final Share answers;
 
     RateLimiter(long bytesPerSecond) {
+        this(bytesPerSecond, System::nanoTime);
+    }
+
+    /** @param clock {@link System#nanoTime}, or a test's */
+    RateLimiter(long bytesPerSecond, LongSupplier clock) {
         this.bytesPerSecond = Math.max(0, bytesPerSecond);
+        this.clock = clock;
+        nextFreeNanos = clock.getAsLong();
+        atOnce = new Share();
+        answers = new Share();
     }
 
     void setRate(long bytesPerSecond) {
@@ -37,9 +72,10 @@ final class RateLimiter {
 
     /**
      * The absolute deadline ({@link System#nanoTime}) of what the current thread reads or writes, 0
-     * for none: throttling holds it back no longer ({@link #bound}). Then that of {@link #turnBy}.
+     * for none: throttling holds it back no longer ({@link #bound}). Then that of {@link #turnBy}. Then whether
+     * it is not held back at all ({@link #atOnce}).
      */
-    private static final ThreadLocal<long[]> DEADLINE = ThreadLocal.withInitial(() -> new long[2]);
+    private static final ThreadLocal<long[]> DEADLINE = ThreadLocal.withInitial(() -> new long[3]);
 
     /**
      * Bounds this thread's throttling waits by {@code deadlineNanos} until the returned scope closes, or
@@ -93,6 +129,27 @@ final class RateLimiter {
         return previous;
     }
 
+    /**
+     * What this thread writes waits for no throttling until the returned scope closes. It is accounted for, so that what
+     * comes after it waits for it too, but only up to a limit ({@link #atOnce}): a peer can ask for any number
+     * of answers. For the few bytes that end a stream or a connection, or keep it going.
+     */
+    static Bound atOnce() {
+        return atOnce(1);
+    }
+
+    /** Until the returned scope closes, no {@link #atOnce} around it holds for this thread. */
+    static Bound inTurn() {
+        return atOnce(0);
+    }
+
+    private static Bound atOnce(long is) {
+        long[] d = DEADLINE.get();
+        long previous = d[2];
+        d[2] = is;
+        return () -> d[2] = previous;
+    }
+
     /** The scope of a {@link #bound}. */
     interface Bound extends AutoCloseable {
         @Override
@@ -119,12 +176,17 @@ final class RateLimiter {
         long rate = bytesPerSecond;
         if (rate <= 0 || bytes <= 0) return true;
         long cost = (long) (bytes * 1_000_000_000.0 / rate);
-        long deadline = DEADLINE.get()[0];
+        long[] d = DEADLINE.get();
+        if (d[2] != 0) {
+            sentAtOnce(cost);
+            return true;
+        }
+        long deadline = d[0];
         long wait;
         boolean cut;
         lock.lock();
         try {
-            long now = System.nanoTime();
+            long now = clock.getAsLong();
             long free = Math.max(nextFreeNanos, now - MAX_BURST_NANOS) + cost;
             wait = free - now - MAX_BURST_NANOS;
             // (Past a read's deadline the wait ends: the read that follows fails at it.)
@@ -144,6 +206,36 @@ final class RateLimiter {
             }
         }
         return !cut;
+    }
+
+    /**
+     * Whether {@code bytes} that answer a server may go {@link #atOnce}, which takes them from the answers' share. A server
+     * can ask for any number of them: when it is used up they go {@link #inTurn}.
+     */
+    boolean answerAtOnce(int bytes) {
+        long rate = bytesPerSecond;
+        if (rate <= 0) return true;
+        long cost = (long) (bytes * 1_000_000_000.0 / rate);
+        lock.lock();
+        try {
+            if (answers.left(clock.getAsLong()) < cost) return false;
+            answers.left -= cost;
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void sentAtOnce(long cost) {
+        lock.lock();
+        try {
+            long now = clock.getAsLong();
+            long counted = Math.min(cost, atOnce.left(now));
+            atOnce.left -= counted;
+            nextFreeNanos = Math.max(nextFreeNanos, now - MAX_BURST_NANOS) + counted;
+        } finally {
+            lock.unlock();
+        }
     }
 
     InputStream wrap(InputStream in) {

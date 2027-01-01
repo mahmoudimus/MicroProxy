@@ -1177,7 +1177,7 @@ final class Http2Connection extends Http2Endpoint {
             stateLock.unlock();
         }
         try {
-            sendWindowUpdates(0, 0, more);
+            sendWindowUpdates(null, 0, 0, more);
         } catch (IOException e) {
             // the connection is failing; its reader sees it too
         }
@@ -1295,7 +1295,7 @@ final class Http2Connection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
-        sendWindowUpdates(s.id, streamCredit, connectionCredit);
+        sendWindowUpdates(s, s.id, streamCredit, connectionCredit);
     }
 
     /** {@return the streams open that carry an agent's tunnel, or were opened to ask for one (for tests)} */
@@ -1459,7 +1459,7 @@ final class Http2Connection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
-        sendWindowUpdates(id, streamCredit, credit);
+        sendWindowUpdates(null, id, streamCredit, credit);
         if (afterReset) writeReset(null, id, ErrorCode.STREAM_CLOSED);
     }
 
@@ -1790,7 +1790,7 @@ final class Http2Connection extends Http2Endpoint {
         }
         if (code != null) writeReset(s, s.id, code);
         try {
-            sendWindowUpdates(0, 0, credit);
+            sendWindowUpdates(null, 0, 0, credit);
         } catch (IOException e) {
             // the connection is failing; its reader sees it too
         }
@@ -1905,7 +1905,7 @@ final class Http2Connection extends Http2Endpoint {
         } finally {
             stateLock.unlock();
         }
-        sendWindowUpdates(s.id, streamCredit, connectionCredit);
+        sendWindowUpdates(s, s.id, streamCredit, connectionCredit);
     }
 
     /**

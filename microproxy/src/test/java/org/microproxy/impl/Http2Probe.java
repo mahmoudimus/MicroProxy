@@ -17,6 +17,11 @@ public final class Http2Probe {
         return Http2Endpoint.WRITE_LOCKS_HELD.get()[0];
     }
 
+    /** Whether a thread waits to write on one of the proxy's HTTP/2 connections to chained proxies. */
+    public static boolean writersWait(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).http2Proxies.connections().stream().anyMatch(c -> c.writeLock.hasQueuedThreads());
+    }
+
     /** How many streams the proxy's HTTP/2 connections to servers have reserved or open now. */
     public static int streams(HttpProxyServer proxy) {
         Http2Origins origins = ((DefaultHttpProxyServer) proxy).http2Origins;
