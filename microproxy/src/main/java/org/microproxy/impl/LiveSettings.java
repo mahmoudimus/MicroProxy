@@ -75,7 +75,7 @@ final class LiveSettings {
     /** What the group has whose requests go by these; null where there are no groups, or none is known yet. */
     final org.microproxy.GroupSettings group;
     /** Why nobody's requests go by these; null if somebody's do. */
-    final InboundGroups.Refusal refused;
+    final GroupConnections.Refusal refused;
     /** The settings as they were given: what a reload starts from. */
     final DefaultHttpProxyServerBootstrap config;
 
@@ -147,16 +147,16 @@ final class LiveSettings {
      * @param before those of the same group until now, whose clusters keep their places where they are equal; null for none
      */
     LiveSettings(LiveSettings all, org.microproxy.GroupSettings group, LiveSettings before) {
-        this(all, group, group.routes().orElse(InboundGroups.NOWHERE), before == null ? null : before.routes, null);
+        this(all, group, group.routes().orElse(GroupConnections.NOWHERE), before == null ? null : before.routes, null);
     }
 
     /** The settings {@code all} for what is nobody's, because of {@code refused}: they lead nowhere. */
-    LiveSettings(LiveSettings all, InboundGroups.Refusal refused) {
-        this(all, null, InboundGroups.NOWHERE, null, refused);
+    LiveSettings(LiveSettings all, GroupConnections.Refusal refused) {
+        this(all, null, GroupConnections.NOWHERE, null, refused);
     }
 
     private LiveSettings(LiveSettings all, org.microproxy.GroupSettings group, org.microproxy.ReverseRoutes routes, RouteTable before,
-            InboundGroups.Refusal refused) {
+            GroupConnections.Refusal refused) {
         this.groups = all.groups;
         this.group = group;
         this.refused = refused;

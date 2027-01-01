@@ -24,9 +24,9 @@ import org.microproxy.ReverseRoutes;
  * alone would leave open what asks for nothing, so {@link #watch} asks too, for each group that has connections. A connection is
  * among its group's before it is looked at for the last time: so either that look finds what changed, or the change finds it.
  */
-final class InboundGroups {
+final class GroupConnections {
 
-    private static final System.Logger LOG = System.getLogger(InboundGroups.class.getName());
+    private static final System.Logger LOG = System.getLogger(GroupConnections.class.getName());
 
     /** How often a group with connections is asked for. Replaceable by tests. */
     static volatile long everyNanos = TimeUnit.SECONDS.toNanos(2);
@@ -128,7 +128,7 @@ final class InboundGroups {
         /** Why {@code own} are not for this connection; null if they are. */
         private Refusal refusal(GroupSettings own) {
             if (own != null && own == named && own.state() == GroupSettings.State.ACTIVE) return null;
-            Refusal refusal = InboundGroups.refusal(own, serverName);
+            Refusal refusal = GroupConnections.refusal(own, serverName);
             if (refusal == null) named = own;
             return refusal;
         }
@@ -153,7 +153,7 @@ final class InboundGroups {
     private final java.util.concurrent.atomic.AtomicLong lastFailure = new java.util.concurrent.atomic.AtomicLong(System.nanoTime() - TimeUnit.HOURS.toNanos(1));
 
     /** @param all the settings in use, whose groups these are */
-    InboundGroups(Supplier<LiveSettings> all) {
+    GroupConnections(Supplier<LiveSettings> all) {
         this.all = all;
     }
 

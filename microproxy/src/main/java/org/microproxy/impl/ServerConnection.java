@@ -393,7 +393,7 @@ class ServerConnection {
         /** The server has left its cluster, or is its group's no more: nothing is wrong with the connection. */
         final boolean left;
         /** Why the request may go on no connection at all; null if it may. */
-        final InboundGroups.Refusal refused;
+        final GroupConnections.Refusal refused;
 
         NotSent(String message, IOException cause) {
             super(message, cause);
@@ -403,10 +403,10 @@ class ServerConnection {
 
         /** For {@code hostAndPort}, which a reload took out of the clusters. */
         NotSent(String hostAndPort) {
-            this((InboundGroups.Refusal) null, hostAndPort + " has left its cluster");
+            this((GroupConnections.Refusal) null, hostAndPort + " has left its cluster");
         }
 
-        NotSent(InboundGroups.Refusal refused, String message) {
+        NotSent(GroupConnections.Refusal refused, String message) {
             super(message);
             this.left = true;
             this.refused = refused;

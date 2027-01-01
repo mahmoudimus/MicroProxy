@@ -176,8 +176,8 @@ final class Http3Listener implements AutoCloseable {
      *     a ticket there, and none is taken: a session of before would be resumed without asking whose the name is now
      */
     private static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys, boolean datagrams,
-            X509TrustManager clientTrust, CertificateFiles files, long window, boolean retry, AtomicReference<InboundGroups.Named> named) {
-        boolean groups = server.inboundGroups != null;
+            X509TrustManager clientTrust, CertificateFiles files, long window, boolean retry, AtomicReference<GroupConnections.Named> named) {
+        boolean groups = server.groupConnections != null;
         // (With groups each connection has one of these, made as it begins.)
         long until = System.nanoTime() + (server.tlsHandshakeTimeout.isPositive() ? server.tlsHandshakeTimeout : Duration.ofDays(1)).toNanos();
         Http3Options options = server.http3Options;
@@ -224,13 +224,13 @@ final class Http3Listener implements AutoCloseable {
     }
 
     /**
-     * Ends the handshake of a client that asks for no group's name ({@link InboundGroups}), before it sees a certificate. Not by
+     * Ends the handshake of a client that asks for no group's name ({@link GroupConnections}), before it sees a certificate. Not by
      * choosing none: QUIC would tell a client without a name from one with a name that is nobody's. Nothing is waited for after
      * {@code until}, when the handshake's time is up.
      */
-    private static void refuseNobodys(DefaultHttpProxyServer server, String serverName, AtomicReference<InboundGroups.Named> named,
+    private static void refuseNobodys(DefaultHttpProxyServer server, String serverName, AtomicReference<GroupConnections.Named> named,
             long until) {
-        InboundGroups.Named its = named == null ? null : server.inboundGroups.served(serverName, until);
+        GroupConnections.Named its = named == null ? null : server.groupConnections.served(serverName, until);
         if (its != null && its.refusal() == null) {
             named.set(its);
             return;
