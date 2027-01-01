@@ -185,11 +185,6 @@ final class DestinationGuard {
         return nobodys;
     }
 
-    /** Whether the calling thread's exchange has an {@link #allowance} now. */
-    boolean hasAllowance() {
-        return currentAllowance() != null;
-    }
-
     private DestinationPolicy.Allowance currentAllowance() {
         return standing().allowance();
     }
@@ -318,7 +313,9 @@ final class DestinationGuard {
     /**
      * {@return what has the calling thread connect to the operator's destination that {@code moving} gives,
      * whichever that is each time it is judged} For a request that may move from one server to another while it is
-     * run, as {@link #ownOperator} and {@link #ownMember} have them.
+     * run, as {@link #ownOperator} and {@link #ownMember} have them. What is run within it with an {@link #allowance}, or
+     * for a {@link #chainedProxyHop}, moves along; {@link #operator}, {@link #member}, {@link #nobodys} and {@link
+     * #admits} go by where it is as they begin.
      *
      * @param moving asked on the calling thread; {@link Own#NONE} while there is none
      */
@@ -609,7 +606,7 @@ final class DestinationGuard {
         // A credential's binding narrows what the policy allowed (it is judged after it, so it can never allow
         // more), except for a connection the operator configured for itself, which no client's binding is about.
         if (match == null && !standing().hop()) {
-            CredentialBinding binding = log.binding();
+            CredentialBinding binding = log.bindingOrNone();
             if (binding != null && !binding.upstream().permits(name, address, remote.getPort())) {
                 throw bindingDenied(host, address, remote.getPort(), name != null);
             }
@@ -641,7 +638,7 @@ final class DestinationGuard {
      * judged), where a direct route's would fail as an unresolved name anyway.
      */
     private void bindingAdmit(String host, int port, boolean viaProxy) throws DestinationDeniedException {
-        CredentialBinding binding = log.binding();
+        CredentialBinding binding = log.bindingOrNone();
         if (binding == null) return;
         DestinationPolicy.Scope upstream = binding.upstream();
         if (upstream.isAny()) return;
@@ -698,8 +695,8 @@ final class DestinationGuard {
     }
 
     /** {@return the binding of the credential the request this thread serves authenticated with, or null} */
-    CredentialBinding binding() {
-        return log.binding();
+    CredentialBinding bindingOrNone() {
+        return log.bindingOrNone();
     }
 
     private static boolean unspecified(InetAddress address) {

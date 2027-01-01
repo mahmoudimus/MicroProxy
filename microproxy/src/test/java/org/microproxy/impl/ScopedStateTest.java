@@ -143,6 +143,29 @@ class ScopedStateTest {
         }
     }
 
+    /** Nor does a child task of a structured scope, which has the scoped values of its parent otherwise. */
+    @ParameterizedTest
+    @MethodSource("kinds")
+    void aStructuredChildDoesNotHaveIt(ScopedState<String> state) throws Exception {
+        state.with("parent's").run(() -> {
+            ScopedState.Within along = state.with(state.get());
+            assertEquals("none", StructuredChild.call(() -> state.orElse("none")));
+            // It may have one of its own, which its own children do not have either, and none after that.
+            assertEquals(List.of("parent's", "child's", "none", "child's", "none"), StructuredChild.call(() -> {
+                List<String> seen = new ArrayList<>();
+                seen.add(along.call(state::get));
+                state.with("child's").run(() -> {
+                    seen.add(state.get());
+                    seen.add(StructuredChild.call(() -> state.orElse("none")));
+                    seen.add(state.get());
+                });
+                seen.add(state.orElse("none"));
+                return seen;
+            }));
+            assertEquals("parent's", state.get());
+        });
+    }
+
     /** A thread that is used again starts without what it had before, also after a failure. */
     @ParameterizedTest
     @MethodSource("kinds")

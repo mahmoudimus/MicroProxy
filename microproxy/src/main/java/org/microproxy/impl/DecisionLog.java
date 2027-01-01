@@ -198,13 +198,13 @@ final class DecisionLog {
 
     /** What the calling thread serves; null for no request. */
     private static Current serving() {
-        Current c = CURRENT.orElse(null);
+        Current c = CURRENT.orNull();
         return c == null || c.flow() == null ? null : c;
     }
 
     /** The settings the calling thread goes by; null for those in use. */
     LiveSettings live() {
-        Current c = CURRENT.orElse(null);
+        Current c = CURRENT.orNull();
         return c == null || c.log() != this ? null : c.by();
     }
 
@@ -216,13 +216,16 @@ final class DecisionLog {
 
     /** {@return what has another thread, which serves nothing yet, serve what this one does, by the settings it goes by now} */
     Within carry() {
-        Current c = CURRENT.orElse(null);
+        Current c = CURRENT.orNull();
         if (c == null) return Within.HERE;
         return c.first() == null ? c : new Current(c.log(), c.flow(), c.by(), null);
     }
 
-    /** {@return the binding of the credential the request this thread serves authenticated with, or null for none} */
-    CredentialBinding binding() {
+    /**
+     * {@return the binding of the credential the request this thread serves authenticated with, or null for none} That is
+     * also what a thread gets that serves no request: whoever asks takes it for one that nothing is bound for.
+     */
+    CredentialBinding bindingOrNone() {
         Current c = serving();
         if (c == null || c.log() != this) return null;
         String principal = c.flow().principal();

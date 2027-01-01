@@ -56,6 +56,22 @@ class ConnectingForTest {
         }
     }
 
+    /** What a request may reach besides keeps no connection for others: whether one is kept is judged for anybody. */
+    @Test
+    void aConnectionIsNotKeptForWhatItsRequestMayReach() throws Exception {
+        one = TestBootstrap.bootstrap().withPort(0).withDestinationPolicy(DestinationPolicy.denyInternal()).start();
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) one;
+        InetSocketAddress internal = new InetSocketAddress(InetAddress.getByName("10.6.0.1"), 80);
+        InetSocketAddress open = new InetSocketAddress(InetAddress.getByName("8.8.8.8"), 80);
+        server.destinations.allowance(Allowance.of("10.6.0.0/16")).run(() -> {
+            assertTrue(server.destinations.admits("10.6.0.1:80", internal, false, false), "the request itself may");
+            assertFalse(server.keeps(server.live(), "10.6.0.1:80", internal, false));
+            assertTrue(server.destinations.admits("10.6.0.1:80", internal, false, false), "and still may after it");
+        });
+        // (Judged only: nothing is connected to.)
+        assertTrue(server.keeps(server.live(), "8.8.8.8:80", open, false));
+    }
+
     private static <T> T onAnotherThread(java.util.concurrent.Callable<T> task) throws Exception {
         CompletableFuture<T> result = new CompletableFuture<>();
         Thread.ofVirtual().start(() -> {
@@ -170,6 +186,18 @@ class ConnectingForTest {
             });
             assertTrue(may("10.0.0.2") && !may("10.0.0.1"));
             // Another thread keeps to where it was as its work was handed over.
+            // What names a destination, or none, goes by where it was as that began.
+            at.set(guard.ownOperator("web.test", 80));
+            guard.member("web.test", "10.6.0.1", 80).run(() -> {
+                at.set(guard.ownOperator("10.0.0.2", 80));
+                assertTrue(may("10.6.0.1") && !may("10.0.0.2") && guard.ofConfiguration("web.test", 80));
+            });
+            at.set(guard.ownOperator("web.test", 80));
+            guard.nobodys().run(() -> {
+                at.set(guard.ownOperator("10.0.0.2", 80));
+                assertTrue(guard.ofConfiguration("web.test", 80) && !may("10.0.0.2"));
+            });
+            assertTrue(may("10.0.0.2"));
             assertTrue(onAnotherThread(() -> first.call(() -> may("10.0.0.1") && !may("10.0.0.2"))));
             assertEquals(DestinationGuard.Own.NONE, guard.ownOperator("10.9.9.9", 80));
             at.set(guard.ownMember("web.test", "10.6.0.1", 80));
@@ -179,6 +207,32 @@ class ConnectingForTest {
             at.set(guard.ownOperator("10.0.0.1", 80));
         });
         assertNobody();
+    }
+
+    /** A filter may have structured child tasks, which connect for nobody, as any other thread it starts. */
+    @Test
+    void aStructuredChildHasNothing() throws Exception {
+        one = TestBootstrap.bootstrap().withPort(0).start();
+        LiveSettings live = ((DefaultHttpProxyServer) one).live();
+        DecisionLog log = new DecisionLog();
+        ClientFlowContext flow = new ClientFlowContext(1, () -> null, () -> null, new ClientDetails());
+        flow.principal("alice");
+        Object nobody = log.client().id();
+        guard.allowance(Allowance.of("10.7.0.0/16")).and(() -> guard.operator("10.0.0.1", 80)).and(() -> log.enter(flow, live)).run(() -> {
+            assertTrue(may("10.0.0.1") && may("10.7.0.1"));
+            assertSame(live, log.live());
+            assertEquals("alice", log.client().id());
+            Within asHere = guard.carry();
+            StructuredChild.call(() -> {
+                assertNobody();
+                assertNull(log.live());
+                assertEquals(nobody, log.client().id());
+                asHere.run(() -> assertTrue(may("10.0.0.1") && may("10.7.0.1")));
+                assertNobody();
+                return null;
+            });
+            assertTrue(may("10.0.0.1") && may("10.7.0.1"));
+        });
     }
 
     /** A request's cluster gives it one server at a time: the one before is not exempt while the next is picked, nor after the last. */
@@ -257,13 +311,13 @@ class ConnectingForTest {
             assertSame(live, log.live());
             first.set(now);
             assertSame(now, log.live());
-            log.binding();
+            log.bindingOrNone();
             assertSame(now, asked.get(), "the credential's binding is that of the same settings");
             Within there = log.carry();
             log.by(live).run(() -> assertSame(live, log.live()));
             first.set(null);
             assertSame(live, log.live());
-            log.binding();
+            log.bindingOrNone();
             assertSame(live, asked.get());
             assertSame(now, onAnotherThread(() -> there.call(log::live)), "another thread, those of when it was handed the work");
             // Of another proxy in the same JVM, the thread serves nothing.

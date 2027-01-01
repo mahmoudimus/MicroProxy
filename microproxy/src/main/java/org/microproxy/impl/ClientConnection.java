@@ -373,7 +373,7 @@ final class ClientConnection implements Runnable {
         return new WebSocketRelay(frames, messages ? filters::filterWebSocketMessages : null,
                 server.maxWebSocketFrameBufferSize, server.maxWebSocketMessageSize, clientHop, serverHop, server.stats,
                 change, change && !takesTruncated(filters) && !server.hookFailures.allow, server.hookFailures, ex.flow,
-                HeldBytes.current());
+                HeldBytes.currentOrNone());
     }
 
     /**
@@ -4329,11 +4329,9 @@ final class ClientConnection implements Runnable {
 
         ex.destinationAllowance = destinationAllowance(ex.filters, ex.log);
         ex.destinationAllowanceKey = destinationAllowanceKey(ex.destinationAllowance)
-                + bindingKey(server.destinations.binding());
+                + bindingKey(server.destinations.bindingOrNone());
         ex.flow.destinationAllowance(ex.destinationAllowance);
         Within timed = server.lookups.within(ex::durationLeft);
-        // (Most have no allowance, nor one around them to go without.)
-        if (ex.destinationAllowance == null && !server.destinations.hasAllowance()) return timed.call(() -> routeFilteredRequest(ex));
         return server.destinations.allowance(ex.destinationAllowance).call(() -> timed.call(() -> routeFilteredRequest(ex)));
     }
 
@@ -4591,7 +4589,7 @@ final class ClientConnection implements Runnable {
      * refused where every other is.
      */
     private String cacheUrl(Exchange ex, HttpRequest request) {
-        org.microproxy.CredentialBinding binding = server.destinations.binding();
+        org.microproxy.CredentialBinding binding = server.destinations.bindingOrNone();
         // (The start refuses a cache with such routes, but does not see one within another's filter source.)
         if (mitmHostAndPort == null && ex.live.routesBeyondUrl) return null;
         // (Another client's answer may be from an address of the name that this credential may not reach.)
@@ -6625,7 +6623,7 @@ final class ClientConnection implements Runnable {
                 // (Held once from here on, by the pieces read, and less with each that goes out.)
                 long held = size - content.contentLength();
                 HeldBytes.give((HeldBytes.COPIES - 1) * held);
-                ex.body = Retries.readAhead(read, ex.body, HeldBytes.current(), held);
+                ex.body = Retries.readAhead(read, ex.body, HeldBytes.currentOrNone(), held);
                 return true;
             }
             if (content instanceof LastHttpContent last) {
@@ -7192,7 +7190,7 @@ final class ClientConnection implements Runnable {
             this.limitNanos = limitAt(ex);
             this.turns = new UploadTurns(ex.headSent, System.nanoTime());
             ex.turns = turns;
-            this.held = HeldBytes.current();
+            this.held = HeldBytes.currentOrNone();
             this.thread = Thread.ofVirtual().name(server.name + "-request-body-" + id).start(this::run);
         }
 

@@ -197,21 +197,42 @@ class HeldBytesTest {
                         HeldBytes.take(200);
                         assertEquals(300, held.held());
                         assertThrows(HeldBytes.ExhaustedException.class, () -> HeldBytes.take(701));
-                        assertTrue(HeldBytes.current() == inner);
+                        assertTrue(HeldBytes.currentOrNone() == inner);
                     });
                 }
                 assertEquals(100, held.held());
-                assertTrue(HeldBytes.current() == outer);
+                assertTrue(HeldBytes.currentOrNone() == outer);
                 // Without one of its own, a thread's bytes are nobody's.
                 HeldBytes.serving(null).run(() -> {
-                    assertEquals(null, HeldBytes.current());
+                    assertEquals(null, HeldBytes.currentOrNone());
                     HeldBytes.take(5000);
                 });
-                assertTrue(HeldBytes.current() == outer);
+                assertTrue(HeldBytes.currentOrNone() == outer);
             });
         }
-        assertEquals(null, HeldBytes.current());
+        assertEquals(null, HeldBytes.currentOrNone());
         assertEquals(0, held.held());
+    }
+
+    /** What a structured child task of a filter buffers is its own, as on any other thread. */
+    @Test
+    void aStructuredChildTakesForNoExchange() throws Exception {
+        HeldBytes held = new HeldBytes(1000, refused::incrementAndGet);
+        try (HeldBytes.Share share = share(held, null)) {
+            HeldBytes.serving(share).run(() -> {
+                HeldBytes.take(100);
+                assertEquals(null, StructuredChild.call(() -> {
+                    HeldBytes.take(5000);
+                    return HeldBytes.currentOrNone();
+                }));
+                assertEquals(100, held.held());
+                StructuredChild.call(() -> {
+                    HeldBytes.serving(share).run(() -> HeldBytes.take(200));
+                    return null;
+                });
+                assertEquals(300, held.held());
+            });
+        }
     }
 
     @Test

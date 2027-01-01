@@ -43,7 +43,7 @@ final class BytePipe {
      * @throws SocketException if the reader has closed the pipe, or it has failed, now or during the wait
      */
     boolean write(byte[] from, int off, int len) throws IOException {
-        int millis = BoundedOutput.limitMillis();
+        int millis = BoundedOutput.limitMillisOrNone();
         for (int n; len > 0; off += n, len -= n) {
             n = millis == 0 ? len : Math.min(len, BoundedOutput.PIECE);
             if (!write(from, off, n, millis)) return false;

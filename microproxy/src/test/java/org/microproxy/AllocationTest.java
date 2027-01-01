@@ -22,16 +22,24 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Guards the per-request allocation of the plain keep-alive path (about 4.7 KB per small GET, the
- * benchmark client included, when this was written). The bound is generous, so only a real
- * regression (such as a buffer or a copy per request) fails it, not noise. For HTTP/2 and HTTP/3,
+ * Guards the per-request allocation of the plain keep-alive path (about 8 KB per small GET, this
+ * test's own client and server included). The bound has room for noise, so only a real regression
+ * (such as a buffer or a copy per request) fails it. For HTTP/2 and HTTP/3,
  * whose paths allocate more, it compares a proxy with metrics to one without: the codec, QUIC and
  * hook stats must add nothing per request beyond noise.
  */
 class AllocationTest {
 
-    /** Bytes allocated per request, everything in the JVM included, above which the test fails. */
-    private static final long MAX_BYTES_PER_REQUEST = 8 * 1024;
+    /**
+     * Bytes allocated per request, everything in the JVM included, above which the test fails.
+     *
+     * <p>It was 8192 while what a thread does its work for was held in thread-locals that were opened and
+     * closed. A call with a value ({@code ScopedState}) makes an object or more for each: the median of the best
+     * rounds rose from 7873 to 8024 bytes on Java 21, and from 7972 to 8214 on Java 25, after the 179 test classes
+     * that ran before this one. Alone it is about 400 less. The most in 90 runs was 8264. Runs of the same classes
+     * were up to 367 apart, so the bound is 440 above that most.
+     */
+    private static final long MAX_BYTES_PER_REQUEST = 8704;
     private static final int CLIENTS = 4;
 
     private static final byte[] RESPONSE = ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"

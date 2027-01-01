@@ -12,10 +12,11 @@ import java.util.function.Supplier;
  * serves, what it may connect to. It can only be given for the time of a call ({@link #call}, {@link
  * #with}), so none is left behind on a thread, however the call ends. Within it another value may be
  * given for the time of an inner call; the outer one is back after that. Other threads do not have the
- * value, those started within the call neither: whoever hands work to one takes the value along.
+ * value, those started within the call neither, nor the child tasks of a {@code StructuredTaskScope}, which
+ * would inherit a scoped value: whoever hands work to one takes the value along.
  *
- * <p>Whoever reads it says what a thread without a value gets ({@link #orElse}), or fails there ({@link
- * #get}). A value is never null: to have an inner call go without what an outer one has, give it a value
+ * <p>Whoever reads it says what a thread without a value gets ({@link #orElse}, {@link #orNull}), or fails
+ * there ({@link #get}). A value is never null: to have an inner call go without what an outer one has, give it a value
  * that says so.
  *
  * <p>From Java 25 on it is a {@code java.lang.ScopedValue}, before that a {@link ThreadLocal} that the
@@ -101,8 +102,16 @@ abstract class ScopedState<T> {
      */
     abstract <R, X extends Throwable> R call(T value, Body<R, X> body) throws X;
 
-    /** {@return the calling thread's value, or {@code other}, which may be null, if it has none} */
+    /** {@return the calling thread's value, or {@code other} if it has none} */
     abstract T orElse(T other);
+
+    /**
+     * {@return the calling thread's value, or null if it has none} For who treats such a thread differently. If that has
+     * fewer rules then, its own readers say so by their name ({@code ...OrNone}).
+     */
+    final T orNull() {
+        return orElse(null);
+    }
 
     /**
      * {@return the calling thread's value}
@@ -110,7 +119,7 @@ abstract class ScopedState<T> {
      * @throws NoSuchElementException if it has none
      */
     final T get() {
-        T value = orElse(null);
+        T value = orNull();
         if (value == null) throw new NoSuchElementException("the thread runs nothing that has this value");
         return value;
     }
@@ -165,7 +174,8 @@ abstract class ScopedState<T> {
 
     /** From Java 25 on. */
     static final class OnScopedValue<T> extends ScopedState<T> {
-        private static final Object NONE = new Object();
+        /** What a thread without a binding has; no thread's. */
+        private static final Task<?> NONE = new Task<>(null, null, null);
 
         /** {@code ScopedValue.newInstance()}. */
         private static final MethodHandle NEW;
@@ -186,7 +196,7 @@ abstract class ScopedState<T> {
                 RUN = MethodHandles.collectArguments(run, 0, where)
                         .asType(MethodType.methodType(void.class, Object.class, Object.class, Runnable.class));
                 OR_ELSE = lookup.findVirtual(type, "orElse", MethodType.methodType(Object.class, Object.class))
-                        .asType(MethodType.methodType(Object.class, Object.class, Object.class));
+                        .asType(MethodType.methodType(Task.class, Object.class, Object.class));
             } catch (ReflectiveOperationException e) {
                 // (Not a thread-local instead: whoever relies on scoped values would not know.)
                 throw new ExceptionInInitializerError(e);
@@ -206,9 +216,10 @@ abstract class ScopedState<T> {
         @Override
         <R, X extends Throwable> R call(T value, Body<R, X> body) throws X {
             Objects.requireNonNull(value);
-            Task<R> task = new Task<>(body);
+            // (Bound as a whole: a value without its thread would also be that of the thread's structured child tasks.)
+            Task<R> task = new Task<>(Thread.currentThread(), value, body);
             try {
-                RUN.invokeExact(key, (Object) value, (Runnable) task);
+                RUN.invokeExact(key, (Object) task, (Runnable) task);
             } catch (Throwable e) {
                 // (The body's, which are X or unchecked: a scoped value passes them on as they are.)
                 throw ScopedState.<X>thrown(e);
@@ -219,22 +230,29 @@ abstract class ScopedState<T> {
         @Override
         @SuppressWarnings("unchecked") // (Only call binds the key, to a T.)
         T orElse(T other) {
-            Object value;
+            Task<?> task;
             try {
-                value = (Object) OR_ELSE.invokeExact(key, NONE);
+                task = (Task<?>) OR_ELSE.invokeExact(key, (Object) NONE);
             } catch (Throwable e) {
                 throw ScopedState.<RuntimeException>thrown(e);
             }
-            return value == NONE ? other : (T) value;
+            return task.thread == Thread.currentThread() ? (T) task.value : other;
         }
     }
 
-    /** A body as the {@link Runnable} that a scoped value runs; the interface for what has a result has no name on Java 21. */
+    /**
+     * A body as the {@link Runnable} that a scoped value runs (the interface for what has a result has no name on Java 21),
+     * with what it is run with, and the thread that has that.
+     */
     private static final class Task<R> implements Runnable {
+        private final Thread thread;
+        private final Object value;
         private final Body<R, ?> body;
         private R result;
 
-        Task(Body<R, ?> body) {
+        Task(Thread thread, Object value, Body<R, ?> body) {
+            this.thread = thread;
+            this.value = value;
             this.body = body;
         }
 

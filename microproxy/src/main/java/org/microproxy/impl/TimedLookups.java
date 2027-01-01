@@ -255,7 +255,7 @@ final class TimedLookups implements HostResolver {
      */
     ScopedState.Within alsoWithin(LongSupplier left) {
         return limit.given(() -> {
-            LongSupplier own = limit.orElse(null);
+            LongSupplier own = limit.orNull();
             return own == null ? left : () -> Math.min(own.getAsLong(), left.getAsLong());
         });
     }
@@ -300,7 +300,7 @@ final class TimedLookups implements HostResolver {
 
     /** {@return whose the calling thread's lookups are, but for names of the configuration} */
     Asker client() {
-        Asker other = behalf.orElse(null);
+        Asker other = behalf.orNull();
         return other != null ? other : clientOfThread.get();
     }
 
@@ -310,7 +310,8 @@ final class TimedLookups implements HostResolver {
 
     /** What {@code lookup} finds, or the lookup of the same {@code name} in progress. */
     private <T> T find(Object name, String host, Asker asker, Lookup<T> lookup) throws UnknownHostException {
-        LongSupplier left = limit.orElse(null);
+        // (Unset for what no request waits for: no limit.)
+        LongSupplier left = limit.orNull();
         long own = left == null ? Long.MAX_VALUE : left.getAsLong();
         if (own == Long.MAX_VALUE && !Thread.currentThread().isVirtual()) return lookup.run();
         if (own <= 0) throw tooLate(host);

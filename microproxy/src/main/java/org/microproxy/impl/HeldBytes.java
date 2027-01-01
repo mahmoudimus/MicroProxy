@@ -103,7 +103,7 @@ public final class HeldBytes {
      * @throws ExhaustedException if there is no room for them
      */
     public static void take(long n) {
-        Share share = current();
+        Share share = currentOrNone();
         if (share != null && !share.offer(n)) throw new ExhaustedException();
     }
 
@@ -114,24 +114,24 @@ public final class HeldBytes {
      * @return false, and none taken, without room for them
      */
     public static boolean offer(long n) {
-        Share share = current();
+        Share share = currentOrNone();
         return share == null || share.offer(n);
     }
 
     /** What the exchange this thread serves holds from now on counts for {@code party} too. */
     static void party(Object party) {
-        Share share = current();
+        Share share = currentOrNone();
         if (share != null) share.party(party);
     }
 
     /** Gives back {@code n} of the bytes that the exchange this thread serves took. */
     static void give(long n) {
-        Share share = current();
+        Share share = currentOrNone();
         if (share != null) share.give(n);
     }
 
-    /** {@return the share of the exchange this thread serves, or null for none} */
-    static Share current() {
+    /** {@return the share of the exchange this thread serves, or null for none: what it holds is not counted then} */
+    static Share currentOrNone() {
         return CURRENT.orElse(NOTHING).share();
     }
 
@@ -140,7 +140,7 @@ public final class HeldBytes {
      * the same client and server; null for none} Its owner closes it.
      */
     public static Share apart() {
-        Share share = current();
+        Share share = currentOrNone();
         return share == null ? null : share.apart();
     }
 

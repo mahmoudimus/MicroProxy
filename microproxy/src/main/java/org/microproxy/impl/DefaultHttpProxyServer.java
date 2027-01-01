@@ -2122,7 +2122,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * Whether {@code now} allows a connection to {@code hostAndPort} at {@code remote} for anybody: whoever gives one back
      * may go by older settings, or may reach more than others.
      */
-    private boolean keeps(LiveSettings now, String hostAndPort, InetSocketAddress remote, boolean udp) {
+    boolean keeps(LiveSettings now, String hostAndPort, InetSocketAddress remote, boolean udp) {
         if (reverseProxy != null) return true;
         return decisions.by(now).call(() -> destinations.nobodys().call(() -> destinations.admits(hostAndPort, remote, false, udp)));
     }

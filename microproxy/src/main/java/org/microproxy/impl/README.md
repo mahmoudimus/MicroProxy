@@ -132,11 +132,18 @@ to close, so none is left behind for the next work of a thread. `operator`, `all
 which does nothing until something is run with it; `a.and(() -> b)` is both. An inner call may have another value, also one
 that takes something away (`nobodys()`, `allowance(null)`, `serving(null)`), and the outer one is back after it.
 
-- **Another thread has none of it.** Whoever hands work over takes along what that work needs: `carry()` of the guard and the
-  log (`HappyEyeballs`), `HeldBytes.serving(held)` (the thread that sends a request's body), `onBehalfOf` (`RequestMirror`).
-- **Without a value** a thread connects for nobody: the policy alone counts, without exemption. But it also has no
-  credential's binding, no share to count bytes in and no limit on its writes. So a new way to serve a request has to start
-  with `DecisionLog.enter`.
+- **Another thread has none of it**, not even a structured child task of a filter, which inherits scoped values. Whoever hands
+  work over takes along what that work needs: `carry()` of the guard and the log (`HappyEyeballs`), `HeldBytes.serving(held)`
+  (the thread that sends a request's body), `onBehalfOf` (`RequestMirror`).
+- **Without a value** a thread connects for nobody: the policy alone counts, without exemption. For the others, no value means
+  no rule, so a new way to serve a request has to start with `DecisionLog.enter`. These reads rely on it:
+
+  | Read | Without a value | Relied on by |
+  |---|---|---|
+  | `DecisionLog.bindingOrNone` | no credential's binding | `DestinationGuard` (`judge`, the check of a name, `bindingOrNone`), for what the proxy connects to of itself: health checks, keys, reloads; `ClientConnection`, for the key of an exchange's connections and for whether the cache may answer it |
+  | `HeldBytes.currentOrNone`, and `take`, `offer`, `party`, `give`, `apart` | not counted | decoders and readers of bodies outside an exchange (`HttpBodies`, `StoredResponse`, `DiskCacheStore`), and what hands a share on: `RequestPump`, `DecompressedBody`, the read-ahead, `WebSocketRelay`, `RequestMirror` |
+  | `BoundedOutput.limitMillisOrNone`, and its `write` | no limit | every write but that of a request with its body: tunnels, heads without a body; `BytePipe`, `Http3UpstreamStream` |
+  | `TimedLookups` (`find`) | no limit | lookups that no exchange waits for: at start, health checks, mirrors, a client's DNS |
 - **A request to a cluster** moves on to another server when one fails, in the middle of what is run for it. So what it runs with
   asks its `ClusterTarget` which server is the operator's own now, and by which settings it was picked.
 

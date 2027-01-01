@@ -105,8 +105,8 @@ final class BoundedOutput extends FilterOutputStream {
     }
 
     /** The {@link #limit} of the calling thread's writes, in milliseconds; 0 for none. */
-    static int limitMillis() {
-        Integer limit = LIMIT.orElse(null);
+    static int limitMillisOrNone() {
+        Integer limit = LIMIT.orNull();
         return limit == null ? 0 : limit;
     }
 
@@ -117,7 +117,7 @@ final class BoundedOutput extends FilterOutputStream {
 
     @Override
     public void write(byte[] b, int off, int len) throws IOException {
-        Integer limit = LIMIT.orElse(null);
+        Integer limit = LIMIT.orNull();
         if (limit == null) {
             out.write(b, off, len);
             return;
