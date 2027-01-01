@@ -56,13 +56,13 @@ The snippets show the version these pages describe. If it ends in `-SNAPSHOT`, i
 <dependency>
     <groupId>io.github.mahmoudimus</groupId>
     <artifactId>microproxy</artifactId>
-    <version>0.12.1-SNAPSHOT</version>
+    <version>0.13.0</version>
 </dependency>
 <!-- Optional: HTTP/2 to clients and servers. -->
 <dependency>
     <groupId>io.github.mahmoudimus</groupId>
     <artifactId>http2-codec</artifactId>
-    <version>0.12.1-SNAPSHOT</version>
+    <version>0.13.0</version>
 </dependency>
 ```
 <!-- x-release-please-end -->
@@ -72,9 +72,9 @@ The snippets show the version these pages describe. If it ends in `-SNAPSHOT`, i
 <!-- x-release-please-start-version -->
 ```kotlin
 dependencies {
-    implementation("io.github.mahmoudimus:microproxy:0.12.1-SNAPSHOT")
+    implementation("io.github.mahmoudimus:microproxy:0.13.0")
     // Optional: HTTP/2 to clients and servers.
-    implementation("io.github.mahmoudimus:http2-codec:0.12.1-SNAPSHOT")
+    implementation("io.github.mahmoudimus:http2-codec:0.13.0")
 }
 ```
 <!-- x-release-please-end -->
@@ -128,7 +128,7 @@ own flags to it.
 ```bash
 git clone https://github.com/mahmoudimus/MicroProxy.git && cd MicroProxy
 mvn -DskipTests package          # leave out -DskipTests to run the tests too
-cp microproxy-starlark/target/microproxy-starlark-0.12.1-SNAPSHOT-all.jar microproxy.jar
+cp microproxy-starlark/target/microproxy-starlark-0.13.0-all.jar microproxy.jar
 java -jar microproxy.jar --help
 ```
 <!-- x-release-please-end -->
