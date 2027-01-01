@@ -506,6 +506,12 @@ final class InvertingProxyListener {
                     if (x.request.available() == 0) channel.flush();
                     n = x.request.read(buffer, 0, buffer.length, 0);
                 }
+                // (Nobody has read an HTTP/1 agent's connection meanwhile. One that has ended it has nothing of what was
+                // written after that, though its socket took it: the request is not the agent's, and no answer comes.)
+                if (channel instanceof Http1ClientChannel h1) {
+                    IOException left = h1.watch().leftByNow();
+                    if (left != null) throw left;
+                }
                 x.cutDone(true);
                 channel.writeEnd(new HttpHeaders());
                 whole = true;
