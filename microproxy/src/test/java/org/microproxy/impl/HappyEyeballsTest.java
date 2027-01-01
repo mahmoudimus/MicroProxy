@@ -513,7 +513,7 @@ class HappyEyeballsTest {
     @Test
     void theOtherAddressesAreJudgedInTheCallersScopes() throws Exception {
         net.does.put(A4, Does.HANG);
-        ThreadLocal<String> scope = new ThreadLocal<>();
+        ScopedState<String> scope = ScopedState.create();
         List<String> judged = new ArrayList<>();
         HappyEyeballs.Dial dial = new HappyEyeballs.Dial() {
             @Override
@@ -523,20 +523,15 @@ class HappyEyeballsTest {
 
             @Override
             public void judge(InetSocketAddress address) {
-                judged.add(address + " in " + scope.get());
+                judged.add(address + " in " + scope.orElse(null));
             }
 
             @Override
-            public java.util.function.Supplier<DestinationGuard.Scope> scopes() {
-                String mine = scope.get();
-                return () -> {
-                    scope.set(mine);
-                    return scope::remove;
-                };
+            public ScopedState.Within asHere() {
+                return scope.with(scope.get());
             }
         };
-        scope.set("the exchange");
-        new HappyEyeballs(SOON).race(name(A4, A6), dial, () -> false).connect(0);
+        scope.with("the exchange").run(() -> new HappyEyeballs(SOON).race(name(A4, A6), dial, () -> false).connect(0));
         assertEquals(List.of(A6 + " in the exchange"), judged);
     }
 

@@ -549,7 +549,7 @@ class JwtVerifierTest {
         JwtAuthentication next = new JwtAuthentication(Stream.of(A, B).map(JwtProvider::parse).toList(), false,
                 p -> () -> (p.name().equals("b") ? EC : RSA).jwks().getBytes(UTF_8), new ProxyStats.JwtStats(stats, "y."), nanos::get,
                 this::millis, before);
-        assertEquals(List.of(), next.startBeside(before, () -> () -> { }));
+        assertEquals(List.of(), next.startBeside(before, ScopedState.Within.HERE));
         assertEquals(1, next.planned(), "the new one's next fetch would go by the settings in use");
         next.replace(before);
         assertEquals(2, next.planned());
@@ -589,7 +589,7 @@ class JwtVerifierTest {
     @Test
     void theFirstProvidersPlanTheirFetchesAsTheyAreInUse() {
         JwtAuthentication first = authentication(A);
-        assertEquals(List.of(), first.startBeside(null, () -> () -> { }));
+        assertEquals(List.of(), first.startBeside(null, ScopedState.Within.HERE));
         assertEquals(0, first.planned());
         first.replace(null);
         assertEquals(1, first.planned());

@@ -453,6 +453,40 @@ class TransparentQuicTest {
         assertFalse(decisions.getFirst().intercepted());
     }
 
+    /** The user an authenticator takes such a client for may reach some servers only: a flow is judged as that user's. */
+    @Test
+    void aFlowIsHeldToTheBindingOfItsCredential() throws Exception {
+        H3TestOrigin origin = h3Origin();
+        java.util.concurrent.atomic.AtomicReference<String> user = new java.util.concurrent.atomic.AtomicReference<>("here");
+        start(transparent(origin.port()).withIgnoreHosts("^origin\\.test:").withProxyAuthenticator(new ProxyAuthenticator() {
+            @Override
+            public boolean authenticate(String userName, String password) {
+                return false;
+            }
+
+            @Override
+            public AuthResult authenticate(HttpRequest request, FlowContext flow) {
+                return AuthResult.accept(user.get());
+            }
+
+            @Override
+            public java.util.Map<String, CredentialBinding> credentials() {
+                return java.util.Map.of("here", CredentialBinding.builder().upstream("127.0.0.0/8", "::1/128").build(),
+                        "elsewhere", CredentialBinding.builder().upstream("192.0.2.0/24").build());
+            }
+        }));
+        try (H3TestClient client = H3TestClient.connect(quicAddress(), HOST, originCa.getCertificate())) {
+            assertEquals("hello over h3", client.get("/hello").text());
+        }
+        assertEquals(1, origin.connections.get());
+        user.set("elsewhere");
+        assertThrows(IOException.class, () -> connectQuickly(HOST));
+        assertEquals(1, origin.connections.get());
+        // (A client that gets no answer sends its first packet again, and is judged again.)
+        assertTrue(decisions.size() > 1, "it was dropped where its server is judged, not before");
+        for (Decision d : decisions) assertTrue(d.reason().startsWith("an ignored host"), d.reason());
+    }
+
     /** Connects with a short handshake timeout, for clients that are expected to get nowhere. */
     private void connectQuickly(String sni) throws IOException {
         ClientConfig config = ClientConfig.builder(TlsConfig.builder()

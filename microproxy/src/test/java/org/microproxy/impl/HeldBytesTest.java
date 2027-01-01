@@ -71,8 +71,8 @@ class HeldBytesTest {
         HeldBytes held = new HeldBytes(1000, refused::incrementAndGet);
         assertEquals(null, HeldBytes.apart());
         HeldBytes.Share apart;
-        try (HeldBytes.Share exchange = share(held, "a").enter()) {
-            apart = HeldBytes.apart();
+        try (HeldBytes.Share exchange = share(held, "a")) {
+            apart = HeldBytes.serving(exchange).call(HeldBytes::apart);
             assertTrue(apart.offer(200));
             assertFalse(exchange.offer(100));
         }
@@ -122,12 +122,14 @@ class HeldBytesTest {
                 new org.microproxy.http.HttpHeaders(), new byte[5000], 1, 1);
         new org.microproxy.cache.DiskCacheStore(dir, 1 << 20).put(entry);
         HeldBytes held = new HeldBytes(1000, refused::incrementAndGet);
-        try (HeldBytes.Share exchange = share(held, null).enter()) {
-            var store = new org.microproxy.cache.DiskCacheStore(dir, 1 << 20);
-            assertEquals(1, store.count());
-            assertEquals(0, held.held());
-            assertEquals(List.of(), store.get("http://a.test/"), "no room to read it");
-            assertEquals(1, store.count(), "it stays");
+        try (HeldBytes.Share exchange = share(held, null)) {
+            HeldBytes.serving(exchange).run(() -> {
+                var store = new org.microproxy.cache.DiskCacheStore(dir, 1 << 20);
+                assertEquals(1, store.count());
+                assertEquals(0, held.held());
+                assertEquals(List.of(), store.get("http://a.test/"), "no room to read it");
+                assertEquals(1, store.count(), "it stays");
+            });
         }
         assertEquals(1, new org.microproxy.cache.DiskCacheStore(dir, 1 << 20).get("http://a.test/").size());
     }
@@ -141,20 +143,22 @@ class HeldBytesTest {
                 super(org.microproxy.http.HttpResponseStatus.OK, stored);
             }
         }
-        try (HeldBytes.Share exchange = share(held, null).enter()) {
-            Answer first = new Answer();
-            assertTrue(StoredResponse.body(first) == stored);
-            assertEquals(0, held.held());
-            byte[] own = first.content();
-            own[0] = 1;
-            assertEquals(0, stored[0]);
-            assertTrue(first.content() == own && StoredResponse.body(first) == own);
-            assertEquals(600, held.held());
-            Answer second = new Answer();
-            assertThrows(HeldBytes.ExhaustedException.class, second::content);
-            assertTrue(StoredResponse.body(second) == stored);
-            second.setContent(own);
-            assertTrue(second.content() == own && StoredResponse.body(second) == own);
+        try (HeldBytes.Share exchange = share(held, null)) {
+            HeldBytes.serving(exchange).run(() -> {
+                Answer first = new Answer();
+                assertTrue(StoredResponse.body(first) == stored);
+                assertEquals(0, held.held());
+                byte[] own = first.content();
+                own[0] = 1;
+                assertEquals(0, stored[0]);
+                assertTrue(first.content() == own && StoredResponse.body(first) == own);
+                assertEquals(600, held.held());
+                Answer second = new Answer();
+                assertThrows(HeldBytes.ExhaustedException.class, second::content);
+                assertTrue(StoredResponse.body(second) == stored);
+                second.setContent(own);
+                assertTrue(second.content() == own && StoredResponse.body(second) == own);
+            });
         }
         assertEquals(0, held.held());
     }
@@ -185,19 +189,50 @@ class HeldBytesTest {
     void aThreadTakesForTheExchangeItServes() {
         HeldBytes held = new HeldBytes(1000, refused::incrementAndGet);
         HeldBytes.take(5000);
-        try (HeldBytes.Share outer = share(held, null).enter()) {
-            HeldBytes.take(100);
-            try (HeldBytes.Share inner = share(held, null).enter()) {
-                HeldBytes.take(200);
-                assertEquals(300, held.held());
-                assertThrows(HeldBytes.ExhaustedException.class, () -> HeldBytes.take(701));
-                assertTrue(HeldBytes.current() == inner);
-            }
-            assertEquals(100, held.held());
-            assertTrue(HeldBytes.current() == outer);
+        try (HeldBytes.Share outer = share(held, null)) {
+            HeldBytes.serving(outer).run(() -> {
+                HeldBytes.take(100);
+                try (HeldBytes.Share inner = share(held, null)) {
+                    HeldBytes.serving(inner).run(() -> {
+                        HeldBytes.take(200);
+                        assertEquals(300, held.held());
+                        assertThrows(HeldBytes.ExhaustedException.class, () -> HeldBytes.take(701));
+                        assertTrue(HeldBytes.currentOrNone() == inner);
+                    });
+                }
+                assertEquals(100, held.held());
+                assertTrue(HeldBytes.currentOrNone() == outer);
+                // Without one of its own, a thread's bytes are nobody's.
+                HeldBytes.serving(null).run(() -> {
+                    assertEquals(null, HeldBytes.currentOrNone());
+                    HeldBytes.take(5000);
+                });
+                assertTrue(HeldBytes.currentOrNone() == outer);
+            });
         }
-        assertEquals(null, HeldBytes.current());
+        assertEquals(null, HeldBytes.currentOrNone());
         assertEquals(0, held.held());
+    }
+
+    /** What a structured child task of a filter buffers is its own, as on any other thread. */
+    @Test
+    void aStructuredChildTakesForNoExchange() throws Exception {
+        HeldBytes held = new HeldBytes(1000, refused::incrementAndGet);
+        try (HeldBytes.Share share = share(held, null)) {
+            HeldBytes.serving(share).run(() -> {
+                HeldBytes.take(100);
+                assertEquals(null, StructuredChild.call(() -> {
+                    HeldBytes.take(5000);
+                    return HeldBytes.currentOrNone();
+                }));
+                assertEquals(100, held.held());
+                StructuredChild.call(() -> {
+                    HeldBytes.serving(share).run(() -> HeldBytes.take(200));
+                    return null;
+                });
+                assertEquals(300, held.held());
+            });
+        }
     }
 
     @Test

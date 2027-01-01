@@ -653,22 +653,22 @@ class ClusterDnsTest {
         assertThrows(DestinationDeniedException.class,
                 () -> g.admitMember("web.test", new InetSocketAddress(ip("10.0.0.1"), 81)));
         // At the connect: in the member's scope only, exactly its address.
-        try (DestinationGuard.Scope own = g.member("web.test", "10.0.0.1", 80)) {
+        g.member("web.test", "10.0.0.1", 80).run(() -> {
             g.checkDestination("10.0.0.1:80", false);
             assertThrows(DestinationDeniedException.class, () -> g.checkDestination("10.0.0.2:80", false));
             assertThrows(DestinationDeniedException.class, () -> g.checkDestination("10.0.0.1:81", false));
-        }
+        });
         assertThrows(DestinationDeniedException.class, () -> g.checkDestination("10.0.0.1:80", false));
-        try (DestinationGuard.Scope own = g.member("web.test", "10.9.0.1", 80)) {
+        g.member("web.test", "10.9.0.1", 80).run(() -> {
             assertThrows(DestinationDeniedException.class, () -> g.checkDestination("10.9.0.1:80", false),
                     "the denylist applies to an answer at the connect too");
-        }
-        assertSame(DestinationGuard.Scope.NONE, g.member("other.test", "10.0.0.1", 80));
-        assertSame(DestinationGuard.Scope.NONE, g.member("web.test", "not-an-address", 80));
+        });
+        assertSame(ScopedState.Within.HERE, g.member("other.test", "10.0.0.1", 80));
+        assertSame(ScopedState.Within.HERE, g.member("web.test", "not-an-address", 80));
         // A name the operator wrote is still exempt from the denylist, as before.
-        try (DestinationGuard.Scope own = g.operator("web.test", 80)) {
+        g.operator("web.test", 80).run(() -> {
             g.verifyConnect(new InetSocketAddress(ip("10.9.0.1"), 80), "web.test");
-        }
+        });
     }
 
     @Test

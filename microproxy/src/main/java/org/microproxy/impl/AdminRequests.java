@@ -37,7 +37,7 @@ final class AdminRequests implements Executor {
     private final Duration headTime;
     private final ThreadPoolExecutor threads;
     private final ScheduledThreadPoolExecutor timer;
-    private final ThreadLocal<Request> current = new ThreadLocal<>();
+    private final ScopedState<Request> current = ScopedState.create();
     /** Guards the fields below, and the requests' state. */
     private final ReentrantLock lock = new ReentrantLock();
     /** The requests served now, the first come first. */
@@ -163,11 +163,9 @@ final class AdminRequests implements Executor {
             } finally {
                 lock.unlock();
             }
-            current.set(this);
             try {
-                exchange.run();
+                current.with(this).run(exchange::run);
             } finally {
-                current.remove();
                 ended();
             }
         }

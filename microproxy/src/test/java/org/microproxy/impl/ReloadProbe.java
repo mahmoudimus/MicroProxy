@@ -102,9 +102,7 @@ public final class ReloadProbe {
 
     /** Whether {@code host:port} is one of the operator's own destinations by the settings in use. */
     public static boolean operators(org.microproxy.HttpProxyServer proxy, String host, int port) {
-        DestinationGuard.Scope scope = ((DefaultHttpProxyServer) proxy).destinations.operator(host, port);
-        scope.close();
-        return scope != DestinationGuard.Scope.NONE;
+        return ((DefaultHttpProxyServer) proxy).destinations.operator(host, port) != ScopedState.Within.HERE;
     }
 
     /** How many questions the authenticator in use has been asked about clients that another had let in. */

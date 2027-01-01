@@ -52,7 +52,7 @@ final class DecompressedBody implements MessageBody {
     private final InputStream decoded;
     private long produced;
     /** What the decoders hold is taken from it, until {@link #close}; null for no limit. */
-    private final HeldBytes.Share held = HeldBytes.current();
+    private final HeldBytes.Share held = HeldBytes.currentOrNone();
     private long taken;
     private boolean ended;
     private boolean lastSent;

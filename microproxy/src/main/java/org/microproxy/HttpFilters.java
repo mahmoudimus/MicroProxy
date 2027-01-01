@@ -12,7 +12,9 @@ import org.microproxy.http.WebSocketMessage;
 /**
  * Hooks into the life of a single request/response exchange. One instance is created per request
  * by {@link HttpFiltersSource#filterRequest}; all methods are invoked on the virtual thread that
- * serves the client connection, so implementations may block.
+ * serves the client connection, so implementations may block. A {@code StructuredTaskScope} (a preview
+ * in Java) that a method opens has to be closed before the method returns: from Java 25 on, one that is
+ * kept for a later call fails with a {@code StructureViolationException}.
  *
  * <p>Unless the {@link HttpFiltersSource} asks for buffering, a message flows through the filter
  * as a head ({@link org.microproxy.http.HttpRequest}/{@link org.microproxy.http.HttpResponse})

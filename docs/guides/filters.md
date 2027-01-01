@@ -96,6 +96,8 @@ These report progress and return nothing: `proxyToServerRequestSending`, `proxyT
   `resolve_before_proxy_to_server_request` turns that round, as LittleProxy does.
 - The `200` that opens a `CONNECT` passes both response hooks, unless the policy field `filter_connect_answer` is off.
 - A hook registered twice in the builder runs both, in order.
+- A hook that opens a `StructuredTaskScope` (a preview in Java) has to close it before it returns. From Java 25 on, one that
+  is kept for a later hook fails with a `StructureViolationException`.
 - A class that overrides a request or response hook only for heads can implement `SelectiveFilters`. The proxy then asks its
   `sees(Body)`, and bodies stay fast.
 - `getMaximumRequestBufferSizeInBytes()` and `getMaximumResponseBufferSizeInBytes()` on the source buffer every message, as

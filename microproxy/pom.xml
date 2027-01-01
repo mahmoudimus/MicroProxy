@@ -17,6 +17,11 @@
         (Project Loom). A port of LittleProxy without Netty.
     </description>
 
+    <properties>
+        <!-- The classifier, with its hyphen, of the jar that JarCheck is run on. -->
+        <jar.checked/>
+    </properties>
+
     <dependencies>
         <!-- Optional: when on the class path, HttpBodies decodes Content-Encoding: zstd. -->
         <dependency>
@@ -117,6 +122,23 @@
                             </includes>
                         </configuration>
                     </execution>
+                    <execution>
+                        <!-- On the finished jar: whether it has what it uses from Java 25 on. -->
+                        <id>jar</id>
+                        <phase>integration-test</phase>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <failIfNoTests>true</failIfNoTests>
+                            <includes>
+                                <include>**/JarCheck.java</include>
+                            </includes>
+                            <systemPropertyVariables>
+                                <microproxy.jar>${project.build.directory}/${project.build.finalName}${jar.checked}.jar</microproxy.jar>
+                            </systemPropertyVariables>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
             <plugin>
@@ -174,6 +196,7 @@
             <id>valhalla</id>
             <properties>
                 <maven.compiler.release>28</maven.compiler.release>
+                <jar.checked>-valhalla</jar.checked>
                 <valhalla.sources>${project.build.directory}/valhalla-sources</valhalla.sources>
             </properties>
             <build>

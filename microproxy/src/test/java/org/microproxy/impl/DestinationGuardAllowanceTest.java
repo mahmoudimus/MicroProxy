@@ -56,36 +56,37 @@ class DestinationGuardAllowanceTest {
                 () -> guard.checkConnectTarget("10.20.30.40:443", false)).verdict().reason());
 
         Allowance extra = Allowance.of("10.20.0.0/16");
-        try (PolicyLines lines = new PolicyLines(false);
-                DestinationGuard.Scope scope = guard.allowance(extra)) {
-            // Resolver's answer
-            InetSocketAddress resolved = guarded.resolve("svc.example", 80);
-            assertEquals("10.20.30.40", resolved.getAddress().getHostAddress());
+        try (PolicyLines lines = new PolicyLines(false)) {
+            guard.allowance(extra).run(() -> {
+                // Resolver's answer
+                InetSocketAddress resolved = guarded.resolve("svc.example", 80);
+                assertEquals("10.20.30.40", resolved.getAddress().getHostAddress());
 
-            // checkConnect (e.g. filter-supplied address or resolved ChainedProxy address)
-            guard.checkConnect(new InetSocketAddress(ip("10.20.30.41"), 8080), "proxy.example");
+                // checkConnect (e.g. filter-supplied address or resolved ChainedProxy address)
+                guard.checkConnect(new InetSocketAddress(ip("10.20.30.41"), 8080), "proxy.example");
 
-            // verifyConnect / verifyDatagrams do not double-count
-            guard.verifyConnect(resolved, "svc.example");
-            guard.verifyDatagrams(new InetSocketAddress(ip("10.20.30.40"), 443), "svc.example");
+                // verifyConnect / verifyDatagrams do not double-count
+                guard.verifyConnect(resolved, "svc.example");
+                guard.verifyDatagrams(new InetSocketAddress(ip("10.20.30.40"), 443), "svc.example");
 
-            // IP literal handed to a chained proxy (and its IPv4-mapped IPv6 form)
-            guard.checkDestination("10.20.30.42:80", true);
-            guard.checkDestination("[::ffff:10.20.30.42]:80", true);
+                // IP literal handed to a chained proxy (and its IPv4-mapped IPv6 form)
+                guard.checkDestination("10.20.30.42:80", true);
+                guard.checkDestination("[::ffff:10.20.30.42]:80", true);
 
-            // CONNECT IP literal on allowed port 443 (port 8080 still denied)
-            guard.checkConnectTarget("10.20.30.40:443", false);
-            assertEquals(Reason.CONNECT_PORT, assertThrows(DestinationDeniedException.class,
-                    () -> guard.checkConnectTarget("10.20.30.40:8080", false)).verdict().reason());
+                // CONNECT IP literal on allowed port 443 (port 8080 still denied)
+                guard.checkConnectTarget("10.20.30.40:443", false);
+                assertEquals(Reason.CONNECT_PORT, assertThrows(DestinationDeniedException.class,
+                        () -> guard.checkConnectTarget("10.20.30.40:8080", false)).verdict().reason());
 
-            // Counted, and logged at INFO, with reason=allowed_by_exchange
-            assertEquals(4, MetricsAssertions.value(registry, "destination.allowed_by_exchange"));
-            assertEquals(4, MetricsAssertions.value(registry, "destination.allowed_by_operator"));
-            List<String> allowed = lines.with("decision=allowed", "kind=destination", "reason=allowed_by_exchange");
-            assertEquals(4, allowed.size(), lines.all().toString());
-            Map<String, String> first = PolicyLines.fields(allowed.getFirst());
-            assertEquals("svc.example", first.get("host"));
-            assertEquals("10.20.30.40:80", first.get("upstream"));
+                // Counted, and logged at INFO, with reason=allowed_by_exchange
+                assertEquals(4, MetricsAssertions.value(registry, "destination.allowed_by_exchange"));
+                assertEquals(4, MetricsAssertions.value(registry, "destination.allowed_by_operator"));
+                List<String> allowed = lines.with("decision=allowed", "kind=destination", "reason=allowed_by_exchange");
+                assertEquals(4, allowed.size(), lines.all().toString());
+                Map<String, String> first = PolicyLines.fields(allowed.getFirst());
+                assertEquals("svc.example", first.get("host"));
+                assertEquals("10.20.30.40:80", first.get("upstream"));
+            });
         }
 
         // Scope closed: allowance no longer applies
@@ -100,15 +101,15 @@ class DestinationGuardAllowanceTest {
         DestinationGuard guard = DestinationCorpusTest.guard(DestinationPolicy.denyInternal());
         InetSocketAddress priv = new InetSocketAddress(ip("10.1.2.3"), 80);
 
-        try (DestinationGuard.Scope outer = guard.allowance(Allowance.of("10.0.0.0/8"))) {
+        guard.allowance(Allowance.of("10.0.0.0/8")).run(() -> {
             guard.verifyConnect(priv, null);
-            try (DestinationGuard.Scope inner = guard.allowance(null)) {
+            guard.allowance(null).run(() -> {
                 assertEquals(Reason.PRIVATE_NETWORK, assertThrows(DestinationDeniedException.class,
                         () -> guard.verifyConnect(priv, null)).verdict().reason());
-            }
+            });
             // Restored after inner closes
             guard.verifyConnect(priv, null);
-        }
+        });
         assertEquals(Reason.PRIVATE_NETWORK, assertThrows(DestinationDeniedException.class,
                 () -> guard.verifyConnect(priv, null)).verdict().reason());
     }
@@ -124,7 +125,7 @@ class DestinationGuardAllowanceTest {
                 () -> List.of(new InetSocketAddress(ip("10.1.2.3"), 8080)),
                 () -> List.of(new InetSocketAddress(ip("10.1.2.3"), 4433)));
 
-        try (DestinationGuard.Scope scope = guard.allowance(Allowance.of("0.0.0.0/0", "::/0"))) {
+        guard.allowance(Allowance.of("0.0.0.0/0", "::/0")).run(() -> {
             // Proxy's own TCP & UDP ports remain SELF_DESTINATION
             assertEquals(Reason.SELF_DESTINATION, assertThrows(DestinationDeniedException.class,
                     () -> guard.verifyConnect(new InetSocketAddress(ip("10.1.2.3"), 8080), null)).verdict().reason());
@@ -161,6 +162,6 @@ class DestinationGuardAllowanceTest {
             assertEquals(Reason.OWN_PLATFORM, assertThrows(DestinationDeniedException.class,
                     () -> resolver.resolve("platform.example", 80)).verdict().reason());
             assertTrue(resolver.resolve("ok.example", 80).getAddress().getHostAddress().equals("10.2.2.2"));
-        }
+        });
     }
 }

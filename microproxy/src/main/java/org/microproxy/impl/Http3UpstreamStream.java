@@ -464,7 +464,7 @@ final class Http3UpstreamStream extends ServerConnection {
      */
     private IOException writeFailure(IOException e) {
         IOException translated = translate(e);
-        if (translated == e || !(translated instanceof SocketTimeoutException) || BoundedOutput.limitMillis() == 0) {
+        if (translated == e || !(translated instanceof SocketTimeoutException) || BoundedOutput.limitMillisOrNone() == 0) {
             return translated;
         }
         return new BoundedOutput.Stalled(translated.getMessage());

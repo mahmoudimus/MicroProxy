@@ -119,9 +119,9 @@ final class TimedLookups implements HostResolver {
     /** Whether a name (on a port) the calling thread looks up is of the configuration, not a client's choice. */
     private final BiPredicate<String, Integer> configured;
     /** Whose the calling thread's lookups are instead ({@link #onBehalfOf}); unset for none. */
-    private final ThreadLocal<Asker> behalf = new ThreadLocal<>();
+    private final ScopedState<Asker> behalf = ScopedState.create();
     /** How long the calling thread's lookups may take, in nanoseconds, asked as each begins; unset for no limit. */
-    private final ThreadLocal<LongSupplier> limit = new ThreadLocal<>();
+    private final ScopedState<LongSupplier> limit = ScopedState.create();
     /** Never more threads than lookups that run, but for one that is just done. */
     private final ExecutorService pool = new ThreadPoolExecutor(0, Integer.MAX_VALUE, 5, TimeUnit.SECONDS,
             new SynchronousQueue<>(), Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false)
@@ -248,34 +248,25 @@ final class TimedLookups implements HostResolver {
         this.configured = configured;
     }
 
-    /** A scope of {@link #within}. */
-    interface Scope extends AutoCloseable {
-        @Override
-        void close();
-    }
-
     /**
-     * Bounds this thread's lookups by {@code left} until the returned scope closes.
+     * {@return what bounds the calling thread's lookups by {@code left}, and by what bounds them now}
      *
      * @param left the nanoseconds left, {@link Long#MAX_VALUE} for no limit
      */
-    Scope alsoWithin(LongSupplier left) {
-        LongSupplier own = limit.get();
-        return within(own == null ? left : () -> Math.min(own.getAsLong(), left.getAsLong()));
+    ScopedState.Within alsoWithin(LongSupplier left) {
+        return limit.given(() -> {
+            LongSupplier own = limit.orNull();
+            return own == null ? left : () -> Math.min(own.getAsLong(), left.getAsLong());
+        });
     }
 
     /**
-     * Bounds this thread's lookups by {@code left} until the returned scope closes, whatever bounded them before.
+     * {@return what bounds the calling thread's lookups by {@code left}, whatever bounds them now}
      *
      * @param left the nanoseconds left, {@link Long#MAX_VALUE} for no limit
      */
-    Scope within(LongSupplier left) {
-        LongSupplier previous = limit.get();
-        limit.set(left);
-        return () -> {
-            if (previous == null) limit.remove();
-            else limit.set(previous);
-        };
+    ScopedState.Within within(LongSupplier left) {
+        return limit.with(left);
     }
 
     /** What {@link #resolve} looks up; the JDK's answer is the same for every port. */
@@ -302,15 +293,14 @@ final class TimedLookups implements HostResolver {
         return jdk ? found.stream().map(a -> new InetSocketAddress(a.getAddress(), port)).toList() : found;
     }
 
-    /** Has the calling thread's lookups count for {@code asker} until the returned scope closes: for a thread that serves a request's. */
-    Scope onBehalfOf(Asker asker) {
-        behalf.set(asker);
-        return behalf::remove;
+    /** {@return what has the calling thread's lookups count for {@code asker}: for a thread that serves a request's} */
+    ScopedState.Within onBehalfOf(Asker asker) {
+        return behalf.with(asker);
     }
 
     /** {@return whose the calling thread's lookups are, but for names of the configuration} */
     Asker client() {
-        Asker other = behalf.get();
+        Asker other = behalf.orNull();
         return other != null ? other : clientOfThread.get();
     }
 
@@ -320,7 +310,8 @@ final class TimedLookups implements HostResolver {
 
     /** What {@code lookup} finds, or the lookup of the same {@code name} in progress. */
     private <T> T find(Object name, String host, Asker asker, Lookup<T> lookup) throws UnknownHostException {
-        LongSupplier left = limit.get();
+        // (Unset for what no request waits for: no limit.)
+        LongSupplier left = limit.orNull();
         long own = left == null ? Long.MAX_VALUE : left.getAsLong();
         if (own == Long.MAX_VALUE && !Thread.currentThread().isVirtual()) return lookup.run();
         if (own <= 0) throw tooLate(host);

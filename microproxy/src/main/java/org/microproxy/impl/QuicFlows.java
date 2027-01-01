@@ -39,6 +39,7 @@ import org.microproxy.ClientHello;
 import org.microproxy.FullFlowContext;
 import org.microproxy.Http3Options;
 import org.microproxy.KeyMaterial;
+import org.microproxy.impl.ScopedState.Within;
 
 /**
  * The client flows of QUIC that reaches the proxy without being sent to it, flow by flow: their
@@ -731,6 +732,15 @@ final class QuicFlows implements AutoCloseable {
         client.endTransparentQuic(false);
     }
 
+    /** {@return what has the calling thread act as for {@code client}'s own request: its credential's binding and exchange allowance apply} */
+    private Within asRequestOf(ClientConnection client) {
+        return server.decisions.enter(client.connectionFlowContext(), server.live())
+                .and(() -> server.destinations.allowance(client.quicDestinationAllowance()));
+    }
+
+    /** A socket for what is relayed to {@code remote}. */
+    private record RelaySocket(InetSocketAddress remote, DatagramChannel channel) {}
+
     /**
      * The proxy's connection to the server of a flow intercepted stream by stream, made before the
      * client's handshake so that it can mirror the server's ALPN and datagram support; null when it
@@ -738,25 +748,27 @@ final class QuicFlows implements AutoCloseable {
      */
     private QuicSession.Upstream connect(Flow flow, ClientConnection client, ClientHello hello, HostAndPort destination) {
         String hostAndPort = destination.toString();
-        InetSocketAddress address = null;
-        // As the client's own request: its credential's binding and exchange allowance apply to where it is sent.
-        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext(), server.live());
-                DestinationGuard.Scope allowed = server.destinations.allowance(client.quicDestinationAllowance())) {
-            address = flow.origin.address(destination);
-            server.destinations.verifyDatagrams(address, destination.host());
-            Duration timeout = options.transparentPendingTimeout();
-            QuicSession.Upstream upstream = client.connectQuic(hello, destination, address, timeout);
-            if (!client.holdQuic(hostAndPort, address, flow.origin.masque(), () -> {
-                upstream.close();
-                client.close();
-            })) {
-                upstream.close();
-                throw new IOException("the settings changed, and do not allow it any more");
-            }
-            return upstream;
+        // (Known to the catch below once there is one.)
+        InetSocketAddress[] found = new InetSocketAddress[1];
+        try {
+            return asRequestOf(client).call(() -> {
+                InetSocketAddress address = flow.origin.address(destination);
+                found[0] = address;
+                server.destinations.verifyDatagrams(address, destination.host());
+                Duration timeout = options.transparentPendingTimeout();
+                QuicSession.Upstream upstream = client.connectQuic(hello, destination, address, timeout);
+                if (!client.holdQuic(hostAndPort, address, flow.origin.masque(), () -> {
+                    upstream.close();
+                    client.close();
+                })) {
+                    upstream.close();
+                    throw new IOException("the settings changed, and do not allow it any more");
+                }
+                return upstream;
+            });
         } catch (IOException | RuntimeException e) {
             LOG.log(Level.DEBUG, () -> flow.log() + "cannot connect to " + hostAndPort + " (" + e + "); dropping");
-            FullFlowContext serverFlow = new FullFlowContext(client.connectionFlowContext(), hostAndPort, null, address);
+            FullFlowContext serverFlow = new FullFlowContext(client.connectionFlowContext(), hostAndPort, null, found[0]);
             server.trackers.fire(t -> t.serverConnectionExceptionCaught(serverFlow, e));
             drop(flow);
             client.endTransparentQuic(false);
@@ -834,20 +846,21 @@ final class QuicFlows implements AutoCloseable {
             lock.unlock();
         }
         if (byOrigin) return;
-        InetSocketAddress remote;
-        DatagramChannel channel;
-        try (DecisionLog.Scope serving = server.decisions.enter(client.connectionFlowContext(), server.live());
-                DestinationGuard.Scope allowed = server.destinations.allowance(client.quicDestinationAllowance())) {
-            remote = flow.origin.address(destination);
-            server.destinations.verifyDatagrams(remote, destination.host());
-            channel = DatagramChannel.open(remote.getAddress() instanceof Inet6Address
-                    ? StandardProtocolFamily.INET6 : StandardProtocolFamily.INET);
-            try {
-                channel.connect(remote);
-            } catch (IOException | RuntimeException e) {
-                channel.close();
-                throw e;
-            }
+        RelaySocket socket;
+        try {
+            socket = asRequestOf(client).call(() -> {
+                InetSocketAddress to = flow.origin.address(destination);
+                server.destinations.verifyDatagrams(to, destination.host());
+                DatagramChannel opened = DatagramChannel.open(to.getAddress() instanceof Inet6Address
+                        ? StandardProtocolFamily.INET6 : StandardProtocolFamily.INET);
+                try {
+                    opened.connect(to);
+                } catch (IOException | RuntimeException e) {
+                    opened.close();
+                    throw e;
+                }
+                return new RelaySocket(to, opened);
+            });
         } catch (IOException | RuntimeException e) {
             LOG.log(Level.DEBUG, () -> flow.log() + "cannot relay to " + hostAndPort + " (" + e + "); dropping");
             FullFlowContext serverFlow = new FullFlowContext(client.connectionFlowContext(), hostAndPort, null, null);
@@ -856,6 +869,8 @@ final class QuicFlows implements AutoCloseable {
             client.endTransparentQuic(false);
             return;
         }
+        InetSocketAddress remote = socket.remote();
+        DatagramChannel channel = socket.channel();
         boolean started = false;
         lock.lock();
         try {

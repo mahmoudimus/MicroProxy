@@ -24,7 +24,6 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
-import java.util.function.Supplier;
 
 /**
  * Connects to a name that has several addresses, as RFC 8305 (Happy Eyeballs) says: the families take
@@ -107,9 +106,9 @@ final class HappyEyeballs {
             return null;
         }
 
-        /** {@return opens, on another thread, the scopes of this one that {@link #judge} depends on} */
-        default Supplier<DestinationGuard.Scope> scopes() {
-            return () -> DestinationGuard.Scope.NONE;
+        /** {@return what has another thread {@link #judge} as this one does} */
+        default ScopedState.Within asHere() {
+            return ScopedState.Within.HERE;
         }
     }
 
@@ -277,7 +276,7 @@ final class HappyEyeballs {
         /** When every attempt ends, on {@link #clock}, if {@link #limited}. */
         private long deadline;
         private boolean limited;
-        private Supplier<DestinationGuard.Scope> scopes;
+        private ScopedState.Within asCaller;
 
         private final ReentrantLock lock = new ReentrantLock();
         private final Condition changed = lock.newCondition();
@@ -359,7 +358,7 @@ final class HappyEyeballs {
             }
             limited = timeoutMillis > 0;
             deadline = clock.getAsLong() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
-            scopes = dial.scopes();
+            asCaller = dial.asHere();
             running = 1;
             attempts();
             List<Socket> close = List.of();
@@ -573,8 +572,8 @@ final class HappyEyeballs {
                 boolean started = false;
                 try {
                     Thread.ofVirtual().name("microproxy-connect").start(() -> {
-                        try (DestinationGuard.Scope callers = scopes.get()) {
-                            attempts();
+                        try {
+                            asCaller.run(this::attempts);
                         } finally {
                             beside.give(client);
                         }

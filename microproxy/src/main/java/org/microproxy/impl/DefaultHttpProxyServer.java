@@ -665,9 +665,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // (By the settings it is in: those of a reload are not in use while its new clusters are checked.)
         LiveSettings next = preparing;
         if (next != null && !live.routes.balancers().contains(cluster) && next.routes.balancers().contains(cluster)) {
-            try (DecisionLog.Scope by = decisions.by(next)) {
-                return checkMember(member, check, deadline);
-            }
+            return decisions.by(next).call(() -> checkMember(member, check, deadline));
         }
         return checkMember(member, check, deadline);
     }
@@ -689,15 +687,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         List<ClusterBalancer> clusters = now.routes.balancers();
         preparing = now;
         try {
-            try (DecisionLog.Scope by = decisions.by(now)) {
+            decisions.by(now).run(() -> {
                 refuseSelf(now.config);
                 destinations.warnOfServers(now.config.reverseRoutes);
-            }
-            ClusterDns.Prepared names = clusterDns.prepare(clusters, (name, address) -> {
-                try (DecisionLog.Scope by = decisions.by(now)) {
-                    return admitsMember(name, address);
-                }
             });
+            ClusterDns.Prepared names = clusterDns.prepare(clusters,
+                    (name, address) -> decisions.by(now).call(() -> admitsMember(name, address)));
             ClusterHealth.Prepared checks = clusterHealth.prepare(clusters);
             unhealthy.addAll(checks.unhealthy());
             return new ReadyClusters(() -> {
@@ -1926,7 +1921,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
         if (now.jwt != null && now.jwt != before.jwt) {
             // (These fetches alone go by settings that are not in use: whoever is in use fetches by those that are.)
-            List<String> without = now.jwt.startBeside(before.jwt, () -> decisions.by(now));
+            List<String> without = now.jwt.startBeside(before.jwt, decisions.by(now));
             if (!without.isEmpty()) throw new NoKeysException(without);
         }
         List<String> unhealthy = new java.util.ArrayList<>();
@@ -1943,51 +1938,53 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // From here on the settings are in use: whatever fails is said, and the rest goes on.
         // (What the last reload could not do is done with this one, whatever this one changes.)
         boolean again = !this.notDone.isEmpty();
-        boolean ended = false;
-        try (DecisionLog.Scope by = decisions.by(now); DestinationGuard.Scope own = destinations.nobodys()) {
-            step("the clusters", notDone, clusters.use());
-            step("the circuit breakers", notDone, () -> {
-                if (again || !next.circuitBreakers.equals(before.config.circuitBreakers)) circuitBreakers.change(next.circuitBreakers);
+        Reloaded done = null;
+        try {
+            done = forNobody(now).call(() -> {
+                step("the clusters", notDone, clusters.use());
+                step("the circuit breakers", notDone, () -> {
+                    if (again || !next.circuitBreakers.equals(before.config.circuitBreakers)) circuitBreakers.change(next.circuitBreakers);
+                });
+                // (More of them may be open now than there is memory for.)
+                step("the advice on the memory of sockets", notDone, this::adviseOnSockets);
+                for (String cluster : unhealthy) LOG.log(Level.WARNING, cluster);
+                before.loginsAgain.replace();
+                now.loginsAgain.begin();
+                step("the keys of JWT providers", notDone, () -> {
+                    measureKeys(now);
+                    if (now.jwt == before.jwt) {
+                        if (again && now.jwt != null) now.jwt.replace(null);
+                        return;
+                    }
+                    if (now.jwt != null) now.jwt.replace(before.jwt);
+                    else before.jwt.end();
+                });
+                step("the stats of the logins", notDone, () -> {
+                    if (!logins.isEmpty()) stats.credentials.prime(logins);
+                });
+                SecurityWarnings.logWeaker(this, weaker);
+                step("the clusters' addresses", notDone, () -> {
+                    if (clusterDns != null && (again || now.destinations != before.destinations)) clusterDns.policyChanged();
+                });
+                step("the places of open connections", notDone, () -> {
+                    if (again || !next.trustedProxies.equals(before.config.trustedProxies)) judgePlacesAgain();
+                });
+                tellFilters(before, now, notDone);
+                java.util.Map<Held, Judged> judged = judgeAgain(now);
+                judged.forEach((h, j) -> {
+                    if (j == null) notDone.add(h.toString());
+                });
+                step("connections to servers", notDone, this::retireKept);
+                String unconfirmed = now.loginsAgain.unconfirmed();
+                if (unconfirmed != null) LOG.log(Level.WARNING, unconfirmed);
+                int unjudged = java.util.Collections.frequency(judged.values(), Judged.UNJUDGED);
+                return new Reloaded(number, weaker.stream().map(SecurityWarnings.Warning::said).toList(),
+                        java.util.Collections.frequency(judged.values(), Judged.ENDED) + unjudged, unjudged, notDone, unhealthy);
             });
-            // (More of them may be open now than there is memory for.)
-            step("the advice on the memory of sockets", notDone, this::adviseOnSockets);
-            for (String cluster : unhealthy) LOG.log(Level.WARNING, cluster);
-            before.loginsAgain.replace();
-            now.loginsAgain.begin();
-            step("the keys of JWT providers", notDone, () -> {
-                measureKeys(now);
-                if (now.jwt == before.jwt) {
-                    if (again && now.jwt != null) now.jwt.replace(null);
-                    return;
-                }
-                if (now.jwt != null) now.jwt.replace(before.jwt);
-                else before.jwt.end();
-            });
-            step("the stats of the logins", notDone, () -> {
-                if (!logins.isEmpty()) stats.credentials.prime(logins);
-            });
-            SecurityWarnings.logWeaker(this, weaker);
-            step("the clusters' addresses", notDone, () -> {
-                if (clusterDns != null && (again || now.destinations != before.destinations)) clusterDns.policyChanged();
-            });
-            step("the places of open connections", notDone, () -> {
-                if (again || !next.trustedProxies.equals(before.config.trustedProxies)) judgePlacesAgain();
-            });
-            tellFilters(before, now, notDone);
-            java.util.Map<Held, Judged> judged = judgeAgain(now);
-            judged.forEach((h, j) -> {
-                if (j == null) notDone.add(h.toString());
-            });
-            step("connections to servers", notDone, this::retireKept);
-            String unconfirmed = now.loginsAgain.unconfirmed();
-            if (unconfirmed != null) LOG.log(Level.WARNING, unconfirmed);
-            ended = true;
-            int unjudged = java.util.Collections.frequency(judged.values(), Judged.UNJUDGED);
-            return new Reloaded(number, weaker.stream().map(SecurityWarnings.Warning::said).toList(),
-                    java.util.Collections.frequency(judged.values(), Judged.ENDED) + unjudged, unjudged, notDone, unhealthy);
+            return done;
         } finally {
             // (Whatever ended it before its end: the settings are in use.)
-            if (!ended) notDone.add("the rest of the reload, which an error ended");
+            if (done == null) notDone.add("the rest of the reload, which an error ended");
             this.notDone = List.copyOf(notDone);
         }
     }
@@ -2116,15 +2113,18 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         return kept;
     }
 
+    /** {@return what has the calling thread go by {@code now} for no request, whichever it serves} */
+    private ScopedState.Within forNobody(LiveSettings now) {
+        return decisions.by(now).and(destinations::nobodys);
+    }
+
     /**
      * Whether {@code now} allows a connection to {@code hostAndPort} at {@code remote} for anybody: whoever gives one back
      * may go by older settings, or may reach more than others.
      */
-    private boolean keeps(LiveSettings now, String hostAndPort, InetSocketAddress remote, boolean udp) {
+    boolean keeps(LiveSettings now, String hostAndPort, InetSocketAddress remote, boolean udp) {
         if (reverseProxy != null) return true;
-        try (DecisionLog.Scope by = decisions.by(now); DestinationGuard.Scope own = destinations.nobodys()) {
-            return destinations.admits(hostAndPort, remote, false, udp);
-        }
+        return decisions.by(now).call(() -> destinations.nobodys().call(() -> destinations.admits(hostAndPort, remote, false, udp)));
     }
 
     /** How long what is ended for a reload may take to close, past the time logins are waited for. */
@@ -2856,10 +2856,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      */
     private InetSocketAddress resolveMirrorTarget(String host, int port) throws IOException {
         // (The mirror's own configured target is the operator's; a target a filter or script chose is judged.)
-        try (DestinationGuard.Scope own = mirrorTarget != null && mirrorTarget.port() == port
-                && mirrorTarget.host().equalsIgnoreCase(host) ? destinations.operator(host, port) : DestinationGuard.Scope.NONE) {
-            return destinations.verifyConnect(serverResolver.resolve(host, port), host);
-        }
+        ScopedState.Within own = mirrorTarget != null && mirrorTarget.port() == port
+                && mirrorTarget.host().equalsIgnoreCase(host) ? destinations.operator(host, port) : ScopedState.Within.HERE;
+        return own.call(() -> destinations.verifyConnect(serverResolver.resolve(host, port), host));
     }
 
     /** The names a relay warned of, as shown: no more than {@link #MOST_UNSENT} in all. */
@@ -2899,11 +2898,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         @Override
         public org.microproxy.extras.RequestMirror.TargetResolver forThisRequest() {
             TimedLookups.Asker client = lookups.client();
-            return (host, port) -> {
-                try (TimedLookups.Scope theirs = lookups.onBehalfOf(client)) {
-                    return resolveMirrorTarget(host, port);
-                }
-            };
+            return (host, port) -> lookups.onBehalfOf(client).call(() -> resolveMirrorTarget(host, port));
         }
     }
 
@@ -2953,16 +2948,16 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         T apply(String host) throws IOException;
     }
 
-    /** Runs {@code step} with the host of the chained proxy {@code configured}, in the scopes its address is judged in. */
+    /** Runs {@code step} with the host of the chained proxy {@code configured}, as its address is judged. */
     private <T> T forChainedProxy(InetSocketAddress configured, OfHost<T> step) throws IOException {
         String host = configured.getHostString();
         int port = configured.getPort();
-        // (The proxies of an UpstreamProxyManager are the operator's: exempt in this scope only, whenever they are first used.)
+        // (The proxies of an UpstreamProxyManager are the operator's: exempt here only, whenever they are first used.)
         boolean own = live().chainProxyManager instanceof org.microproxy.UpstreamProxyManager;
-        if (own) destinations.operatorConfigured(host, port); // (known, not yet exempt: only the scope below is)
-        try (DestinationGuard.Scope scope = own ? destinations.operator(host, port) : DestinationGuard.Scope.NONE;
-                DestinationGuard.Scope hop = destinations.chainedProxyHop()) {
-            return step.apply(host);
+        if (own) destinations.operatorConfigured(host, port); // (known, not yet exempt: only what is run as the operator's below is)
+        try {
+            return (own ? destinations.operator(host, port) : ScopedState.Within.HERE)
+                    .and(destinations::chainedProxyHop).call(() -> step.apply(host));
         } catch (DestinationDeniedException e) {
             // (The proxy's address is the manager's or script's choice, not a name the client asked for.)
             throw new DestinationDeniedException(e.verdict(), e.getMessage(), false);

@@ -46,6 +46,7 @@ import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.ScopedState.Within;
 
 /**
  * The health checks' connections and exchanges: an agent's of its target ({@link BackendHealth}),
@@ -93,11 +94,11 @@ final class HealthProbes {
      * @param connect where its connection goes
      * @param named what its requests name: the {@code Host}, the TLS server name and the name the
      *     certificate is checked against (the name of a member a name was looked up to)
-     * @param scope the scope the connection is judged in, as the operator's own destination
+     * @param scope what the connection is judged with, as the operator's own destination
      * @param identity the TLS server name and the name the certificate is checked against, over
      *     those {@code named} gives; null for those
      */
-    record Dial(ReverseProxyMode connect, ReverseProxyMode named, Supplier<DestinationGuard.Scope> scope,
+    record Dial(ReverseProxyMode connect, ReverseProxyMode named, Supplier<Within> scope,
             TlsServerIdentity identity) {
 
         Dial {
@@ -107,7 +108,7 @@ final class HealthProbes {
         }
 
         /** Without an identity of its own: {@code named}'s. */
-        Dial(ReverseProxyMode connect, ReverseProxyMode named, Supplier<DestinationGuard.Scope> scope) {
+        Dial(ReverseProxyMode connect, ReverseProxyMode named, Supplier<Within> scope) {
             this(connect, named, scope, null);
         }
 
@@ -246,7 +247,7 @@ final class HealthProbes {
             }
 
             @Override
-            public Supplier<DestinationGuard.Scope> scopes() {
+            public Within asHere() {
                 return server.destinations.carry();
             }
         }, () -> false);
@@ -567,10 +568,8 @@ final class HealthProbes {
     /** As the other, but trusting an {@code https} server by {@code trust}, if that is not null. */
     private static Socket open(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
             boolean tunnel, Alpn alpn, SSLContext trust) throws IOException {
-        // (The server is the operator's own: exempt in this scope, on this thread, for it alone.)
-        try (DestinationGuard.Scope own = dial.scope().get()) {
-            return openIn(server, dial, proxy, deadline, limit, tunnel, alpn, trust);
-        }
+        // (The server is the operator's own: exempt here, on this thread, for it alone.)
+        return dial.scope().get().call(() -> openIn(server, dial, proxy, deadline, limit, tunnel, alpn, trust));
     }
 
     private static Socket openIn(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
@@ -674,12 +673,9 @@ final class HealthProbes {
         String judgedFor = chainedProxy && port == dial.connect().port() ? dial.connect().host() : null;
         // (On another thread, which has to go by this one's settings: those of a reload are not in use yet.)
         LiveSettings by = server.decisions.live();
-        return server.healthLookups.resolve(new HealthLookups.Name(chainedProxy, host, port, judgedFor, by), () -> {
-            try (DecisionLog.Scope settings = by == null ? () -> { } : server.decisions.by(by);
-                    DestinationGuard.Scope own = dial.scope().get()) {
-                return lookup.run();
-            }
-        }, deadline);
+        Within settings = by == null ? Within.HERE : server.decisions.by(by);
+        return server.healthLookups.resolve(new HealthLookups.Name(chainedProxy, host, port, judgedFor, by),
+                () -> settings.and(dial.scope()).call(lookup::run), deadline);
     }
 
     /**

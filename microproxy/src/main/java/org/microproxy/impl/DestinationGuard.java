@@ -4,11 +4,14 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.Locale;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import org.microproxy.DestinationPolicy;
 import org.microproxy.DestinationPolicy.Reason;
 import org.microproxy.DestinationPolicy.Verdict;
 import org.microproxy.CredentialBinding;
 import org.microproxy.HostResolver;
+import org.microproxy.impl.ScopedState.Within;
 
 /**
  * Enforces a {@link DestinationPolicy} where the proxy opens connections: it canonicalizes
@@ -39,11 +42,11 @@ final class DestinationGuard {
     /** The policy where there are no settings that may change (in tests). */
     private final DestinationPolicy fixed;
     /** The settings in use; null for {@link #fixed}. */
-    private volatile java.util.function.Supplier<LiveSettings> inUse;
+    private volatile Supplier<LiveSettings> inUse;
     private final ProtocolStats.DestinationStats stats;
     /** The TCP and UDP addresses the proxy itself listens on, asked when judging a connection (they are bound after the guard is made). */
-    private volatile java.util.function.Supplier<java.util.List<InetSocketAddress>> ownTcp = java.util.List::of;
-    private volatile java.util.function.Supplier<java.util.List<InetSocketAddress>> ownUdp = java.util.List::of;
+    private volatile Supplier<java.util.List<InetSocketAddress>> ownTcp = java.util.List::of;
+    private volatile Supplier<java.util.List<InetSocketAddress>> ownUdp = java.util.List::of;
     /** What a final check is of: a TCP connection or UDP datagrams (the proxy's own ports differ), or only the policy. */
     private enum Transport { NONE, TCP, UDP }
     private volatile LocalAddresses locals = new LocalAddresses(0, java.util.Set.of());
@@ -83,76 +86,116 @@ final class DestinationGuard {
         this.log = log;
     }
 
-    /** A scope in which the calling thread connects to a destination the operator configured; close it to leave. */
-    interface Scope extends AutoCloseable {
-        /** No scope: nothing is exempt. */
-        Scope NONE = () -> {};
+    /**
+     * What the calling thread connects for. Read as one, so that a call which changes one part of it for what it
+     * runs has said what becomes of the others.
+     *
+     * @param own the operator's destination it connects to, if any
+     * @param hop whether it resolves the address of a chained proxy: the operator's route, which no client's binding is about
+     * @param asked whether it only asks ({@link #admits})
+     * @param allowance the CIDR blocks granted to its exchange ({@link org.microproxy.HttpFilters#destinationAllowance()}); null for none
+     * @param moving what gives the operator's destination that comes before {@code own}, as a request may move to
+     *     another ({@link #operators}); null for none
+     */
+    private record Standing(Own own, boolean hop, boolean asked, DestinationPolicy.Allowance allowance, Supplier<Own> moving) {
+        /** A thread that connects for nobody: all is judged by the whole policy. */
+        static final Standing NOBODY = new Standing(Own.NONE, false, false, null, null);
+        private static final Standing NOBODY_ASKING = new Standing(Own.NONE, false, true, null, null);
 
-        @Override
-        void close();
+        /** The operator's destination now. */
+        Own now() {
+            return moving == null ? own : own.then(moving.get());
+        }
+
+        Standing to(Own next) {
+            return new Standing(now().then(next), hop, asked, allowance, null);
+        }
+
+        Standing with(DestinationPolicy.Allowance other) {
+            return other == allowance ? this : new Standing(own, hop, asked, other, moving);
+        }
+
+        Standing nobodys() {
+            if (this == NOBODY || this == NOBODY_ASKING) return this;
+            return new Standing(new Own(null, now().asWritten), false, asked, null, null);
+        }
+
+        Standing asking() {
+            if (this == NOBODY) return NOBODY_ASKING;
+            return new Standing(now(), hop, true, allowance, null);
+        }
     }
-
-    /** The configured destination the calling thread is connecting to for the operator, if any (see {@link #operator}). */
-    private final ThreadLocal<Configured> operatorScope = new ThreadLocal<>();
-    private final java.util.Set<Configured> warned = new java.util.HashSet<>();
-    /** Set while the calling thread resolves the address of a chained proxy: the operator's route, which no client's binding is about. */
-    private final ThreadLocal<Boolean> routeHop = new ThreadLocal<>();
-    /** The destination of an {@link #operator} scope, whatever the policy: whose name is the configuration's own. */
-    private final ThreadLocal<Configured> asWritten = new ThreadLocal<>();
-    /** Set while the calling thread only asks ({@link #admits}). */
-    private final ThreadLocal<Boolean> asked = new ThreadLocal<>();
-    /** Extra CIDR blocks granted to the calling thread's exchange ({@link org.microproxy.HttpFilters#destinationAllowance()}). */
-    private final ThreadLocal<DestinationPolicy.Allowance> exchangeAllowance = new ThreadLocal<>();
 
     /**
-     * Opens a scope in which the calling thread's exchange has {@code extra} CIDR blocks beyond the
-     * policy's bootstrap allowances. {@code null} or {@link DestinationPolicy.Allowance#NONE}
-     * clears any enclosing allowance for the duration of the scope, so an exchange inside an
-     * intercepted session never inherits the outer {@code CONNECT}'s allowance.
+     * A destination of the operator's.
+     *
+     * @param exempt what is judged as configured; null for nothing
+     * @param asWritten the destination as the configuration has it, whatever the policy: whose name is the
+     *     configuration's own; null for none
      */
-    Scope allowance(DestinationPolicy.Allowance extra) {
-        DestinationPolicy.Allowance next = extra == null || extra.isEmpty() ? null : extra;
-        DestinationPolicy.Allowance previous = exchangeAllowance.get();
-        if (next == null && previous == null) return Scope.NONE;
-        if (next == null) exchangeAllowance.remove();
-        else exchangeAllowance.set(next);
-        return () -> {
-            if (previous == null) exchangeAllowance.remove();
-            else exchangeAllowance.set(previous);
+    record Own(Configured exempt, Configured asWritten) {
+        /** None: nothing is exempt. */
+        static final Own NONE = new Own(null, null);
+
+        /** {@code inner}, where it says something, and else this. */
+        private Own then(Own inner) {
+            if (inner == NONE) return this;
+            if (this == NONE) return inner;
+            return new Own(inner.exempt != null ? inner.exempt : exempt, inner.asWritten != null ? inner.asWritten : asWritten);
+        }
+    }
+
+    private final ScopedState<Standing> standing = ScopedState.create();
+    private final Within nobodys = with(Standing::nobodys);
+    private final Within asking = with(Standing::asking);
+    private final Within noAllowance = with(s -> s.with(null));
+    private final java.util.Set<Configured> warned = new java.util.HashSet<>();
+
+    /** What the calling thread connects for; without a word on that, nobody. */
+    private Standing standing() {
+        return standing.orElse(Standing.NOBODY);
+    }
+
+    /** {@return what has a thread connect for {@code change} of whom it connects for as that begins} */
+    private Within with(UnaryOperator<Standing> change) {
+        return new Within() {
+            @Override
+            public <R, X extends Throwable> R call(ScopedState.Body<R, X> body) throws X {
+                Standing before = standing();
+                Standing next = change.apply(before);
+                // (Most requests change nothing: no work and no garbage for them.)
+                return next == before ? body.call() : standing.call(next, body);
+            }
         };
     }
 
-    /** Until it is closed the calling thread connects for nobody in particular: with no allowance, and to nothing of the operator's. */
-    Scope nobodys() {
-        DestinationPolicy.Allowance allowance = exchangeAllowance.get();
-        Configured operator = operatorScope.get();
-        Boolean hop = routeHop.get();
-        exchangeAllowance.remove();
-        operatorScope.remove();
-        routeHop.remove();
-        return () -> {
-            if (allowance != null) exchangeAllowance.set(allowance);
-            if (operator != null) operatorScope.set(operator);
-            if (hop != null) routeHop.set(hop);
-        };
+    /**
+     * {@return what gives the calling thread's exchange {@code extra} CIDR blocks beyond the
+     * policy's bootstrap allowances} {@code null} or {@link DestinationPolicy.Allowance#NONE}
+     * clears any enclosing allowance for what is run so, so an exchange inside an
+     * intercepted session never inherits the outer {@code CONNECT}'s allowance.
+     */
+    Within allowance(DestinationPolicy.Allowance extra) {
+        DestinationPolicy.Allowance next = extra == null || extra.isEmpty() ? null : extra;
+        return next == null ? noAllowance : with(s -> s.with(next));
+    }
+
+    /** {@return what has the calling thread connect for nobody in particular: with no allowance, and to nothing of the operator's} */
+    Within nobodys() {
+        return nobodys;
     }
 
     private DestinationPolicy.Allowance currentAllowance() {
-        return exchangeAllowance.get();
+        return standing().allowance();
     }
 
     /**
-     * A scope in which the calling thread resolves and judges the address of a chained proxy, the
-     * operator's choice of route: the policy applies, but a credential's binding, which is about the
+     * {@return what has the calling thread resolve and judge the address of a chained proxy, the
+     * operator's choice of route} The policy applies, but a credential's binding, which is about the
      * destination the client asked for, does not.
      */
-    Scope chainedProxyHop() {
-        Boolean previous = routeHop.get();
-        routeHop.set(Boolean.TRUE);
-        return () -> {
-            if (previous == null) routeHop.remove();
-            else routeHop.set(previous);
-        };
+    Within chainedProxyHop() {
+        return with(s -> new Standing(s.own(), true, s.asked(), s.allowance(), s.moving()));
     }
 
     static Configured entryFor(String host, int port) {
@@ -174,8 +217,8 @@ final class DestinationGuard {
      * Says that the operator configured a connection to {@code host:port} (a reverse proxy's
      * upstream, an agent's target, a mirror's target): it is known to the proxy for the start-up
      * checks, and a warning is logged when it is also on the denylist. It exempts nothing by
-     * itself: only the code that connects to the operator's own destination does, inside an
-     * {@link #operator} scope. A destination that a client, a filter or a script chooses is never
+     * itself: only the code that connects to the operator's own destination does, run
+     * with {@link #operator}. A destination that a client, a filter or a script chooses is never
      * exempt, whether or not it equals a configured one.
      */
     void operatorConfigured(String host, int port) {
@@ -242,25 +285,42 @@ final class DestinationGuard {
     }
 
     /**
-     * Opens a scope in which the calling thread connects to {@code address:port}, an address that
-     * {@code name}, a strict DNS cluster's endpoint, was looked up to, for the operator; a name
-     * that was not {@linkplain #operatorConfigured registered} on that port gets no scope. In it
+     * {@return what has the calling thread connect to {@code address:port}, an address that
+     * {@code name}, a strict DNS cluster's endpoint, was looked up to, for the operator} For a name
+     * that was not {@linkplain #operatorConfigured registered} on that port it changes nothing. With it
      * exactly that address and port are judged as the operator's own destination ({@link
      * DestinationPolicy#checkConfigured}: no allowance needed, instance metadata stays refused),
      * except that the denylist applies: the operator named the name, not what it answers.
      *
      * @param address an IP literal
      */
-    Scope member(String name, String address, int port) {
+    Within member(String name, String address, int port) {
+        return to(ownMember(name, address, port));
+    }
+
+    /** {@return the destination of {@link #member}} */
+    Own ownMember(String name, String address, int port) {
         Configured entry = entryFor(name, port);
         InetAddress literal = DestinationPolicy.parseLiteral(address);
-        if (entry == null || literal == null || !active() || !isConfigured(entry)) return Scope.NONE;
-        Configured previous = operatorScope.get();
-        operatorScope.set(new Configured(null, literal, port, true));
-        return () -> {
-            if (previous == null) operatorScope.remove();
-            else operatorScope.set(previous);
-        };
+        if (entry == null || literal == null || !active() || !isConfigured(entry)) return Own.NONE;
+        return new Own(new Configured(null, literal, port, true), null);
+    }
+
+    private Within to(Own own) {
+        return own == Own.NONE ? Within.HERE : with(s -> s.to(own));
+    }
+
+    /**
+     * {@return what has the calling thread connect to the operator's destination that {@code moving} gives,
+     * whichever that is each time it is judged} For a request that may move from one server to another while it is
+     * run, as {@link #ownOperator} and {@link #ownMember} have them. What is run within it with an {@link #allowance}, or
+     * for a {@link #chainedProxyHop}, moves along; {@link #operator}, {@link #member}, {@link #nobodys} and {@link
+     * #admits} go by where it is as they begin.
+     *
+     * @param moving asked on the calling thread; {@link Own#NONE} while there is none
+     */
+    Within operators(Supplier<Own> moving) {
+        return with(s -> new Standing(s.now(), s.hop(), s.asked(), s.allowance(), moving));
     }
 
     /**
@@ -272,9 +332,7 @@ final class DestinationGuard {
      * @throws DestinationDeniedException if it is refused
      */
     void admitMember(String name, InetSocketAddress remote) throws DestinationDeniedException {
-        try (Scope own = member(name, remote.getAddress().getHostAddress(), remote.getPort())) {
-            judge(remote, null, false, Transport.TCP);
-        }
+        member(name, remote.getAddress().getHostAddress(), remote.getPort()).call(() -> judge(remote, null, false, Transport.TCP));
     }
 
     /** The verdict on {@code address} of the configured destination {@code c}. */
@@ -288,33 +346,26 @@ final class DestinationGuard {
     }
 
     /**
-     * Opens a scope in which the calling thread connects to {@code host:port}, a destination the
-     * operator configured, for the operator: the reverse proxy's upstream, an agent's target, the
-     * mirror's own copy, a chained proxy of an {@code UpstreamProxyManager}, a health check; one
-     * that was not {@linkplain #operatorConfigured registered} gets no scope. In it
+     * {@return what has the calling thread connect to {@code host:port}, a destination the
+     * operator configured, for the operator} That is the reverse proxy's upstream, an agent's target, the
+     * mirror's own copy, a chained proxy of an {@code UpstreamProxyManager}, a health check; for one
+     * that was not {@linkplain #operatorConfigured registered} it changes nothing. With it
      * exactly that host and port are judged as configured ({@link DestinationPolicy#checkConfigured}:
      * no allowance needed, the denylist does not apply, instance metadata stays refused). Nothing
      * else is exempt, on this thread or any other.
      */
-    Scope operator(String host, int port) {
+    Within operator(String host, int port) {
+        return to(ownOperator(host, port));
+    }
+
+    /** {@return the destination of {@link #operator}} */
+    Own ownOperator(String host, int port) {
         Configured entry = entryFor(host, port);
         // (Only a destination the operator configured can be one: the health check or the mirror's copy of any other is judged.)
-        if (entry == null || !isConfigured(entry)) return Scope.NONE;
-        Configured before = asWritten.get();
-        asWritten.set(entry);
-        Scope written = () -> {
-            if (before == null) asWritten.remove();
-            else asWritten.set(before);
-        };
-        if (!active()) return written;
+        if (entry == null || !isConfigured(entry)) return Own.NONE;
+        if (!active()) return new Own(null, entry);
         warnIfListed(entry, host);
-        Configured previous = operatorScope.get();
-        operatorScope.set(entry);
-        return () -> {
-            if (previous == null) operatorScope.remove();
-            else operatorScope.set(previous);
-            written.close();
-        };
+        return new Own(entry, entry);
     }
 
     /**
@@ -350,12 +401,12 @@ final class DestinationGuard {
      * org.microproxy.ChainedProxyManager} of the user's own named it.
      */
     boolean ofConfiguration(String name, int port) {
-        Configured c = asWritten.get();
+        Configured c = standing().now().asWritten();
         return c != null && c.port() == port && c.name() != null && c.name().equalsIgnoreCase(name);
     }
 
     private Configured configuredFor(String name, InetAddress address, int port) {
-        Configured c = operatorScope.get();
+        Configured c = standing().now().exempt();
         if (c == null || c.port() != port) return null;
         return (c.name() != null ? c.name().equals(name) : address != null && c.literal().equals(address)) ? c : null;
     }
@@ -370,19 +421,19 @@ final class DestinationGuard {
      * to one of them is refused whatever the policy allows, so that a forward proxy cannot be
      * pointed at its own control surface or loop back into itself.
      */
-    void listensOn(java.util.function.Supplier<java.util.List<InetSocketAddress>> tcp) {
+    void listensOn(Supplier<java.util.List<InetSocketAddress>> tcp) {
         this.ownTcp = tcp;
     }
 
-    /** As {@link #listensOn(java.util.function.Supplier)}, with the UDP addresses (HTTP/3, transparent QUIC) too. */
-    void listensOn(java.util.function.Supplier<java.util.List<InetSocketAddress>> tcp,
-            java.util.function.Supplier<java.util.List<InetSocketAddress>> udp) {
+    /** As {@link #listensOn(Supplier)}, with the UDP addresses (HTTP/3, transparent QUIC) too. */
+    void listensOn(Supplier<java.util.List<InetSocketAddress>> tcp,
+            Supplier<java.util.List<InetSocketAddress>> udp) {
         this.ownTcp = tcp;
         this.ownUdp = udp;
     }
 
     /** Has the policy be that of the settings the calling thread's request goes by, or else of those in use. */
-    void follow(java.util.function.Supplier<LiveSettings> inUse) {
+    void follow(Supplier<LiveSettings> inUse) {
         this.inUse = inUse;
     }
 
@@ -394,7 +445,7 @@ final class DestinationGuard {
 
     /** The settings the calling thread goes by; null before the proxy has any. */
     private LiveSettings settings() {
-        java.util.function.Supplier<LiveSettings> now = inUse;
+        Supplier<LiveSettings> now = inUse;
         if (now == null) return null;
         LiveSettings by = log.live();
         return by != null ? by : now.get();
@@ -439,26 +490,15 @@ final class DestinationGuard {
     }
 
     /**
-     * {@return opens, on a new thread, the scopes the calling thread is in (its exchange's allowance,
+     * {@return what has a new thread connect for whom the calling one does now (its exchange's allowance,
      * the operator's destination, the credential's binding), so that addresses are judged there as here}
      */
-    java.util.function.Supplier<Scope> carry() {
-        Configured operator = operatorScope.get();
-        Boolean hop = routeHop.get();
-        DestinationPolicy.Allowance allowance = exchangeAllowance.get();
-        java.util.function.Supplier<DecisionLog.Scope> request = log.carry();
-        return () -> {
-            if (operator != null) operatorScope.set(operator);
-            if (hop != null) routeHop.set(hop);
-            if (allowance != null) exchangeAllowance.set(allowance);
-            DecisionLog.Scope serving = request.get();
-            return () -> {
-                serving.close();
-                exchangeAllowance.remove();
-                routeHop.remove();
-                operatorScope.remove();
-            };
-        };
+    Within carry() {
+        Standing s = standing();
+        // (Whether this one only asks, and what it looks up as configured, is its own.)
+        Within whom = standing.with(new Standing(new Own(s.now().exempt(), null), s.hop(), false, s.allowance(), null));
+        Within request = log.carry();
+        return whom.and(() -> request);
     }
 
     private InetSocketAddress resolve(HostResolver delegate, String host, int port) throws UnknownHostException {
@@ -565,8 +605,8 @@ final class DestinationGuard {
         }
         // A credential's binding narrows what the policy allowed (it is judged after it, so it can never allow
         // more), except for a connection the operator configured for itself, which no client's binding is about.
-        if (match == null && routeHop.get() == null) {
-            CredentialBinding binding = log.binding();
+        if (match == null && !standing().hop()) {
+            CredentialBinding binding = log.bindingOrNone();
             if (binding != null && !binding.upstream().permits(name, address, remote.getPort())) {
                 throw bindingDenied(host, address, remote.getPort(), name != null);
             }
@@ -598,12 +638,13 @@ final class DestinationGuard {
      * judged), where a direct route's would fail as an unresolved name anyway.
      */
     private void bindingAdmit(String host, int port, boolean viaProxy) throws DestinationDeniedException {
-        CredentialBinding binding = log.binding();
+        CredentialBinding binding = log.bindingOrNone();
         if (binding == null) return;
         DestinationPolicy.Scope upstream = binding.upstream();
         if (upstream.isAny()) return;
         // (Where the operator chose the destination, no client's binding applies: see judge.)
-        if (operatorScope.get() != null || routeHop.get() != null) return;
+        Standing s = standing();
+        if (s.hop() || s.now().exempt() != null) return;
         DestinationHost.Target target;
         try {
             target = DestinationHost.canonicalize(host);
@@ -654,8 +695,8 @@ final class DestinationGuard {
     }
 
     /** {@return the binding of the credential the request this thread serves authenticated with, or null} */
-    CredentialBinding binding() {
-        return log.binding();
+    CredentialBinding bindingOrNone() {
+        return log.bindingOrNone();
     }
 
     private static boolean unspecified(InetAddress address) {
@@ -720,36 +761,32 @@ final class DestinationGuard {
      * logged; the request's own is, if it goes on.
      */
     boolean admits(String hostAndPort) {
-        asked.set(Boolean.TRUE);
         try {
-            checkDestination(hostAndPort, false);
+            asking.run(() -> checkDestination(hostAndPort, false));
             return true;
         } catch (DestinationDeniedException e) {
             return false;
-        } finally {
-            asked.remove();
         }
     }
 
     /**
      * Whether what is open to {@code hostAndPort} at {@code remote} (null through a chained proxy, which resolves
-     * it) might be opened now, by the settings of the calling thread's scope. Neither counted nor logged.
+     * it) might be opened now, by the settings the calling thread goes by. Neither counted nor logged.
      *
      * @param connect whether it is a {@code CONNECT}'s, whose ports and IP literals have rules of their own
      */
     boolean admits(String hostAndPort, InetSocketAddress remote, boolean connect, boolean udp) {
-        asked.set(Boolean.TRUE);
         try {
-            if (connect) checkConnectTarget(hostAndPort, udp);
-            checkDestination(hostAndPort, remote == null, udp);
-            String host = HostAndPort.parse(hostAndPort, 443).host();
-            if (remote != null && udp) verifyDatagrams(remote, host);
-            else if (remote != null) verifyConnect(remote, host);
+            asking.run(() -> {
+                if (connect) checkConnectTarget(hostAndPort, udp);
+                checkDestination(hostAndPort, remote == null, udp);
+                String host = HostAndPort.parse(hostAndPort, 443).host();
+                if (remote != null && udp) verifyDatagrams(remote, host);
+                else if (remote != null) verifyConnect(remote, host);
+            });
             return true;
         } catch (DestinationDeniedException | IllegalArgumentException e) {
             return false;
-        } finally {
-            asked.remove();
         }
     }
 
@@ -896,7 +933,7 @@ final class DestinationGuard {
 
     /** Counts a refusal and logs it, in the request's own terms (the client, the credential) when one is being served. */
     private void record(Verdict verdict, String host, InetAddress address, int port) {
-        if (asked.get() != null) return;
+        if (standing().asked()) return;
         log.destinationDenied();
         stats.denied(verdict.reason());
         boolean credential = verdict.reason() == Reason.CREDENTIAL_SOURCE || verdict.reason() == Reason.CREDENTIAL_UPSTREAM;

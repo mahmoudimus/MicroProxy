@@ -382,10 +382,8 @@ final class Http3Origins {
                 if (!claimed(connectionKey)) return tcpFallback(left, waited);
                 // (One that takes a working one's place has its handshake done first: no 0-RTT data.)
                 LongSupplier limit = left.getAsLong() < Long.MAX_VALUE && toTheEnd(connectionKey) ? () -> Long.MAX_VALUE : left;
-                try (TimedLookups.Scope lookups = server.lookups.within(limit)) {
-                    c = connect(serverKey, connectionKey, hostAndPort, port, triedBy, trust, resolve, log,
-                            replaySafe && usable(connectionKey) == null, routed, limit, approve, flow.place());
-                }
+                c = server.lookups.within(limit).call(() -> connect(serverKey, connectionKey, hostAndPort, port, triedBy, trust,
+                        resolve, log, replaySafe && usable(connectionKey) == null, routed, limit, approve, flow.place()));
                 made = c != null;
                 // (Too late for this exchange: a stream would count against the connection's limits.)
                 if (limit != left && left.getAsLong() <= 0) {
