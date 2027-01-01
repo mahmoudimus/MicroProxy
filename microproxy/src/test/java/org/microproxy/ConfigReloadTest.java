@@ -2,6 +2,7 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -54,6 +55,10 @@ class ConfigReloadTest {
     @AfterEach
     void tearDown() throws Exception {
         for (AutoCloseable c : closing.reversed()) c.close();
+        // (A reload that runs would call the next test's hooks.)
+        if (proxy != null && ConfigReloadProbe.of(proxy) != null) {
+            TestSupport.eventually("no reload runs", () -> ConfigReloadProbe.turns(proxy) == 0);
+        }
     }
 
     /** Written elsewhere and moved into place, as a careful editor does. */
@@ -70,7 +75,13 @@ class ConfigReloadTest {
         write(config, lines.toArray(String[]::new));
         List<String> args = new ArrayList<>(List.of("--port", "0", "--config", config.toString()));
         args.addAll(List.of(flags));
-        proxy = Launcher.start(args.toArray(String[]::new), new PrintStream(new ByteArrayOutputStream()));
+        // (A watcher looks before the proxy is known here, and looks no more once what a test has it run failed.)
+        Runnable looked = ConfigReloadProbe.looked(null);
+        try {
+            proxy = Launcher.start(args.toArray(String[]::new), new PrintStream(new ByteArrayOutputStream()));
+        } finally {
+            ConfigReloadProbe.looked(looked);
+        }
         closing.add(proxy::abort);
     }
 
@@ -893,5 +904,1104 @@ class ConfigReloadTest {
         List<String> missing = ConfigReloadProbe.liveKeys().stream().filter(k -> k.endsWith(".")
                 ? tried.stream().noneMatch(t -> t.startsWith(k)) : !tried.contains(k)).sorted().toList();
         assertEquals(List.of("proxy_auth_file", "use_env_proxy"), missing);
+    }
+
+    /** A link that leads to another file for a moment does not have one read that every user can change. */
+    @Test
+    void noFileIsReadButTheOneThatWasJudged() throws Exception {
+        start(base("connect_timeout=1111"));
+        Path good = Files.move(config, dir.resolve("good.properties"));
+        Path bad = dir.resolve("bad.properties");
+        write(bad, base("connect_timeout=999").toArray(String[]::new));
+        Files.setPosixFilePermissions(bad, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-rw-"));
+        for (int at = 1; at <= 12; at++) {
+            for (boolean first : new boolean[] {true, false}) {
+                link(first ? bad : good);
+                int[] looks = new int[1];
+                int when = at;
+                try (AutoCloseable switched = ConfigReloadProbe.asAFileIsLookedAt(() -> {
+                    if (++looks[0] == when) link(first ? good : bad);
+                })) {
+                    reload();
+                }
+                assertEquals(1111, proxy.getConnectTimeout(), "at " + at);
+            }
+        }
+    }
+
+    private void link(Path to) {
+        link(config, to);
+    }
+
+    private void link(Path link, Path to) {
+        try {
+            Path next = dir.resolve("next");
+            Files.deleteIfExists(next);
+            Files.createSymbolicLink(next, to);
+            Files.move(next, link, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * A file that is put back after somebody had the other one taken is another than the one in use, though it is the one
+     * that the watcher saw last.
+     */
+    @Test
+    void whatIsPutBackAfterAReloadTookTheOtherIsSeen() throws Exception {
+        Path other = dir.resolve("other.txt");
+        write(other, "bob:s3cret-b");
+        int[] step = new int[1];
+        CountDownLatch back = new CountDownLatch(1);
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(20); AutoCloseable hook = ConfigReloadProbe.asItIsLookedAt(() -> {
+            // (Both links are changed between two looks.)
+            if (step[0]++ != 2) return;
+            link(logins, other);
+            try {
+                assertEquals(ConfigReloader.Outcome.APPLIED, reload().outcome());
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            link(logins, dir.resolve("users.1"));
+            back.countDown();
+        })) {
+            config = dir.resolve("proxy.properties");
+            logins = dir.resolve("users.txt");
+            write(dir.resolve("users.1"), "alice:s3cret-a");
+            link(logins, dir.resolve("users.1"));
+            write(config, base().toArray(String[]::new));
+            proxy = Launcher.start(new String[] {"--port", "0", "--config", config.toString(), "--config-watch"},
+                    new PrintStream(new ByteArrayOutputStream()));
+            closing.add(proxy::abort);
+            assertTrue(back.await(20, TimeUnit.SECONDS));
+            TestSupport.eventually("alice again", () -> login("alice", "s3cret-a").equals(ReloadProbe.authenticator(proxy)));
+        }
+    }
+
+    /** The file with the logins may come after the configuration that names it. */
+    @Test
+    void aFileWithLoginsThatComesLaterIsSeen() throws Exception {
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(20)) {
+            start(base(), "--config-watch");
+            Path later = dir.resolve("later.txt");
+            write(config, "admin_port=0", "admin_token=adm1n-t0ken-0123456789", "proxy_auth_file=" + later);
+            TestSupport.eventually("refused", () -> ConfigReloadProbe.of(proxy).last() != null);
+            assertTrue(ConfigReloadProbe.of(proxy).last().reason().contains("is gone, or cannot be read"),
+                    ConfigReloadProbe.of(proxy).last().reason());
+            write(later, "bob:s3cret-b");
+            TestSupport.eventually("taken", () -> login("bob", "s3cret-b").equals(ReloadProbe.authenticator(proxy)));
+        }
+    }
+
+    /** A reload that gave up, as the file was another at each read, is made again though it is now as it was at first. */
+    @Test
+    void aReloadThatGaveUpIsMadeAgain() throws Exception {
+        // (Seldom enough that no look falls between two reads, as they are 100 ms apart.)
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(600)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            Path one = dir.resolve("one.properties");
+            Path two = dir.resolve("two.properties");
+            write(one, base("connect_timeout=2000").toArray(String[]::new));
+            write(two, base("connect_timeout=3000").toArray(String[]::new));
+            AtomicInteger reads = new AtomicInteger();
+            // (It is two at the end of the third read, and one again before the watcher looks.)
+            try (AutoCloseable hook = ConfigReloadProbe.asItIsRead(() -> {
+                int n = reads.incrementAndGet();
+                if (n <= 3) link(n % 2 == 1 ? two : one);
+            }); AutoCloseable looked = ConfigReloadProbe.asAFileIsLookedAt(() -> {
+                if (Thread.currentThread().getName().equals("microproxy-reload") && reads.compareAndSet(3, 4)) link(one);
+            })) {
+                link(one);
+                TestSupport.eventually("made again", () -> proxy.getConnectTimeout() == 2000);
+            }
+        }
+    }
+
+    /** So is one that other reloads overtook each time. */
+    @Test
+    void aReloadThatOthersOvertookIsMadeAgain() throws Exception {
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(20)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            AtomicInteger overtaken = new AtomicInteger();
+            List<Integer> then = new CopyOnWriteArrayList<>();
+            try (AutoCloseable hook = ConfigReloadProbe.asItIsPrepared(() -> {
+                int n = overtaken.incrementAndGet();
+                if (n <= 3) proxy.reload(b -> b.withIdleConnectionTimeout(100 + n));
+                if (n == 4) then.add(proxy.getConnectTimeout());
+            })) {
+                change("connect_timeout=2000");
+                TestSupport.eventually("made again", () -> proxy.getConnectTimeout() == 2000);
+                assertEquals(List.of(1000), then);
+            }
+        }
+    }
+
+    /** So is one that gave up as the logins changed each time, and not at every look: after one, two, four and so on. */
+    @Test
+    void aReloadThatNeverEndsIsMadeAgainMoreAndMoreSeldom() throws Exception {
+        Path one = dir.resolve("one.txt");
+        Path two = dir.resolve("two.txt");
+        write(one, "bob:s3cret-b");
+        write(two, "cid:s3cret-c");
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger idle = new AtomicInteger();
+        AtomicInteger then = new AtomicInteger(); // (the reads by the thirtieth of these)
+        java.util.concurrent.atomic.AtomicBoolean goesOn = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicBoolean other = new java.util.concurrent.atomic.AtomicBoolean();
+        // (It is two as it is compared, and one again after that: whoever looks between two reloads sees no change.)
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(1);
+                AutoCloseable read = ConfigReloadProbe.asLoginsAreRead(() -> {
+                    reads.incrementAndGet();
+                    if (!goesOn.get()) return;
+                    link(logins, two);
+                    other.set(true);
+                }); AutoCloseable back = ConfigReloadProbe.asAFileIsLookedAt(() -> {
+                    if (Thread.currentThread().getName().equals("microproxy-reload") && other.compareAndSet(true, false)) link(logins, one);
+                }); AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(() -> {
+                    if (reads.get() >= 3 && ConfigReloadProbe.turns(proxy) == 0 && idle.incrementAndGet() == 30) then.set(reads.get());
+                })) {
+            start(base(), "--config-watch");
+            link(logins, one);
+            TestSupport.eventually("many looks", () -> then.get() > 0);
+            // (Each reads them three times.)
+            int attempts = then.get() / 3;
+            assertTrue(attempts >= 3 && attempts <= 7, attempts + " attempts");
+            goesOn.set(false);
+            TestSupport.eventually("taken", () -> login("bob", "s3cret-b").equals(ReloadProbe.authenticator(proxy)));
+        }
+    }
+
+    /** A file is read where the link led as it was judged, though it leads elsewhere for just that time. */
+    @Test
+    void aLinkThatLeadsElsewhereAsItIsReadIsNotFollowed() throws Exception {
+        start(base("connect_timeout=1111"));
+        Path good = Files.move(config, dir.resolve("good.properties"));
+        Path other = dir.resolve("other.properties");
+        write(other, base("connect_timeout=9999").toArray(String[]::new));
+        link(good);
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger looks = new AtomicInteger();
+        // (The first look is at what is in use; it is read after the second.)
+        try (AutoCloseable looked = ConfigReloadProbe.asAReloadLooksAt(f -> {
+            if (f.equals("proxy.properties") && looks.incrementAndGet() == 2) link(other);
+        }); AutoCloseable read = ConfigReloadProbe.asItIsRead(() -> {
+            reads.incrementAndGet();
+            link(good);
+        })) {
+            reload();
+        }
+        assertTrue(reads.get() > 0 && proxy.getConnectTimeout() == 1111, reads + " " + proxy.getConnectTimeout());
+    }
+
+    /** Logins that change as they are read are read again. */
+    @Test
+    void loginsThatChangeAsTheyAreReadAreReadAgain() throws Exception {
+        start(base());
+        write(logins, "bob:s3cret-b");
+        AtomicInteger reads = new AtomicInteger();
+        try (AutoCloseable read = ConfigReloadProbe.asLoginsAreRead(() -> {
+            try {
+                if (reads.incrementAndGet() == 1) write(logins, "cid:s3cret-c");
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        })) {
+            assertEquals(ConfigReloader.Outcome.APPLIED, reload().outcome());
+        }
+        assertEquals(login("cid", "s3cret-c"), ReloadProbe.authenticator(proxy));
+    }
+
+    /** What is taken is what the file had as it was looked at, though its link leads elsewhere for as long as it is read. */
+    @Test
+    void theLoginsTakenAreThoseThatWereLookedAt() throws Exception {
+        Path one = dir.resolve("one.txt");
+        Path two = dir.resolve("two.txt");
+        write(one, "bob:s3cret-b");
+        write(two, "cid:s3cret-c");
+        start(base());
+        link(logins, one);
+        java.util.concurrent.atomic.AtomicBoolean next = new java.util.concurrent.atomic.AtomicBoolean();
+        // (The configuration is read before it, so the look after that is the one that counts.)
+        try (AutoCloseable configuration = ConfigReloadProbe.asItIsRead(() -> next.set(true)); AutoCloseable looked = ConfigReloadProbe.asAReloadLooksAt(f -> {
+            if (f.equals("users.txt") && next.getAndSet(false)) link(logins, two);
+        }); AutoCloseable read = ConfigReloadProbe.asLoginsAreRead(() -> link(logins, one))) {
+            assertEquals(ConfigReloader.Outcome.APPLIED, reload().outcome());
+            assertEquals(login("bob", "s3cret-b"), ReloadProbe.authenticator(proxy));
+        }
+    }
+
+    /** Who can write a file is asked of the one that is read, though its link leads to another from any look on, until it is read. */
+    @ParameterizedTest
+    @ValueSource(strings = {"proxy.properties", "users.txt"})
+    void theFileThatIsReadIsTheOneWhoseModeIsJudged(String name) throws Exception {
+        start(base("connect_timeout=1111"));
+        Path link = dir.resolve(name);
+        Path good = Files.move(link, dir.resolve("good"));
+        Path bad = dir.resolve("bad");
+        write(bad, name.equals("users.txt") ? List.of("bob:s3cret-b").toArray(String[]::new) : base("connect_timeout=9999").toArray(String[]::new));
+        Files.setPosixFilePermissions(bad, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-rw-"));
+        for (int at = 1; at <= 6; at++) {
+            link(link, bad);
+            int when = at;
+            AtomicInteger looks = new AtomicInteger();
+            try (AutoCloseable looked = ConfigReloadProbe.asAReloadLooksAt(f -> {
+                if (f.equals(name) && looks.incrementAndGet() == when) link(link, good);
+            }); AutoCloseable read = ConfigReloadProbe.asItIsRead(() -> {
+                if (name.equals("proxy.properties")) link(link, bad);
+            }); AutoCloseable logins = ConfigReloadProbe.asLoginsAreRead(() -> {
+                if (name.equals("users.txt")) link(link, bad);
+            })) {
+                reload();
+            }
+            assertEquals(1111, proxy.getConnectTimeout(), "at look " + at);
+            assertEquals(login("alice", "s3cret-a"), ReloadProbe.authenticator(proxy), "at look " + at);
+        }
+    }
+
+    /** A read that fails once is no word of the files: the reload is made again, and the files in use stay watched. */
+    @ParameterizedTest
+    @ValueSource(strings = {"proxy.properties", "users.txt"})
+    void aReadThatFailsOnceIsMadeAgain(String name) throws Exception {
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(20)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            try (AutoCloseable fails = ConfigReloadProbe.failsToRead(name)) {
+                change("connect_timeout=2000");
+                TestSupport.eventually("taken", () -> proxy.getConnectTimeout() == 2000);
+            }
+            write(logins, "bob:s3cret-b");
+            TestSupport.eventually("taken", () -> login("bob", "s3cret-b").equals(ReloadProbe.authenticator(proxy)));
+        }
+    }
+
+    /** The pause holds, though an attempt that gives up read something else each time than the watcher sees. */
+    @Test
+    void thePauseHoldsWhateverTheAttemptRead() throws Exception {
+        Path one = dir.resolve("one.txt");
+        Path two = dir.resolve("two.txt");
+        write(one, "bob:s3cret-b");
+        write(two, "cid:s3cret-c");
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger idle = new AtomicInteger();
+        AtomicInteger then = new AtomicInteger(); // (the reads by the thirtieth of these)
+        java.util.concurrent.atomic.AtomicBoolean justRead = new java.util.concurrent.atomic.AtomicBoolean();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(1);
+                AutoCloseable looks = ConfigReloadProbe.asAReloadLooksAt(f -> {
+                    // (Two as it is looked at before it is read, and one after that, in each of three reads.)
+                    if (f.equals("proxy.properties") || justRead.getAndSet(false) && reads.get() % 3 != 0) link(logins, two);
+                }); AutoCloseable read = ConfigReloadProbe.asLoginsAreRead(() -> {
+                    reads.incrementAndGet();
+                    link(logins, one);
+                    justRead.set(true);
+                }); AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(() -> {
+                    if (reads.get() >= 3 && ConfigReloadProbe.turns(proxy) == 0 && idle.incrementAndGet() == 30) then.set(reads.get());
+                })) {
+            start(base(), "--config-watch");
+            link(logins, one);
+            TestSupport.eventually("many looks", () -> then.get() > 0);
+            int attempts = then.get() / 3;
+            assertTrue(attempts >= 3 && attempts <= 7, attempts + " attempts");
+        }
+    }
+
+    /** What did not finish is not made again while the file goes on changing, and at once, not after the pause, once it stands still. */
+    @ParameterizedTest
+    @ValueSource(ints = {5, 40}) // (looks that it changes for: fewer than that pause has, and more)
+    void aChangeThatStandsStillDoesNotWaitForAnOldPause(int changing) throws Exception {
+        AtomicInteger looks = new AtomicInteger();
+        AtomicInteger from = new AtomicInteger(Integer.MAX_VALUE);
+        AtomicInteger until = new AtomicInteger(Integer.MAX_VALUE);
+        java.util.concurrent.atomic.AtomicBoolean overtakes = new java.util.concurrent.atomic.AtomicBoolean(true);
+        long[] attempts = new long[3];
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5);
+                AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> {
+                    if (overtakes.get()) proxy.reload(b -> { });
+                }); AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(() -> {
+                    int n = looks.incrementAndGet();
+                    if (ConfigReloadProbe.turns(proxy) > 0) return;
+                    long now = ConfigReloadProbe.attempts(proxy);
+                    // (Six attempts: the next would come after 32 looks.)
+                    if (now >= 6 && from.compareAndSet(Integer.MAX_VALUE, n)) attempts[0] = now;
+                    if (n >= from.get() && n < from.get() + changing) {
+                        try {
+                            write(config, base("connect_timeout=" + (3000 + n)).toArray(String[]::new));
+                        } catch (IOException e) {
+                            throw new java.io.UncheckedIOException(e);
+                        }
+                    } else if (n >= from.get() && until.compareAndSet(Integer.MAX_VALUE, n)) {
+                        attempts[1] = now;
+                        overtakes.set(false);
+                    }
+                    // (At the first look from there on at which no reload runs.)
+                    if (until.get() < Integer.MAX_VALUE && n >= until.get() + 4 && attempts[2] == 0) attempts[2] = now;
+                })) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            change("connect_timeout=2000");
+            TestSupport.eventually("taken", () -> attempts[2] != 0);
+            assertEquals(attempts[0], attempts[1], "while it changed");
+            assertEquals(attempts[1] + 1, attempts[2], "once it stood still");
+            assertTrue(proxy.getConnectTimeout() > 3000);
+        }
+    }
+
+    /** What the watcher asks for is for what it compared the files with: a reload that somebody else had meanwhile counts. */
+    @Test
+    void theWatcherAsksForNothingThatSomebodyElseHadMeanwhile() throws Exception {
+        AtomicInteger looks = new AtomicInteger(-1);
+        AtomicInteger later = new AtomicInteger();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            try (AutoCloseable looked = ConfigReloadProbe.asAWatcherLooksAt(f -> {
+                // (At its second look since the change.)
+                if (f.equals("proxy.properties") && looks.get() >= 0 && looks.incrementAndGet() == 2) {
+                    try {
+                        reload();
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+            }); AutoCloseable idle = ConfigReloadProbe.asItIsLookedAt(() -> {
+                if (looks.get() > 2) later.incrementAndGet();
+                else if (looks.compareAndSet(-1, 0)) {
+                    // (Only somebody who asks for it has a file taken that has no end.)
+                    unended("connect_timeout=2000");
+                }
+            })) {
+                TestSupport.eventually("many looks", () -> later.get() >= 20 && ConfigReloadProbe.turns(proxy) == 0);
+            }
+            assertEquals(2000, proxy.getConnectTimeout());
+            assertEquals(ConfigReloader.Outcome.APPLIED, ConfigReloadProbe.of(proxy).last().outcome());
+        }
+    }
+
+    private void unended(String line) {
+        try {
+            Files.writeString(config, String.join("\n", base(line)));
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** A file that only a pass which was overtaken needed is watched no more. */
+    @Test
+    void whatOnlyAnOvertakenPassReadIsNotWatched() throws Exception {
+        Path other = dir.resolve("other.txt");
+        write(other, "bob:s3cret-b");
+        AtomicInteger passes = new AtomicInteger();
+        AtomicInteger looks = new AtomicInteger();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5)) {
+            start(base(), "--config-watch");
+            try (AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> {
+                if (passes.getAndIncrement() > 0) return;
+                proxy.reload(b -> { });
+                try {
+                    write(config, base("connect_timeout=2000").toArray(String[]::new));
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            })) {
+                write(config, base().stream().map(l -> l.startsWith("proxy_auth_file=") ? "proxy_auth_file=" + other : l).toArray(String[]::new));
+                TestSupport.eventually("taken", () -> proxy.getConnectTimeout() == 2000 && ConfigReloadProbe.turns(proxy) == 0);
+            }
+            assertEquals(login("alice", "s3cret-a"), ReloadProbe.authenticator(proxy));
+            long attempts = ConfigReloadProbe.attempts(proxy);
+            write(other, "cid:s3cret-c");
+            try (AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(looks::incrementAndGet)) {
+                TestSupport.eventually("looks", () -> looks.get() >= 10);
+            }
+            assertEquals(attempts, ConfigReloadProbe.attempts(proxy));
+        }
+    }
+
+    /** Names that are not found, and keys that do not come, may be there another time: the reload is made again. */
+    @ParameterizedTest
+    @ValueSource(strings = {"names", "keys"})
+    void whatIsNotThereYetIsAskedForAgain(String what) throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean there = new java.util.concurrent.atomic.AtomicBoolean();
+        org.microproxy.tls.CertificateAuthority authority = org.microproxy.tls.CertificateAuthority.generate("Keys CA");
+        var https = TestSupport.httpsOrigin(authority.serverContext("localhost"),
+                x -> TestSupport.fixed(there.get() ? 200 : 503, new JwtTestSupport.Signer("old", "ES256").jwks()).handle(x));
+        closing.add(() -> https.stop(0));
+        Path ca = Files.writeString(dir.resolve("keys-ca.pem"), "-----BEGIN CERTIFICATE-----\n"
+                + java.util.Base64.getMimeEncoder().encodeToString(authority.getCertificate().getEncoded()) + "\n-----END CERTIFICATE-----\n");
+        config = dir.resolve("proxy.properties");
+        String route = "reverse_route.1=any -> web";
+        String cluster = "reverse_cluster.web=http://127.0.0.1:1";
+        write(config, "connect_timeout=1000", route, cluster);
+        Properties before = new Properties();
+        before.load(Files.newBufferedReader(config));
+        HttpProxyServerBootstrap started = ConfigReloadProbe.parse(before).withServerResolver((host, port) -> {
+            if (!there.get()) throw new java.net.UnknownHostException(host);
+            return new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), port);
+        });
+        proxy = started.withPort(0).start();
+        closing.add(proxy::abort);
+        ConfigReloader reloader = new ConfigReloader(config, before, ConfigReloadProbe.parse(before), started, ConfigReloadProbe::parse,
+                List.of(), Map.of());
+        reloader.serve(proxy);
+        write(config, "connect_timeout=2000", what.equals("names") ? route : route + " jwt:id",
+                what.equals("names") ? "reverse_cluster.web=http://a.test:80 discovery:strict_dns" : cluster,
+                what.equals("names") ? "" : "jwt_provider.id=issuer:https://id.test audiences:a remote_jwks:https://localhost:" + https.getAddress().getPort()
+                        + "/jwks remote_jwks_ca_file:\"" + ca + "\"");
+        ConfigReloader.Result r = reloader.request().get(30, TimeUnit.SECONDS);
+        assertEquals(ConfigReloader.Outcome.REFUSED, r.outcome());
+        assertTrue(r.reason().contains(what.equals("names") ? "were not found" : "could not be fetched"), r.reason());
+        there.set(true);
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(20)) {
+            reloader.watch();
+            TestSupport.eventually("taken", () -> proxy.getConnectTimeout() == 2000);
+        }
+    }
+
+    /** The keys of a file are what it says: a refusal for them is not repeated until it changes. */
+    @Test
+    void aFileWithoutKeysIsLeftAloneUntilItChanges() throws Exception {
+        Path keys = dir.resolve("keys.json");
+        write(keys, "{}");
+        AtomicInteger looks = new AtomicInteger();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5)) {
+            String route = "reverse_route.1=any -> web";
+            String cluster = "reverse_cluster.web=http://127.0.0.1:1";
+            start(base("connect_timeout=1000", route, cluster), "--config-watch");
+            change("connect_timeout=2000", route + " jwt:id", cluster, "jwt_provider.id=issuer:https://id.test audiences:a local_jwks:\"" + keys + "\"");
+            TestSupport.eventually("refused", () -> ConfigReloadProbe.of(proxy).last() != null && ConfigReloadProbe.turns(proxy) == 0);
+            assertEquals(ConfigReloader.Outcome.REFUSED, ConfigReloadProbe.of(proxy).last().outcome());
+            try (AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(looks::incrementAndGet)) {
+                TestSupport.eventually("looks", () -> looks.get() >= 10);
+            }
+            assertEquals(1, ConfigReloadProbe.attempts(proxy));
+            write(keys, new JwtTestSupport.Signer("old", "ES256").jwks());
+            TestSupport.eventually("taken", () -> proxy.getConnectTimeout() == 2000);
+        }
+    }
+
+    /** A reload that is refused before it gets to the file with the logins goes on watching it, as it is in use. */
+    @ParameterizedTest
+    // (There is none, one needs a restart, and one is not valid. Nor is connect_timeout there, which is asked about.)
+    @ValueSource(strings = {"no_such_key=1", "drain_time=7", "connect_timeout=x", "allow_trace=true"})
+    void whatIsInUseStaysWatchedThoughAReloadDidNotGetToIt(String line) throws Exception {
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            change(line);
+            TestSupport.eventually("refused", () -> ConfigReloadProbe.of(proxy).last() != null && ConfigReloadProbe.turns(proxy) == 0);
+            long attempts = ConfigReloadProbe.attempts(proxy);
+            write(logins, "bob:s3cret-b");
+            TestSupport.eventually("another", () -> ConfigReloadProbe.attempts(proxy) > attempts && ConfigReloadProbe.turns(proxy) == 0);
+            // (One: it does not get to that file either, and would be made again at each look.)
+            AtomicInteger looks = new AtomicInteger();
+            try (AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(looks::incrementAndGet)) {
+                TestSupport.eventually("looks", () -> looks.get() >= 10);
+            }
+            assertEquals(attempts + 1, ConfigReloadProbe.attempts(proxy));
+        }
+    }
+
+    /** What is noted is what was read: logins that change right after a reload has compared them are another change. */
+    @Test
+    void loginsThatChangeOnceTheyWereComparedAreSeen() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean read = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(20);
+                AutoCloseable logins = ConfigReloadProbe.asLoginsAreRead(() -> read.set(true));
+                AutoCloseable looked = ConfigReloadProbe.asAReloadLooksAt(f -> {
+                    if (!f.equals("users.txt") || !read.get() || !once.getAndSet(false)) return;
+                    try {
+                        write(this.logins, "bob:s3cret-b");
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                })) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            change("connect_timeout=2000");
+            TestSupport.eventually("taken", () -> login("bob", "s3cret-b").equals(ReloadProbe.authenticator(proxy)));
+        }
+    }
+
+    /** The proxy reads keys by itself: if it got others than were judged, for that moment only, they are read again. */
+    @Test
+    void keysThatWereThereForAMomentDoNotStay() throws Exception {
+        Path one = dir.resolve("one.json");
+        Path two = dir.resolve("two.json");
+        write(one, new JwtTestSupport.Signer("one", "ES256").jwks());
+        write(two, new JwtTestSupport.Signer("two", "ES256").jwks());
+        Path keys = dir.resolve("the.keys");
+        link(keys, one);
+        String cluster = "reverse_cluster.web=http://127.0.0.1:1";
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicBoolean other = new java.util.concurrent.atomic.AtomicBoolean();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(20)) {
+            start(base("connect_timeout=1000", "reverse_route.1=any -> web", cluster), "--config-watch");
+            try (AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> {
+                if (once.getAndSet(false)) link(keys, two);
+            }); AutoCloseable looked = ConfigReloadProbe.asAWatcherLooksAt(f -> {
+                // (Before it gets to the keys: it goes by the names.)
+                if (!f.equals("proxy.properties") || once.get() || other.getAndSet(true)) return;
+                assertTrue(ConfigReloadProbe.usesKeysOf(proxy, two));
+                link(keys, one);
+            })) {
+                change("connect_timeout=2000", "reverse_route.1=any -> web jwt:id", cluster,
+                        "jwt_provider.id=issuer:https://id.test audiences:a local_jwks:\"" + keys + "\"");
+                TestSupport.eventually("the first", () -> other.get() && ConfigReloadProbe.usesKeysOf(proxy, one));
+            }
+        }
+    }
+
+    /** Throws an error as often as it is told to. */
+    private static final class Fault {
+        final AtomicInteger left = new AtomicInteger();
+        final AtomicInteger thrown = new AtomicInteger();
+
+        void run() {
+            if (left.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                thrown.incrementAndGet();
+                throw new InternalError("for a test");
+            }
+        }
+    }
+
+    /** Has {@code act} run as a line with {@code text} is logged. */
+    private static AutoCloseable asItLogs(String text, Runnable act) {
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger("org.microproxy.impl.ConfigReloader");
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                if (record.getMessage().contains(text)) act.run();
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        logger.addHandler(handler);
+        return () -> logger.removeHandler(handler);
+    }
+
+    private static long count(LogLines log, String text) {
+        return log.toString().lines().filter(l -> l.contains(text)).count();
+    }
+
+    private void takes(int timeout) throws Exception {
+        change("connect_timeout=" + timeout);
+        TestSupport.eventually("taken", () -> proxy.getConnectTimeout() == timeout && ConfigReloadProbe.turns(proxy) == 0);
+    }
+
+    /** Whatever a look throws, the next ones are made, and it is logged once until one succeeds. */
+    @Test
+    void aLookThatFailsDoesNotEndTheWatch() throws Exception {
+        Fault look = new Fault();
+        Fault line = new Fault();
+        String failed = "looking for changes";
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5); LogLines log = new LogLines("org.microproxy.impl.ConfigReloader");
+                AutoCloseable logs = asItLogs(failed, line::run)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            try (AutoCloseable looks = ConfigReloadProbe.asAWatcherLooksAt(f -> look.run())) {
+                look.left.set(5);
+                takes(2000);
+                assertEquals(5, look.thrown.get());
+                assertEquals(1, count(log, failed), log.toString());
+                // (Nor if that line cannot be logged, which is not tried at each look.)
+                line.left.set(Integer.MAX_VALUE);
+                look.left.set(5);
+                takes(3000);
+                assertEquals(10, look.thrown.get());
+                assertEquals(1, line.thrown.get());
+            }
+        }
+    }
+
+    /** That a file is not in use is said again though no look succeeds, and a file is taken though that cannot be said. */
+    @Test
+    void aReminderAndALookDoNotKeepEachOtherFromRunning() throws Exception {
+        Fault look = new Fault();
+        Fault line = new Fault();
+        String again = "is still not in use";
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5); AutoCloseable reminds = ConfigReloadProbe.remindsEvery(50);
+                LogLines log = new LogLines("org.microproxy.impl.ConfigReloader"); AutoCloseable logs = asItLogs(again, line::run)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            refusedByTheWatcher(() -> Files.writeString(logins, "bob:s3cret-b"));
+            try (AutoCloseable looks = ConfigReloadProbe.asAWatcherLooksAt(f -> look.run())) {
+                look.left.set(Integer.MAX_VALUE);
+                TestSupport.eventually("no look", () -> look.thrown.get() > 0);
+                long before = count(log, again);
+                TestSupport.eventually("said again", () -> count(log, again) >= before + 2);
+                look.left.set(0);
+            }
+            line.left.set(Integer.MAX_VALUE);
+            TestSupport.eventually("not said", () -> line.thrown.get() > 0);
+            write(logins, "bob:s3cret-b");
+            TestSupport.eventually("taken", () -> login("bob", "s3cret-b").equals(ReloadProbe.authenticator(proxy)));
+        }
+    }
+
+    /** An attempt that ends with an error is made again by itself, and is none that runs. */
+    @Test
+    void anAttemptThatFailsIsMadeAgain() throws Exception {
+        Fault fault = new Fault();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5); LogLines log = new LogLines("org.microproxy.impl.ConfigReloader");
+                AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(fault::run)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            fault.left.set(1);
+            takes(2000);
+            assertEquals(1, fault.thrown.get());
+            assertEquals(1, count(log, "could not begin: java.lang.InternalError"), log.toString());
+        }
+    }
+
+    /** What is in use is not said to be refused because the line about it could not be made or logged. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aLogThatFailsDoesNotChangeTheResult(boolean made) throws Exception {
+        Fault line = new Fault();
+        try (LogLines log = new LogLines("org.microproxy.impl.ConfigReloader");
+                AutoCloseable logs = made ? asItLogs("was read again", line::run) : ConfigReloadProbe.asItIsTold(line::run)) {
+            start(base("connect_timeout=1000", "metrics=true"));
+            change("connect_timeout=2000", "metrics=true");
+            line.left.set(1);
+            assertEquals(ConfigReloader.Outcome.APPLIED, reload().outcome());
+            assertEquals(1, line.thrown.get());
+            assertEquals(2000, proxy.getConnectTimeout());
+            String stats = admin("GET", "/stats").body();
+            assertTrue(stats.contains("config_reload.success: 1\n") && stats.contains("config_reload.failure: 0\n"), stats);
+        }
+    }
+
+    /** No thread can be made for what the watcher found: it asks again at the next look, not after the pause of one that was made. */
+    @Test
+    void aReloadThatCannotBeginIsAskedForAtTheNextLook() throws Exception {
+        AtomicInteger looks = new AtomicInteger();
+        AtomicInteger starts = new AtomicInteger();
+        int[] at = new int[3];
+        java.util.concurrent.atomic.AtomicBoolean overtakes = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5);
+                AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> {
+                    if (overtakes.get()) proxy.reload(b -> { });
+                });
+                AutoCloseable begins = ConfigReloadProbe.asAReloadBegins(() -> {
+                    int n = starts.incrementAndGet();
+                    // (After five attempts that did not finish the next one waits for 16 looks, and the one after it for 32.)
+                    if (n == 6 || n == 7) at[n - 6] = looks.get();
+                    if (n == 6) {
+                        overtakes.set(false);
+                        throw new InternalError("for a test");
+                    }
+                })) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            try (AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(looks::incrementAndGet)) {
+                takes(2000);
+            }
+            assertEquals(7, starts.get());
+            assertEquals(1, at[1] - at[0]);
+        }
+    }
+
+    /** Whoever asks for a reload that cannot begin is told, also if it waited for another, and the next one runs. */
+    @Test
+    void whoAsksIsToldThatNoReloadCanBegin() throws Exception {
+        Fault fault = new Fault();
+        CountDownLatch runs = new CountDownLatch(1);
+        CountDownLatch asked = new CountDownLatch(1);
+        try (AutoCloseable begins = ConfigReloadProbe.asAReloadBegins(fault::run)) {
+            start(base("connect_timeout=1000"));
+            change("connect_timeout=2000");
+            fault.left.set(1);
+            ConfigReloader.Result r = reload();
+            assertEquals(ConfigReloader.Outcome.REFUSED, r.outcome());
+            assertEquals("it failed: java.lang.InternalError", r.reason());
+            assertEquals(0, ConfigReloadProbe.turns(proxy));
+            assertEquals(r, ConfigReloadProbe.of(proxy).last());
+            assertTrue(ConfigReloadProbe.pending(proxy));
+            assertEquals(1, ConfigReloadProbe.attempts(proxy));
+            try (AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> {
+                runs.countDown();
+                TestSupport.eventually("asked", () -> asked.getCount() == 0);
+            })) {
+                var first = ConfigReloadProbe.of(proxy).request();
+                TestSupport.await(runs, 30, TimeUnit.SECONDS);
+                var second = ConfigReloadProbe.of(proxy).request();
+                fault.left.set(1);
+                asked.countDown();
+                assertEquals(ConfigReloader.Outcome.APPLIED, first.get(30, TimeUnit.SECONDS).outcome());
+                assertEquals(ConfigReloader.Outcome.REFUSED, second.get(30, TimeUnit.SECONDS).outcome());
+                assertEquals(second.get(), ConfigReloadProbe.of(proxy).last());
+                assertTrue(ConfigReloadProbe.pending(proxy));
+                assertEquals(3, ConfigReloadProbe.attempts(proxy));
+            }
+            assertEquals(0, ConfigReloadProbe.turns(proxy));
+            change("connect_timeout=3000");
+            assertEquals(ConfigReloader.Outcome.APPLIED, reload().outcome());
+        }
+    }
+
+    /** A log whose lock somebody has who closes the proxy: neither waits for the other. */
+    @Test
+    void aReloadThatCannotBeginIsLoggedWithoutALock() throws Exception {
+        Fault fault = new Fault();
+        Object lock = new Object();
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch logs = new CountDownLatch(1);
+        try (AutoCloseable begins = ConfigReloadProbe.asAReloadBegins(fault::run); AutoCloseable log = asItLogs("could not begin", () -> {
+            logs.countDown();
+            synchronized (lock) {
+                // (As a handler does that writes.)
+            }
+        })) {
+            start(base("connect_timeout=1000"));
+            ConfigReloader reloader = ConfigReloadProbe.of(proxy);
+            fault.left.set(1);
+            var closes = apart(() -> {
+                synchronized (lock) {
+                    held.countDown();
+                    TestSupport.eventually("logged", () -> logs.getCount() == 0);
+                    reloader.close();
+                }
+                return true;
+            });
+            TestSupport.await(held, 30, TimeUnit.SECONDS);
+            var asks = apart(() -> reloader.request().get());
+            assertTrue(closes.get(10, TimeUnit.SECONDS));
+            assertEquals(ConfigReloader.Outcome.REFUSED, asks.get(10, TimeUnit.SECONDS).outcome());
+        }
+    }
+
+    /** What follows on a reload needs a lock that somebody has who waits for the next one, which cannot begin. */
+    @Test
+    void whatFollowsOnAReloadDoesNotHoldUpTheNextAnswer() throws Exception {
+        Fault fault = new Fault();
+        Object lock = new Object();
+        CountDownLatch runs = new CountDownLatch(1);
+        CountDownLatch asked = new CountDownLatch(1);
+        try (AutoCloseable begins = ConfigReloadProbe.asAReloadBegins(fault::run);
+                AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> {
+                    runs.countDown();
+                    TestSupport.eventually("asked", () -> asked.getCount() == 0);
+                })) {
+            start(base("connect_timeout=1000"));
+            change("connect_timeout=2000");
+            var first = ConfigReloadProbe.of(proxy).request();
+            TestSupport.await(runs, 30, TimeUnit.SECONDS);
+            var second = ConfigReloadProbe.of(proxy).request();
+            var followed = first.thenRun(() -> {
+                synchronized (lock) {
+                    // (As whoever notes the result.)
+                }
+            });
+            fault.left.set(1);
+            var waits = apart(() -> {
+                synchronized (lock) {
+                    asked.countDown();
+                    return second.get(10, TimeUnit.SECONDS).outcome();
+                }
+            });
+            assertEquals(ConfigReloader.Outcome.REFUSED, waits.get(30, TimeUnit.SECONDS));
+            followed.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Runs {@code act} on a thread of its own. */
+    private static <T> java.util.concurrent.Future<T> apart(java.util.concurrent.Callable<T> act) {
+        var task = new java.util.concurrent.FutureTask<>(act);
+        Thread.ofPlatform().daemon().start(task);
+        return task;
+    }
+
+    /** However often it gave up, a reload is made again within a minute or so: after 64 looks. */
+    @Test
+    void thePauseHasAnEnd() throws Exception {
+        List<Integer> pauses = new java.util.concurrent.CopyOnWriteArrayList<>();
+        int[] looks = new int[1];
+        long[] attempts = new long[1];
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(1);
+                AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> proxy.reload(b -> { }));
+                AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(() -> {
+                    if (ConfigReloadProbe.turns(proxy) > 0) return;
+                    long now = ConfigReloadProbe.attempts(proxy);
+                    if (now != attempts[0]) {
+                        attempts[0] = now;
+                        pauses.add(looks[0]);
+                        looks[0] = 0;
+                    }
+                    looks[0]++;
+                })) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            change("connect_timeout=2000");
+            TestSupport.eventually("ten attempts", () -> pauses.size() >= 10);
+        }
+        assertTrue(pauses.subList(1, 10).stream().allMatch(n -> n <= 66) && pauses.get(9) >= 64, pauses.toString());
+    }
+
+    /** A reload refused for a folder that everybody can change is made again once that folder is corrected, which touches no file. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"links, true, 0755", "links, false, 0755", "real, true, 0755", "real, false, 0755",
+        "real, true, 1777", "configuration, true, 0755", "configuration, false, 0755", "configuration, false, 1777"})
+    void aFolderThatIsCorrectedIsSeen(String folder, boolean asked, String mode) throws Exception {
+        for (String f : List.of("links", "real", "configuration")) Files.createDirectory(dir.resolve(f));
+        Path real = dir.resolve("real/users.txt");
+        logins = dir.resolve("links/users.txt");
+        config = dir.resolve("configuration/proxy.properties");
+        write(real, "alice:s3cret-a");
+        Files.createSymbolicLink(logins, real);
+        write(config, "connect_timeout=1000", "proxy_auth_file=" + logins);
+        Path at = dir.resolve(folder);
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(20)) {
+            proxy = Launcher.start(new String[] {"--port", "0", "--config", config.toString()}, new PrintStream(new ByteArrayOutputStream()));
+            closing.add(proxy::abort);
+            if (!asked) ConfigReloadProbe.of(proxy).watch();
+            Files.setAttribute(at, "unix:mode", 0777);
+            write(real, "bob:s3cret-b");
+            if (asked) reload();
+            TestSupport.eventually("refused", () -> ConfigReloadProbe.of(proxy).last() != null && ConfigReloadProbe.turns(proxy) == 0
+                    && ConfigReloadProbe.of(proxy).last().outcome() == ConfigReloader.Outcome.REFUSED);
+            assertEquals(login("alice", "s3cret-a"), ReloadProbe.authenticator(proxy));
+            if (asked) ConfigReloadProbe.of(proxy).watch();
+            Files.setAttribute(at, "unix:mode", Integer.parseInt(mode, 8));
+            TestSupport.eventually("taken", () -> login("bob", "s3cret-b").equals(ReloadProbe.authenticator(proxy)));
+        }
+    }
+
+    /** The start reads what it has looked at or nothing: where a link to a folder leads by then, nobody has looked. */
+    @ParameterizedTest
+    @ValueSource(strings = {"users.txt", "proxy.properties"})
+    void aStartThatCannotLookAtAFileFails(String name) throws Exception {
+        Path now = dir.resolve("now");
+        logins = now.resolve("users.txt");
+        config = now.resolve("proxy.properties");
+        for (String f : List.of("a", "b")) {
+            Files.createDirectory(dir.resolve(f));
+            write(dir.resolve(f).resolve("users.txt"), f + ":s3cret-" + f);
+            write(dir.resolve(f).resolve("proxy.properties"), "connect_timeout=1000", "proxy_auth_file=" + logins);
+        }
+        Files.createSymbolicLink(now, dir.resolve("a"));
+        AtomicInteger replaced = new AtomicInteger();
+        try (AutoCloseable found = ConfigReloadProbe.asItIsFound(name, f -> {
+            Files.delete(now);
+            Files.createSymbolicLink(now, dir.resolve("b"));
+            Files.delete(dir.resolve("a").resolve(f));
+            replaced.incrementAndGet();
+        })) {
+            Exception e = assertThrows(Exception.class, () -> {
+                proxy = Launcher.start(new String[] {"--port", "0", "--config", config.toString()}, new PrintStream(new ByteArrayOutputStream()));
+                closing.add(proxy::abort);
+            });
+            assertTrue(e.toString().contains(name), e.toString());
+        }
+        assertEquals(1, replaced.get());
+    }
+
+    /** A pipe has nothing to look at, and is read as it is; but not what somebody puts in its place meanwhile. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void loginsComeFromAPipe(boolean replaced) throws Exception {
+        logins = dir.resolve("users.txt");
+        config = dir.resolve("proxy.properties");
+        write(config, "connect_timeout=1000", "proxy_auth_file=" + logins);
+        assertEquals(0, new ProcessBuilder("mkfifo", logins.toString()).inheritIO().start().waitFor());
+        java.util.concurrent.CompletableFuture<Void> written = java.util.concurrent.CompletableFuture.runAsync(() -> {
+            // (Opened once the proxy has opened it.)
+            try (java.io.OutputStream out = Files.newOutputStream(logins, java.nio.file.StandardOpenOption.WRITE)) {
+                if (replaced) {
+                    Files.delete(logins);
+                    write(logins, "bob:s3cret-b");
+                }
+                out.write("alice:s3cret-a\n".getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        org.junit.jupiter.api.function.Executable start = () -> {
+            proxy = Launcher.start(new String[] {"--port", "0", "--config", config.toString()}, new PrintStream(new ByteArrayOutputStream()));
+            closing.add(proxy::abort);
+        };
+        if (replaced) {
+            assertTrue(assertThrows(IllegalArgumentException.class, start).getMessage().contains("was replaced as it was read"));
+        } else {
+            org.junit.jupiter.api.Assertions.assertDoesNotThrow(start);
+            assertEquals(login("alice", "s3cret-a"), ReloadProbe.authenticator(proxy));
+        }
+        written.get(20, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    /** A shell keeps a long here-document in a file that it has deleted already, a short one perhaps in a pipe ({@code --config} takes none). */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theFilesAreHereDocuments(boolean shortLogins) throws Exception {
+        assumeTrue(Files.isExecutable(Path.of("/bin/bash")) && Files.exists(Path.of("/dev/fd")), "has no bash");
+        String more = "# sixty characters, so that it is too much for a pipe .......\n".repeat(3000);
+        Path script = dir.resolve("start.sh");
+        Files.writeString(script, "exec 4<<'LOGINS' <<'CONFIG'\nalice:s3cret-a\n" + (shortLogins ? "" : more) + "LOGINS\n"
+                + "proxy_auth_file=/dev/fd/4\nport=0\n" + more + "CONFIG\n"
+                + (System.getProperty("os.name").equals("Linux") ? "stat -L -c 'links %h' /dev/stdin /dev/fd/4\n" : "")
+                + "exec \"$@\" --config /dev/stdin\n");
+        Process p = new ProcessBuilder("/bin/bash", script.toString(), Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("java.class.path"), "org.microproxy.Launcher").redirectErrorStream(true).start();
+        closing.add(p::destroyForcibly);
+        StringBuilder said = new StringBuilder();
+        int port = 0;
+        try (java.io.BufferedReader out = p.inputReader()) {
+            for (String line; port == 0 && (line = out.readLine()) != null; ) {
+                said.append(line).append('\n');
+                if (line.startsWith("MicroProxy listening on ")) port = Integer.parseInt(line.substring(line.lastIndexOf(':') + 1));
+            }
+            assertTrue(port != 0, said.toString());
+            if (System.getProperty("os.name").equals("Linux")) {
+                assertTrue(said.toString().startsWith(shortLogins ? "links 0\n" : "links 0\nlinks 0\n"), said.toString());
+            }
+            java.net.InetSocketAddress at = new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), port);
+            String none = "OPTIONS * HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n";
+            assertTrue(TestSupport.rawExchange(at, none + "\r\n").startsWith("HTTP/1.1 407"));
+            String alice = java.util.Base64.getEncoder().encodeToString("alice:s3cret-a".getBytes(StandardCharsets.UTF_8));
+            String answer = TestSupport.rawExchange(at, none + "Proxy-Authorization: Basic " + alice + "\r\n\r\n");
+            assertTrue(answer.startsWith("HTTP/1.1 ") && !answer.startsWith("HTTP/1.1 407"), answer);
+        }
+    }
+
+    /** Of a file with logins nothing is kept that has a password: not after the start, a reload, or one that is refused. */
+    @Test
+    void noPasswordIsInTheMemoryOnceItIsRead() throws Exception {
+        Secret first = new Secret();
+        Secret second = new Secret();
+        Secret third = new Secret();
+        Secret held = new Secret();
+        start(base("connect_timeout=1000"));
+        proxy.abort();
+        first.writeTo(logins, "");
+        proxy = Launcher.start(new String[] {"--port", "0", "--config", config.toString()}, new PrintStream(new ByteArrayOutputStream()));
+        closing.add(proxy::abort);
+        byte[] plain = held.plain();
+        assertEquals(List.of(false, true), Secret.inMemory(dir, first, held), "after the start");
+        java.util.Arrays.fill(plain, (byte) 0);
+        second.writeTo(logins, "");
+        assertEquals(ConfigReloader.Outcome.APPLIED, reload().outcome());
+        assertEquals(List.of(false, false, false), Secret.inMemory(dir, first, second, held), "after a reload");
+        third.writeTo(logins, "no login\n");
+        assertEquals(ConfigReloader.Outcome.REFUSED, reload().outcome());
+        assertEquals(List.of(false, false, false), Secret.inMemory(dir, first, second, third), "after a refusal");
+        third.writeTo(logins, "");
+        change("connect_timeout=x");
+        assertEquals(ConfigReloader.Outcome.REFUSED, reload().outcome());
+        assertEquals(List.of(false, false, false), Secret.inMemory(dir, first, second, third), "after another");
+    }
+
+    /** At the start the file with the logins is read where it was looked at, or not at all: it is not looked for again. */
+    @Test
+    void loginsThatCannotBeReadStopTheStart() throws Exception {
+        try (AutoCloseable fails = ConfigReloadProbe.failsToRead("users.txt")) {
+            Exception e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> start(base()));
+            assertTrue(e.getMessage().startsWith("cannot read " + logins) && e.getMessage().contains("for a test"), e.getMessage());
+        }
+    }
+
+    /** Nor does a flag's. */
+    @Test
+    void aFlagsLoginsThatCannotBeReadStopTheStart() throws Exception {
+        try (AutoCloseable fails = ConfigReloadProbe.failsToRead("flags.txt")) {
+            Path flags = dir.resolve("flags.txt");
+            write(flags, "alice:s3cret-a");
+            Exception e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> start(base(), "--proxy-auth-file", flags.toString()));
+            assertTrue(e.getMessage().startsWith("cannot read " + flags), e.getMessage());
+        }
+    }
+
+    /** A file that an attempt got to for the first time has the pause begin again too, as it changes. */
+    @Test
+    void aNewFileThatChangesDoesNotWaitForAnOldPause() throws Exception {
+        Path other = dir.resolve("other.txt");
+        write(other, "bob:s3cret-b");
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger looks = new AtomicInteger();
+        AtomicInteger changed = new AtomicInteger();
+        AtomicInteger taken = new AtomicInteger();
+        java.util.concurrent.atomic.AtomicBoolean fails = new java.util.concurrent.atomic.AtomicBoolean();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5)) {
+            start(base(), "--config-watch");
+            try (AutoCloseable read = ConfigReloadProbe.asAReloadReads(name -> {
+                // (Seven times: the next attempts would come after 64 looks.)
+                if (name.equals("proxy.properties") && reads.incrementAndGet() <= 7) throw new IOException("for a test");
+                if (name.equals("other.txt") && !fails.getAndSet(true)) throw new IOException("for a test");
+            }); AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(() -> {
+                int n = looks.incrementAndGet();
+                if (ConfigReloadProbe.turns(proxy) > 0) return;
+                if (fails.get() && changed.compareAndSet(0, n)) {
+                    try {
+                        write(other, "cid:s3cret-c");
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                }
+                if (login("cid", "s3cret-c").equals(ReloadProbe.authenticator(proxy))) taken.compareAndSet(0, n);
+            })) {
+                write(config, base().stream().map(l -> l.startsWith("proxy_auth_file=") ? "proxy_auth_file=" + other : l).toArray(String[]::new));
+                TestSupport.eventually("taken", () -> taken.get() > 0);
+            }
+            // (Fewer than the pause has, however long a reload takes: many looks may pass by one that runs.)
+            assertEquals(9, ConfigReloadProbe.attempts(proxy));
+            assertTrue(taken.get() - changed.get() < 40, taken.get() - changed.get() + " looks");
+        }
+    }
+
+    /** A file that the proxy may not read is not tried again, which would gain nothing, until somebody allows it. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"real/users.txt, 0600", "real, 0755", "links, 0755", "configuration/proxy.properties, 0644",
+        "configuration, 0755"})
+    void whatMayNotBeReadIsReadOnceItMay(String what, String mode) throws Exception {
+        for (String f : List.of("links", "real", "configuration")) Files.createDirectory(dir.resolve(f));
+        Path real = dir.resolve("real/users.txt");
+        logins = dir.resolve("links/users.txt");
+        config = dir.resolve("configuration/proxy.properties");
+        write(real, "alice:s3cret-a");
+        Files.createSymbolicLink(logins, real);
+        write(config, "connect_timeout=1000", "proxy_auth_file=" + logins);
+        Path at = dir.resolve(what);
+        AtomicInteger idle = new AtomicInteger();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5)) {
+            proxy = Launcher.start(new String[] {"--port", "0", "--config", config.toString(), "--config-watch"},
+                    new PrintStream(new ByteArrayOutputStream()));
+            closing.add(proxy::abort);
+            java.util.concurrent.atomic.AtomicLong attempts = new java.util.concurrent.atomic.AtomicLong();
+            write(real, "bob:s3cret-b");
+            Files.setAttribute(at, "unix:mode", 0);
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(at), "may read everything");
+            try (AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(() -> {
+                if (ConfigReloadProbe.attempts(proxy) > 0 && ConfigReloadProbe.turns(proxy) == 0 && idle.incrementAndGet() == 30) {
+                    attempts.set(ConfigReloadProbe.attempts(proxy));
+                }
+            })) {
+                TestSupport.eventually("many looks", () -> attempts.get() > 0);
+            } finally {
+                Files.setAttribute(at, "unix:mode", Integer.parseInt(mode, 8));
+            }
+            // (One more if it came between the two changes.)
+            assertTrue(attempts.get() <= 2, attempts + " attempts");
+            TestSupport.eventually("taken", () -> login("bob", "s3cret-b").equals(ReloadProbe.authenticator(proxy)));
+        }
+    }
+
+    /** If it may not be read for a moment only, that is not seen: it is tried again. */
+    @ParameterizedTest
+    @ValueSource(strings = {"real", "configuration"})
+    void whatMayNotBeReadForAMomentIsReadAgain(String folder) throws Exception {
+        for (String f : List.of("real", "configuration")) Files.createDirectory(dir.resolve(f));
+        logins = dir.resolve("real/users.txt");
+        config = dir.resolve("configuration/proxy.properties");
+        write(logins, "alice:s3cret-a");
+        write(config, "connect_timeout=1000", "proxy_auth_file=" + logins);
+        Path at = dir.resolve(folder);
+        AtomicInteger denied = new AtomicInteger();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5)) {
+            proxy = Launcher.start(new String[] {"--port", "0", "--config", config.toString(), "--config-watch"},
+                    new PrintStream(new ByteArrayOutputStream()));
+            closing.add(proxy::abort);
+            try (AutoCloseable read = ConfigReloadProbe.asAReloadReads(name -> {
+                if (name.equals(folder.equals("real") ? "users.txt" : "proxy.properties") && denied.getAndIncrement() == 0) {
+                    throw new java.nio.file.AccessDeniedException(name);
+                }
+            })) {
+                write(logins, "bob:s3cret-b");
+                TestSupport.eventually("taken", () -> login("bob", "s3cret-b").equals(ReloadProbe.authenticator(proxy)));
+            }
+            assertEquals(2, ConfigReloadProbe.attempts(proxy));
+        }
     }
 }

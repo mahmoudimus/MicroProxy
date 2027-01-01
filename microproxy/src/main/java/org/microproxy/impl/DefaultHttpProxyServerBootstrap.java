@@ -671,7 +671,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         if (p.containsKey("forwarded_host")) withForwardedHost(bool(p, "forwarded_host"));
         if (p.containsKey("trusted_proxy_header")) withTrustedProxyHeader(p.getProperty("trusted_proxy_header"));
         if (p.containsKey("proxy_auth_file")) {
-            withProxyAuthenticator(org.microproxy.extras.BasicCredentials.load(java.nio.file.Path.of(p.getProperty("proxy_auth_file").strip())));
+            withProxyAuthenticator(ConfigReloader.logins(p, java.nio.file.Path.of(p.getProperty("proxy_auth_file").strip())));
         }
         if (p.containsKey("reload_max_login_checks")) {
             withReloadMaxLoginChecks(Integer.parseInt(p.getProperty("reload_max_login_checks").strip()));

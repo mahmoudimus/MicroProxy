@@ -338,11 +338,20 @@ final class ClusterDns implements AutoCloseable {
         }
         for (Target t : made) {
             if (t.balancer.members().isEmpty()) {
-                throw new IllegalStateException("nothing was changed: the cluster " + t.cluster.name() + " would have no members: "
+                throw new NoMembersException("nothing was changed: the cluster " + t.cluster.name() + " would have no members: "
                         + (t.lastError != null ? t.lastError : "its names have not answered, or no address that is allowed"));
             }
         }
         return new Prepared(List.copyOf(then), made, List.copyOf(next));
+    }
+
+    /** Refuses clusters whose names have no address now. */
+    static final class NoMembersException extends IllegalStateException {
+        private static final long serialVersionUID = 1;
+
+        NoMembersException(String message) {
+            super(message);
+        }
     }
 
     /**

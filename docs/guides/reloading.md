@@ -87,6 +87,14 @@ With `--config-watch` nobody has said that the file is ready. So the watcher ref
 
 If that is meant, use `kill -HUP` or `POST /reload_config`. They take the file as it is.
 
+The watcher compares the files with what the last reload read, whoever asked for that one. It leaves a refused file alone until
+you change it, or a file that it needs, also one that was missing. Correcting who may read or change such a file, or who may
+change its folder, counts too.
+
+A reload that failed for another reason than what the files say is tried again by itself: files that went on changing or could
+not be read for another reason than their permissions, names of servers that were not found, keys that could not be fetched. The first time is after one or two seconds, then
+after longer pauses, up to about a minute. Once you change a file, it starts from the beginning.
+
 **A refused file changes nothing, so a login you took out is still let in.** Watch `config_reload.pending` in the
 [stats](../reference/stats.md): it is 1 until a reload is taken. With `--config-watch` the log says it again every ten minutes.
 

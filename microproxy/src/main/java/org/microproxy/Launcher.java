@@ -1133,7 +1133,7 @@ public final class Launcher {
         java.util.Properties atStart = null;
         boolean configWatch = false;
         List<Path> loginFiles = new ArrayList<>();
-        // (Looked at before they are read, so that a change meanwhile is one that --config-watch sees.)
+        // (What they were like as they were read, so that a change since is one that --config-watch sees.)
         java.util.Map<Path, Object> looks = new java.util.HashMap<>();
         if (queue.contains("--config")) {
             List<String> all = List.copyOf(queue);
@@ -1144,15 +1144,7 @@ public final class Launcher {
                 throw new IllegalArgumentException("--config file not found: " + config.toAbsolutePath());
             }
             if (again == null) {
-                looks.put(config.toAbsolutePath(), ConfigReloader.look(config));
-                atStart = new RouteSettings.FileProperties();
-                try (var reader = java.nio.file.Files.newBufferedReader(config)) {
-                    atStart.load(reader);
-                }
-            }
-            if (again == null && atStart.getProperty("proxy_auth_file") != null) {
-                Path logins = Path.of(atStart.getProperty("proxy_auth_file").strip());
-                looks.put(logins.toAbsolutePath(), ConfigReloader.look(logins));
+                atStart = ConfigReloader.readSettings(config, looks);
             }
             bootstrap = tunnel.load(again != null ? again : atStart, routes, queue.contains("--log-query-values"));
         }
@@ -1321,8 +1313,7 @@ public final class Launcher {
                 case "--proxy-auth-file" -> {
                     Path logins = Path.of(value(queue, arg));
                     loginFiles.add(logins);
-                    looks.put(logins.toAbsolutePath(), ConfigReloader.look(logins));
-                    bootstrap.withProxyAuthenticator(org.microproxy.extras.BasicCredentials.load(logins));
+                    bootstrap.withProxyAuthenticator(ConfigReloader.logins(again != null ? again : atStart, logins));
                 }
                 case "--reload-max-login-checks" -> bootstrap.withReloadMaxLoginChecks(intValue(queue, arg));
                 case "--reload-login-timeout" -> bootstrap.withReloadLoginTimeout(millis(queue, arg));
