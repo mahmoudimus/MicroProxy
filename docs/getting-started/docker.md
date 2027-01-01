@@ -82,16 +82,14 @@ A forward proxy that opens HTTPS. Save it as `compose.yaml` next to the `users.t
 services:
   proxy:
     image: ghcr.io/mahmoudimus/microproxy
-    command: [--proxy-auth-file, /run/secrets/users, --mitm, --access-log, "-"]
+    command: [--proxy-auth-file, /run/secrets/users, --mitm, --access-log, "-", --fit-memory-limit]
     ports: ["127.0.0.1:8080:8080"]
     secrets: [users]
     volumes: ["data:/data"]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 512m                            # these belong together: see How much memory
-    ulimits: {nofile: 180}
-    sysctls: {net.ipv4.tcp_rmem: 4096 131072 262144, net.ipv4.tcp_wmem: 4096 16384 262144}
+    mem_limit: 512m                            # goes with --fit-memory-limit: see How much memory
     restart: unless-stopped
 
 secrets:
@@ -135,10 +133,10 @@ spec:
       containers:
         - name: microproxy
           image: ghcr.io/mahmoudimus/microproxy
-          args: [--proxy-auth-file, /run/secrets/microproxy/users, --stats-address, "0.0.0.0:9902"]
+          args: [--proxy-auth-file, /run/secrets/microproxy/users, --stats-address, "0.0.0.0:9902", --fit-memory-limit]
           ports:
             - {name: proxy, containerPort: 8080}
-            - {name: stats, containerPort: 9902}
+            - {name: stats, containerPort: 9902}   # --fit-memory-limit does not count its connections
           readinessProbe:
             httpGet: {path: /ready, port: stats}
             periodSeconds: 2
@@ -190,11 +188,14 @@ kubectl create secret generic microproxy --from-file=users=users.txt
 kubectl apply -f microproxy.yaml
 ```
 
-The kubelet asks from outside the pod, so the stats port listens on every address here. It is read-only and has no login. The
-NetworkPolicy keeps other pods away from it, if your cluster's network enforces those. The log has a warning for this
-(`setting=stats_address`), and one for the passwords, which cross the cluster's network in clear text
-(`setting=proxy_auth_file`): the second goes with `--listener-cert` and `--listener-key`. To let Prometheus in, add a rule with
-port 9902 and its pods.
+The kubelet asks from outside the pod, so the stats port listens on every address here. It is read-only and has no login, and
+its connections are not in [the memory limit's reckoning](#how-much-memory). The NetworkPolicy keeps other pods away from it.
+The kubelet's own probes are few and do no harm.
+Check that your cluster's network enforces those: else any pod can use up the proxy's memory there. To let Prometheus in, add
+a rule with port 9902 and its pods.
+
+The log has a warning for this (`setting=stats_address`), and one for the passwords, which cross the cluster's network in clear
+text (`setting=proxy_auth_file`): the second goes with `--listener-cert` and `--listener-key`.
 
 With `--mitm`, all replicas need the same CA. Make one with the image, put `microproxy-ca.p12` and `microproxy-ca.pem` into
 the secret, and add `--mitm-ca /run/secrets/microproxy/microproxy-ca.p12`. Without that, each pod makes a CA of its own in
@@ -202,7 +203,52 @@ the secret, and add `--mitm-ca /run/secrets/microproxy/microproxy-ca.p12`. Witho
 
 ## How much memory
 
-**Give a proxy that strangers can reach 512 MB at least, with these settings:**
+**Start a proxy that strangers can reach with `--fit-memory-limit`, and give it 512 MB at least:**
+
+```bash
+docker run --memory 512m --restart unless-stopped ... ghcr.io/mahmoudimus/microproxy --fit-memory-limit ...
+```
+
+**Without it clients that read or send slowly can get the proxy killed.** The memory limit of a container also counts the
+buffers of its sockets, which the kernel sizes: up to 6 MB to receive and 4 MB to send, for each socket. The proxy's
+[limits](../security.md#client-connection-limits) hold for its own memory and do not count those. When the two together pass
+the limit, the kernel ends the proxy, and all its connections with it. The proxy warns at its start when that can happen.
+
+With the option (`fit_memory_limit=true`) each buffer has 256 KB, and there are only as many connections as fit then:
+
+| `--memory` | Client connections, idle ones too | of one address, at most |
+|---|---|---|
+| `512m` | 66 | 16 |
+| `1g` | 293 | 73 |
+| `2g` | 690 | 172 |
+| `4g` | 1,540 | 385 |
+
+- **These are far fewer connections than without it.** A browser opens many, so 66 are enough for a few people only.
+- **One address may have a quarter of them**, and less without a login as they run out. So one client cannot keep the others
+  out. But people behind one address, of an office say, share its part. Name such an address in
+  [`--shared-client-addresses`](../security.md#client-connection-limits). Clients that come in over a port Docker publishes
+  may all seem to have the address of Docker's gateway: name that one too, or log users in.
+- **Connections to clients far away are slower.** With 100 ms there and back, one gets 18 Mbit/s down and 15 up, instead of
+  some 200. With 20 ms it is 89 and 72. HTTP/3 to clients is not affected.
+- **What you set yourself stands**, each by itself: `--socket-client-send-buffer` and the like,
+  `--global-downstream-max-connections`, `--max-connections-per-client`. Larger buffers are faster, and leave room for fewer
+  connections.
+- **The proxy says at its start what it chose**, or that the memory is too little. It is worked out from the memory it has
+  then, so a change needs a restart.
+- **Not counted** are connections to the [admin and stats listeners](../observability/admin.md), so let nobody else reach
+  those. Nor are the proxy's own few: health checks of servers, DNS over TCP, a mirror, external authorization.
+- **An agent** of a [reverse tunnel](../guides/reverse-tunnels.md) does not take the option: nothing limits its connections.
+  Use the kernel's settings below for it. A relay takes it, with about a ninth fewer places, as its
+  agents need some, and without a limit on client connections of your own.
+- **The restart policy** brings the proxy back if it is killed all the same.
+
+**A jar in a container of your own,** and a service with a memory limit (`MemoryMax=` of systemd), need the option just as
+much. The heap leaves room for more connections there, as the JVM takes a quarter of the memory for it and the image half.
+
+<details markdown>
+<summary>The same with the kernel's settings</summary>
+
+Without the option, three settings of the container do it. The kernel's own sizes then stay as large as you let them:
 
 ```bash
 docker run --memory 512m --ulimit nofile=180 --restart unless-stopped \
@@ -216,18 +262,11 @@ docker run --memory 512m --ulimit nofile=180 --restart unless-stopped \
 | `1g` | `830` | 311 |
 | `2g` | `1900` | 712 |
 
-**Without them clients that read or send slowly can get the proxy killed.** The memory limit of a container also counts the
-buffers of its sockets, which the kernel sizes: up to 6 MB to receive and 4 MB to send, for each socket. The proxy's
-[limits](../security.md#client-connection-limits) hold for its own memory and do not count those. When the two together pass
-the limit, the kernel ends the proxy, and all its connections with it. The proxy warns at its start when a setting is
-missing, and says which.
-
 - **The sysctls** bound each socket's buffers. That costs speed where clients are far away. With 100 ms there and back, one
   connection gets 18 Mbit/s down and 15 up, instead of some 200. With 20 ms it is 82 and 74. HTTP/3 is not affected.
 - **For faster connections** double the last number of both sysctls: that doubles the speed, and halves how many connections
   there is room for. Or give the container more memory. The proxy then says at its start how many open files fit.
 - **The limit on open files** bounds how many sockets there are. The proxy works out from it how many connections it takes.
-- **The restart policy** brings the proxy back if it is killed all the same.
 
 The sysctls are the container's own, so they do not go with `--network host`. There, use the proxy's
 [own options for buffers](../project/performance.md#bounding-the-kernels-share-of-a-slow-readers-memory).
@@ -243,9 +282,9 @@ args: [--global-downstream-max-connections, "70", --circuit-breakers, "max_conne
 The limit to servers counts for each of them, so with several give each a part of it. The proxy cannot add them up then, and
 goes on to warn.
 
-**A jar in a container of your own,** and a service with a memory limit (`MemoryMax=` of systemd), need the same. Leave the
-heap no more than half of the memory there: `-XX:MaxRAMPercentage=50`. In the image it is so. For a service the limit on open
-files is `LimitNOFILE=`, and the sysctls hold for the whole machine, so the options for buffers may suit it better.
+For a service the limit on open files is `LimitNOFILE=`, and the sysctls hold for the whole machine.
+
+</details>
 
 ## HTTPS and HTTP/3
 

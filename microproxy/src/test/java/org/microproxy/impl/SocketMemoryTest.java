@@ -99,23 +99,30 @@ class SocketMemoryTest {
         assertEquals(0, limit());
     }
 
-    /** The kernel's own file, which is no ordinary one: it has all of it for the first read, and nothing for a second. */
+    /** The kernel's own files, which are no ordinary ones: they have all of it for the first read, and nothing for a second. */
     @Test
     @EnabledOnOs(OS.LINUX)
     void theKernelsFilesAreReadWhole() throws Exception {
-        for (String name : List.of("tcp_rmem", "tcp_wmem")) {
-            Path file = Path.of("/proc/sys/net/ipv4", name);
-            Process cat = new ProcessBuilder("cat", file.toString()).start();
-            String[] numbers = new String(cat.getInputStream().readAllBytes()).strip().split("\\s+");
-            assertEquals(Long.parseLong(numbers[2]), SocketMemory.most(file, -1), name);
-        }
+        SocketMemory read = SocketMemory.read(Path.of("/"));
+        assertEquals(cat("net/ipv4/tcp_rmem", 2, 6 * MB), read.receive());
+        assertEquals(cat("net/ipv4/tcp_wmem", 2, 4 * MB), read.send());
+        assertEquals(cat("net/core/rmem_max", 0, Integer.MAX_VALUE), read.receiveCeiling());
+        assertEquals(cat("net/core/wmem_max", 0, Integer.MAX_VALUE), read.sendCeiling());
+    }
+
+    /** What cat reads of it; a container may not have it. */
+    private static long cat(String name, int which, long otherwise) throws IOException {
+        Path file = Path.of("/proc/sys", name);
+        if (!Files.exists(file)) return otherwise;
+        Process cat = new ProcessBuilder("cat", file.toString()).start();
+        return Long.parseLong(new String(cat.getInputStream().readAllBytes()).strip().split("\\s+")[which]);
     }
 
     private static final SocketMemory PLAIN = new SocketMemory(512 * MB, 6 * MB, 4 * MB);
     private static final SocketMemory SET = new SocketMemory(512 * MB, 256 * KB, 256 * KB);
 
     private static String advice(SocketMemory memory, long heap, long files, long pairs) {
-        return memory.advice(heap * MB, files, pairs, 0, SocketBuffers.UNSET);
+        return memory.advice(heap * MB, files, pairs, -1, SocketBuffers.UNSET, null, false, false);
     }
 
     @Test
@@ -146,17 +153,17 @@ class SocketMemoryTest {
     @Test
     void whoeverFollowsTheAdviceIsNotWarnedAgain() {
         for (long mb = 512; mb <= 65_536; mb += 64) {
-            for (int byHand : new int[] {0, 500, 5000}) {
+            for (int byHand : new int[] {-1, 500, 5000}) {
                 SocketMemory now = new SocketMemory(mb * MB, 6 * MB, 4 * MB);
-                String advice = now.advice(mb / 2 * MB, 1_000_000_000, 0, byHand, SocketBuffers.UNSET);
+                String advice = now.advice(mb / 2 * MB, 1_000_000_000, 0, byHand, SocketBuffers.UNSET, null, false, false);
                 String at = mb + " MB, " + byHand + ": " + advice;
                 if (advice.contains("tcp_rmem")) now = new SocketMemory(mb * MB, 256 * KB, 256 * KB);
                 long files = Long.parseLong(advice.replaceAll(".*at most (\\d+) open files.*", "$1"));
                 int limit = advice.contains("--global") ? Integer.parseInt(advice.replaceAll(".*max-connections to (\\d+).*", "$1"))
-                        : byHand == 0 ? -1 : byHand;
+                        : byHand;
                 long then = DownstreamConnectionLimits.Limits.of(limit, -1, mb / 2 * MB, files, 24 * 1024).files();
-                assertNull(now.advice(mb / 2 * MB, then, 0, Math.max(0, limit), SocketBuffers.UNSET), at);
-                assertNotNull(now.advice(mb / 2 * MB, then * 9 / 8 + 20, 0, 0, SocketBuffers.UNSET), at);
+                assertNull(now.advice(mb / 2 * MB, then, 0, limit, SocketBuffers.UNSET, null, false, false), at);
+                assertNotNull(now.advice(mb / 2 * MB, then * 9 / 8 + 20, 0, -1, SocketBuffers.UNSET, null, false, false), at);
             }
         }
     }
@@ -172,13 +179,13 @@ class SocketMemoryTest {
     @Test
     void buffersOfAFixedSizeCountAsWhatTheyAre() {
         SocketBuffers fixed = new SocketBuffers(65_536, 65_536, 65_536, 65_536);
-        assertEquals("allow at most 380 open files (ulimit -n), or give it more memory", PLAIN.advice(256 * MB, 10_000, 0, 0, fixed));
-        assertNull(PLAIN.advice(256 * MB, 280, 0, 0, fixed));
+        assertEquals("allow at most 380 open files (ulimit -n), or give it more memory", PLAIN.advice(256 * MB, 10_000, 0, -1, fixed, null, false, false));
+        assertNull(PLAIN.advice(256 * MB, 280, 0, -1, fixed, null, false, false));
         SocketBuffers three = fixed.withClientSend(0);
         // (3 of 128 KB and one of 4 MB: 15 pairs fit, and 114 with the sysctl.)
-        assertEquals(SYSCTLS + "allow at most 300 open files (ulimit -n), or give it more memory", PLAIN.advice(256 * MB, 10_000, 0, 0, three));
-        assertNull(SET.advice(256 * MB, 225, 0, 0, three));
-        assertNotNull(SET.advice(256 * MB, 225, 0, 0, SocketBuffers.UNSET));
+        assertEquals(SYSCTLS + "allow at most 300 open files (ulimit -n), or give it more memory", PLAIN.advice(256 * MB, 10_000, 0, -1, three, null, false, false));
+        assertNull(SET.advice(256 * MB, 225, 0, -1, three, null, false, false));
+        assertNotNull(SET.advice(256 * MB, 225, 0, -1, SocketBuffers.UNSET, null, false, false));
     }
 
     private static int pairs(Consumer<HttpProxyServerBootstrap> settings) {

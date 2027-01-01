@@ -137,6 +137,7 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `use_shared_server_connection_pool` | share server connections between clients | `false` |
 | `server_connection_pool_type` | pool implementation (`CONCURRENT_MAP`) | `CONCURRENT_MAP` |
 | `max_connections_per_host` / `max_total_connections` | pool limits | `10` / `200` |
+| `fit_memory_limit` | `true`: keep connections and the buffers of their sockets within the memory limit of the container or service, with as many connections as fit; not for an agent (see [How much memory](../getting-started/docker.md#how-much-memory)) | `false` |
 | `global_downstream_max_connections` | Envoy's limit on client connections held at once, on all listeners together; more are closed as accepted, before any read (see [Client connection limits](../security.md#client-connection-limits)); `0` = no limit, on their memory neither | from the heap and the file descriptors |
 | `max_connections_per_client` | the most connections one client may hold at once: an address, or an IPv6 `/64`; the PROXY header's source when there is one; `0` = no limit | [its share](../security.md#a-clients-share), a quarter of the limit above at most |
 | `max_held_body_bytes` | the most bytes of bodies held whole, all together (see [Bodies held whole](../security.md#bodies-held-whole)); `0` = no limit | a quarter of the heap |

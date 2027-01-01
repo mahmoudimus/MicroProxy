@@ -176,9 +176,11 @@ these.
 | Go with groups | |
 |---|---|
 | Listener | address, port, certificates, TLS versions, HTTP/2 and HTTP/3 to clients |
-| Limits | timeouts, sizes, numbers of connections, [overload](overload-manager.md), draining |
+| Limits | timeouts, sizes, numbers of connections, [`fit_memory_limit`](../getting-started/docker.md#how-much-memory), [overload](overload-manager.md), draining |
 | Destinations | `deny_destination`, `connect_port`, `connect_any_port`, `connect_ip_literals` |
 | Requests | path normalization, `keep_host_header`, headers to remove, `proxy_alias` |
+
+`fit_memory_limit` leaves far fewer connections, for all groups together. So one group uses them up sooner.
 
 Everything else is refused. So is a key in `--config` that MicroProxy does not know. An environment variable that turns on
 telemetry (`OTEL_EXPORTER_OTLP_ENDPOINT`) has no effect.

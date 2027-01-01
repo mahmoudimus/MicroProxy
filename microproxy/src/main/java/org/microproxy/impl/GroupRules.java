@@ -46,6 +46,8 @@ public final class GroupRules {
             "tlsProtocols", "http2", "http2Upstream", "http3", "allProtocolsPolicy", "http1Policy", "http2Policy", "http3Policy",
             "drainTime", "drainStrategy", "reloadMaxLoginChecks", "reloadLoginTimeout", "maxHeldBodyBytes",
             "globalDownstreamMaxConnections", "maxConnectionsPerClient", "sharedDownstreamLimits", "sharedAgentLimits",
+            // (As the limit that is there without it, it is one for all groups together. A clone has the last two.)
+            "fitMemoryLimit", "cloned", "clonedFit",
             "upstreamMaxRequestsPerConnection", "upstreamMaxConnectionDuration", "upstreamDrainTimeout",
             "maxWebSocketFrameBufferSize", "maxWebSocketMessageSize", "overloadManager", "commandLineOptions", "fileWithoutGroups");
 
@@ -58,7 +60,7 @@ public final class GroupRules {
             "transparent", "transparentTlsPort", "transparentQuicPort", "ignoreHosts", "tcpHosts", "quicHosts", "allowHosts",
             "reverseProxy", "reverseRoutes", "jwtProviders", "jwtBypassCorsPreflight", "socksServer", "socksDetection", "relay",
             "agent", "tunnelServiceForTests", "serverSocketsForTests", "littleProxyCompatibility", "serverResolver",
-            "clusterLookup", "activityTrackers", "readThrottleBytesPerSecond", "writeThrottleBytesPerSecond",
+            "socketMemoryForTests", "descriptorsForTests", "clusterLookup", "activityTrackers", "readThrottleBytesPerSecond", "writeThrottleBytesPerSecond",
             "allowRequestToOriginServer", "tlsOrigination", "allowTrace", "requestDecompression", "proxyProtocolMode",
             "proxyProtocolTrustedSources", "trustedProxies", "sharedClientAddresses", "trustedProxyHeader", "forwardedHeaders",
             "forwardedHost", "sendProxyProtocol", "allowChunkedLength", "halfClosedClients", "sharedServerConnectionPool",
@@ -81,7 +83,7 @@ public final class GroupRules {
 
     /** What the settings are made of that are allowed as a whole. One that gets another part is refused until that is here. */
     private static final Map<Class<?>, Set<String>> PARTS = Map.of(
-            SocketBuffers.class, Set.of("clientReceive", "clientSend", "upstreamReceive", "upstreamSend"),
+            SocketBuffers.class, Set.of("clientReceive", "clientSend", "given", "upstreamReceive", "upstreamSend"),
             DestinationPolicy.class, Set.of("cidrs", "connectIpLiterals", "connectPorts", "connectUdpPorts", "denyCidrs", "denyHosts",
                     "hosts", "permitAll"),
             OverloadManager.class, Set.of("actions", "connections", "customMonitors", "failReadiness", "heap", "heapMaxBytes",
@@ -101,6 +103,7 @@ public final class GroupRules {
                 "idle_connection_timeout", "connect_timeout", "happy_eyeballs", "happy_eyeballs_delay",
                 "socket_client_receive_buffer", "socket_client_send_buffer", "socket_upstream_receive_buffer",
                 "socket_upstream_send_buffer", "tls_protocols", "tls_handshake_timeout", "global_downstream_max_connections",
+                "fit_memory_limit",
                 "max_held_body_bytes", "max_connections_per_client", "max_initial_line_length", "max_header_size",
                 "max_chunk_size", "nic", "proxy_alias", "protected_headers", "reload_max_login_checks", "reload_login_timeout",
                 "strip_tracing_headers", "strip_request_headers", "deny_destination", "connect_port",

@@ -1043,7 +1043,7 @@ With the JVM's default heap and the default limit on a request head, that comes 
 | 32 GB | 8 GB | 50,000 | 12,500 | 17,772 |
 
 **The buffers of sockets are not in these limits.** The kernel holds them, and the memory limit of a container or a service
-counts them. There, [set what bounds them](getting-started/docker.md#how-much-memory), or slow clients can get the proxy killed.
+counts them. There, start it with [`--fit-memory-limit`](getting-started/docker.md#how-much-memory), or slow clients can get the proxy killed.
 
 What one client may have in progress at once follows from its memory, with 100 requests on each HTTP/2 connection:
 

@@ -192,6 +192,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private volatile Duration idleConnectionTimeout;
     private volatile int connectTimeoutMs;
     final SocketBuffers socketBuffers;
+    /** What keeps the sockets within the memory limit; null if there is none, or if that was not asked for. */
+    private final SocketMemory.Fit fit;
     final Duration tlsHandshakeTimeout;
     /** Backoff between chained proxy attempts; {@link RetryBackoff#none()} when off. */
     final RetryBackoff chainedProxyBackoff;
@@ -548,7 +550,25 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.poolPerRequestInMitm = b.poolSharedMitmConnections && b.poolPerRequestInMitm;
         this.idleConnectionTimeout = b.idleConnectionTimeout;
         this.connectTimeoutMs = b.connectTimeoutMs;
-        this.socketBuffers = b.socketBuffers;
+        if (b.fitMemoryLimit && b.agent != null) {
+            throw new IllegalStateException("an agent cannot keep to a memory limit by itself (withFitMemoryLimit, --fit-memory-limit,"
+                    + " fit_memory_limit): its connections to relays and for their requests have no limit that it could work out. Set the sysctls"
+                    + " and the limit on open files of " + LimitLog.HOW_MUCH_MEMORY + " instead");
+        }
+        if (b.fitMemoryLimit && takesAgents(b.relay) && b.globalDownstreamMaxConnections >= 0) {
+            throw new IllegalStateException("a relay that keeps to its memory limit by itself (withFitMemoryLimit, --fit-memory-limit,"
+                    + " fit_memory_limit) works out how many clients and agents there may be: leave out the limit on client connections"
+                    + " (withGlobalDownstreamMaxConnections, --global-downstream-max-connections, global_downstream_max_connections)");
+        }
+        SocketMemory memory = !b.fitMemoryLimit ? null : b.socketMemoryForTests != null ? b.socketMemoryForTests : SocketMemory.ofProcess();
+        this.fit = memory == null ? null : memory.fit(maxHeap(), b.socketBuffers);
+        this.socketBuffers = fit == null ? b.socketBuffers : fit.buffers();
+        if (b.cloned && (fit != null || b.clonedFit != null) && (fit == null || b.clonedFit == null || b.sharedDownstreamLimits == null
+                || !fit.buffers().sameSizes(b.clonedFit.buffers()))) {
+            throw new IllegalStateException("a clone shares what the memory limit has room for with the server it was made from, by that"
+                    + " one's limits and sizes of buffers (withFitMemoryLimit, --fit-memory-limit, fit_memory_limit): set the option, the"
+                    + " sizes and the limits on the first server, and none of them on a clone");
+        }
         this.heldBytes = new HeldBytes(HeldBytes.limit(b.maxHeldBodyBytes, Runtime.getRuntime().maxMemory()),
                 () -> stats.http.heldBodyOverflow.inc());
         if (stats.enabled) {
@@ -557,9 +577,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
         this.limitLog = new LimitLog(name, b.globalDownstreamMaxConnections < 0);
         this.requestHeadBytes = requestHeadBytes(b);
-        DownstreamConnectionLimits.Limits figures = DownstreamConnectionLimits.Limits.of(b.globalDownstreamMaxConnections,
-                b.maxConnectionsPerClient, Runtime.getRuntime().maxMemory(), maxDescriptors(), requestHeadBytes);
         boolean agentPorts = b.relay != null && (b.relay.tunnelPort() >= 0 || b.relay.invertingProxy() != null);
+        long descriptors = b.descriptorsForTests != 0 ? b.descriptorsForTests : maxDescriptors();
+        DownstreamConnectionLimits.Limits figures = DownstreamConnectionLimits.Limits.of(b.globalDownstreamMaxConnections,
+                b.maxConnectionsPerClient, Runtime.getRuntime().maxMemory(),
+                fit == null ? descriptors : fit.descriptors(descriptors, takesAgents(b.relay)), requestHeadBytes);
         boolean worked = b.globalDownstreamMaxConnections < 0;
         int agents = worked ? Math.max(1, figures.global() / 4) : figures.global();
         this.agentLimits = b.sharedAgentLimits != null ? b.sharedAgentLimits
@@ -1524,7 +1546,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         state.compareAndSet(ServerState.INITIALIZING, ServerState.LIVE);
         LOG.log(Level.INFO, "{0} listening on {1}", name, boundAddress);
         limitLog.started(downstreamLimits.limits(), requestHeadBytes);
-        socketMemory = SocketMemory.ofProcess();
+        socketMemory = config.socketMemoryForTests != null ? config.socketMemoryForTests : SocketMemory.ofProcess();
+        if (config.fitMemoryLimit) limitLog.fits(socketMemory, fit, downstreamLimits.limits());
         adviseOnSockets();
     }
 
@@ -1537,8 +1560,16 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // (A reload before the start has ended is said with that.)
         if (memory == null) return;
         DefaultHttpProxyServerBootstrap config = live().config;
+        // (With too little for any it was said already.)
+        if (fit != null && !fit.enough()) return;
         limitLog.sockets(memory, memory.advice(maxHeap(), downstreamLimits.limits().files(), pairs(),
-                Math.max(0, config.globalDownstreamMaxConnections), socketBuffers), config.securityWarningsTold);
+                config.globalDownstreamMaxConnections, socketBuffers, fit, config.agent == null, takesAgents(relay)),
+                config.securityWarningsTold);
+    }
+
+    /** Whether agents connect here, on a port of theirs or the clients': they have places besides the clients'. */
+    private static boolean takesAgents(org.microproxy.RelayOptions relay) {
+        return relay != null && (relay.tunnelPort() >= 0 || relay.sameListener() || relay.invertingProxy() != null);
     }
 
     private void acceptLoop() {
@@ -2624,6 +2655,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // The clone's connections count against this server's limits, unless it is given its own.
         copy.sharedDownstreamLimits = downstreamLimits;
         copy.sharedAgentLimits = agentLimits;
+        copy.cloned = true;
+        copy.clonedFit = fit;
         // An admin listener on a fixed port is this server's alone; one on any free port is cloned.
         if (config.adminAddress != null && config.adminAddress.getPort() != 0) copy.withAdmin(null);
         if (config.statsAddress != null && config.statsAddress.getPort() != 0) copy.withStatsListener(null);

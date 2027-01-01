@@ -74,7 +74,7 @@ public final class ConfigReloader implements AutoCloseable {
             "compress_responses", "compress_responses_codings", "compress_responses_min_length",
             "decompress_requests", "decompress_requests_", "dnssec", "dnssec_resolver", "drain_strategy",
             "drain_time", "ext_authz", "ext_authz_", "fault_abort", "fault_delay", "fault_header_control",
-            "global_downstream_max_connections", "groups", "groups_direction", "half_closed_clients",
+            "fit_memory_limit", "global_downstream_max_connections", "groups", "groups_direction", "half_closed_clients",
             "happy_eyeballs", "happy_eyeballs_delay",
             "health_check_pass_through", "health_check_path", "hook_failure_mode_allow", "http2", "http2_",
             "http3", "http3_", "ignore_hosts", "keep_host_header", "listener_cert", "listener_client_ca",

@@ -17,8 +17,14 @@ import java.nio.file.Path;
  * @param limit the least memory limit the process is under, or 0 for none
  * @param receive how large the kernel makes a receive buffer at most ({@code net.ipv4.tcp_rmem})
  * @param send how large it makes a send buffer at most ({@code net.ipv4.tcp_wmem})
+ * @param receiveCeiling the most that a program may ask for ({@code net.core.rmem_max}), however much it asks for
+ * @param sendCeiling the same for sending ({@code net.core.wmem_max})
  */
-record SocketMemory(long limit, long receive, long send) {
+record SocketMemory(long limit, long receive, long send, long receiveCeiling, long sendCeiling) {
+
+    SocketMemory(long limit, long receive, long send) {
+        this(limit, receive, send, Integer.MAX_VALUE, Integer.MAX_VALUE);
+    }
 
     private static final long MB = 1 << 20;
     /** What Linux has for {@link #receive} and {@link #send} on a machine with some memory. */
@@ -43,8 +49,10 @@ record SocketMemory(long limit, long receive, long send) {
 
     /** As {@link #ofProcess}, with the machine's files under {@code root}. */
     static SocketMemory read(Path root) {
-        return new SocketMemory(limit(root), most(root.resolve("proc/sys/net/ipv4/tcp_rmem"), RECEIVE),
-                most(root.resolve("proc/sys/net/ipv4/tcp_wmem"), SEND));
+        return new SocketMemory(limit(root), last(root.resolve("proc/sys/net/ipv4/tcp_rmem"), RECEIVE),
+                last(root.resolve("proc/sys/net/ipv4/tcp_wmem"), SEND),
+                // (A container may not see these: then what is asked for counts, and may be less in truth.)
+                last(root.resolve("proc/sys/net/core/rmem_max"), Integer.MAX_VALUE), last(root.resolve("proc/sys/net/core/wmem_max"), Integer.MAX_VALUE));
     }
 
     /** The least {@code memory.max} from the process's cgroup up to the top of what it can see, or 0. */
@@ -87,15 +95,67 @@ record SocketMemory(long limit, long receive, long send) {
         }
     }
 
-    /** The last of three numbers, or {@code otherwise}. */
-    static long most(Path file, long otherwise) {
+    /** The last of the numbers in a file of the kernel's settings, or {@code otherwise} if there is none to read. */
+    private static long last(Path file, long otherwise) {
         // (In one read: for a second one these files have nothing, and Files.readString begins with a single byte.)
         byte[] text = new byte[256];
         try (InputStream in = Files.newInputStream(file)) {
-            return Long.parseLong(new String(text, 0, Math.max(0, in.read(text)), StandardCharsets.US_ASCII).strip().split("\\s+")[2]);
+            String[] numbers = new String(text, 0, Math.max(0, in.read(text)), StandardCharsets.US_ASCII).strip().split("\\s+");
+            return Long.parseLong(numbers[numbers.length - 1]);
         } catch (IOException | RuntimeException e) {
             return otherwise;
         }
+    }
+
+    /**
+     * What {@link SocketMemory#fit} makes of a memory limit.
+     *
+     * @param buffers sizes for the sockets
+     * @param pairs how many clients' connections may be open, with as many to servers
+     * @param enough whether they fit: {@link #FEWEST_PLACES} there are in any case
+     */
+    record Fit(SocketBuffers buffers, long pairs, boolean enough) {
+
+        /**
+         * How many of the {@link #pairs} may be handed out: a request that had a connection, as for a retry, may have one of a
+         * sixteenth more, 256 at most ({@link DownstreamConnectionLimits.Permit#server}). With {@code agents} there are places
+         * of their own for them, an eighth of all sockets besides.
+         */
+        long places(boolean agents) {
+            long all = agents ? pairs * 8 / 9 : pairs;
+            return Math.max(all * 16 / 17, all - 128);
+        }
+
+        /** The limit on descriptors by which so many are worked out, or {@code process}, what the process has, if that is less. */
+        long descriptors(long process, boolean agents) {
+            long sockets = 2 * places(agents);
+            // (What the limits keep of it for the proxy itself is a quarter, 1,024 at most.)
+            long mine = sockets + Math.min(1024, sockets / 3);
+            return process > 0 ? Math.min(process, mine) : mine;
+        }
+    }
+
+    /** As few connections as any proxy takes, though they may not fit. */
+    private static final int FEWEST_PLACES = 16;
+
+    /**
+     * {@return what keeps the sockets within the memory limit, or null without one} A size that was set by hand stands, 0 too,
+     * which leaves it to the kernel; and so does the kernel's where that is no larger.
+     *
+     * @param heap the JVM's maximum heap, all of which may be in use
+     * @param own sizes set by hand
+     */
+    Fit fit(long heap, SocketBuffers own) {
+        if (limit <= 0) return null;
+        // (The kernel doubles what it is asked for.)
+        SocketBuffers all = own.orElse(receive > ADVISED ? ADVISED / 2 : 0, send > ADVISED ? ADVISED / 2 : 0);
+        long pairs = room(heap) / pair(receive, send, all);
+        return new Fit(all, Math.max(FEWEST_PLACES, pairs), pairs >= FEWEST_PLACES);
+    }
+
+    /** What is left for sockets beside {@code heap} and what the JVM takes besides. */
+    private long room(long heap) {
+        return Math.max(0, limit - heap - BESIDE - (heap > SMALL_HEAP ? heap / 16 : 0));
     }
 
     /**
@@ -105,12 +165,21 @@ record SocketMemory(long limit, long receive, long send) {
      * @param heap the JVM's maximum heap, all of which may be in use
      * @param files the most descriptors that clients' connections and those to servers may take, 0 for no limit
      * @param pairs the most connections of clients, and to servers, by other limits; 0 for none
-     * @param byHand the limit on clients' connections that was set, which allows twice so many descriptors; 0 for none
-     * @param buffers sizes set by hand
+     * @param byHand the limit on clients' connections that was set, which allows twice so many descriptors; 0 for none at
+     *     all, which nothing else bounds then; -1 if it was not set
+     * @param buffers the sizes in use that are not the kernel's
+     * @param chosen what the proxy works with, if it was told to see to it itself ({@link #fit}), or else null
+     * @param mayFit whether it could be told to
+     * @param agents whether agents connect to it
      */
-    String advice(long heap, long files, long pairs, int byHand, SocketBuffers buffers) {
+    String advice(long heap, long files, long pairs, int byHand, SocketBuffers buffers, Fit chosen, boolean mayFit, boolean agents) {
         if (limit <= 0) return null;
-        long room = Math.max(0, limit - heap - BESIDE - (heap > SMALL_HEAP ? heap / 16 : 0));
+        if (chosen != null) {
+            // (What it works out itself fits.)
+            String lower = connections(byHand, chosen.places(agents), chosen.places(agents), ", or give it more memory");
+            return lower.isEmpty() ? null : lower;
+        }
+        long room = room(heap);
         long fit = room / pair(receive, send, buffers);
         long most = Math.min(files > 0 ? files / 2 : Long.MAX_VALUE, pairs > 0 ? pairs : Long.MAX_VALUE);
         if (most <= fit) return null;
@@ -124,24 +193,47 @@ record SocketMemory(long limit, long receive, long send) {
         if (most > fit) {
             long descriptors = descriptors(fit);
             todo.append("allow at most ").append(descriptors).append(" open files (ulimit -n), ");
-            if (byHand > fit) todo.append("lower --global-downstream-max-connections to ").append(descriptors * 3 / 8).append(", ");
+            todo.append(connections(byHand, fit, descriptors * 3 / 8, ", "));
         }
-        return todo.append("or give it more memory").toString();
+        todo.append("or give it more memory");
+        if (!mayFit) return todo.toString();
+        long places = fit(heap, buffers).places(agents);
+        // (A relay that has agents works out how many of them there may be, too.)
+        String limit = agents && byHand > 0 ? "leave out --global-downstream-max-connections" : connections(byHand, places, places, "");
+        return "start it with --fit-memory-limit" + (limit.isEmpty() ? "" : " and " + limit) + ", or " + todo;
+    }
+
+    /** What to do about a limit on clients' connections that was set by hand, of which {@code fit} do; nothing if it is no larger. */
+    private static String connections(int byHand, long fit, long to, String then) {
+        if (byHand == 0) return "leave out --global-downstream-max-connections 0" + then;
+        return byHand > fit ? "lower --global-downstream-max-connections to " + to + then : "";
     }
 
     /**
-     * What a client's connection and one to a server hold at most, with all of their buffers full: measured with bodies both
-     * ways that went fast at first and then not at all. A little more, as the kernel keeps to a limit only roughly.
+     * What two connections hold at most with all of their buffers full: a client's and one to a server, or two to servers, as
+     * one client's requests may have several of those. Measured with bodies both ways that went fast at first and then not
+     * at all. A little more, as the kernel keeps to a limit only roughly.
      */
-    private static long pair(long receive, long send, SocketBuffers own) {
-        long sum = size(own.clientReceive(), receive) + size(own.clientSend(), send) + size(own.upstreamReceive(), receive)
-                + size(own.upstreamSend(), send);
-        return Math.max(1, sum + sum / 16);
+    private long pair(long receive, long send, SocketBuffers own) {
+        long client = size(own.clientReceive(), receiveCeiling, 2304, receive) + size(own.clientSend(), sendCeiling, 4608, send);
+        long server = size(own.upstreamReceive(), receiveCeiling, 2304, receive) + size(own.upstreamSend(), sendCeiling, 4608, send);
+        long two = Math.max(client, server) + server;
+        return two + two / 16;
     }
 
-    /** A buffer's size: twice what was asked for, as the kernel doubles that for its bookkeeping, or what the kernel makes it. */
-    private static long size(int own, long kernels) {
-        return own > 0 ? 2L * own : kernels;
+    /** {@return the sizes in KB that the kernel gives sockets with {@code own}, in order} */
+    java.util.SortedSet<Long> sizes(SocketBuffers own) {
+        return new java.util.TreeSet<>(java.util.List.of(size(own.clientReceive(), receiveCeiling, 2304, receive) >> 10,
+                size(own.clientSend(), sendCeiling, 4608, send) >> 10, size(own.upstreamReceive(), receiveCeiling, 2304, receive) >> 10,
+                size(own.upstreamSend(), sendCeiling, 4608, send) >> 10).stream().distinct().toList());
+    }
+
+    /**
+     * A buffer's size: what was asked for, or {@code ceiling} if that is less, doubled by the kernel for its bookkeeping, and
+     * no less than {@code least}; or what the kernel makes it.
+     */
+    private static long size(int own, long ceiling, int least, long kernels) {
+        return own > 0 ? Math.max(least, 2 * Math.min(own, ceiling)) : kernels;
     }
 
     /** The limit on descriptors that leaves {@code pairs} connections of clients and to servers beside what the proxy keeps. */
