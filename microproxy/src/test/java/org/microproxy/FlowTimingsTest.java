@@ -42,8 +42,9 @@ class FlowTimingsTest {
 
         @Override
         public void responseCompleted(FlowContext ctx, HttpResponse response) {
-            timings.add(ctx.timings());
+            // (The timings last: they are what await waits for.)
             requests.add(pending.removeFirst());
+            timings.add(ctx.timings());
         }
 
         FlowTimings await(int n) throws InterruptedException {
