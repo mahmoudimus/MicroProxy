@@ -571,6 +571,35 @@ class InvertingProxyTest {
         }
     }
 
+    /**
+     * An agent that has ended its connection has nothing of what is written to it after that, though its socket takes it: a
+     * client whose close waits for its selector has only ended its output until then. The rest of the request fits in the
+     * socket's buffers, so no write fails.
+     */
+    @Test
+    void aFetchEndedBeforeTheRestOfTheRequestFailsIt() throws Exception {
+        start();
+        Agent agent = new Agent(H1, "t0ken");
+        CompletableFuture<HttpResponse<String>> poll = connected(agent);
+        int port = RelayProbe.invertingProxyAddress(relay).getPort();
+        try (Socket user = new Socket(TestSupport.LOOPBACK, relay.getListenAddress().getPort());
+                Socket plain = new Socket(TestSupport.LOOPBACK, port);
+                Socket fetch = SslContexts.trusting(tls.getCertificate()).getSocketFactory().createSocket(plain, "localhost", port, false)) {
+            user.setSoTimeout(30_000);
+            TestSupport.write(user.getOutputStream(), "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\n");
+            String id = ids(poll.get(30, TimeUnit.SECONDS)).getFirst();
+            TestSupport.write(fetch.getOutputStream(), "GET /agent/request HTTP/1.1\r\nHost: localhost\r\nX-Inverting-Proxy-Backend-ID: "
+                    + BACKEND + "\r\nAuthorization: Bearer t0ken\r\nX-Inverting-Proxy-Request-ID: " + id + "\r\n\r\n");
+            assertTrue(TestSupport.readUntil(fetch.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
+            TestSupport.readUntil(fetch.getInputStream(), "\r\n\r\n");
+            plain.shutdownOutput();
+            TestSupport.write(user.getOutputStream(), "0123456789");
+            String answer = TestSupport.readUntil(user.getInputStream(), "\r\n\r\n");
+            assertTrue(answer.startsWith("HTTP/1.1 502"), answer);
+            assertEquals(404, agent.answer(id, OK));
+        }
+    }
+
     /** An answer cut short is no whole response: the user's connection ends without its last chunk. */
     @ParameterizedTest
     @EnumSource(HttpClient.Version.class)

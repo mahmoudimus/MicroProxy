@@ -237,6 +237,51 @@ final class ClientWatch {
         }
     }
 
+    /**
+     * Whether the client has ended its connection by now, for the thread that has the reader and no wait in progress: nobody
+     * has read the socket for a while, so nobody has seen its end. Reads for a millisecond at most; what the client has sent
+     * stays buffered, in order.
+     *
+     * @return how it left; null if it has not, or if that cannot be told
+     */
+    IOException leftByNow() {
+        lock.lock();
+        try {
+            if (left != null) return byProxy ? null : left;
+            if (!watchable || reading || closing) return null;
+            try {
+                readTimeout = socket.getSoTimeout();
+            } catch (SocketException e) {
+                return null; // closed by the proxy
+            }
+            reading = true;
+        } finally {
+            lock.unlock();
+        }
+        IOException end = null;
+        boolean proxys = false;
+        try {
+            if (in.buffered() < Http1ClientChannel.MAX_KEPT_WHILE_WAITING) {
+                socket.setSoTimeout(1);
+                if (records != null) records.until(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1));
+                int n = in.watch(Http1ClientChannel.MAX_KEPT_WHILE_WAITING);
+                if (n < 0 && !closing && (!halfCloses || Tls.endedByProxy(socket))) {
+                    proxys = ended() == EndedBy.Side.PROXY;
+                    end = new EOFException("client disconnected before it had its response");
+                }
+            }
+        } catch (IOException e) {
+            if (!closing) {
+                proxys = ended() == EndedBy.Side.PROXY;
+                end = e;
+            }
+        } finally {
+            Runnable here = giveBack(end, proxys);
+            if (here != null) here.run();
+        }
+        return proxys ? null : end;
+    }
+
     /** Whether the watching thread has the reader: nobody else may touch it. */
     boolean reading() {
         return reading;
