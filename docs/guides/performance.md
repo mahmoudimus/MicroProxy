@@ -78,7 +78,7 @@ marked `// @value-candidate`, such as `HttpVersion`, `HttpResponseStatus`, `Host
 
 <!-- x-release-please-start-version -->
 ```bash
-MICROPROXY_VERSION=0.12.1-SNAPSHOT
+MICROPROXY_VERSION=0.13.0
 # JAVA_HOME = a JDK 28 early-access build (https://jdk.java.net/28/)
 mvn -Pvalhalla -pl zstd-decoder,microproxy verify   # all tests, with value classes
 java --enable-preview \
