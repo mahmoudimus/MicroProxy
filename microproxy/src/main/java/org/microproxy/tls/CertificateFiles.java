@@ -84,24 +84,28 @@ public final class CertificateFiles implements SslContextSource {
 
     /** What tells one version of a file from another; null for a file that is not there. */
     private record Stamp(FileTime modified, long size, Object fileKey, boolean readable, Object changed, String content) {
-        static Stamp of(Path file) {
+        /** @param now as of when {@code file} is {@link #young} or not: one moment for stamps that are compared for a change meanwhile */
+        static Stamp of(Path file, long now) {
             try {
                 BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class);
                 return new Stamp(a.lastModifiedTime(), a.size(), a.fileKey(), Files.isReadable(file), ctime(file),
-                        young(a) ? digest(file) : null);
+                        young(a, now) ? digest(file) : null);
             } catch (IOException e) {
                 return null;
             }
         }
     }
 
+    /** For how long a file is {@link #young}. */
+    static final long YOUNG_MILLIS = 2_500;
+
     /**
      * Whether a file changed so lately that another change may leave its times and size as they
      * are: file systems count time in ticks, some of two seconds.
      */
-    private static boolean young(BasicFileAttributes a) {
+    private static boolean young(BasicFileAttributes a, long now) {
         return a.isRegularFile() && a.size() <= MAX_BYTES
-                && System.currentTimeMillis() - a.lastModifiedTime().toMillis() < 2_500;
+                && now - a.lastModifiedTime().toMillis() < YOUNG_MILLIS;
     }
 
     private static String digest(Path file) {
@@ -310,13 +314,13 @@ public final class CertificateFiles implements SslContextSource {
         return names;
     }
 
-    private List<Stamp> stamps() {
+    private List<Stamp> stamps(long now) {
         List<Stamp> stamps = new ArrayList<>();
         for (Source s : sources) {
-            stamps.add(Stamp.of(s.certificate()));
-            if (s.key() != null) stamps.add(Stamp.of(s.key()));
+            stamps.add(Stamp.of(s.certificate(), now));
+            if (s.key() != null) stamps.add(Stamp.of(s.key(), now));
         }
-        if (clientCa != null) stamps.add(Stamp.of(clientCa));
+        if (clientCa != null) stamps.add(Stamp.of(clientCa, now));
         return stamps;
     }
 
@@ -442,7 +446,9 @@ public final class CertificateFiles implements SslContextSource {
         List<X509Certificate> cas = null;
         List<String> problems = new ArrayList<>();
         for (int tried = 1; ; tried++) {
-            List<Stamp> stamps = stamps();
+            // (One that is no longer young by the second look has not changed by that.)
+            long now = System.currentTimeMillis();
+            List<Stamp> stamps = stamps(now);
             certificates = null;
             cas = null;
             problems.clear();
@@ -457,7 +463,7 @@ public final class CertificateFiles implements SslContextSource {
                 problems.add(e.getMessage());
             }
             read = stamps;
-            if (stamps().equals(stamps)) break;
+            if (stamps(now).equals(stamps)) break;
             if (tried == TRIES) {
                 problems = List.of("the files changed while they were read");
                 certificates = null;
@@ -581,7 +587,7 @@ public final class CertificateFiles implements SslContextSource {
             try {
                 lastCheck = System.nanoTime();
                 // (What stopped the last try may be over without a change of the files.)
-                if (failure != null || !stamps().equals(read)) attempt(false);
+                if (failure != null || !stamps(System.currentTimeMillis()).equals(read)) attempt(false);
             } finally {
                 lock.unlock();
             }

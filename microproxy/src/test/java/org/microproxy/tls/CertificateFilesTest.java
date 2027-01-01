@@ -200,6 +200,34 @@ class CertificateFilesTest {
         }
     }
 
+    /** That files grow older while they are read is no change of theirs, though each try finds another that is no longer young. */
+    @Test
+    void filesThatOnlyGrowOlderHaveNotChanged() throws Exception {
+        KeyPair key = key();
+        write("key", pem("PRIVATE KEY", key.getPrivate().getEncoded()));
+        CertificateFiles.Builder all = CertificateFiles.builder();
+        long[] old = new long[3];
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < old.length; i++) {
+            Path file = write(i + ".pem", pem("CERTIFICATE", CA.issue(key.getPublic(), List.of(i + ".test")).getEncoded()));
+            old[i] = now + 400 * (i + 1);
+            Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(old[i] - CertificateFiles.YOUNG_MILLIS));
+            all.pem(file, dir.resolve("key"));
+        }
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        CertificateFiles.whileReading = () -> {
+            int i = reads.getAndIncrement() / old.length; // (the how manieth try)
+            while (i < old.length && System.currentTimeMillis() < old[i]) Thread.onSpinWait();
+        };
+        try {
+            CertificateFiles files = all.build();
+            assertEquals(old.length, reads.get(), "read once");
+            assertEquals(old.length, leaves(files).size());
+        } finally {
+            CertificateFiles.whileReading = null;
+        }
+    }
+
     private static List<X509Certificate> leaves(CertificateFiles files) {
         return files.certificates().stream().map(c -> c.keyMaterial().chain().getFirst()).toList();
     }
