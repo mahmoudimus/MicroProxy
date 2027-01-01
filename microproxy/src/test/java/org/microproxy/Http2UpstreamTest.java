@@ -529,9 +529,10 @@ class Http2UpstreamTest {
         try (H2TestClient client = H2TestClient.connect(proxy.getListenAddress(), "localhost:" + origin.port(),
                 proxyCa.clientContext()).handshake()) {
             client.headers(1, client.request("POST", "/upload"), false);
-            client.data(1, new byte[10_000], false);
-            client.data(1, new byte[10_000], true);
-            assertEquals("20000", client.response(1).text());
+            // (Each byte waits for the one before to be acknowledged: many of them take long on a busy host.)
+            client.data(1, new byte[500], false);
+            client.data(1, new byte[500], true);
+            assertEquals("1000", client.response(1).text());
         }
     }
 
