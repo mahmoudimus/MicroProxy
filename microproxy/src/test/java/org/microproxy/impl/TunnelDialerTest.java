@@ -99,7 +99,7 @@ class TunnelDialerTest {
         ServerSocket relay = TestSupport.onFreePorts(() -> {
             ServerSocket s = new ServerSocket(0, 1, all[all.length - 1]);
             closeAfter.add(s);
-            for (int i = 0; i < all.length - 1; i++) TestSupport.hold(all[i], s.getLocalPort(), closeAfter);
+            for (int i = 0; i < all.length - 1; i++) TestSupport.reserve(all[i], s.getLocalPort(), closeAfter);
             return s;
         });
         String url = "http://localhost:" + relay.getLocalPort();

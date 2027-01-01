@@ -126,6 +126,28 @@ class TestSupportTest {
         }
     }
 
+    /** A refusing port refuses at each address of localhost, and is nobody else's at any until it is closed. */
+    @Test
+    void aRefusingPortRefusesAtEveryLoopbackAddress() throws Exception {
+        List<java.net.InetAddress> all = new ArrayList<>(List.of(java.net.InetAddress.getAllByName("localhost")));
+        all.add(TestSupport.LOOPBACK);
+        if (TestSupport.isLocal(java.net.InetAddress.getByName("::1"))) all.add(java.net.InetAddress.getByName("::1"));
+        int port;
+        try (Socket refusing = TestSupport.refusingPort()) {
+            port = refusing.getLocalPort();
+            for (java.net.InetAddress a : all) {
+                assertThrows(ConnectException.class, () -> new Socket(a, port).close(), a.toString());
+                if (refusing.isBound()) assertThrows(java.net.BindException.class, () -> new java.net.ServerSocket(port, 1, a).close(), a.toString());
+            }
+        }
+        List<AutoCloseable> closing = new ArrayList<>();
+        try {
+            for (java.net.InetAddress a : new java.util.LinkedHashSet<>(all)) TestSupport.reserve(a, port, closing);
+        } finally {
+            for (AutoCloseable c : closing) c.close();
+        }
+    }
+
     /** Only a taken port is tried again, and an address the host lacks needs no holding. */
     @Test
     void whatElseFailsIsNotTriedAgain() throws Exception {

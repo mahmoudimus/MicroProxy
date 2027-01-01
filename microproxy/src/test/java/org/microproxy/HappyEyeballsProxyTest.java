@@ -108,6 +108,15 @@ class HappyEyeballsProxyTest {
         return atV4Only(() -> closing(rawServer()), TestSupport.RawServer::port);
     }
 
+    /** As {@link #server}, for a request that is to fail: it is refused at {@code ::1} at once. */
+    private TestSupport.RawServer serverRefusedAtV6() throws Exception {
+        return TestSupport.onFreePorts(() -> {
+            TestSupport.RawServer server = closing(rawServer());
+            TestSupport.hold(InetAddress.getByName(V6), server.port(), closing);
+            return server;
+        });
+    }
+
     private TestSupport.RawServer rawServer() {
         return TestSupport.rawServer(s -> {
             connections.incrementAndGet();
@@ -119,7 +128,7 @@ class HappyEyeballsProxyTest {
     private <T> T atV4Only(TestSupport.Starter<T> server, java.util.function.ToIntFunction<T> port) throws Exception {
         return TestSupport.onFreePorts(() -> {
             T started = server.start();
-            TestSupport.hold(InetAddress.getByName(V6), port.applyAsInt(started), closing);
+            TestSupport.reserve(InetAddress.getByName(V6), port.applyAsInt(started), closing);
             return started;
         });
     }
@@ -131,11 +140,6 @@ class HappyEyeballsProxyTest {
             closing.add(() -> origin.stop(0));
             return origin;
         }, origin -> origin.getAddress().getPort()).getAddress().getPort();
-    }
-
-    /** A port that refuses connections at both addresses. */
-    private Socket refusingPort() throws Exception {
-        return atV4Only(() -> closing(TestSupport.refusingPort()), Socket::getLocalPort);
     }
 
     /** A server at {@code 127.0.0.1}, at whose port of {@code ::1} connections hang. */
@@ -269,8 +273,11 @@ class HappyEyeballsProxyTest {
                 }
             }
             case CHAINED, CHAINED_CONNECT -> {
-                HttpProxyServer next = TestBootstrap.bootstrap().withPort(0).start();
-                closing.add(next::abort);
+                HttpProxyServer next = atV4Only(() -> {
+                    HttpProxyServer started = TestBootstrap.bootstrap().withPort(0).start();
+                    closing.add(started::abort);
+                    return started;
+                }, started -> started.getListenAddress().getPort());
                 proxy = bootstrap().withChainProxyManager(ChainTestSupport.always(ChainTestSupport.http(
                         InetSocketAddress.createUnresolved("two.test", next.getListenAddress().getPort())))).start();
                 String target = "127.0.0.1:" + server().port();
@@ -296,7 +303,7 @@ class HappyEyeballsProxyTest {
         InetAddress last = all[all.length - 1];
         ServerSocket server = TestSupport.onFreePorts(() -> {
             ServerSocket s = closing(new ServerSocket(0, 50, last));
-            for (int i = 0; i < all.length - 1; i++) TestSupport.hold(all[i], s.getLocalPort(), closing);
+            for (int i = 0; i < all.length - 1; i++) TestSupport.reserve(all[i], s.getLocalPort(), closing);
             return s;
         });
         serve(server);
@@ -357,7 +364,7 @@ class HappyEyeballsProxyTest {
     /** With no address that connects, nothing is asked: the failure is the proxy's at once, and it is one. */
     @Test
     void aChainedProxyWithoutALiveAddressIsHeldToItAtOnce() throws Exception {
-        try (Socket none = refusingPort()) {
+        try (Socket none = TestSupport.refusingPort()) {
             ChainedProxy next = ChainTestSupport.http(InetSocketAddress.createUnresolved("two.test", none.getLocalPort()));
             proxy = ejecting(next).start();
             String outliers = "cluster.two_test_" + none.getLocalPort() + ".outlier_detection.";
@@ -408,7 +415,7 @@ class HappyEyeballsProxyTest {
     /** An address is what the filter wants: the name's others are not tried in its place. */
     @Test
     void anAddressThatAFilterChoseIsTheOnlyOne() throws Exception {
-        int port = server().port();
+        int port = serverRefusedAtV6().port();
         List<String> asked = new CopyOnWriteArrayList<>();
         proxy = choosing(asked).start();
         String url = "http://two.test:" + port + "/";
@@ -463,7 +470,7 @@ class HappyEyeballsProxyTest {
     void aRetryHasTheAddressesOfTheNewChoice(boolean resolveFirst) throws Exception {
         int port = server().port();
         List<String> asked = new CopyOnWriteArrayList<>();
-        try (Socket none = refusingPort()) {
+        try (Socket none = TestSupport.refusingPort()) {
             proxy = choosing(asked).onAllProtocols(p -> p.resolveBeforeProxyToServerRequest(resolveFirst))
                     .withRetryPolicy(RetryPolicy.builder().retryOn(RetryPolicy.RetryOn.CONNECT_FAILURE).backoff(RetryBackoff.none()).build()).start();
             String dead = "two.test:" + none.getLocalPort();
@@ -503,7 +510,7 @@ class HappyEyeballsProxyTest {
     /** What the policy allows for the name in the URL is not allowed for the name that the filter chose instead. */
     @Test
     void theAddressesOfAChosenNameAreJudgedAsThatNames() throws Exception {
-        int port = server().port();
+        int port = serverRefusedAtV6().port();
         proxy = choosing(new CopyOnWriteArrayList<>()).withDestinationPolicy(DestinationPolicy.builder()
                 .allow("::1/128").allowHost("own.test").build()).start();
         names.all.put("own.test", List.of(V4));
@@ -566,7 +573,7 @@ class HappyEyeballsProxyTest {
     @Test
     void addressesThatAllFailAreOneFailure() throws Exception {
         proxy = watched().withCircuitBreakers(CircuitBreakers.of(new CircuitBreakers.Thresholds(1, 1, 1, 3))).start();
-        try (Socket refusing = refusingPort()) {
+        try (Socket refusing = TestSupport.refusingPort()) {
             int port = refusing.getLocalPort();
             assertEquals(502, status("http://two.test:" + port + "/"));
             assertEquals(502, status("http://two.test:" + port + "/"), "its breaker slot was given back");
@@ -592,7 +599,7 @@ class HappyEyeballsProxyTest {
 
     @Test
     void anAddressThePolicyRefusesIsNotTriedAfterAnother() throws Exception {
-        int port = server().port();
+        int port = serverRefusedAtV6().port();
         proxy = judging("::1/128").start();
         assertEquals(502, status("http://two.test:" + port + "/"));
         assertEquals(502, RawProxyClient.connect(client(), "two.test:" + port).status());
@@ -624,9 +631,9 @@ class HappyEyeballsProxyTest {
     @ParameterizedTest
     @EnumSource(value = Way.class, names = {"HTTP", "CONNECT", "HTTP2_CLIENT", "SOCKS", "HTTPS_URL"})
     void aRefusedAddressIsNeverReachedNorGivenAway(Way way) throws Exception {
-        int live = server().port();
+        int live = serverRefusedAtV6().port();
         proxy = judging("::1/128").withManInTheMiddle(mitm()).withHttp2Cleartext(true).withSocksDetection(true).start();
-        try (Socket none = refusingPort()) {
+        try (Socket none = TestSupport.refusingPort()) {
             assertEquals(answer(way, none.getLocalPort()), answer(way, live));
         }
         assertEquals(0, connections.get());
@@ -661,7 +668,7 @@ class HappyEyeballsProxyTest {
     /** DNS rebinding: the name's answer changes with every lookup. What is connected to is what was judged. */
     @Test
     void anAnswerThatChangesWithEveryLookupReachesNothingRefused() throws Exception {
-        int port = server().port();
+        int port = serverRefusedAtV6().port();
         AtomicInteger lookups = new AtomicInteger();
         List<List<String>> answers = List.of(List.of(V6), List.of(V4), List.of(V6, V4), List.of(V4, V6), List.of(V6, V4, V6, "0.0.0.0"));
         proxy = judging("::1/128").withServerResolver(new HostResolver() {
@@ -703,7 +710,9 @@ class HappyEyeballsProxyTest {
         InetAddress internal = DestinationAllowanceProxyTest.findPrivateAddress();
         assumeTrue(internal != null, "no internal address on this host");
         ServerSocket server = TestSupport.onFreePorts(() -> {
-            ServerSocket s = closing(new ServerSocket(0, 50, internal));
+            // (Nor does the proxy get its port: it would take the server for itself.)
+            ServerSocket s = closing(TestSupport.atLocalAddress(internal, closing::add,
+                    at -> new ServerSocket(at.getPort(), 50, at.getAddress())));
             blackHole(V6, s.getLocalPort());
             return s;
         });

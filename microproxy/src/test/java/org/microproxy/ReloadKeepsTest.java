@@ -443,11 +443,14 @@ class ReloadKeepsTest {
     /** The shared HTTP/2 connection to a denied server ends; the one to another goes on. */
     @Test
     void aSharedHttp2ConnectionToADeniedServerIsClosed() throws Exception {
-        H2TestOrigin.Options options = new H2TestOrigin.Options();
-        options.bindAddress = InetAddress.getByName(SECOND);
-        H2TestOrigin server = new H2TestOrigin(CA.serverContext("second.test"), options, s -> {
-            s.respond(200, false, "content-length", "2");
-            s.data("ok".getBytes(StandardCharsets.US_ASCII), true);
+        H2TestOrigin server = TestSupport.atLocalAddress(InetAddress.getByName(SECOND), closing::add, at -> {
+            H2TestOrigin.Options options = new H2TestOrigin.Options();
+            options.bindAddress = at.getAddress();
+            options.port = at.getPort();
+            return new H2TestOrigin(CA.serverContext("second.test"), options, s -> {
+                s.respond(200, false, "content-length", "2");
+                s.data("ok".getBytes(StandardCharsets.US_ASCII), true);
+            });
         });
         closing.add(server);
         start(bootstrap().withManInTheMiddle(new CertificateAuthorityMitmManager(CA, CA.clientContext())).withHttp2Upstream(true)

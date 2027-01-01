@@ -139,7 +139,16 @@ class CredentialBindingReuseTest {
 
     @Test
     void notAStreamOnAnHttp3Connection() throws Exception {
-        H3TestOrigin h3 = alone(() -> new H3TestOrigin(ORIGIN_CA, new InetSocketAddress(TestSupport.LOOPBACK, 0)), H3TestOrigin::port);
+        H3TestOrigin h3 = TestSupport.onFreePorts(() -> {
+            H3TestOrigin started = new H3TestOrigin(ORIGIN_CA, new InetSocketAddress(TestSupport.LOOPBACK, 0));
+            closing.add(started);
+            InetAddress other = InetAddress.getByName("::1");
+            TestSupport.reserveUdp(other, started.port(), closing);
+            // (Without an answer over HTTP/3 the proxy connects over TCP.)
+            TestSupport.hold(other, started.port(), closing);
+            TestSupport.hold(TestSupport.LOOPBACK, started.port(), closing);
+            return started;
+        });
         proxy = bootstrap().withManInTheMiddle(mitm()).withHttp3Upstream(true)
                 // (A handshake that a slow machine does not finish in time is tried again at once.)
                 .withHttp3Options(Http3Options.builder().upstreamHandshakeTimeout(Duration.ofSeconds(3))

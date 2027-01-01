@@ -197,7 +197,7 @@ class ReloadEndsTest {
             try {
                 second = socket(tls, SECOND, first.getLocalPort());
                 // (A name has this address too, where nobody answers.)
-                TestSupport.hold(InetAddress.getByName("127.0.0.3"), first.getLocalPort(), closing);
+                TestSupport.reserve(InetAddress.getByName("127.0.0.3"), first.getLocalPort(), closing);
                 break;
             } catch (java.net.BindException e) {
                 // (Another process has it there.)
