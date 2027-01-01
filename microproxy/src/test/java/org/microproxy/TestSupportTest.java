@@ -101,6 +101,84 @@ class TestSupportTest {
         }
     }
 
+    /** A port that another process has at the other address is not kept: the test gets one that is free at both. */
+    @Test
+    void aPortTakenAtTheOtherAddressIsGivenUp() throws Exception {
+        List<AutoCloseable> closing = new ArrayList<>();
+        java.net.InetAddress other = java.net.InetAddress.getByName("::1");
+        org.junit.jupiter.api.Assumptions.assumeTrue(TestSupport.isLocal(other), "no IPv6 loopback");
+        List<Integer> given = new ArrayList<>();
+        try {
+            java.net.ServerSocket server = TestSupport.onFreePorts(() -> {
+                java.net.ServerSocket s = new java.net.ServerSocket(0, 1, TestSupport.LOOPBACK);
+                closing.add(s);
+                // (Another process was there first, twice.)
+                if (given.size() < 2) closing.add(new java.net.ServerSocket(s.getLocalPort(), 1, other));
+                given.add(s.getLocalPort());
+                TestSupport.hold(other, s.getLocalPort(), closing);
+                return s;
+            });
+            assertTrue(given.size() >= 3, given.toString());
+            assertEquals(given.getLast(), server.getLocalPort());
+            assertThrows(java.net.ConnectException.class, () -> new java.net.Socket(other, server.getLocalPort()).close());
+        } finally {
+            for (AutoCloseable c : closing) c.close();
+        }
+    }
+
+    /** A refusing port refuses at each address of localhost, and is nobody else's at any until it is closed. */
+    @Test
+    void aRefusingPortRefusesAtEveryLoopbackAddress() throws Exception {
+        List<java.net.InetAddress> all = new ArrayList<>(List.of(java.net.InetAddress.getAllByName("localhost")));
+        all.add(TestSupport.LOOPBACK);
+        if (TestSupport.isLocal(java.net.InetAddress.getByName("::1"))) all.add(java.net.InetAddress.getByName("::1"));
+        int port;
+        try (Socket refusing = TestSupport.refusingPort()) {
+            port = refusing.getLocalPort();
+            for (java.net.InetAddress a : all) {
+                assertThrows(ConnectException.class, () -> new Socket(a, port).close(), a.toString());
+                if (refusing.isBound()) assertThrows(java.net.BindException.class, () -> new java.net.ServerSocket(port, 1, a).close(), a.toString());
+            }
+        }
+        List<AutoCloseable> closing = new ArrayList<>();
+        try {
+            for (java.net.InetAddress a : new java.util.LinkedHashSet<>(all)) TestSupport.reserve(a, port, closing);
+        } finally {
+            for (AutoCloseable c : closing) c.close();
+        }
+    }
+
+    /** Nobody gets a reserved port until it is to refuse connections, whatever the system does for a port that is held. */
+    @Test
+    void aReservedPortIsKeptUntilItIsToRefuse() throws Exception {
+        List<AutoCloseable> closing = new ArrayList<>();
+        try {
+            Socket reserved = TestSupport.reservedPort(closing);
+            int port = reserved.getLocalPort();
+            assertThrows(java.net.BindException.class, () -> new java.net.ServerSocket(port, 1, TestSupport.LOOPBACK).close());
+            TestSupport.refuse(reserved);
+            assertThrows(ConnectException.class, () -> new Socket(TestSupport.LOOPBACK, port).close());
+            assertEquals(List.of(reserved), closing);
+        } finally {
+            for (AutoCloseable c : closing) c.close();
+        }
+    }
+
+    /** Only a taken port is tried again, and an address the host lacks needs no holding. */
+    @Test
+    void whatElseFailsIsNotTriedAgain() throws Exception {
+        List<Integer> tries = new ArrayList<>();
+        java.io.IOException fault = new java.io.IOException("a fault of its own");
+        assertSame(fault, assertThrows(java.io.IOException.class, () -> TestSupport.onFreePorts(() -> {
+            tries.add(1);
+            throw fault;
+        })));
+        assertEquals(1, tries.size());
+        List<AutoCloseable> closing = new ArrayList<>();
+        TestSupport.hold(java.net.InetAddress.getByName("192.0.2.1"), 1, closing);
+        assertEquals(List.of(), closing);
+    }
+
     /** A server that does not start leaves no port held, and only an address the host lacks is a BindException. */
     @Test
     void aServerThatDoesNotStartAtAnotherLocalAddressHoldsNothing() throws Exception {
@@ -126,5 +204,19 @@ class TestSupportTest {
         assertThrows(java.net.BindException.class, () -> TestSupport.atLocalAddress(
                 java.net.InetAddress.getByName("192.0.2.1"), closing::add, at -> tried));
         assertEquals(List.of(), closing);
+    }
+
+    /** A request is read with its body, however it is framed: what follows on the connection is the next one. */
+    @Test
+    void aRequestIsReadWithItsBody() throws Exception {
+        String chunked = "POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+        String counted = "PUT /b HTTP/1.1\r\ncontent-length: 4\r\n\r\n";
+        String none = "GET /c HTTP/1.1\r\n\r\n";
+        java.io.InputStream in = new java.io.ByteArrayInputStream((chunked + "0\r\n\r\n" + chunked + "3;x=y\r\nabc\r\nA\r\n0123\r\n\r\n89\r\n0\r\nT: 1\r\n\r\n"
+                + counted + "\r\n\r\n" + none + chunked + "5\r\nab").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+        for (String head : List.of(chunked, chunked, counted, none, chunked, "")) assertEquals(head, TestSupport.readRequest(in));
+        java.io.InputStream body = new java.io.ByteArrayInputStream("3\r\nabc\r\n2\r\nde\r\n0\r\n\r\nGET".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+        assertEquals("abcde", new String(TestSupport.readBody(body, chunked), java.nio.charset.StandardCharsets.ISO_8859_1));
+        assertEquals("GET", new String(body.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1));
     }
 }

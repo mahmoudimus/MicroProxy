@@ -3,7 +3,6 @@ package org.microproxy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.mahmoudimus.http3.HeaderField;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -35,6 +34,7 @@ import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
+import org.microproxy.impl.Http3Probe;
 import org.microproxy.impl.IdleLookProbe;
 import org.microproxy.stats.StatsRegistry;
 import org.microproxy.tls.CertificateAuthority;
@@ -63,15 +63,17 @@ class ResendTest {
         proxyCa = CertificateAuthority.generate("Resend Proxy CA");
     }
 
-    /** (No test waits for a connection to have been idle.) */
+    /** (No test waits for a connection to have been idle, and no request without a body is taken to have one.) */
     @BeforeAll
-    static void lookAlways() {
+    static void lookAlwaysAndAwaitEnds() {
         IdleLookProbe.always(true);
+        Http3Probe.awaitEnds(true);
     }
 
     @AfterAll
-    static void lookAsByDefault() {
+    static void asByDefault() {
         IdleLookProbe.always(false);
+        Http3Probe.awaitEnds(false);
     }
 
     @AfterEach
@@ -132,15 +134,13 @@ class ResendTest {
                     if (!head.endsWith("\r\n\r\n")) return;
                     String[] line = head.split(" ", 3);
                     String path = line[1].replaceFirst("^http://[^/]*", "");
-                    int length = head.lines().filter(l -> l.toLowerCase().startsWith("content-length:"))
-                            .mapToInt(l -> Integer.parseInt(l.substring(15).strip())).findFirst().orElse(0);
                     boolean fails = List.of("/drop", "/hint", "/continue", "/crash", "/choke", "/twice").contains(path)
                             && (done.add(path) || path.equals("/twice") && done.add("/twice again"));
                     if (head.toLowerCase().contains("expect: 100-continue")) {
                         TestSupport.write(out, "HTTP/1.1 100 Continue\r\n\r\n");
                     }
                     boolean choke = fails && path.equals("/choke");
-                    String body = choke ? "" : new String(in.readNBytes(length), StandardCharsets.UTF_8);
+                    String body = choke ? "" : new String(TestSupport.readBody(in, head), StandardCharsets.UTF_8);
                     received.add((connection + " " + line[0] + " " + path + " " + body).strip());
                     if (fails) {
                         if (choke || path.equals("/crash")) s.setSoLinger(true, 0);
@@ -285,8 +285,9 @@ class ResendTest {
             H3TestClient h3 = H3TestClient.connect(new InetSocketAddress(TestSupport.LOOPBACK,
                     proxy.getListenAddress().getPort()), "localhost", listener.getCertificate());
             closeables.add(h3);
-            client = (method, path, body) -> h3.request(method, path, body == null ? List.of()
-                            : List.of(new HeaderField("content-length", Integer.toString(body.length()))),
+            // (Without a content-length: the server would have the whole body, and could answer, before the proxy has seen the
+            // stream's end, and then the proxy does not keep the connection to the server.)
+            client = (method, path, body) -> h3.request(method, path, List.of(),
                     body == null ? null : body.getBytes(StandardCharsets.UTF_8), List.of()).status();
         } else {
             if (way == Way.CHAINED) {

@@ -65,6 +65,11 @@ public final class Http2OriginsProbe {
         return ((DefaultHttpProxyServer) proxy).http2Origins.waiting();
     }
 
+    /** How many requests wait for a place among the shared pool's connections. */
+    public static int waitingForAPlace(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).pool.waiting();
+    }
+
     /** How many requests in progress count against the circuit breakers of {@code hostAndPort}, reached directly. */
     public static int directRequests(HttpProxyServer proxy, String hostAndPort) {
         return ((DefaultHttpProxyServer) proxy).circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.REQUESTS, null,

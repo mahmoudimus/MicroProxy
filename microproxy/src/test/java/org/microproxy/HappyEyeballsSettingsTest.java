@@ -60,29 +60,38 @@ class HappyEyeballsSettingsTest {
     /** Off, a resolver is asked for one address, and only that one is tried. */
     @Test
     void offOnlyTheFirstAddressIsTried() throws Exception {
-        TestSupport.RawServer server = TestSupport.rawServer(s ->
-                TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
-        HostResolver resolver = new HostResolver() {
-            @Override
-            public InetSocketAddress resolve(String host, int port) {
-                return new InetSocketAddress("::1", port);
-            }
+        List<AutoCloseable> closing = new java.util.ArrayList<>();
+        try {
+            TestSupport.RawServer server = TestSupport.onFreePorts(() -> {
+                TestSupport.RawServer started = TestSupport.rawServer(s ->
+                        TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+                closing.add(started);
+                TestSupport.hold(java.net.InetAddress.getByName("::1"), started.port(), closing);
+                return started;
+            });
+            HostResolver resolver = new HostResolver() {
+                @Override
+                public InetSocketAddress resolve(String host, int port) {
+                    return new InetSocketAddress("::1", port);
+                }
 
-            @Override
-            public List<InetSocketAddress> resolveAll(String host, int port) throws UnknownHostException {
-                return List.of(resolve(host, port), new InetSocketAddress(TestSupport.LOOPBACK, port));
+                @Override
+                public List<InetSocketAddress> resolveAll(String host, int port) throws UnknownHostException {
+                    return List.of(resolve(host, port), new InetSocketAddress(TestSupport.LOOPBACK, port));
+                }
+            };
+            for (boolean on : new boolean[] {true, false}) {
+                HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withServerResolver(resolver).withHappyEyeballs(on).start();
+                try {
+                    String response = TestSupport.rawExchange(proxy.getListenAddress(), "GET http://two.test:" + server.port()
+                            + "/ HTTP/1.1\r\nHost: two.test\r\nConnection: close\r\n\r\n");
+                    assertTrue(response.startsWith(on ? "HTTP/1.1 200" : "HTTP/1.1 502"), response);
+                } finally {
+                    proxy.abort();
+                }
             }
-        };
-        for (boolean on : new boolean[] {true, false}) {
-            HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withServerResolver(resolver).withHappyEyeballs(on).start();
-            try {
-                String response = TestSupport.rawExchange(proxy.getListenAddress(), "GET http://two.test:" + server.port()
-                        + "/ HTTP/1.1\r\nHost: two.test\r\nConnection: close\r\n\r\n");
-                assertTrue(response.startsWith(on ? "HTTP/1.1 200" : "HTTP/1.1 502"), response);
-            } finally {
-                proxy.abort();
-            }
+        } finally {
+            for (AutoCloseable c : closing) c.close();
         }
-        server.close();
     }
 }

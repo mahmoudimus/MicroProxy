@@ -174,7 +174,8 @@ class UninvitedUpgradeTest {
                     new HeaderField(":authority", "127.0.0.1:" + server.port()), new HeaderField(":path", "/ok")), true)).status());
             eventually("the server's connection to close", () -> closed.get() == 1);
         }
-        assertEquals("", after.toString());
+        // (The end of a stream that came a while after its head has gone on as a last chunk.)
+        assertTrue(List.of("", "0\r\n\r\n").contains(after.toString()), after.toString());
     }
 
     /** What the request names, in full, and nothing else; without {@code Connection: Upgrade} it names nothing. */

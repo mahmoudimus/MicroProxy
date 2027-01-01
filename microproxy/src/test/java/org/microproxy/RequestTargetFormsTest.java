@@ -49,7 +49,7 @@ class RequestTargetFormsTest {
     private TestSupport.RawServer server(List<String> lines, int status) {
         TestSupport.RawServer raw = TestSupport.rawServer(s -> {
             while (true) {
-                String head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+                String head = TestSupport.readRequest(s.getInputStream());
                 if (head.isEmpty()) return;
                 lines.add(head.substring(0, head.indexOf("\r\n")));
                 TestSupport.write(s.getOutputStream(), "HTTP/1.1 " + status + " Scripted\r\nCache-Control: max-age=60\r\n"

@@ -69,7 +69,7 @@ class AbsoluteFormHostTest {
 
     private static void answer(Socket s, List<String> heads) throws IOException {
         while (true) {
-            String head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            String head = TestSupport.readRequest(s.getInputStream());
             if (head.isEmpty()) return;
             heads.add(head);
             TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");

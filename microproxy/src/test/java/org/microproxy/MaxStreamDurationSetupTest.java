@@ -132,7 +132,7 @@ class MaxStreamDurationSetupTest {
 
     /** Answers {@code 200 ok} to every request of a connection. */
     private static void ok(Socket s) throws IOException {
-        while (TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").endsWith("\r\n\r\n")) {
+        while (TestSupport.readRequest(s.getInputStream()).endsWith("\r\n\r\n")) {
             TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         }
     }
@@ -945,7 +945,7 @@ class MaxStreamDurationSetupTest {
         final CountDownLatch answer = new CountDownLatch(1);
         final TestSupport.RawServer server = closing(TestSupport.rawServer(s -> {
             connections.incrementAndGet();
-            TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            TestSupport.readRequest(s.getInputStream());
             reached.countDown();
             answer.await();
             TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");

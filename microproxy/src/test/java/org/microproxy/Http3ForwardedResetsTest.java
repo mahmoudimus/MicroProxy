@@ -105,6 +105,8 @@ class Http3ForwardedResetsTest {
             String head = readUntil(in, "\r\n\r\n");
             if (!head.endsWith("\r\n\r\n")) return;
             Held h = new Held(head.split(" ")[1], s);
+            // (An upload is held without its end, which does not come.)
+            if (!h.path.equals("/upload")) TestSupport.readBody(in, head);
             if (h.path.equals("/now")) h.answer();
             else held.add(h);
         }

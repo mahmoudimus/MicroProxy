@@ -540,7 +540,7 @@ class Http2ForwardedResetsTest {
         // (Long enough for what is to happen before it.)
         Duration limit = Duration.ofSeconds(5);
         int limited = c.send("GET", "/limited", "x-limited", Long.toString(limit.toMillis()));
-        eventually("it is to make a connection", () -> Http2OriginsProbe.claims(proxy) == 1);
+        eventually("it waits for a place", () -> Http2OriginsProbe.waitingForAPlace(proxy) == 1);
         // (Room for a stream meanwhile, which the wait for a place does not see: none is taken at its end.)
         c.cancel(List.of(all.removeLast()));
         FlowRecord record = assertEndedAtTheLimit(c, limited, limit, flows, started, requests);

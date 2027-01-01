@@ -485,6 +485,14 @@ public final class H2StreamClient implements AutoCloseable {
             send(new byte[0], 0, 0, true);
         }
 
+        /**
+         * Ends the stream's output with {@code last}, in one frame. What has sent all of its {@code content-length} may be
+         * answered before an end of its own goes out: then the proxy resets the stream (NO_ERROR), and {@link #end()} fails.
+         */
+        public void end(byte[] last) throws IOException {
+            send(last, 0, last.length, true);
+        }
+
         /** Sends a capsule (RFC 9297 section 3.2) of {@code type} with {@code value} in the stream's DATA. */
         public void sendCapsule(long type, byte[] value) throws IOException {
             byte[] c = H3TestClient.capsule(type, value);

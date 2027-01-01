@@ -109,7 +109,10 @@ class MaxStreamDurationTest {
                 String path = head.split(" ", 3)[1];
                 if (path.endsWith("/upload")) {
                     if (!readBody(in, head)) return;
-                } else if (path.endsWith("/large")) {
+                } else {
+                    TestSupport.readBody(in, head);
+                }
+                if (path.endsWith("/large")) {
                     TestSupport.write(out, "HTTP/1.1 200 OK\r\nContent-Length: " + LARGE + "\r\n\r\n" + "x".repeat(LARGE));
                     continue;
                 } else if (path.endsWith("/stall")) {

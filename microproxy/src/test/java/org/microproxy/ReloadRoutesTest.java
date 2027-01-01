@@ -194,7 +194,8 @@ class ReloadRoutesTest {
             }
         });
         closing.add(server);
-        leaves.set("http://127.0.0.1:" + (meanwhile == Meanwhile.ITS_CONNECTION_FAILS ? TestSupport.refusingPort(closing) : server.port()));
+        Socket gone = TestSupport.reservedPort(closing);
+        leaves.set("http://127.0.0.1:" + (meanwhile == Meanwhile.ITS_CONNECTION_FAILS ? gone.getLocalPort() : server.port()));
         RecordedFlows flows = new RecordedFlows();
         start(x -> {
             x.plusActivityTracker(flows);
@@ -222,6 +223,8 @@ class ReloadRoutesTest {
                 }
             });
         }, "/x web=" + leaves.get(), "/ web=" + leaves.get());
+        // (Not before: the proxy could have been given the port.)
+        TestSupport.refuse(gone);
         // (Its time before it goes again is as long as this takes.)
         if (meanwhile == Meanwhile.BEFORE_ITS_RETRY) org.microproxy.impl.BackoffProbe.sleeper(proxy, nanos -> change.run());
         String got;

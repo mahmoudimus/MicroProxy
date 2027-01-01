@@ -869,30 +869,13 @@ class Http2ChainedProxyTest {
      */
     @Test
     void oneNameResolvedToTwoAddressesIsTwoProxies() throws Exception {
-        GoingAwayProxy goingAway = new GoingAwayProxy();
-        closeables.add(goingAway);
         Received received = new Received();
         HttpProxyServer next = h2cProxy(received);
-        int port = goingAway.address().getPort();
         java.net.InetAddress second = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 2});
         assumeLoopback(second);
         // The second address relays to a working proxy.
-        java.net.ServerSocket relay = new java.net.ServerSocket(port, 50, second);
-        closeables.add(relay);
-        Thread.ofVirtual().start(() -> {
-            try {
-                while (true) {
-                    Socket in = relay.accept();
-                    Socket out = new Socket(next.getListenAddress().getAddress(), next.getListenAddress().getPort());
-                    closeables.add(in);
-                    closeables.add(out);
-                    Thread.ofVirtual().start(() -> pump(in, out));
-                    Thread.ofVirtual().start(() -> pump(out, in));
-                }
-            } catch (IOException closed) {
-                // the test ended
-            }
-        });
+        GoingAwayProxy goingAway = goingAwayBeside(port -> relay(second, port, next.getListenAddress()));
+        int port = goingAway.address().getPort();
         java.net.InetAddress first = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 1});
         HttpProxyServer proxy = microProxy(chained(new InetSocketAddress(first, port), true, false, null, null),
                 chained(new InetSocketAddress(second, port), true, false, null, null));
@@ -911,6 +894,21 @@ class Http2ChainedProxyTest {
         } catch (java.net.BindException e) {
             org.junit.jupiter.api.Assumptions.abort("the loopback interface has no " + address.getHostAddress());
         }
+    }
+
+    /** Takes a port at another address. */
+    private interface PortUse {
+        void take(int port) throws IOException;
+    }
+
+    /** A {@link GoingAwayProxy} at 127.0.0.1 whose port {@code others} takes at other addresses. */
+    private GoingAwayProxy goingAwayBeside(PortUse others) throws Exception {
+        return TestSupport.onFreePorts(() -> {
+            GoingAwayProxy proxy = new GoingAwayProxy();
+            closeables.add(proxy);
+            others.take(proxy.address().getPort());
+            return proxy;
+        });
     }
 
     /** Relays what connects to {@code address}:{@code port} to {@code to}. */
@@ -1189,19 +1187,19 @@ class Http2ChainedProxyTest {
      */
     @Test
     void proxiesAlikeDroppedReplacedAndOfferedAgainKeepKeysOfTheirOwn() throws Exception {
-        GoingAwayProxy goingAwayA = new GoingAwayProxy();
         GoingAwayProxy goingAwayB = new GoingAwayProxy();
-        closeables.add(goingAwayA);
         closeables.add(goingAwayB);
         Received received = new Received();
         HttpProxyServer next = h2cProxy(received);
-        int port = goingAwayA.address().getPort();
         java.net.InetAddress second = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 2});
         java.net.InetAddress third = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 3});
         assumeLoopback(second);
         assumeLoopback(third);
-        relay(second, port, goingAwayB.address());
-        relay(third, port, next.getListenAddress());
+        GoingAwayProxy goingAwayA = goingAwayBeside(port -> {
+            relay(second, port, goingAwayB.address());
+            relay(third, port, next.getListenAddress());
+        });
+        int port = goingAwayA.address().getPort();
         List<String> failed = new CopyOnWriteArrayList<>();
         ChainedProxy a = recordingFailures(new InetSocketAddress(
                 java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 1}), port), "A", failed);
@@ -1234,14 +1232,13 @@ class Http2ChainedProxyTest {
      */
     @Test
     void proxiesAlikeKeepTheirCountsWhenTheManagerReordersThem() throws Exception {
-        GoingAwayProxy goingAway = new GoingAwayProxy();
-        closeables.add(goingAway);
         Received received = new Received();
         HttpProxyServer next = h2cProxy(received);
-        int port = goingAway.address().getPort();
         java.net.InetAddress second = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 2});
         assumeLoopback(second);
-        relay(second, port, next.getListenAddress());
+        // The second address relays to a working proxy.
+        GoingAwayProxy goingAway = goingAwayBeside(port -> relay(second, port, next.getListenAddress()));
+        int port = goingAway.address().getPort();
         List<String> failed = new CopyOnWriteArrayList<>();
         ChainedProxy a = recordingFailures(new InetSocketAddress(
                 java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 1}), port), "A", failed);
@@ -1261,14 +1258,13 @@ class Http2ChainedProxyTest {
     /** A proxy the manager drops once it is reported failed leaves its count to itself: the one alike after it is tried. */
     @Test
     void aProxyAlikeIsNotTakenForOneTheManagerDropped() throws Exception {
-        GoingAwayProxy goingAway = new GoingAwayProxy();
-        closeables.add(goingAway);
         Received received = new Received();
         HttpProxyServer next = h2cProxy(received);
-        int port = goingAway.address().getPort();
         java.net.InetAddress second = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 2});
         assumeLoopback(second);
-        relay(second, port, next.getListenAddress());
+        // The second address relays to a working proxy.
+        GoingAwayProxy goingAway = goingAwayBeside(port -> relay(second, port, next.getListenAddress()));
+        int port = goingAway.address().getPort();
         List<String> failed = new CopyOnWriteArrayList<>();
         ChainedProxy a1 = recordingFailures(new InetSocketAddress(
                 java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, 1}), port), "A1", failed);
@@ -1341,20 +1337,20 @@ class Http2ChainedProxyTest {
      */
     @Test
     void aNameResolvedAnewAtEachCallIsOneProxy() throws Exception {
-        GoingAwayProxy goingAway = new GoingAwayProxy();
-        closeables.add(goingAway);
         Received received = new Received();
         HttpProxyServer next = h2cProxy(received);
-        int port = goingAway.address().getPort();
         List<java.net.InetAddress> addresses = new ArrayList<>();
         for (int last = 1; last <= 3; last++) {
             java.net.InetAddress a = java.net.InetAddress.getByAddress("proxy.test", new byte[] {127, 0, 0, (byte) last});
-            if (last > 1) {
-                assumeLoopback(a);
-                relay(a, port, goingAway.address());
-            }
+            assumeLoopback(a);
             addresses.add(a);
         }
+        GoingAwayProxy goingAway = goingAwayBeside(port -> {
+            InetSocketAddress first = new InetSocketAddress(addresses.getFirst(), port);
+            relay(addresses.get(1), port, first);
+            relay(addresses.get(2), port, first);
+        });
+        int port = goingAway.address().getPort();
         AtomicInteger calls = new AtomicInteger();
         ChainedProxy rotating = new ChainedProxyAdapter() {
             @Override

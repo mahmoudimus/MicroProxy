@@ -2,6 +2,7 @@ package org.microproxy;
 
 import io.github.mahmoudimus.http3.FieldSectionSizeException;
 import io.github.mahmoudimus.http3.HeaderField;
+import io.github.mahmoudimus.http3.Http3ErrorCode;
 import io.github.mahmoudimus.http3.Http3Frame;
 import io.github.mahmoudimus.http3.Http3FrameReader;
 import io.github.mahmoudimus.http3.Http3FrameWriter;
@@ -499,6 +500,19 @@ public final class H3TestClient implements AutoCloseable {
      */
     private static void stoppedSending(QuicStreamException e) throws QuicStreamException {
         if (e.kind() != QuicStreamException.Kind.STOPPED) throw e;
+    }
+
+    /**
+     * Ends the request on {@code s}, whose last bytes have gone. A server that has answered a request of which it had the
+     * whole {@code content-length} may have stopped the stream by then, with H3_NO_ERROR: that is no failure, and {@link
+     * #readResponse}, which is to follow, tells whether the answer is complete. Any other stop is thrown.
+     */
+    static void end(QuicStream s) throws IOException {
+        try {
+            s.getOutputStream().close();
+        } catch (QuicStreamException e) {
+            if (e.kind() != QuicStreamException.Kind.STOPPED || e.errorCode() != Http3ErrorCode.H3_NO_ERROR.code()) throw e;
+        }
     }
 
     /** Reads a response from a request stream: interim responses are skipped. */

@@ -21,10 +21,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.microproxy.impl.Http3Probe;
 import org.microproxy.quic.QuicInterceptor;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -56,6 +58,17 @@ class InterceptedQuicZeroRttTest {
     static void authorities() {
         originCa = CertificateAuthority.generate("Intercepted 0-RTT Origin CA");
         proxyCa = CertificateAuthority.generate("Intercepted 0-RTT Proxy CA");
+    }
+
+    /** (The end of a request is not too late here, however busy the machine is.) */
+    @BeforeAll
+    static void awaitEnds() {
+        Http3Probe.awaitEnds(true);
+    }
+
+    @AfterAll
+    static void awaitEndsAsByDefault() {
+        Http3Probe.awaitEnds(false);
     }
 
     @AfterEach

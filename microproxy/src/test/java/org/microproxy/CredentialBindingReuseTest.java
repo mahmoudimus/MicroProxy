@@ -68,16 +68,24 @@ class CredentialBindingReuseTest {
         }
     }
 
-    private TestSupport.RawServer http1() {
-        TestSupport.RawServer server = TestSupport.rawServer(s -> {
+    /** A server at 127.0.0.1 whose port nobody has at ::1, the other address of {@code origin.test}. */
+    private <T extends AutoCloseable> T alone(TestSupport.Starter<T> server, java.util.function.ToIntFunction<T> port) throws Exception {
+        return TestSupport.onFreePorts(() -> {
+            T started = server.start();
+            closing.add(started);
+            TestSupport.hold(InetAddress.getByName("::1"), port.applyAsInt(started), closing);
+            return started;
+        });
+    }
+
+    private TestSupport.RawServer http1() throws Exception {
+        return alone(() -> TestSupport.rawServer(s -> {
             connections.incrementAndGet();
             while (TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").endsWith("\r\n\r\n")) {
                 requests.incrementAndGet();
                 TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
             }
-        });
-        closing.add(server);
-        return server;
+        }), TestSupport.RawServer::port);
     }
 
     private void awaitIdle() {
@@ -115,11 +123,10 @@ class CredentialBindingReuseTest {
 
     @Test
     void notAStreamOnAnHttp2Connection() throws Exception {
-        H2TestOrigin origin = new H2TestOrigin(ORIGIN_CA.serverContext("origin.test"), stream -> {
+        H2TestOrigin origin = alone(() -> new H2TestOrigin(ORIGIN_CA.serverContext("origin.test"), stream -> {
             requests.incrementAndGet();
             stream.respond(200, true);
-        });
-        closing.add(origin);
+        }), H2TestOrigin::port);
         proxy = bootstrap().withManInTheMiddle(mitm()).withPoolSharedMitmConnections(true).start();
         String url = "https://origin.test:" + origin.port() + "/";
         assertEquals(200, status("free", url));
@@ -132,8 +139,16 @@ class CredentialBindingReuseTest {
 
     @Test
     void notAStreamOnAnHttp3Connection() throws Exception {
-        H3TestOrigin h3 = new H3TestOrigin(ORIGIN_CA, new InetSocketAddress(TestSupport.LOOPBACK, 0));
-        closing.add(h3);
+        H3TestOrigin h3 = TestSupport.onFreePorts(() -> {
+            H3TestOrigin started = new H3TestOrigin(ORIGIN_CA, new InetSocketAddress(TestSupport.LOOPBACK, 0));
+            closing.add(started);
+            InetAddress other = InetAddress.getByName("::1");
+            TestSupport.reserveUdp(other, started.port(), closing);
+            // (Without an answer over HTTP/3 the proxy connects over TCP.)
+            TestSupport.hold(other, started.port(), closing);
+            TestSupport.hold(TestSupport.LOOPBACK, started.port(), closing);
+            return started;
+        });
         proxy = bootstrap().withManInTheMiddle(mitm()).withHttp3Upstream(true)
                 // (A handshake that a slow machine does not finish in time is tried again at once.)
                 .withHttp3Options(Http3Options.builder().upstreamHandshakeTimeout(Duration.ofSeconds(3))

@@ -61,6 +61,8 @@ final class Http3Connection extends Http3Endpoint {
 
     /** How long a request head may wait for the stream's end before the request is taken to have a body. */
     private static final long END_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(20);
+    /** With {@link Tls#TEST_HOOKS}, how long instead; 0 for no other time. */
+    static volatile long testEndGraceNanos;
     /** How long a connection that sent GOAWAY and has no streams waits for the client to close. */
     private static final long CLOSE_GRACE_NANOS = TimeUnit.SECONDS.toNanos(2);
     /** How long the GOAWAY before that may take to be written. */
@@ -568,7 +570,10 @@ final class Http3Connection extends Http3Endpoint {
             proxyRequest = request.protocol() == null;
             http1 = Http3Messages.toHttp1Connect(request, role == Role.FORWARD);
         } else {
-            if (!reader.endsHere()) reader.awaitNext(END_GRACE_NANOS);
+            if (!reader.endsHere()) {
+                long other = Tls.TEST_HOOKS ? testEndGraceNanos : 0;
+                reader.awaitNext(other > 0 ? other : END_GRACE_NANOS);
+            }
             proxyRequest = role == Role.INTERCEPTED && "http".equalsIgnoreCase(request.scheme());
             // Decided once: the stream's end may come any time now, and the body must be sent as
             // the head is framed (an HTTP/1.1 server told "chunked" waits for the chunks)

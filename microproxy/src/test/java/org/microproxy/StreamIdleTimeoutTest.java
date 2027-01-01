@@ -105,13 +105,13 @@ class StreamIdleTimeoutTest {
         stalled.out().write("ab".getBytes(StandardCharsets.US_ASCII));
         // Its sibling sends for longer than the idle timeout, never idle that long.
         H2StreamClient.Stream busy = client.open(client.request("POST", "/busy", "content-length", "8"), false);
-        CompletableFuture<Void> sending = trickle(busy.out(), "01234567", IDLE.toMillis() / 4);
+        CompletableFuture<Void> sending = trickle(busy.out(), "0123456", IDLE.toMillis() / 4);
 
         assertEquals(408, stalled.status());
         long elapsed = millisSince(started);
         assertTrue(elapsed >= IDLE.toMillis() - 50 && elapsed < 10_000, "408 after " + elapsed + " ms");
         sending.get(10, TimeUnit.SECONDS);
-        busy.end();
+        busy.end(new byte[] {'7'});
         assertEquals(200, busy.status());
         assertTrue(busy.text().endsWith("\n\n01234567"));
         assertIdleTimedOut(FlowRecord.Kind.HTTP2);
@@ -143,9 +143,9 @@ class StreamIdleTimeoutTest {
         H2StreamClient client = h2Client(upstream);
         H2StreamClient.Stream slow = client.open(client.request("POST", "/slow", "content-length", "6"), false);
         long started = System.nanoTime();
-        trickle(slow.out(), "abcdef", IDLE.toMillis() / 3).get(10, TimeUnit.SECONDS);
+        trickle(slow.out(), "abcde", IDLE.toMillis() / 3).get(10, TimeUnit.SECONDS);
         assertTrue(millisSince(started) > IDLE.toMillis(), "the body took longer than the idle timeout");
-        slow.end();
+        slow.end(new byte[] {'f'});
         assertEquals(200, slow.status());
         assertTrue(slow.text().endsWith("\n\nabcdef"));
         assertEquals(0, counter("downstream_rq_idle_timeout"));
@@ -209,7 +209,7 @@ class StreamIdleTimeoutTest {
         long elapsed = millisSince(started);
         assertTrue(elapsed >= IDLE.toMillis() - 50 && elapsed < 10_000, "408 after " + elapsed + " ms");
         sending.get(10, TimeUnit.SECONDS);
-        busy.getOutputStream().close();
+        H3TestClient.end(busy);
         H3TestClient.Response done = client.readResponse(busy);
         assertEquals(200, done.status());
         assertTrue(done.text().endsWith("\n\n01234567"), done.text());

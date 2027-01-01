@@ -248,6 +248,41 @@ public final class TestSupport {
         return buf.toString(StandardCharsets.ISO_8859_1);
     }
 
+    /**
+     * Reads the next request of a connection with its body, however that is framed: the head, or what there was of
+     * it when the connection ended. For a server that goes on to the next request, or records them: a request without a
+     * body that came over HTTP/3 goes on as a chunked one if its stream's end came later than its head by more than the
+     * proxy waits for it, and its last chunk is no request.
+     */
+    static String readRequest(InputStream in) throws IOException {
+        String head = readUntil(in, "\r\n\r\n");
+        if (head.endsWith("\r\n\r\n")) readBody(in, head);
+        return head;
+    }
+
+    /** Reads the body of the request with this {@code head}, or what there is of it when the connection ends. */
+    static byte[] readBody(InputStream in, String head) throws IOException {
+        int length = 0;
+        boolean chunked = false;
+        for (String line : head.split("\r\n")) {
+            if (line.regionMatches(true, 0, "Content-Length:", 0, 15)) length = Integer.parseInt(line.substring(15).strip());
+            if (line.regionMatches(true, 0, "Transfer-Encoding:", 0, 18)) chunked = line.substring(18).strip().equalsIgnoreCase("chunked");
+        }
+        if (!chunked) return in.readNBytes(length);
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        while (true) {
+            String size = readUntil(in, "\r\n");
+            if (!size.endsWith("\r\n")) return body.toByteArray();
+            int n = Integer.parseInt(size.strip().split(";")[0].strip(), 16);
+            if (n == 0) break;
+            body.write(in.readNBytes(n));
+            in.readNBytes(2);
+        }
+        // (Its trailers, up to an empty line.)
+        for (String line = "-"; !line.equals("\r\n") && !line.isEmpty(); ) line = readUntil(in, "\r\n");
+        return body.toByteArray();
+    }
+
     /** A single-connection raw origin: runs {@code handler} for each accepted socket. */
     public static RawServer rawServer(RawHandler handler) {
         return new RawServer(handler);
@@ -350,7 +385,8 @@ public final class TestSupport {
     }
 
     /**
-     * Reserves a loopback port nothing listens on, so that connecting to it is refused at once.
+     * Reserves a loopback port nothing listens on, so that connecting to it is refused at once: at 127.0.0.1,
+     * and at the other addresses that {@code localhost} or a test's name may have, {@code ::1} among them.
      *
      * <p>Where the system refuses connections to a socket that is bound but not listening (Linux
      * answers the SYN with a reset), the returned socket is exactly that: it holds the port, so
@@ -362,9 +398,43 @@ public final class TestSupport {
      * getLocalPort()} or {@code getLocalSocketAddress()} and close it when done.
      */
     public static Socket refusingPort() {
-        if (BOUND_SOCKETS_REFUSE.get()) return boundUnlistened();
-        return new FreePort(freeLoopbackPort());
+        try {
+            return onFreePorts(() -> {
+                List<AutoCloseable> held = new java.util.ArrayList<>();
+                try {
+                    int port;
+                    if (BOUND_SOCKETS_REFUSE.get()) {
+                        Socket bound = boundUnlistened();
+                        held.add(bound);
+                        port = bound.getLocalPort();
+                    } else {
+                        port = freeLoopbackPort();
+                    }
+                    for (InetAddress other : OTHER_LOOPBACKS.get()) hold(other, port, held);
+                    return new RefusingPort(port, held);
+                } catch (Exception e) {
+                    for (AutoCloseable c : held) c.close();
+                    throw e;
+                }
+            });
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("no port refuses connections at every loopback address", e);
+        }
     }
+
+    /** What {@code localhost} may be besides 127.0.0.1. */
+    private static final java.util.function.Supplier<java.util.Set<InetAddress>> OTHER_LOOPBACKS = memoize(() -> {
+        try {
+            java.util.Set<InetAddress> all = new java.util.LinkedHashSet<>(List.of(InetAddress.getAllByName("localhost")));
+            all.add(InetAddress.getByName("::1"));
+            all.remove(LOOPBACK);
+            return all;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    });
 
     /**
      * Whether this system refuses a connection to a bound, non-listening socket at once. {@code
@@ -378,6 +448,77 @@ public final class TestSupport {
             throw new UncheckedIOException(e);
         }
     });
+
+    /** Starts what a test needs, as often as it is run. */
+    @FunctionalInterface
+    public interface Starter<T> {
+        T start() throws Exception;
+    }
+
+    /**
+     * What {@code start} gives, for a test that needs the port it was given at one address at another one too. A port
+     * that is free at one address is not free at another: any process may have it there, and a proxy that the test
+     * starts later may get it. So {@code start} takes it there as well, with {@link #reserve}, {@link #hold} or a
+     * server of its own. If somebody has it, that fails with a {@link BindException}, and {@code start} is run
+     * again, which gives it other ports. What it started is to be closed after the test, each time.
+     *
+     * <p>{@link #refusingPort} and {@link #atLocalAddress} do so themselves.
+     */
+    public static <T> T onFreePorts(Starter<T> start) throws Exception {
+        for (int tries = 0; ; tries++) {
+            try {
+                return start.start();
+            } catch (IOException | UncheckedIOException e) {
+                if (!isPortTaken(e) || tries == 50) throw e;
+            }
+        }
+    }
+
+    /**
+     * Keeps {@code port} of {@code address} from everybody until {@code closing} is closed. Connections there are
+     * refused or, on some systems, hang ({@link #refusingPort}): for a test that connects elsewhere, or tries
+     * another address beside this one. Nothing is done for an address this host does not have: nobody listens there.
+     *
+     * @throws BindException if somebody has the port there ({@link #onFreePorts})
+     */
+    public static void reserve(InetAddress address, int port, java.util.Collection<AutoCloseable> closing) throws IOException {
+        if (isLocal(address)) closing.add(bound(address, port));
+    }
+
+    /** As {@link #reserve}, of a UDP port: what is sent there is not answered. */
+    public static void reserveUdp(InetAddress address, int port, java.util.Collection<AutoCloseable> closing) throws IOException {
+        if (isLocal(address)) closing.add(new java.net.DatagramSocket(port, address));
+    }
+
+    /**
+     * As {@link #reserve}, for a test that needs connections there refused at once. Where the system does not do so
+     * for a port that is held (macOS), it is only seen to be free now, and another process, or a proxy started
+     * later, may still be given it: use {@link #reserve} wherever that will do.
+     */
+    public static void hold(InetAddress address, int port, java.util.Collection<AutoCloseable> closing) throws IOException {
+        if (BOUND_SOCKETS_REFUSE.get()) reserve(address, port, closing);
+        else if (isLocal(address)) bound(address, port).close();
+    }
+
+    private static Socket bound(InetAddress address, int port) throws IOException {
+        Socket s = new Socket();
+        try {
+            s.bind(new InetSocketAddress(address, port));
+            return s;
+        } catch (IOException e) {
+            s.close();
+            throw e;
+        }
+    }
+
+    /** Whether this host has {@code address}. */
+    static boolean isLocal(InetAddress address) {
+        try (ServerSocket any = new ServerSocket(0, 1, address)) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
 
     /** Starts a server at an address. */
     @FunctionalInterface
@@ -487,15 +628,21 @@ public final class TestSupport {
     }
 
     /**
-     * A loopback port left free, standing in for a bound socket where bound, non-listening
-     * sockets do not refuse connections: it reports the port as its local address, and closing
-     * it does nothing.
+     * A loopback port that refuses connections, as the socket that is bound to it: closing it closes what holds the
+     * port. Nothing does where bound, non-listening sockets do not refuse connections.
      */
-    private static final class FreePort extends Socket {
+    private static final class RefusingPort extends Socket {
         private final int port;
+        private final List<AutoCloseable> held;
 
-        FreePort(int port) {
+        RefusingPort(int port, List<AutoCloseable> held) {
             this.port = port;
+            this.held = held;
+        }
+
+        @Override
+        public boolean isBound() {
+            return !held.isEmpty();
         }
 
         @Override
@@ -512,6 +659,12 @@ public final class TestSupport {
         public InetAddress getLocalAddress() {
             return LOOPBACK;
         }
+
+        @Override
+        public void close() throws IOException {
+            super.close();
+            for (AutoCloseable c : held) ((Socket) c).close();
+        }
     }
 
     /**
@@ -523,30 +676,35 @@ public final class TestSupport {
      * take the listener for itself, as the same port at another loopback address may be its own.
      */
     static java.net.ServerSocket listener(String address, java.util.Collection<AutoCloseable> closing) throws IOException {
-        for (int tries = 0; ; tries++) {
-            java.net.ServerSocket listener = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName(address));
+        InetAddress at = InetAddress.getByName(address);
+        if (at.equals(LOOPBACK)) {
+            ServerSocket listener = new ServerSocket(0, 50, at);
             closing.add(listener);
-            if (listener.getInetAddress().equals(LOOPBACK)) return listener;
-            try {
-                keep(listener.getLocalPort(), closing);
-                return listener;
-            } catch (java.net.BindException e) {
-                // (Another process has it there.)
-                if (tries == 50) throw e;
-            }
+            return listener;
         }
+        return atLocalAddress(at, closing::add, free -> {
+            ServerSocket listener = new ServerSocket(free.getPort(), 50, free.getAddress());
+            closing.add(listener);
+            return listener;
+        });
     }
 
-    /** A port at 127.0.0.1 where nobody listens, or comes to, until {@code closing} is closed. */
-    static int refusingPort(java.util.Collection<AutoCloseable> closing) throws IOException {
-        return keep(0, closing);
+    /**
+     * A port at 127.0.0.1 that nobody gets, such as a proxy started later, until {@code closing} is closed or {@link
+     * #refuse} lets go of it: for a test that needs connections to it refused only once its proxy has started.
+     */
+    static Socket reservedPort(java.util.Collection<AutoCloseable> closing) throws IOException {
+        Socket reserved = boundUnlistened();
+        closing.add(reserved);
+        return reserved;
     }
 
-    private static int keep(int port, java.util.Collection<AutoCloseable> closing) throws IOException {
-        java.net.Socket kept = new java.net.Socket();
-        closing.add(kept);
-        kept.bind(new InetSocketAddress(LOOPBACK, port));
-        return kept.getLocalPort();
+    /**
+     * Has connections to {@code reserved} refused at once from now on. Where the system does not do so for a port that
+     * is held ({@link #refusingPort}), it is let go.
+     */
+    static void refuse(Socket reserved) throws IOException {
+        if (!BOUND_SOCKETS_REFUSE.get()) reserved.close();
     }
 
     public static void eventually(String what, java.util.function.BooleanSupplier condition) {

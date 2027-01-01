@@ -128,7 +128,7 @@ class ClientCancelStatsTest {
         try {
             InputStream in = s.getInputStream();
             while (true) {
-                String head = readUntil(in, "\r\n\r\n");
+                String head = TestSupport.readRequest(in);
                 if (!head.endsWith("\r\n\r\n")) return;
                 String line = head.split("\r\n")[0];
                 if (line.contains("/now")) {

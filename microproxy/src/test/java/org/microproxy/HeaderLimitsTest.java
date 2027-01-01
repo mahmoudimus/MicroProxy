@@ -70,7 +70,9 @@ class HeaderLimitsTest {
                     @Override
                     public org.microproxy.http.HttpResponse clientToProxyRequest(HttpObject o) {
                         HttpRequest r = (HttpRequest) o;
-                        String text = "fields=" + r.headers().size() + " check=" + r.headers().get("x-check");
+                        // (A request over HTTP/3 whose end comes a while after its head is taken to have a body.)
+                        int framing = r.headers().contains("transfer-encoding") ? 1 : 0;
+                        String text = "fields=" + (r.headers().size() - framing) + " check=" + r.headers().get("x-check");
                         return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
                                 text.getBytes(StandardCharsets.UTF_8));
                     }

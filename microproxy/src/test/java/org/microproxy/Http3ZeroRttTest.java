@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import org.microproxy.http.DefaultFullHttpResponse;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.Http3Probe;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 import org.microproxy.tls.SelfSignedSslContextSource;
@@ -54,6 +56,17 @@ class Http3ZeroRttTest {
     static void authorities() {
         originCa = CertificateAuthority.generate("H3 0-RTT Origin CA");
         proxyCa = CertificateAuthority.generate("H3 0-RTT Proxy CA");
+    }
+
+    /** (The end of a request is not too late here, however busy the machine is.) */
+    @BeforeAll
+    static void awaitEnds() {
+        Http3Probe.awaitEnds(true);
+    }
+
+    @AfterAll
+    static void awaitEndsAsByDefault() {
+        Http3Probe.awaitEnds(false);
     }
 
     @AfterEach

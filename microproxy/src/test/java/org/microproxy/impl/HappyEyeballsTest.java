@@ -51,6 +51,8 @@ class HappyEyeballsTest {
     private static final class Net implements HappyEyeballs.Dial {
         final Map<InetSocketAddress, Does> does = new ConcurrentHashMap<>();
         final List<InetSocketAddress> tried = new CopyOnWriteArrayList<>();
+        /** How many addresses must have been tried before one is: for attempts beside each other, whose threads start in any order. */
+        final Map<InetSocketAddress, Integer> after = new ConcurrentHashMap<>();
         final List<Fake> sockets = new CopyOnWriteArrayList<>();
         final Set<InetSocketAddress> denied = ConcurrentHashMap.newKeySet();
         final Map<InetSocketAddress, Thread> threads = new ConcurrentHashMap<>();
@@ -95,6 +97,8 @@ class HappyEyeballsTest {
         @Override
         public void connect(SocketAddress endpoint, int timeout) throws IOException {
             InetSocketAddress to = (InetSocketAddress) endpoint;
+            Integer before = net.after.get(to);
+            if (before != null) TestSupport.eventually("the ones before are tried", () -> net.tried.size() >= before);
             net.threads.put(to, Thread.currentThread());
             net.timeouts.add(timeout);
             net.tried.add(to);
@@ -218,6 +222,7 @@ class HappyEyeballsTest {
     void anAddressThatHangsHasTheNextOneTriedBesideItAfterTheDelay() throws Exception {
         net.does.put(A4, Does.HANG);
         net.does.put(A6, Does.HANG);
+        net.after.putAll(Map.of(A6, 1, B4, 2));
         HappyEyeballs.Race race = race(new HappyEyeballs(SOON), A4, A6, B4);
         Socket socket = race.connect(0);
         assertEquals(List.of(A4, A6, B4), net.tried);
@@ -289,6 +294,7 @@ class HappyEyeballsTest {
     @Test
     void theTimeoutIsForAllAddresses() {
         for (InetSocketAddress a : List.of(A4, A6, B4)) net.does.put(a, Does.HANG);
+        net.after.putAll(Map.of(A6, 1, B4, 2));
         HappyEyeballs h = new HappyEyeballs(SOON);
         assertThrows(SocketTimeoutException.class, () -> race(h, A4, A6, B4).connect(1000));
         List<Integer> each = net.timeouts;
@@ -542,6 +548,7 @@ class HappyEyeballsTest {
     void anAnswerWithHundredsOfAddressesMakesFewConnections() {
         InetSocketAddress[] many = new InetSocketAddress[500];
         Arrays.setAll(many, i -> at("198.51." + i / 250 + "." + i % 250));
+        net.after.put(many[2], 1);
         for (Does does : List.of(Does.REFUSE, Does.HANG)) {
             net.tried.clear();
             net.sockets.clear();
