@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,7 @@ import org.microproxy.frames.FrameDirection;
 import org.microproxy.frames.Http3Frame;
 import org.microproxy.http.HttpObject;
 import org.microproxy.http.HttpRequest;
+import org.microproxy.impl.Http3Probe;
 import org.microproxy.quic.QuicContext;
 import org.microproxy.quic.QuicInterceptor;
 import org.microproxy.quic.QuicStreamContext;
@@ -73,6 +75,17 @@ class MasqueQuicTest {
     static void authorities() {
         originCa = CertificateAuthority.generate("MASQUE QUIC Origin CA");
         proxyCa = CertificateAuthority.generate("MASQUE QUIC Proxy CA");
+    }
+
+    /** (The end of a request is not too late here, however busy the machine is.) */
+    @BeforeAll
+    static void awaitEnds() {
+        Http3Probe.awaitEnds(true);
+    }
+
+    @AfterAll
+    static void awaitEndsAsByDefault() {
+        Http3Probe.awaitEnds(false);
     }
 
     @AfterEach

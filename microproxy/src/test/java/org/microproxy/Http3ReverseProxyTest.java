@@ -7,8 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import io.github.mahmoudimus.http3.HeaderField;
+import io.github.mahmoudimus.quic.QuicStream;
 import java.net.InetSocketAddress;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,6 +81,33 @@ class Http3ReverseProxyTest {
             r = client.request("POST", "/echo", List.of(new HeaderField("content-length", "300000")), body, List.of());
             assertArrayEquals(body, TestSupport.echoedBody(r.text()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             assertEquals(List.of("300000"), TestSupport.echoedHeader(r.text(), "content-length"));
+        }
+    }
+
+    /** A request whose end does not come with its head goes on as one with a body, and its end as the end of that. */
+    @Test
+    void aRequestWhoseEndDoesNotComeGoesOnWithABody() throws Exception {
+        CompletableFuture<String> received = new CompletableFuture<>();
+        try (TestSupport.RawServer server = TestSupport.rawServer(s -> {
+            String head = TestSupport.readUntil(s.getInputStream(), "\r\n\r\n");
+            received.complete(head);
+            byte[] body = TestSupport.readBody(s.getInputStream(), head);
+            TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + body.length);
+        })) {
+            HttpProxyServer waiting = TestBootstrap.bootstrap().withPort(0).withReverseProxy("http://127.0.0.1:" + server.port())
+                    .withSslContextSource(tls).withHttp3(true).start();
+            try (H3TestClient client = H3TestClient.connect(new InetSocketAddress(TestSupport.LOOPBACK,
+                    waiting.getListenAddress().getPort()), "localhost", tls.getCertificate())) {
+                QuicStream request = client.send(client.head("GET", "/", List.of()), false);
+                // (Its end is sent only once the server has its head.)
+                String head = received.get(20, TimeUnit.SECONDS).toLowerCase(Locale.ROOT);
+                assertTrue(head.startsWith("get / http/1.1\r\n") && head.contains("\r\ntransfer-encoding: chunked\r\n"), head);
+                request.getOutputStream().close();
+                H3TestClient.Response r = client.readResponse(request);
+                assertEquals(List.of(200, "0"), List.of(r.status(), r.text()));
+            } finally {
+                waiting.abort();
+            }
         }
     }
 

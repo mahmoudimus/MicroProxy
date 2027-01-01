@@ -21,6 +21,14 @@ public final class Http3Probe {
                 : (reader, at) -> told.accept(Stop.valueOf(at.name()), reader::resetAwaited);
     }
 
+    /**
+     * Has a proxy wait for what follows a request's head as long as that may take on a busy machine; or, with false, as by
+     * default: then a request whose end comes later than its head is taken to have a body.
+     */
+    public static void awaitEnds(boolean await) {
+        Http3Connection.testEndGraceNanos = await ? java.util.concurrent.TimeUnit.SECONDS.toNanos(30) : 0;
+    }
+
     /** Runs {@code hook} as the end of a client's response is about to be sent. */
     public static void onResponseEnding(Runnable hook) {
         Http3MessageWriter.finSending = hook;

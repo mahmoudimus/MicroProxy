@@ -36,6 +36,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.microproxy.impl.ClientWatchProbe;
+import org.microproxy.impl.Http3Probe;
 import org.microproxy.impl.OutlierDetectionProbe;
 import org.microproxy.tls.CertificateAuthority;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
@@ -94,6 +95,7 @@ class OutlierDetectionClientLeavesTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        Http3Probe.awaitEnds(false);
         for (AutoCloseable c : closing.reversed()) c.close();
     }
 
@@ -426,6 +428,8 @@ class OutlierDetectionClientLeavesTest {
             }
         });
         if (fault == Fault.TIMES_OUT) proxy.setIdleConnectionTimeout(Duration.ofSeconds(1)); // (the server's from now on)
+        // (The timeout of a try is only for a request that could go again: not for one taken to have a body, its end being late.)
+        if (fault == Fault.TIMES_OUT_PER_TRY) Http3Probe.awaitEnds(true);
         assertEquals(switch (fault) {
             case STATUS_503 -> 503;
             case TIMES_OUT, TIMES_OUT_PER_TRY -> 504;
