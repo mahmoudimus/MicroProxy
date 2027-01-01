@@ -26,6 +26,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.microproxy.AgentOptions;
+import org.microproxy.TestSupport;
 
 /**
  * {@link TunnelDialer} through an outbound proxy: what each answer to {@code CONNECT} becomes. The
@@ -90,13 +91,17 @@ class TunnelDialerTest {
         return s;
     }
 
-    /** A relay that listens on the last of its name's addresses only. */
+    /** A relay that listens on the last of its name's addresses only; nobody else does on the others. */
     @Test
     void aRelayIsDialedAtEveryAddressOfItsName() throws Exception {
         java.net.InetAddress[] all = java.net.InetAddress.getAllByName("localhost");
         org.junit.jupiter.api.Assumptions.assumeTrue(all.length > 1, "localhost has one address here");
-        ServerSocket relay = new ServerSocket(0, 1, all[all.length - 1]);
-        closeAfter.add(relay);
+        ServerSocket relay = TestSupport.onFreePorts(() -> {
+            ServerSocket s = new ServerSocket(0, 1, all[all.length - 1]);
+            closeAfter.add(s);
+            for (int i = 0; i < all.length - 1; i++) TestSupport.hold(all[i], s.getLocalPort(), closeAfter);
+            return s;
+        });
         String url = "http://localhost:" + relay.getLocalPort();
         List<Socket> opened = new java.util.concurrent.CopyOnWriteArrayList<>();
         TunnelDialer dialer = new TunnelDialer(AgentOptions.builder().relay(URI.create(url)).backend("notebooks")

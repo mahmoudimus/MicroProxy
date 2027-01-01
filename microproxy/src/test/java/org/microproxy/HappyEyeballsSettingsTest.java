@@ -60,8 +60,14 @@ class HappyEyeballsSettingsTest {
     /** Off, a resolver is asked for one address, and only that one is tried. */
     @Test
     void offOnlyTheFirstAddressIsTried() throws Exception {
-        TestSupport.RawServer server = TestSupport.rawServer(s ->
-                TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+        List<AutoCloseable> closing = new java.util.ArrayList<>();
+        TestSupport.RawServer server = TestSupport.onFreePorts(() -> {
+            TestSupport.RawServer started = TestSupport.rawServer(s ->
+                    TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+            closing.add(started);
+            TestSupport.hold(java.net.InetAddress.getByName("::1"), started.port(), closing);
+            return started;
+        });
         HostResolver resolver = new HostResolver() {
             @Override
             public InetSocketAddress resolve(String host, int port) {
@@ -83,6 +89,6 @@ class HappyEyeballsSettingsTest {
                 proxy.abort();
             }
         }
-        server.close();
+        for (AutoCloseable c : closing) c.close();
     }
 }

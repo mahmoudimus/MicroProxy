@@ -101,6 +101,46 @@ class TestSupportTest {
         }
     }
 
+    /** A port that another process has at the other address is not kept: the test gets one that is free at both. */
+    @Test
+    void aPortTakenAtTheOtherAddressIsGivenUp() throws Exception {
+        List<AutoCloseable> closing = new ArrayList<>();
+        java.net.InetAddress other = java.net.InetAddress.getByName("::1");
+        org.junit.jupiter.api.Assumptions.assumeTrue(TestSupport.isLocal(other), "no IPv6 loopback");
+        List<Integer> given = new ArrayList<>();
+        try {
+            java.net.ServerSocket server = TestSupport.onFreePorts(() -> {
+                java.net.ServerSocket s = new java.net.ServerSocket(0, 1, TestSupport.LOOPBACK);
+                closing.add(s);
+                // (Another process was there first, twice.)
+                if (given.size() < 2) closing.add(new java.net.ServerSocket(s.getLocalPort(), 1, other));
+                given.add(s.getLocalPort());
+                TestSupport.hold(other, s.getLocalPort(), closing);
+                return s;
+            });
+            assertTrue(given.size() >= 3, given.toString());
+            assertEquals(given.getLast(), server.getLocalPort());
+            assertThrows(java.net.ConnectException.class, () -> new java.net.Socket(other, server.getLocalPort()).close());
+        } finally {
+            for (AutoCloseable c : closing) c.close();
+        }
+    }
+
+    /** Only a taken port is tried again, and an address the host lacks needs no holding. */
+    @Test
+    void whatElseFailsIsNotTriedAgain() throws Exception {
+        List<Integer> tries = new ArrayList<>();
+        java.io.IOException fault = new java.io.IOException("a fault of its own");
+        assertSame(fault, assertThrows(java.io.IOException.class, () -> TestSupport.onFreePorts(() -> {
+            tries.add(1);
+            throw fault;
+        })));
+        assertEquals(1, tries.size());
+        List<AutoCloseable> closing = new ArrayList<>();
+        TestSupport.hold(java.net.InetAddress.getByName("192.0.2.1"), 1, closing);
+        assertEquals(List.of(), closing);
+    }
+
     /** A server that does not start leaves no port held, and only an address the host lacks is a BindException. */
     @Test
     void aServerThatDoesNotStartAtAnotherLocalAddressHoldsNothing() throws Exception {

@@ -379,6 +379,55 @@ public final class TestSupport {
         }
     });
 
+    /** Starts what a test needs, as often as it is run. */
+    @FunctionalInterface
+    public interface Starter<T> {
+        T start() throws Exception;
+    }
+
+    /**
+     * What {@code start} gives, for a test that takes the port it was given at one address at another one too: any
+     * process may have it there. Then {@code start} fails with a {@link BindException} and is run again, which
+     * gives it other ports. It leaves what it started to be closed after the test.
+     */
+    public static <T> T onFreePorts(Starter<T> start) throws Exception {
+        for (int tries = 0; ; tries++) {
+            try {
+                return start.start();
+            } catch (IOException | UncheckedIOException e) {
+                if (!isPortTaken(e) || tries == 50) throw e;
+            }
+        }
+    }
+
+    /**
+     * Has nobody listen on {@code port} of {@code address} until {@code closing} is closed: connections there are
+     * refused. Nobody can where this host does not have the address, and nothing is done for it.
+     *
+     * @throws BindException if somebody has the port there ({@link #onFreePorts})
+     */
+    public static void hold(InetAddress address, int port, java.util.Collection<AutoCloseable> closing) throws IOException {
+        if (!isLocal(address)) return;
+        Socket held = new Socket();
+        try {
+            held.bind(new InetSocketAddress(address, port));
+        } catch (IOException e) {
+            held.close();
+            throw e;
+        }
+        if (BOUND_SOCKETS_REFUSE.get()) closing.add(held);
+        else held.close();
+    }
+
+    /** Whether this host has {@code address}. */
+    static boolean isLocal(InetAddress address) {
+        try (ServerSocket any = new ServerSocket(0, 1, address)) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     /** Starts a server at an address. */
     @FunctionalInterface
     public interface AddressBinder<T> {
