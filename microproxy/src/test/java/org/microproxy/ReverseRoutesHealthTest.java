@@ -104,7 +104,7 @@ class ReverseRoutesHealthTest {
         closeables.add(chained::abort);
         // (A policy that judges destinations, and lets the proxy reach the chained proxy on 127.0.0.1:
         // the member is the operator's own, judged in its scope.)
-        HttpProxyServer proxy = start(MicroProxy.bootstrap().withPort(0)
+        HttpProxyServer proxy = start(MicroProxy.bootstrap()
                 .withDestinationPolicy(DestinationPolicy.denyInternal().toBuilder().allow("127.0.0.1/32").build())
                 .withChainProxyManager(
                 ChainTestSupport.always(ChainTestSupport.http(chained.getListenAddress()))),
@@ -122,7 +122,7 @@ class ReverseRoutesHealthTest {
     }
 
     private HttpProxyServer start(HttpProxyServerBootstrap b, String cluster) {
-        HttpProxyServer proxy = b.withStats(stats)
+        HttpProxyServer proxy = b.withPort(0).withStats(stats)
                 .withReverseRoutes(ReverseRoutes.of(route().to(UpstreamCluster.parse(cluster)))).start();
         closeables.add(proxy::abort);
         return proxy;
@@ -344,7 +344,7 @@ class ReverseRoutesHealthTest {
         Origin a = new Origin("a");
         Origin b = new Origin("b");
         b.health.set(500);
-        HttpProxyServer proxy = MicroProxy.bootstrap().withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
+        HttpProxyServer proxy = MicroProxy.bootstrap().withPort(0).withAdmin(new InetSocketAddress(TestSupport.LOOPBACK, 0))
                 .withReverseRoutes(ReverseRoutes.of(route().to(UpstreamCluster.parse(
                         cluster("type=http,path=/healthz", a, b))))).start();
         closeables.add(proxy::abort);
