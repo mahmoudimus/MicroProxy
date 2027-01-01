@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -58,16 +59,22 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
 
     /** How a connection is accepted: with the options' window or the small one, after a Retry or at once. */
     interface Configs {
-        ServerConfig of(long window, boolean retry);
+        /** @param named takes the group that the handshake finds; null for one that may find none */
+        ServerConfig of(long window, boolean retry, AtomicReference<InboundGroups.Named> named);
     }
 
-    /** A handshake under way: whose it is, and its place; null for one that has none yet. */
-    private record Handshake(InetAddress address, DownstreamConnectionLimits.Permit permit) {}
+    /**
+     * A handshake under way: whose it is, and its place; null for one that has none yet.
+     *
+     * @param named whose the server name is that it asked for; null without groups
+     */
+    record Handshake(InetAddress address, DownstreamConnectionLimits.Permit permit, AtomicReference<InboundGroups.Named> named) {}
 
     private final DefaultHttpProxyServer server;
     private final long window;
     private final boolean alwaysRetry;
     private final ServerConfig[] configs = new ServerConfig[4];
+    private final Configs make;
     private final ReentrantLock lock = new ReentrantLock();
     /**
      * The handshakes under way, by the connection ID that each began with, which is random and stays the
@@ -82,12 +89,13 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
 
     QuicAdmissions(DefaultHttpProxyServer server, Configs configs) {
         this.server = server;
+        this.make = configs;
         this.window = server.http3Options.connectionReceiveWindow();
         this.alwaysRetry = server.http3Options.retry();
         int places = server.downstreamLimits.limit();
         this.retryFrom = places == 0 ? RETRY_FROM : Math.clamp(places / 16, 1, RETRY_FROM);
         long small = Math.min(window, SMALL_WINDOW);
-        for (int i = 0; i < 4; i++) this.configs[i] = configs.of((i & 1) == 0 ? window : small, i >= 2);
+        for (int i = 0; i < 4; i++) this.configs[i] = configs.of((i & 1) == 0 ? window : small, i >= 2, null);
     }
 
     /** The configuration of the listener itself, for what this does not take. */
@@ -154,6 +162,8 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
                 return true;
             }
         }
+        // (What one handshake found is no other's: with groups each has a configuration of its own.)
+        AtomicReference<InboundGroups.Named> named = server.inboundGroups == null ? null : new AtomicReference<>();
         boolean large = window <= SMALL_WINDOW || permit != null && permit.takeSpare(window - SMALL_WINDOW);
         lock.lock();
         try {
@@ -164,7 +174,7 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
                 }
                 unplaced++;
             }
-            pending.put(destination, new Handshake(address, permit));
+            pending.put(destination, new Handshake(address, permit, named));
             pendingOf.merge(address, 1, Integer::sum);
         } finally {
             lock.unlock();
@@ -172,7 +182,8 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
         ByteBuffer copy = ByteBuffer.allocate(datagram.remaining()).put(datagram.duplicate()).flip();
         boolean begun = false;
         try {
-            quic.inject(from, datagram, configs[(large ? 0 : 1) + (retry ? 2 : 0)]);
+            quic.inject(from, datagram, named == null ? configs[(large ? 0 : 1) + (retry ? 2 : 0)]
+                    : make.of(large ? window : Math.min(window, SMALL_WINDOW), retry, named));
             begun = quic.knows(from, copy);
         } finally {
             // No connection came of it: a packet that did not decrypt, a token that was not ours.
@@ -187,25 +198,25 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
     }
 
     private void forget(ConnectionId began) {
-        DownstreamConnectionLimits.Permit permit = remove(began);
-        if (permit != null) permit.release();
+        Handshake handshake = remove(began);
+        if (handshake != null && handshake.permit() != null) handshake.permit().release();
     }
 
-    private DownstreamConnectionLimits.Permit remove(ConnectionId began) {
+    private Handshake remove(ConnectionId began) {
         lock.lock();
         try {
             Handshake handshake = pending.remove(began);
             if (handshake == null) return null;
             if (handshake.permit() == null) unplaced--;
             pendingOf.computeIfPresent(handshake.address(), (a, n) -> n > 1 ? n - 1 : null);
-            return handshake.permit();
+            return handshake;
         } finally {
             lock.unlock();
         }
     }
 
-    /** The place of a connection the listener has accepted; null if it has none yet. */
-    DownstreamConnectionLimits.Permit accepted(QuicConnection connection) {
+    /** The handshake of a connection that the listener has accepted; null if it is not known here. */
+    Handshake accepted(QuicConnection connection) {
         return remove(connection.initialDestinationId());
     }
 

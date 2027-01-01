@@ -90,14 +90,15 @@ final class ProxyStats {
     private final Map<String, Object> quicScopes = new ConcurrentHashMap<>();
 
     ProxyStats(StatsRegistry registry, String listenerName) {
-        this(registry, listenerName, null);
+        this(registry, listenerName, null, false);
     }
 
     /**
      * With {@code outliers}, the proxy's outlier detection, every cluster has the {@code
-     * outlier_detection.*} stats.
+     * outlier_detection.*} stats; with {@code groups}, there are counters of what is refused for
+     * {@link org.microproxy.Groups}.
      */
-    ProxyStats(StatsRegistry registry, String listenerName, OutlierDetector outliers) {
+    ProxyStats(StatsRegistry registry, String listenerName, OutlierDetector outliers, boolean groups) {
         this.registry = registry;
         this.enabled = registry.enabled();
         this.http = new HttpStats(registry, TagExtractor.sanitize(listenerName));
@@ -117,8 +118,8 @@ final class ProxyStats {
         this.socks = new ProtocolStats.SocksStats(registry);
         this.requestDecompressor = new ProtocolStats.RequestDecompressorStats(registry);
         this.masque = new ProtocolStats.MasqueStats(registry);
-        this.destination = new ProtocolStats.DestinationStats(registry);
-        this.host = new ProtocolStats.HostStats(registry);
+        this.destination = new ProtocolStats.DestinationStats(registry, groups);
+        this.host = new ProtocolStats.HostStats(registry, groups);
         this.auth = new ProtocolStats.AuthStats(registry);
         this.credentials = new ProtocolStats.CredentialStats(registry);
         this.tunnel = new ProtocolStats.TunnelStats(registry);

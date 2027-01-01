@@ -41,6 +41,9 @@ public final class GroupDir implements AutoCloseable {
         KeyFiles.goodForTests = null;
         GroupRules.javaForTests = 0;
         GroupRules.startsForTests = false;
+        GroupRules.anySettingsForTests = false;
+        InboundGroups.everyNanos = 2_000_000_000L;
+        InboundGroups.silenceNanos = 10_000_000_000L;
         GroupFiles.filesRead = null;
         GroupFiles.fileRead = null;
         GroupFiles.pauseNanos = 100_000_000;

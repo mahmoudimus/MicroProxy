@@ -2,7 +2,8 @@
 
 Let one MicroProxy serve several groups of servers or clients that must not reach each other, nor learn that the others exist.
 
-**Status:** not available yet. MicroProxy reads and checks the files and settings on this page, and then does not start.
+**Status:** `groups_direction = inbound` is served: clients from outside reach the groups' own servers. With `outbound`, MicroProxy
+reads and checks the files and settings on this page, and then does not start.
 
 What groups are for is confidentiality: one group does not reach another's servers, read its traffic or learn its names. They
 are not for fair shares: a group can use up connections, memory and processor time that the others then lack, and who
@@ -45,9 +46,78 @@ One process serves one direction. For both, run two with the same files:
 | `groups_direction` | From, to | Whose a connection is |
 |---|---|---|
 | `inbound` | from outside to the groups' own servers | the TLS server name says |
-| `outbound` | from the groups' clients to servers outside | the login says |
+| `outbound` (not yet) | from the groups' clients to servers outside | the login says |
 
 There is no default group: a name or a login that is nobody's is refused.
+
+## Whose a connection is
+
+With `inbound`, the server name in the client's ClientHello says whose a connection is, over HTTP/1.1, HTTP/2 and HTTP/3. That
+holds until the connection ends.
+
+- **Nobody's.** A client without a server name, with one that is nobody's, or with that of a sealed group gets the same answer
+  and sees no certificate: the TLS alert `unrecognized_name`, or over QUIC a close with one code and text. A connection without TLS is
+  closed. With [groups of your own](#in-java), how long the answer takes can tell a group's name from one that is nobody's.
+- **Found once.** The group that the handshake found is the connection's. If the name is another group's by the time the handshake
+  ends, the client is refused: over QUIC then, over TCP with its first request.
+- **Each request asks for that name.** Its `Host`, `:authority` or absolute target has to be the server name, without regard to case and
+  one final dot. Another host gets `421`. None, two, one that is not valid (`[ab]`, `red.example.com%41`), or a target and a
+  `Host` that differ get `400`, and so does `CONNECT`. Over HTTP/2 and HTTP/3, an `:authority` and a `Host` that differ are a
+  malformed request: its stream is reset, and the others go on. A port may be there and is not compared, as TLS has none. No other header says whose a request is.
+- **A session is for one name.** A client that offers it under another one gets a full handshake. Over HTTP/3 no
+  session is resumed, and there is no 0-RTT: QUIC would resume without asking whose the name is now. Within a connection the name
+  does not change: MicroProxy ends one whose client renegotiates (TLS 1.2).
+- **A certificate for each name.** Have one for every `server_names` in the listener's certificates. For a name without one,
+  MicroProxy shows the first certificate, and who asks reads the names in it. One certificate for the names of two
+  groups tells each about the other.
+
+Connections to servers are a group's own, also where two groups have the same server. Before each connect, and right before each request
+is written to a connection, MicroProxy looks again whether the group is active and whose the server's address is. If it is another
+group's by then, nothing is sent there, and the connection is closed.
+
+### Seal a group
+
+Set `group.<name>.state = sealed` and [reload](#change-it-while-the-proxy-runs). New connections and requests are refused, and all that is
+open ends at once, without draining: requests in progress, WebSockets, HTTP/2 and HTTP/3. The same holds for a connection whose server name is
+taken away from the group, and for a request to a server, or to an address of one, that is. A reload that gives it back does so for
+connections that come later: those of before end all the same. Until the first reload has returned, one of them may still have a
+request served by the later one. So whoever seals a group and opens it again waits for the first reload to return.
+
+### Limits for clients without a group
+
+Until the server name is known, a client can hold a connection. What it can hold is limited by:
+
+- the time from its first moment to the end of the TLS handshake: `tls_handshake_timeout`, 10 seconds;
+- the [connections of one client](../security.md#a-clients-share);
+- its ClientHello: 64 KiB in 32 records, and a second one only if the server asked for it.
+
+The time, the connections of one client and `global_downstream_max_connections` cannot be switched off with groups: `0` is refused.
+
+A group has no limit of its own. One can use up connections, memory and processor time that the others then lack.
+
+### See who was refused
+
+Each refusal is [a line in the log](../security.md#what-is-logged), with the group where there is one:
+
+```text
+policy decision=denied kind=group reason=unknown_server_name client=203.0.113.9:51234 host=nobody.example.com
+policy decision=denied kind=group reason=sealed client=203.0.113.9:51240 host=red.example.com group=red
+policy decision=denied kind=host reason=group client=203.0.113.9:51244 group=red host=blue.example.com reaches=red.example.com action=421
+policy decision=denied kind=destination reason=another_group client=203.0.113.9:51250 group=red host=red-app.internal upstream=10.2.0.5:8080
+```
+
+| `kind=group` `reason` | |
+|---|---|
+| `no_server_name` | there was none, or none that is a host name |
+| `unknown_server_name` | it is nobody's |
+| `sealed` | the group is sealed |
+| `another_server_name` | a second ClientHello in one handshake had another name, or none |
+| `no_answer` | your own [`Groups`](#in-java) failed |
+
+`kind=destination` has the reason `no_answer` if your own `Groups` did not say whose a server's address is.
+
+Every line about a group's connection, cluster or server names the group. An answer to a client never does. Over HTTP/3, a
+`kind=group` line has `protocol=http3` and no `client`.
 
 ## The operator's file
 
@@ -203,10 +273,33 @@ MicroProxy.bootstrap()
 ```
 
 Implement `Groups` to keep them in a database. `byServerName` and `byLogin` say which group it is. `current` says what the group
-has now and whether it is sealed, and is asked for each request. `ownerOf` says whose a server
+has now and whether it is sealed. `ownerOf` says whose a server
 is by its name, `ownersOf` for whom the operator wrote an address, and whether each shares it; do not look names up for either. MicroProxy takes an answer only if it is for the user or group it asked for. The rest is up to
 you: no name, server or login in two groups. `GroupSettings.builder` checks a group as the files are checked. These classes may
-change until groups are served.
+change until both directions are served.
+
+`current` is asked three times for each request (as it starts, as its server is chosen, and right before it is sent),
+before each connection to a server, and every 2 seconds for each group that has connections. `ownersOf` is asked before each
+connection to a server, right before each request is sent, and every 2 seconds for each address that a request in progress is at:
+
+- **Answer from memory.** A request waits for each answer. Return the same object while nothing has changed: another one is taken as a
+  change, and what is open is judged again. If it takes long, a client can tell your groups' names from others by the time: a name
+  that is nobody's needs one answer, a group's needs two, and the second one waits if 8 questions about that group hang.
+- **A seal needs no reload.** It applies to new requests at once, and ends what is open within about 2 seconds. So does an address that
+  becomes another group's: requests in progress at it end.
+- **No answer is a refusal.** An answer counts if it comes within 1 second, or a quarter of `tls_handshake_timeout` if that is less, as a
+  handshake has up to three questions. If there is none, or something is thrown, a new client is refused as one without a group, and a
+  request gets `503`. The last answers before a connect and before the request is sent decide: if an earlier question about the same
+  request had none and these allow it, it is served, as it is allowed then. A reload judges what is open by itself, and ends requests in
+  progress without an answer. A later answer is thrown away. What you return is read within the same time.
+- **Silence ends connections.** If one of the questions of every 2 seconds has had no answer for 10 seconds, the group's connections
+  end, so a seal takes about 12 seconds at the most. Answers to requests do not count for that. A log that blocks can delay this.
+- **Questions that hang** are interrupted, and each holds a thread until it returns. At most 8 are open about one group, 64
+  about names and logins, and 1024 in all, also after a reload; who asks while there are so many waits within the same second. Eight are enough for
+  answers from memory. They keep one group that hangs from taking the places of the others: it would take more than a hundred
+  such groups. But `byServerName` is asked before there is a group: if it hangs, no new client is served.
+
+What `Groups.of` and `Groups.fromFiles` return is in memory, and has none of these limits.
 
 `withGroups` refuses a bootstrap that was made from a file without `groups`: nobody has checked that file's keys. Put `groups` and
 `groups_direction` into the file, or make all settings in Java.

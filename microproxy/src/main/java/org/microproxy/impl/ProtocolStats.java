@@ -217,9 +217,16 @@ final class ProtocolStats {
         final Counter allowedByExchange;
 
         DestinationStats(StatsRegistry registry) {
+            this(registry, false);
+        }
+
+        /** @param groups whether there may be refusals for {@link org.microproxy.Groups}: without, these have no counters */
+        DestinationStats(StatsRegistry registry, boolean groups) {
             denied = registry.counter("destination.denied", "Destinations the policy refused, by any reason");
             for (org.microproxy.DestinationPolicy.Reason reason : org.microproxy.DestinationPolicy.Reason.values()) {
-                if (reason.denied()) {
+                boolean ofGroups = reason == org.microproxy.DestinationPolicy.Reason.ANOTHER_GROUP
+                        || reason == org.microproxy.DestinationPolicy.Reason.NO_ANSWER;
+                if (reason.denied() && (groups || !ofGroups)) {
                     deniedBy.put(reason, registry.counter("destination.denied." + reason.code(),
                             "Destinations the policy refused, by reason"));
                 }
@@ -254,8 +261,14 @@ final class ProtocolStats {
         private final java.util.Map<HostConsistency.Where, Counter> by = new java.util.EnumMap<>(HostConsistency.Where.class);
 
         HostStats(StatsRegistry registry) {
+            this(registry, false);
+        }
+
+        /** @param groups whether connections may be {@link org.microproxy.Groups}': without, these have no counter */
+        HostStats(StatsRegistry registry, boolean groups) {
             mismatch = registry.counter("host.mismatch", "Requests whose Host or :authority named another server than their connection reaches, by any cause");
             for (HostConsistency.Where where : HostConsistency.Where.values()) {
+                if (where == HostConsistency.Where.GROUP && !groups) continue;
                 by.put(where, registry.counter("host.mismatch." + where.code(),
                         "Requests whose Host or :authority named another server than their connection reaches, by where"));
             }

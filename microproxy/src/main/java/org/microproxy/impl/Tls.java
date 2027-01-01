@@ -396,7 +396,7 @@ final class Tls {
             return late;
         }
 
-        private boolean keep() {
+        boolean keep() {
             if (state.compareAndSet(State.RUNNING, State.KEPT) && timer != null) timer.cancel(false);
             return state.get() == State.KEPT;
         }

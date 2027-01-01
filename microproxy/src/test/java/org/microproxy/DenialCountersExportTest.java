@@ -57,7 +57,12 @@ class DenialCountersExportTest {
         String text = admin("/stats?filter=destination%5C.denied");
         String json = admin("/stats?format=json&filter=destination%5C.denied");
         String prometheus = admin("/stats/prometheus?filter=destination%5C.denied");
+        // (These are of a proxy with groups only.)
+        List<String> ofGroups = List.of("another_group", "no_answer");
+        assertTrue(reasons.containsAll(ofGroups), reasons.toString());
+        for (String reason : ofGroups) assertFalse(text.contains(reason) || prometheus.contains(reason), reason + " without groups:\n" + text);
         for (String reason : reasons) {
+            if (ofGroups.contains(reason)) continue;
             assertNotNull(proxy.getStats().get("destination.denied." + reason), reason + " is a registered counter");
             assertTrue(text.contains("destination.denied." + reason + ": 0"), reason + " in /stats:\n" + text);
             assertTrue(json.contains("\"destination.denied." + reason + "\""), reason + " in /stats?format=json");
@@ -73,6 +78,7 @@ class DenialCountersExportTest {
         for (String name : List.of("host.mismatch", "host.mismatch.mitm", "host.mismatch.transparent_tls", "host.mismatch.transparent_quic")) {
             assertTrue(hosts.contains(name + ": 0"), name + "\n" + hosts);
         }
+        assertFalse(hosts.contains("host.mismatch.group"), hosts);
     }
 
     @Test

@@ -328,6 +328,7 @@ A returning client resumes its session, which saves the certificate exchange. Th
   inside CONNECT-UDP with `--masque-intercept-quic`.
 - QUIC that goes through the [stream hooks](quic-hooks.md) gets no tickets, so no resumption and no 0-RTT. The proxy
   cannot tell what in it is safe to replay.
+- With [groups](groups.md#whose-a-connection-is) there are no tickets either.
 
 </details>
 

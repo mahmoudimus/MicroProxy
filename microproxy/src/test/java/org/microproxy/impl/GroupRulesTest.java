@@ -73,6 +73,11 @@ class GroupRulesTest {
                 .withSslContextSource(new SelfSignedSslContextSource()).withGroups(GROUPS, GroupDirection.INBOUND);
     }
 
+    /** As {@link #plain}, with the direction that nothing is served in yet. */
+    private static HttpProxyServerBootstrap outbound() {
+        return plain().withGroups(GROUPS, GroupDirection.OUTBOUND);
+    }
+
     private static String refused(HttpProxyServerBootstrap b) {
         return assertThrows(IllegalStateException.class, () -> {
             HttpProxyServer server = b.start();
@@ -81,7 +86,7 @@ class GroupRulesTest {
     }
 
     private static void assertNotYet(String said) {
-        assertTrue(said.startsWith("groups (withGroups, groups) are not available yet"), said);
+        assertTrue(said.startsWith("groups with the direction outbound (withGroups, groups_direction) are not available yet"), said);
     }
 
     private static List<Field> settings() {
@@ -197,6 +202,17 @@ class GroupRulesTest {
 
     /** These are held whole: what one of them can do is decided by whoever adds to it. */
     @Test
+    void whoHasNoGroupIsHeldToALimit() {
+        for (HttpProxyServerBootstrap b : List.of(plain().withTlsHandshakeTimeout(java.time.Duration.ZERO), plain().withGlobalDownstreamMaxConnections(0),
+                plain().withMaxConnectionsPerClient(0))) {
+            assertEquals(1, GroupRules.refused((DefaultHttpProxyServerBootstrap) b).size());
+            assertTrue(refused(b).contains(GroupRules.refused((DefaultHttpProxyServerBootstrap) b).iterator().next()));
+        }
+        assertEquals(Set.of(), GroupRules.refused((DefaultHttpProxyServerBootstrap) plain().withTlsHandshakeTimeout(java.time.Duration.ofSeconds(3))
+                .withGlobalDownstreamMaxConnections(1).withMaxConnectionsPerClient(1)));
+    }
+
+    @Test
     void whatAnAllowedSettingIsMadeOfIsKnown() {
         assertEquals("clientReceive clientSend upstreamReceive upstreamSend", parts(SocketBuffers.class));
         assertEquals("cidrs connectIpLiterals connectPorts connectUdpPorts denyCidrs denyHosts hosts permitAll", parts(DestinationPolicy.class));
@@ -213,8 +229,9 @@ class GroupRulesTest {
     }
 
     @Test
-    void aProxyWithGroupsDoesNotStartYet() {
-        for (GroupDirection d : GroupDirection.values()) assertNotYet(refused(plain().withGroups(GROUPS, d)));
+    void aProxyWhoseClientsLogInToGroupsDoesNotStartYet() {
+        assertNotYet(refused(outbound()));
+        plain().start().abort();
         String said = refused(plain().withAllowTrace(true).withAdmin(new InetSocketAddress(0)).withAdminToken("s3cret"));
         assertTrue(said.contains("adminAddress, adminToken, allowTrace: only"), said);
         assertFalse(said.contains("s3cret"), said);
@@ -226,7 +243,7 @@ class GroupRulesTest {
         GroupRules.javaForTests = 24;
         assertTrue(refused(plain()).startsWith("groups (withGroups, groups) need Java 25 or later to run, and this is Java 24"));
         GroupRules.javaForTests = 0;
-        String said = refused(plain());
+        String said = refused(outbound());
         int java = Runtime.version().feature();
         if (java < 25) assertTrue(said.contains("need Java 25 or later to run, and this is Java " + java), said);
         else assertNotYet(said);
@@ -305,7 +322,7 @@ class GroupRulesTest {
         // (One that has them takes others.)
         files.write("proxy.properties", "port=0\ngroups=" + groupsFile() + "\ngroups_direction=outbound\n");
         assertNotYet(refused(org.microproxy.MicroProxy.bootstrapFromFile(config).withSslContextSource(tls)
-                .withGroups(GROUPS, GroupDirection.INBOUND)));
+                .withGroups(GROUPS, GroupDirection.OUTBOUND)));
         // (And is the operator's alone.)
         GroupDir.mode(config, "rw-rw-r--");
         assertEquals("the configuration file, which has groups: others than its owner can write " + config.toRealPath() + ": chmod go-w it",
@@ -319,7 +336,7 @@ class GroupRulesTest {
         assertFalse(port.contains("not available yet"), port);
         String http3 = refused(plain().withHttp3(true).withSslContextSource(new SelfSignedSslContextSource(false, false)));
         assertTrue(http3.startsWith("HTTP/3 needs the TLS listener's certificate and key"), http3);
-        assertNotYet(refused(plain().withHttp3(true)));
+        assertNotYet(refused(outbound().withHttp3(true)));
     }
 
     @Test

@@ -124,7 +124,7 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | A reverse proxy has one spelling for a path, and refuses `%2F` in it. | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` | [Paths](#paths-that-hide-from-your-rules) |
 | A reverse proxy drops headers with `_` in the name. | `--headers-with-underscores` | [Underscores](#header-names-with-underscores) |
 | With a provider of [tokens](guides/jwt.md), every route to a server says which it needs, or the proxy does not start. | `jwt:none` on the route | [JSON Web Tokens](guides/jwt.md) |
-| With [groups](guides/groups.md) (not available yet), the proxy does not start with a setting that is not known to keep them apart, and a name or login that is nobody's is refused. | nothing | [Groups](guides/groups.md) |
+| With [groups](guides/groups.md), the proxy does not start with a setting that is not known to keep them apart. A server name that is nobody's is refused before a certificate is shown. | nothing | [Groups](guides/groups.md) |
 | A reverse proxy tells servers the client's address itself. What a client says of itself stops there. | `--forwarded-headers` | [What servers are told](#what-your-servers-are-told) |
 | Clients cannot strip protected headers with `Connection`. | `--protected-headers` adds more | [Protected headers](#connection-tokens-and-protected-headers) |
 
@@ -535,12 +535,13 @@ one in the SNI. **Without SNI, any name passes there:** the policy judged the ad
 | transparent TLS | the SNI's host, on `--transparent-tls-port` | the SNI's host, else `421` | the SNI's host |
 | transparent HTTP | the `Host`, for each request | itself | none |
 | reverse proxy | your upstream | nothing: it is replaced, unless `--keep-host-header` | the upstream's host |
+| [groups](guides/groups.md#whose-a-connection-is) | one of the group's own servers | the server name, else `421` | the cluster's server |
 | relay | the tunnel its route picks | nothing: it is kept, and only picks a route | the agent's own |
 
 - Case, one trailing dot and IDNA are ignored. A missing port is the session's.
-- The port is not compared on a transparent listener or over HTTP/3.
+- The port is not compared on a transparent listener, over HTTP/3 or with groups.
 - A filter that rewrites the URI (`map_remote`, `req.uri`) may move the request. The policy judges the new destination.
-- `host.mismatch` and `host.mismatch.<where>` (`mitm`, `transparent_tls`, `transparent_quic`) count them.
+- `host.mismatch` and `host.mismatch.<where>` (`mitm`, `transparent_tls`, `transparent_quic`, `group`) count them.
 
 **A server connection is for one origin**, one set of TLS settings and one allowance. An HTTP/3 connection learned from
 `Alt-Svc` serves only the origin that advertised it.
@@ -1272,10 +1273,11 @@ policy decision=allowed kind=destination reason=allowed_by_cidr client=10.1.2.3:
 | Key | Value |
 |---|---|
 | `decision` | `denied`, at INFO. `allowed`, at DEBUG. |
-| `kind` | what was judged: `destination`, `credential`, `auth`, `host`, `loop` or `trace` |
+| `kind` | what was judged: `destination`, `credential`, `auth`, `host`, `loop`, `trace` or [`group`](guides/groups.md#see-who-was-refused) |
 | `reason` | why. The [counters](reference/stats.md) use the same names. |
 | `client` | the [client's address](#who-the-client-is), and `direct` if the TCP peer is another |
 | `user` | who it authenticated as |
+| `group` | the [group](guides/groups.md) whose request it is, if there is one |
 | `host` | the server as the client named it, without path or query |
 | `upstream` | the address that was judged |
 

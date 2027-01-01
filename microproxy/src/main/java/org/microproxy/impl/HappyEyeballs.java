@@ -59,21 +59,36 @@ final class HappyEyeballs {
      * What a name resolved to, in the resolver's order, or one address that was not looked up.
      *
      * @param host the name that was looked up; null for an address given
-     * @param name the same with the port, {@code host:port}
+     * @param name what an address is remembered by: {@code host:port}, or a {@link Name} if it is a group's
      */
-    record Addresses(String host, String name, List<InetSocketAddress> all) {
+    record Addresses(String host, Object name, List<InetSocketAddress> all) {
 
         static Addresses given(InetSocketAddress address) {
             return new Addresses(null, null, List.of(address));
         }
 
         static Addresses of(String host, int port, List<InetSocketAddress> all) {
-            return new Addresses(host, host.toLowerCase(Locale.ROOT) + ":" + port, all);
+            return of(null, host, port, all);
+        }
+
+        /** @param group the group that it is looked up for; null without groups */
+        static Addresses of(org.microproxy.Group group, String host, int port, List<InetSocketAddress> all) {
+            String hostAndPort = host.toLowerCase(Locale.ROOT) + ":" + port;
+            return new Addresses(host, group == null ? hostAndPort : new Name(group, hostAndPort), all);
         }
 
         /** The resolver's first, which decides whether the name may be connected to. */
         InetSocketAddress first() {
             return all.getFirst();
+        }
+    }
+
+    /** What a group's address is remembered by: one group's requests do not change the order of another's. */
+    record Name(org.microproxy.Group group, String hostAndPort) {
+        /** {@return the server's only, for a text that goes with a line that has the group} */
+        @Override
+        public String toString() {
+            return hostAndPort;
         }
     }
 
@@ -84,6 +99,9 @@ final class HappyEyeballs {
 
         /** Judges an address other than the first, right before it is connected to. */
         void judge(InetSocketAddress address) throws DestinationDeniedException;
+
+        /** Judges any address by what holds at this moment: there is nothing between this and the connect. */
+        default void now(InetSocketAddress address) throws IOException {}
 
         /**
          * Whether one address is tried after the other, and none beside another: they share a local port, which one
@@ -116,7 +134,7 @@ final class HappyEyeballs {
 
     private final long delayNanos;
     private final LongSupplier clock;
-    private final Map<String, Winner> remembered = new ConcurrentHashMap<>();
+    private final Map<Object, Winner> remembered = new ConcurrentHashMap<>();
     private final Beside beside;
 
     /** The places for attempts beside others. */
@@ -349,6 +367,7 @@ final class HappyEyeballs {
             if (!several()) {
                 Socket socket = dial.open();
                 try {
+                    dial.now(address);
                     socket.connect(address, timeoutMillis);
                     return socket;
                 } catch (Throwable t) {
@@ -424,6 +443,9 @@ final class HappyEyeballs {
             }
         }
 
+        /** That an address was refused just before it was connected to; the failure, if no other address was tried. */
+        private volatile DestinationDeniedException denied;
+
         private void attempt(InetSocketAddress at) {
             Socket socket = null;
             boolean won = false;
@@ -437,6 +459,12 @@ final class HappyEyeballs {
                 }
                 socket = dial.open();
                 if (!opened(socket)) return;
+                try {
+                    dial.now(at);
+                } catch (DestinationDeniedException e) {
+                    denied = e;
+                    return;
+                }
                 int timeout = 0;
                 if (limited) {
                     // (Now: judging and opening the socket took some of it.)
@@ -599,6 +627,7 @@ final class HappyEyeballs {
             if (broken instanceof RuntimeException e) throw e;
             if (broken instanceof Error e) throw e;
             if (Thread.currentThread().isInterrupted()) return new InterruptedIOException("interrupted while connecting");
+            if (last == null && denied != null) return denied;
             if (last == null) return new SocketTimeoutException("Connect timed out");
             if (tried.size() == 1 || last instanceof NoServerFiles) return last;
             String message = "none of " + tried.size() + " addresses"

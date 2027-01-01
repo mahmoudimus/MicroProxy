@@ -25,7 +25,9 @@ final class HostConsistency {
         /** The same inside a connection routed by its SNI (transparent TLS), whose request names another host (421). */
         TRANSPARENT_TLS("transparent_tls"),
         /** The same inside an intercepted flow of the transparent QUIC listener (421). */
-        TRANSPARENT_QUIC("transparent_quic");
+        TRANSPARENT_QUIC("transparent_quic"),
+        /** A request for another name than the one that its connection is a {@link org.microproxy.Group}'s by (421, or 400 if it has no valid one). */
+        GROUP("group");
 
         private final String code;
 

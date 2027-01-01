@@ -16,7 +16,7 @@ import org.microproxy.impl.GroupTable;
  * login is, and what each group has. {@link #fromFiles} reads them from files, {@link #of} takes them as they are.
  * Implement this to keep them elsewhere, in a database say.
  *
- * <p><b>This may change</b> until a release serves groups: no proxy starts with them yet.
+ * <p><b>This may change</b> until a release serves both directions: no proxy starts with {@link GroupDirection#OUTBOUND} yet.
  *
  * <p>An implementation says who may see what. The proxy takes an answer only if it is for what was asked: that group, that
  * server name, that user. It keeps none, and checks nothing else, so the implementation answers for the rest:
@@ -28,7 +28,8 @@ import org.microproxy.impl.GroupTable;
  *   <li>{@link #byServerName} and {@link #byLogin} say only which group it is. What that has, and whether it is sealed, is
  *       what {@link #current} says for each request, all in one answer.
  *   <li>It takes as long to refuse a user it does not know as to refuse a wrong password.
- *   <li>It is asked from many threads at once, and may take its time, as a virtual thread asks. An exception is a refusal.
+ *   <li>It is asked from many threads at once and several times for each request, and answers from memory: a client waits for
+ *       it. An exception is a refusal, and so is no answer within a second. Then the thread that asks is interrupted.
  * </ul>
  */
 public interface Groups {
@@ -121,7 +122,9 @@ public interface Groups {
 
     /**
      * What a group has now, and whether it is sealed: this alone says so. Asked for each request of a connection that is the
-     * group's.
+     * group's, before each connection to a server, and every 2 seconds while the group has connections: those of one that is
+     * sealed end then. They end too if there was no answer for 10 seconds. Another object than the last time is taken as a change,
+     * and what is open is judged again by it.
      *
      * @param group the group
      * @return its settings; empty if there is no such group any more, which is as good as sealed
