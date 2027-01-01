@@ -1,7 +1,6 @@
 package org.microproxy.impl;
 
 import java.io.IOException;
-import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
@@ -291,6 +290,10 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     List<String> commandLineOptions = List.of();
     /** Whether the loggers the command line and the properties file ask for show the values in URLs' queries. */
     boolean logQueryValues;
+    org.microproxy.Groups groups;
+    org.microproxy.GroupDirection groupDirection;
+    /** Whether it was made from properties that have no groups: nobody has judged their keys ({@link GroupRules#KEYS}). */
+    boolean fileWithoutGroups;
     /** The {@link SecurityWarnings} the servers this one is a clone of have logged. */
     // (Alone of all here it changes while the settings are in use: a reload adds to it as a clone takes a copy.)
     final java.util.Set<String> securityWarningsTold = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -441,6 +444,9 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.overloadManager = overloadManager;
         c.commandLineOptions = commandLineOptions;
         c.logQueryValues = logQueryValues;
+        c.groups = groups;
+        c.groupDirection = groupDirection;
+        c.fileWithoutGroups = fileWithoutGroups;
         c.securityWarningsTold.addAll(securityWarningsTold);
         return c;
     }
@@ -459,10 +465,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
      */
     static DefaultHttpProxyServerBootstrap fromProperties(Path path, BiConsumer<String, Map<String, String>> tunnel,
             RouteSettings routes, boolean logQueryValues) throws IOException {
-        Properties props = new RouteSettings.FileProperties();
-        try (Reader r = Files.newBufferedReader(path)) {
-            props.load(r);
-        }
+        Properties props = GroupRules.read(path, RouteSettings.FileProperties::new, new java.util.HashMap<>());
         return fromProperties(props, tunnel, routes, logQueryValues);
     }
 
@@ -506,6 +509,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
 
     private void applyProperties(Properties p, BiConsumer<String, Map<String, String>> deferredTunnel,
             RouteSettings deferredRoutes) {
+        // (First: with groups, nothing is made of a setting that is not for them.)
+        fileWithoutGroups = !GroupRules.apply(this, p);
         if (bool(p, "log_query_values")) logQueryValues = true;
         if (p.containsKey("name")) withName(p.getProperty("name"));
         if (p.containsKey("port")) withPort(Integer.parseInt(p.getProperty("port").strip()));
@@ -1160,6 +1165,7 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
 
     /** Whether every client has to show who it is, before anything is sent for it. The checks that count are here. */
     private boolean clientsLogIn(boolean publicClientCa) {
+        if (groups != null) return true; // or go to the servers of a group only, whose name they ask for
         if (proxyAuthenticator != null) return true; // a script's too, which refuses once a reload takes the hook away
         // (A listener whose TLS needs a certificate serves nothing without: no SOCKS, no plain HTTP, no transparent QUIC.)
         if (sslContextSource instanceof org.microproxy.tls.CertificateFiles files && files.requiresClientCertificate()
@@ -2520,6 +2526,19 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withCommandLineOptions(List<String> options) {
         this.commandLineOptions = List.copyOf(options);
+        return this;
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withGroups(org.microproxy.Groups groups, org.microproxy.GroupDirection direction) {
+        Objects.requireNonNull(groups, "groups");
+        Objects.requireNonNull(direction, "direction");
+        if (fileWithoutGroups) {
+            throw new IllegalStateException("these settings are from a file without groups, whose keys may not go with them: put"
+                    + " groups and groups_direction into the file, or make all settings in Java");
+        }
+        this.groups = groups;
+        this.groupDirection = direction;
         return this;
     }
 

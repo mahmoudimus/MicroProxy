@@ -13,7 +13,7 @@ There are three ways to ask for it, all of which need `--config`:
 |---|---|
 | `kill -HUP <pid>` | not on Windows, nor under `nohup`, where Java leaves the signal ignored. **Without `--config` it ends the proxy**, as it ends any Java program |
 | `POST /reload_config` on the [admin listener](../observability/admin.md) | answers what became of it |
-| `--config-watch` | off by default: the file, and the one with the logins, is read again once it has changed, and has stayed the same for a second. It takes [less than the other two](#what-only-you-can-ask-for) |
+| `--config-watch` | off by default: the file, the one with the logins, and those of [groups](groups.md), are read again once one has changed, and has stayed the same for a second. It takes [less than the other two](#what-only-you-can-ask-for) |
 
 In Java, use `reload`:
 
@@ -50,6 +50,8 @@ the file what you want to change.
   before. Without them the reload is refused, and names the provider: leave its key as it was to take the rest. A provider
   that did not change keeps the keys it has, and is not asked.
 - **Where clients may go:** `allow_internal`, `deny_destination`, `connect_port` and the others of their kind.
+- **Groups:** what their files say ([Groups](groups.md#change-it-while-the-proxy-runs)). Which file it is, and the direction, need a
+  restart.
 - **Servers:** routes, clusters, circuit breakers, retries and the upstream proxies.
 - **Limits and timeouts of requests:** `policy.*`, the header limits, `idle_connection_timeout`, `connect_timeout`, the
   throttle.
@@ -80,7 +82,7 @@ has changed in the file as it is read then is applied on top: if both set the sa
 
 With `--config-watch` nobody has said that the file is ready. So the watcher refuses a change that
 
-- leaves out a key that was there
+- leaves out a key that was there, in this file or the operator's file of groups
 - takes a protection away (`weaker`)
 - ends without a newline, or with a `\` that goes on in the next line. **Some editors leave out the last newline**: the log
   then says `the last line of proxy.properties has no end`

@@ -14,6 +14,7 @@ import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -152,6 +153,43 @@ public final class KeyFiles {
         } catch (IOException e) {
             LOG.log(System.Logger.Level.WARNING, "cannot tell who can change " + file.toAbsolutePath() + ": " + e.getMessage());
         }
+    }
+
+    /** A folder that {@link #othersCanChange} does not judge, nor those it is in, with {@link Tls#TEST_HOOKS}. */
+    static volatile Path goodForTests;
+
+    /**
+     * What lets others than the user the proxy runs as and root change a file, or put another in its place; null for
+     * nothing. As ssh has it, the file and every folder on its real path belong to one of the two, and nobody else may
+     * write them. A mode counts for nothing on a file system that is mounted read-only, as Kubernetes mounts a ConfigMap,
+     * in a folder that all may write.
+     *
+     * @param real the file, by its {@linkplain Path#toRealPath real path}
+     * @param judged files and folders that are known to be good; takes those that are found so
+     */
+    static String othersCanChange(Path real, Set<Path> judged) throws IOException {
+        List<Path> good = new ArrayList<>();
+        for (Path at = real; at != null && !judged.contains(at); at = at.getParent()) {
+            if (Tls.TEST_HOOKS && at.equals(goodForTests)) break;
+            if (Files.getFileAttributeView(at, PosixFileAttributeView.class) == null) {
+                return "its file system does not say who owns a file and who may write it";
+            }
+            if (!ours(at)) return at + " belongs to another user than the one the proxy runs as, or root";
+            if (writableByOthers(at) && !readOnly(at)) return "others than its owner can write " + at + ": chmod go-w it";
+            good.add(at);
+        }
+        judged.addAll(good);
+        return null;
+    }
+
+    /** Whether every user of this machine can read {@code file}, if its file system says so. */
+    static boolean everybodyReads(Path file) throws IOException {
+        return Files.getFileAttributeView(file, PosixFileAttributeView.class) != null
+                && Files.getPosixFilePermissions(file).contains(PosixFilePermission.OTHERS_READ);
+    }
+
+    private static boolean readOnly(Path path) throws IOException {
+        return Files.getFileStore(path).isReadOnly() && !Files.isWritable(path);
     }
 
     /** Logs a warning about a private key's file that others can read or change, or whose access cannot be judged. */

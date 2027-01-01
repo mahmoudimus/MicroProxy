@@ -353,7 +353,7 @@ public final class UpstreamCluster {
                     + " [minimum_ring_size:<n>] [maximum_ring_size:<n>] [maglev_table_size:<n>]");
         }
         Builder b = builder(text.substring(0, eq).strip(), text.substring(eq + 1, scheme).strip());
-        String[] parts = text.substring(scheme + 3).replaceAll("\\s*,\\s*", ",").split("\\s+");
+        String[] parts = text.substring(scheme + 3).replaceAll("(?<!\\s)\\s*+,\\s*+", ",").split("\\s+");
         String[] endpoints = parts[0].split(",", -1);
         for (int i = 0; i < endpoints.length; i++) {
             try {

@@ -74,7 +74,8 @@ public final class ConfigReloader implements AutoCloseable {
             "compress_responses", "compress_responses_codings", "compress_responses_min_length",
             "decompress_requests", "decompress_requests_", "dnssec", "dnssec_resolver", "drain_strategy",
             "drain_time", "ext_authz", "ext_authz_", "fault_abort", "fault_delay", "fault_header_control",
-            "global_downstream_max_connections", "half_closed_clients", "happy_eyeballs", "happy_eyeballs_delay",
+            "global_downstream_max_connections", "groups", "groups_direction", "half_closed_clients",
+            "happy_eyeballs", "happy_eyeballs_delay",
             "health_check_pass_through", "health_check_path", "hook_failure_mode_allow", "http2", "http2_",
             "http3", "http3_", "ignore_hosts", "keep_host_header", "listener_cert", "listener_client_ca",
             "listener_key", "listener_keystore", "listener_keystore_password", "listener_require_sni_match",
@@ -131,6 +132,8 @@ public final class ConfigReloader implements AutoCloseable {
     private final Parser parser;
     private final Set<String> others;
     private final List<Path> watched;
+    /** Whether the proxy serves groups: its files are then judged by who can change them ({@link #guarded}). */
+    private final boolean grouped;
     private DefaultHttpProxyServer server;
 
     // The reloading thread's.
@@ -171,10 +174,14 @@ public final class ConfigReloader implements AutoCloseable {
         this.others = LiveFields.differing(this.parsed, (DefaultHttpProxyServerBootstrap) started);
         this.parser = parser;
         this.watched = List.copyOf(more);
+        this.grouped = ((DefaultHttpProxyServerBootstrap) started).groups != null;
         // (What the start read, not what is there now: somebody may have changed it in between. The keys of JWT providers
         // the proxy reads later, as it is made.)
-        java.util.Map<Path, Object> first = new java.util.TreeMap<>();
-        for (Path f : files()) first.put(f, looks.containsKey(f) ? looks.get(f) : look(f));
+        java.util.Map<Path, Seen> first = new java.util.TreeMap<>();
+        for (Path f : files()) first.put(f, new Seen(looks.containsKey(f) ? looks.get(f) : observe(f, new java.util.HashSet<>()), CONFIGURATION));
+        if (((DefaultHttpProxyServerBootstrap) started).groups instanceof GroupTable t && t.files() != null) {
+            t.files().looks().forEach((f, look) -> first.put(f, new Seen(look, t.files().standsWith(f))));
+        }
         this.notes = new Notes(first, false);
     }
 
@@ -225,7 +232,7 @@ public final class ConfigReloader implements AutoCloseable {
      * @param since what the last attempt noted as they were found to have changed: if there was another since, this is none
      *     and null is returned; null for whatever there was
      */
-    private CompletableFuture<Result> request(boolean asked, Notes since) {
+    CompletableFuture<Result> request(boolean asked, Notes since) {
         CompletableFuture<Result> turn;
         Throwable none;
         Result why;
@@ -332,7 +339,7 @@ public final class ConfigReloader implements AutoCloseable {
         return attempts.get();
     }
 
-    /** How many are running or waiting. */
+    /** How many are running or waiting (for tests). */
     int turns() {
         synchronized (turns) {
             return (running != null ? 1 : 0) + (waiting != null ? 1 : 0);
@@ -341,8 +348,8 @@ public final class ConfigReloader implements AutoCloseable {
 
     // ---- one reload -----------------------------------------------------------------------------
 
-    /** Ends a reload because another one was taken since it began. */
-    private static final class Overtaken extends RuntimeException {
+    /** Ends a reload because the settings that it began with are no longer in use, or the operator's file of groups is another. */
+    static final class Overtaken extends RuntimeException {
         private static final long serialVersionUID = 1;
     }
 
@@ -361,33 +368,26 @@ public final class ConfigReloader implements AutoCloseable {
     }
 
     /** Whether {@code e} is for what {@code look} says: the file may not be read. */
-    private static boolean denied(Object look, IOException e) {
-        return e instanceof java.nio.file.AccessDeniedException && look instanceof Look l && !l.readable();
+    static boolean denied(Object look, IOException e) {
+        return e instanceof java.nio.file.AccessDeniedException && unguarded(look) instanceof Look l && !l.readable();
     }
 
     /**
      * What an attempt went by.
      *
-     * @param files what {@link #look} said of each file that it got to, a missing one too, right before it was read, and of
+     * @param files what {@link #observe} said of each file that it got to, a missing one too, right before it was read, and of
      *     those in use that it did not get to, as it began. As long as they are still like this, another would end as it did. In
      *     the order of their paths, so that they are looked at in the same one each time
      * @param unfinished whether that is not so, as it ended before it knew what they say
      */
-    private record Notes(java.util.Map<Path, Object> files, boolean unfinished) {}
+    record Notes(java.util.Map<Path, Seen> files, boolean unfinished) {}
 
     /** Those of the last attempt, another object for each. */
     private volatile Notes notes;
     // The reloading thread's: what becomes of them.
-    private java.util.Map<Path, Object> goneBy;
-    private java.util.Map<Path, Object> began;
+    private java.util.Map<Path, Seen> goneBy;
+    private java.util.Map<Path, Seen> began;
     private boolean unfinished;
-
-    /** {@link #look} of a file which is about to be read. */
-    private Object observed(Path file) {
-        Object look = look(file);
-        goneBy.put(file.toAbsolutePath(), look);
-        return look;
-    }
 
     /**
      * The settings of a file, with the logins of the files that it or a flag names, each read once: whoever makes something of
@@ -414,8 +414,7 @@ public final class ConfigReloader implements AutoCloseable {
      * @throws IOException if it cannot be read
      */
     public static Properties readSettings(Path file, java.util.Map<Path, Object> looks) throws IOException {
-        Properties props = new RouteSettings.FileProperties();
-        props.load(new StringReader(text(content(file, looks))));
+        Properties props = GroupRules.read(file, RouteSettings.FileProperties::new, looks);
         Read all = new Read(new java.util.HashMap<>(), looks);
         all.putAll(props);
         return all;
@@ -446,30 +445,39 @@ public final class ConfigReloader implements AutoCloseable {
         return BasicCredentials.parse(file.toString(), text(content).lines().toList());
     }
 
-    private static String text(byte[] content) throws CharacterCodingException {
+    static String text(byte[] content) throws CharacterCodingException {
         return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString();
     }
 
-    /**
-     * What {@code file} says, where it was as it was looked at, which {@code looks} takes. A look that fails is a read that
-     * failed: by then the path may lead to a file that nobody has looked at.
-     */
     private static byte[] content(Path file, java.util.Map<Path, Object> looks) throws IOException {
+        Content content = content(file, false);
+        looks.put(file.toAbsolutePath(), content.look());
+        return content.bytes();
+    }
+
+    /** What a file was like, as {@link #look} or {@link #guarded} says it, and what that very file says. */
+    record Content(Object look, byte[] bytes) {}
+
+    /**
+     * What {@code file} says, where it was as it was looked at. A look that fails is a read that failed: by then the path may
+     * lead to a file that nobody has looked at.
+     *
+     * @param guarded whether the look is {@link #guarded}
+     */
+    static Content content(Path file, boolean guarded) throws IOException {
         Object unplaced = unplaced(file);
         if (unplaced != null) {
             byte[] content = Files.readAllBytes(file);
             if (!unplaced.equals(unplaced(file))) throw new IOException(file + " was replaced as it was read");
-            looks.put(file.toAbsolutePath(), NONE);
-            return content;
+            return new Content(NONE, content);
         }
-        Look look;
         try {
-            look = Look.at(file);
+            Look look = Look.at(file);
+            return new Content(guarded ? new Guarded(look, KeyFiles.othersCanChange(look.real(), new java.util.HashSet<>())) : look,
+                    look.content());
         } catch (RuntimeException e) {
             throw new IOException("cannot look at " + file, e);
         }
-        looks.put(file.toAbsolutePath(), look);
-        return look.content();
     }
 
     /**
@@ -498,46 +506,143 @@ public final class ConfigReloader implements AutoCloseable {
         }
     }
 
+    // ---- what an attempt went by ------------------------------------------------------------------
+
+    /**
+     * What a file or folder was like as an attempt looked at it, right before it read it.
+     *
+     * @param look what {@link #observe} said
+     * @param with what has to stand still together with it before another attempt begins: equal for the files that do
+     */
+    record Seen(Object look, Object with) {}
+
+    /** The configuration file and those it names stand still together; so do the operator's file of groups and the logins. */
+    private static final Object CONFIGURATION = "configuration";
+    static final Object OPERATORS = "operators";
+    /** Instead of what a file was like: it could not be read, for another reason than that, and may be another time. */
+    static final Object UNREAD = new Object();
+
+    /** What {@code file} is like now. */
+    private Object observe(Path file, Set<Path> judged) {
+        return grouped ? guarded(file, judged) : look(file);
+    }
+
+    /** {@link #observe} of a file of the configuration, which is about to be read. */
+    private Object observed(Path file) {
+        Object look = observe(file, new java.util.HashSet<>());
+        goneBy.put(file.toAbsolutePath(), new Seen(look, CONFIGURATION));
+        return look;
+    }
+
     private Result reload(boolean asked) {
         attempts.incrementAndGet();
         Result result = null;
         try {
-            for (int i = 0; i < READS && result == null; i++) result = reloadOnce(asked);
-            if (result == null) {
-                unfinished = true;
-                result = done(refused("other reloads changed the settings each time this one was ready. Ask for it again: " + ASK,
-                        List.of(), List.of()));
-            }
+            result = attempt(asked);
             return result;
         } finally {
-            for (Path f : files()) goneBy.putIfAbsent(f, began.getOrDefault(f, NONE));
+            used().forEach((f, with) -> goneBy.putIfAbsent(f, began.getOrDefault(f, new Seen(NONE, with))));
             notes = new Notes(goneBy, result == null || unfinished);
         }
+    }
+
+    private Result attempt(boolean asked) {
+        Result result = null;
+        HttpProxyServer.Reloaded groups = null;
+        boolean whole = false; // (whether the groups' own files are in use as well)
+        boolean operators = false; // (whether it is refused for what the operator says of groups)
+        boolean overtaken = false;
+        for (int i = 0; i < READS && result == null; i++) {
+            unfinished = false;
+            goneBy = new java.util.TreeMap<>();
+            began = new java.util.HashMap<>();
+            Set<Path> judged = new java.util.HashSet<>();
+            used().forEach((f, with) -> began.put(f, new Seen(observe(f, judged), with)));
+            whole = false;
+            operators = true;
+            overtaken = false;
+            try {
+                // (First, and whatever is wrong with the other files: what the operator says of a group counts at once.)
+                HttpProxyServer.Reloaded taken = takeGroups(GroupFiles.Part.OPERATORS, asked);
+                if (taken != null) groups = taken;
+                operators = false;
+                taken = takeGroups(GroupFiles.Part.GROUPS, asked);
+                if (taken != null) groups = taken;
+                whole = true;
+                result = reloadOnce(asked);
+            } catch (Overtaken e) {
+                operators = false; // (Once more.)
+                overtaken = true;
+            } catch (Refused e) {
+                result = refused(e.getMessage() + (operators ? "; nothing that it says now is in use, nor is a group sealed by it" : ""),
+                        List.of(), List.of());
+            }
+        }
+        if (result == null) {
+            unfinished = true;
+            result = refused("other reloads, or the operator's file of groups, changed the settings each time this one was ready."
+                    + " Ask for it again: " + ASK, List.of(), List.of());
+        }
+        if (groups != null) result = with(result, groups, operators ? "" : overtaken ? "; but a part of what the files of groups said before they changed"
+                + " again is in use" : whole ? "; but what the files of the groups say is in use"
+                : "; but what the operator's file of groups and the files with logins say is in use, and what the groups' own files"
+                        + " said before");
+        return done(result, operators && !unfinished ? Level.ERROR : Level.WARNING);
+    }
+
+    /** {@code r}, of a reload that took something of what the files of the groups say: {@code what}, if {@code r} is refused. */
+    private static Result with(Result r, HttpProxyServer.Reloaded groups, String what) {
+        boolean refused = r.outcome() == Outcome.REFUSED;
+        List<String> changed = new ArrayList<>(r.changed());
+        if (!refused) changed.add("groups (what their files say)");
+        return new Result(refused ? r.outcome() : Outcome.APPLIED, r.at(), r.version(), changed, r.withoutEffect(), r.restart(),
+                refused ? r.reason() + what : null, r.reloaded() == null ? groups : r.reloaded());
+    }
+
+    /**
+     * Takes what the files of the groups say, if it is something else than what is in use. A group's own that is not valid
+     * leaves that one as it was.
+     *
+     * @return null if nothing has changed
+     */
+    private HttpProxyServer.Reloaded takeGroups(GroupFiles.Part part, boolean asked) throws Refused {
+        long version = server.version();
+        if (!(server.live().config.groups instanceof GroupTable now) || now.files() == null) return null;
+        DefaultHttpProxyServerBootstrap then = parsed.copy();
+        try {
+            then.groups = GroupFiles.load(now.files().main(), now, part, asked, goneBy);
+        } catch (GroupFiles.Changing e) {
+            throw unfinished(e.getMessage());
+        } catch (GroupFiles.Invalid e) {
+            throw new Refused(e.getMessage()); // (our own words, without a secret)
+        } finally {
+            if (goneBy.values().stream().anyMatch(s -> s.look() == UNREAD)) unfinished = true;
+        }
+        return then.groups == now ? null : take(version, then, Set.of("groups"), List.of("groups"), asked);
     }
 
     /** @return null if the settings in use became others meanwhile: the files may have been read before those were made */
     private Result reloadOnce(boolean asked) {
         long version = server.version();
-        unfinished = false;
-        goneBy = new java.util.TreeMap<>();
-        began = new java.util.HashMap<>();
-        for (Path f : files()) began.put(f, look(f));
         List<String> changed = List.of();
         try {
             Properties next = read(asked);
             changed = changed(inUse, next);
             List<String> unknown = changed.stream().filter(k -> !known(k)).toList();
-            if (!unknown.isEmpty()) return done(refused("there is no such key: " + String.join(", ", unknown), changed, List.of()));
+            if (!unknown.isEmpty()) return refused("there is no such key: " + String.join(", ", unknown), changed, List.of());
             List<String> restart = changed.stream().filter(k -> !live(k)).toList();
             if (!restart.isEmpty()) {
-                return done(refused("these need a restart: " + String.join(", ", restart), changed, restart));
+                return refused("these need a restart: " + String.join(", ", restart), changed, restart);
             }
             if (!asked) {
                 List<String> gone = changed.stream().filter(k -> next.getProperty(k) == null).toList();
                 if (!gone.isEmpty()) {
-                    throw new Refused("these keys are gone, and the file may not be written to its end: " + String.join(", ", gone)
-                            + ". If that is meant, ask for it: " + ASK);
+                    throw new Refused(gone(gone));
                 }
+            }
+            if (server.live().config.groups != null) {
+                String not = GroupRules.refusedKeys(next.stringPropertyNames());
+                if (not != null) throw new Refused(not);
             }
             java.util.Map<Path, BasicCredentials> logins = new java.util.HashMap<>();
             DefaultHttpProxyServerBootstrap then = parse(next, changed, asked, logins);
@@ -572,12 +677,12 @@ public final class ConfigReloader implements AutoCloseable {
             }
             inUse = next;
             parsed = then;
-            return done(new Result(same ? Outcome.UNCHANGED : Outcome.APPLIED, Instant.now(), server.version(), changed,
-                    withoutEffect, List.of(), null, reloaded));
+            return new Result(same ? Outcome.UNCHANGED : Outcome.APPLIED, Instant.now(), server.version(), changed,
+                    withoutEffect, List.of(), null, reloaded);
         } catch (Overtaken e) {
             return null;
         } catch (Refused e) {
-            return done(refused(e.getMessage(), changed, List.of()));
+            return refused(e.getMessage(), changed, List.of());
         }
     }
 
@@ -620,7 +725,7 @@ public final class ConfigReloader implements AutoCloseable {
         return new Result(Outcome.REFUSED, Instant.now(), server.version(), changed, List.of(), restart, reason, null);
     }
 
-    private Result done(Result r) {
+    private Result done(Result r, Level refused) {
         boolean no = r.outcome() == Outcome.REFUSED;
         (no ? failures : successes).incrementAndGet();
         // (A line that cannot be made or logged changes nothing about what it is told of.)
@@ -628,7 +733,8 @@ public final class ConfigReloader implements AutoCloseable {
             Runnable hook = told;
             if (Tls.TEST_HOOKS && hook != null) hook.run();
             if (no) {
-                LOG.log(Level.WARNING, "the configuration file was not taken, and nothing has changed: " + r.reason());
+                LOG.log(refused, "the configuration file was not taken, and nothing "
+                        + (r.reloaded() == null ? "has changed: " : "of it has changed: ") + r.reason());
             } else {
                 LOG.log(Level.INFO, "the configuration file was read again: " + (r.outcome() == Outcome.UNCHANGED ? "nothing has changed"
                         : "version " + r.version() + " is in use; changed: " + String.join(", ", r.changed()))
@@ -672,7 +778,7 @@ public final class ConfigReloader implements AutoCloseable {
             }
             Runnable hook = loginsRead;
             if (Tls.TEST_HOOKS && hook != null) hook.run();
-            if (!before.equals(logins.stream().map(ConfigReloader::look).toList())) {
+            if (!before.equals(logins.stream().map(f -> observe(f, new java.util.HashSet<>())).toList())) {
                 pause();
                 continue;
             }
@@ -686,8 +792,8 @@ public final class ConfigReloader implements AutoCloseable {
     private record Judged(Object look, byte[] content) {}
 
     /**
-     * Reads {@code file}, which decides who is let in, as {@link #look} says it is; refused if everybody could write it, or it
-     * may be cut off.
+     * Reads {@code file}, which decides who is let in, as {@link #observe} says it is; refused if everybody could write it, or
+     * it may be cut off.
      *
      * @param what what to call it, as its path is a value
      * @param key the key that names it
@@ -695,7 +801,7 @@ public final class ConfigReloader implements AutoCloseable {
     private Judged judged(Path file, boolean asked, String what, String key) throws Refused {
         Object observed = observed(file);
         try {
-            if (!(observed instanceof Look look)) throw new Refused(what + " is gone, or cannot be read (" + key + ")");
+            if (!(unguarded(observed) instanceof Look look)) throw new Refused(what + " is gone, or cannot be read (" + key + ")");
             if (look.changeable() != null) {
                 throw new Refused("every user of this machine can change " + what + ", or replace it (" + key
                         + "): chmod o-w it and its folder");
@@ -703,7 +809,7 @@ public final class ConfigReloader implements AutoCloseable {
             // (Half a set of keys is none.)
             byte[] content = look.content();
             if (!asked && key.equals("proxy_auth_file") && cut(content)) throw new Refused(cutOff(what));
-            return new Judged(look, content);
+            return new Judged(observed, content);
         } catch (IOException e) {
             throw unread(observed, e, what + " cannot be read (" + key + ")");
         }
@@ -777,7 +883,9 @@ public final class ConfigReloader implements AutoCloseable {
         for (String key : all.stringPropertyNames()) {
             if (live(key) || CONTEXT.contains(key)) can.setProperty(key, all.getProperty(key));
         }
-        return (DefaultHttpProxyServerBootstrap) parser.parse(can);
+        DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) parser.parse(can);
+        b.groups = parsed.groups; // (They are no key's that can change.)
+        return b;
     }
 
     /** Whether there is a setting {@code key}. */
@@ -841,11 +949,15 @@ public final class ConfigReloader implements AutoCloseable {
 
         /** What it says: of the very file that was looked at, or the next look tells. */
         byte[] content() throws IOException {
-            Opened hook = opened;
-            if (Tls.TEST_HOOKS && hook != null) hook.of(real);
-            try (java.io.InputStream in = Files.newInputStream(real, LinkOption.NOFOLLOW_LINKS)) {
+            try (java.io.InputStream in = open()) {
                 return in.readAllBytes();
             }
+        }
+
+        java.io.InputStream open() throws IOException {
+            Opened hook = opened;
+            if (Tls.TEST_HOOKS && hook != null) hook.of(real);
+            return Files.newInputStream(real, LinkOption.NOFOLLOW_LINKS);
         }
 
         /** When the file or its owner or mode last changed, which nobody can set back; null where that is not kept. */
@@ -888,12 +1000,66 @@ public final class ConfigReloader implements AutoCloseable {
         }
     }
 
+    /** What a file of a proxy with groups is like, and who else could change it or a folder on the way; null for nobody. */
+    private record Guarded(Look look, String problem) {}
+
+    /** What {@link #guarded} says of a folder, whatever is in it. */
+    private record Folder(Path real) {}
+
+    /**
+     * What {@link #look} says of {@code file}, and {@link KeyFiles#othersCanChange} of its real path: equal as long as nobody
+     * changes the file, or who can write it. Who reads the file afterwards reads {@link #real} of this, so that it is the one
+     * that was judged.
+     *
+     * @param judged files and folders that are known to be good
+     */
+    static Object guarded(Path file, Set<Path> judged) {
+        try {
+            if (Files.isDirectory(file)) return new Folder(file.toRealPath());
+            Look look = Look.at(file);
+            return new Guarded(look, KeyFiles.othersCanChange(look.real(), judged));
+        } catch (IOException | RuntimeException e) {
+            return NONE;
+        }
+    }
+
+    /** Why a file that {@link #guarded} said {@code look} of is not taken; null if it is. */
+    static String problem(Object look) {
+        return look instanceof Guarded g ? g.problem() : "it cannot be read";
+    }
+
+    /** Whether {@link #guarded} said {@code look} of a folder. */
+    static boolean isFolder(Object look) {
+        return look instanceof Folder;
+    }
+
+    /** The file itself that {@link #guarded} said {@code look} of, wherever its links lead by now. */
+    static java.io.InputStream open(Object look) throws IOException {
+        if (!(unguarded(look) instanceof Look l)) throw new java.nio.file.NoSuchFileException("none");
+        return l.open();
+    }
+
+    /** What {@link #look} said of a file that {@link #guarded} said {@code look} of. */
+    static Object unguarded(Object look) {
+        return look instanceof Guarded g ? g.look() : look;
+    }
+
     /** Whether a file with {@code content} may be the beginning of one that is still being written: its last line has no end. */
     private static boolean cut(byte[] content) {
         return content.length > 0 && content[content.length - 1] != '\n' && content[content.length - 1] != '\r';
     }
 
-    private static String cutOff(String what) {
+    /** The same of a text; in properties, a last line can go on too. */
+    static boolean cut(String text, boolean properties) {
+        return !text.isEmpty() && !text.endsWith("\n") && !text.endsWith("\r") || properties && goesOn(text);
+    }
+
+    static String gone(java.util.Collection<String> keys) {
+        return "these keys are gone, and the file may not be written to its end: " + String.join(", ", keys)
+                + ". If that is meant, ask for it: " + ASK;
+    }
+
+    static String cutOff(String what) {
         return "the last line of " + what + " has no end (no newline after it, or a backslash that goes on), and may be cut off: some"
                 + " editors leave the newline out. Add it, or ask for it: " + ASK;
     }
@@ -926,17 +1092,19 @@ public final class ConfigReloader implements AutoCloseable {
             byte[] content;
             Object look = observed(file);
             try {
-                if (!(look instanceof Look before)) {
+                // (One look: who may change it, how large it is, what is read, and what it is compared with afterwards.)
+                if (!(unguarded(look) instanceof Look before)) {
                     if (!Files.exists(file)) throw new Refused("there is no file " + file);
                     if (!Files.isRegularFile(file)) throw new Refused(file + " is not a file");
                     throw new java.nio.file.NoSuchFileException(file.toString());
                 }
-                if (before.changeable() != null) throw new Refused(before.changeable());
+                String problem = grouped ? problem(look) : before.changeable();
+                if (problem != null) throw new Refused(problem);
                 if (before.size() > MAX_BYTES) throw new Refused(file + " is larger than " + MAX_BYTES + " bytes");
                 content = before.content();
                 Runnable hook = fileRead;
                 if (Tls.TEST_HOOKS && hook != null) hook.run();
-                if (content.length != before.size() || !before.equals(look(file))) {
+                if (content.length != before.size() || !look.equals(observe(file, new java.util.HashSet<>()))) {
                     pause();
                     continue;
                 }
@@ -1047,31 +1215,42 @@ public final class ConfigReloader implements AutoCloseable {
     private int waited;
 
     /**
-     * Compares the files as they are now with what the last attempt went by, and asks for another if they differ. They are
-     * the same at two looks in a row before it asks for anything: one that is being written is left alone.
+     * Compares the files as they are now with what the last attempt went by, and asks for another if they differ. Those that
+     * belong together have to be the same at two looks in a row: one that is being written is left alone. Those of groups do
+     * not wait for each other: the operator's file with the logins, and each group's own, which may never stand still.
      *
      * <p>An attempt that did not finish is made again whether or not they differ, after one look, two, four and so on; from
      * the beginning if they are others than it was last asked for. One that was refused for what the files say is not, until
      * they are others.
      */
-    private void lookAgain() {
+    void lookAgain() {
         if (turns() > 0) return; // (What it goes by is known once it is over.)
         Notes last = notes;
         java.util.Map<Path, Object> now = new java.util.HashMap<>();
-        for (Path f : last.files().keySet()) now.put(f, look(f));
-        boolean still = now.equals(before);
+        Set<Path> judged = new java.util.HashSet<>();
+        Set<Object> others = new java.util.HashSet<>();
+        Set<Object> moving = new java.util.HashSet<>();
+        Set<Object> untried = new java.util.HashSet<>();
+        last.files().forEach((f, its) -> {
+            Object look = observe(f, judged);
+            now.put(f, look);
+            if (!look.equals(its.look())) others.add(its.with());
+            if (!look.equals(before.get(f))) moving.add(its.with());
+            // (Attempts that end early do not get to the same files. One that is new has been read since.)
+            if (!look.equals(tried.getOrDefault(f, its.look()))) untried.add(its.with());
+        });
         before = now;
+        others.removeAll(moving);
+        untried.removeAll(moving);
         if (!last.unfinished()) {
             pause = 0;
             waited = 0;
-            if (!still || now.equals(last.files())) return;
+            if (others.isEmpty()) return;
         } else {
             waited++;
-            if (!still) return;
-            // (Attempts that end early do not get to the same files. One that is new has been read since.)
-            if (now.entrySet().stream().anyMatch(f -> !f.getValue().equals(tried.getOrDefault(f.getKey(), last.files().get(f.getKey()))))) {
-                pause = 0;
-            }
+            // (A group's own file that never stands still holds up nobody's.)
+            if (untried.isEmpty() && (moving.contains(CONFIGURATION) || moving.contains(OPERATORS))) return;
+            if (!untried.isEmpty()) pause = 0;
             if (waited <= pause) return;
         }
         request(false, last);
@@ -1104,6 +1283,16 @@ public final class ConfigReloader implements AutoCloseable {
                         + ". To have it tried again: " + ASK);
             }
         }
+    }
+
+    /** The files that the settings in use were read from, and what each stands still with. */
+    private java.util.Map<Path, Object> used() {
+        java.util.Map<Path, Object> used = new java.util.TreeMap<>();
+        for (Path f : files()) used.put(f, CONFIGURATION);
+        if (server.live().config.groups instanceof GroupTable t && t.files() != null) {
+            for (Path f : t.files().looks().keySet()) used.put(f, t.files().standsWith(f));
+        }
+        return used;
     }
 
     /** The configuration file and those it names, as far as they are in use. */
