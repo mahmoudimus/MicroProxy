@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.microproxy.impl.StructuredChild;
@@ -30,6 +31,7 @@ class StructuredFilterTest {
     private final HttpServer origin = origin(echo());
     private final Set<String> callbacks = new ConcurrentSkipListSet<>();
     private final List<String> failures = new CopyOnWriteArrayList<>();
+    private final AtomicInteger ended = new AtomicInteger();
     private HttpProxyServer proxy;
 
     @AfterEach
@@ -52,6 +54,7 @@ class StructuredFilterTest {
         InvocationHandler handler = (filters, method, args) -> {
             if (method.getDeclaringClass() == Object.class) return method.invoke(this, args);
             child(method.getName());
+            if (method.getName().equals("exchangeEnded")) ended.incrementAndGet();
             return InvocationHandler.invokeDefault(filters, method, args);
         };
         return (HttpFilters) Proxy.newProxyInstance(HttpFilters.class.getClassLoader(), new Class<?>[] {HttpFilters.class}, handler);
@@ -74,9 +77,11 @@ class StructuredFilterTest {
             assertEquals(200, response.statusCode());
             assertEquals("body", echoedBody(response.body()));
         }
+        // (The last callback may come after the client has its answer.)
+        TestSupport.eventually("both exchanges ended", () -> ended.get() == 2);
         assertEquals(List.of(), failures);
         for (String callback : List.of("filterRequest", "clientToProxyRequest", "proxyToServerRequest", "proxyToServerConnectionStarted",
-                "proxyToServerRequestSending", "serverToProxyResponse", "proxyToClientResponse")) {
+                "proxyToServerRequestSending", "serverToProxyResponse", "proxyToClientResponse", "exchangeEnded")) {
             assertTrue(callbacks.contains(callback), callback + " not among " + callbacks);
         }
     }
