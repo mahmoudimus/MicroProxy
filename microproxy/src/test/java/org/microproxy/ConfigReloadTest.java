@@ -1446,6 +1446,266 @@ class ConfigReloadTest {
         }
     }
 
+    /** Throws an error as often as it is told to. */
+    private static final class Fault {
+        final AtomicInteger left = new AtomicInteger();
+        final AtomicInteger thrown = new AtomicInteger();
+
+        void run() {
+            if (left.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                thrown.incrementAndGet();
+                throw new InternalError("for a test");
+            }
+        }
+    }
+
+    /** Has {@code act} run as a line with {@code text} is logged. */
+    private static AutoCloseable asItLogs(String text, Runnable act) {
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger("org.microproxy.impl.ConfigReloader");
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                if (record.getMessage().contains(text)) act.run();
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        logger.addHandler(handler);
+        return () -> logger.removeHandler(handler);
+    }
+
+    private static long count(LogLines log, String text) {
+        return log.toString().lines().filter(l -> l.contains(text)).count();
+    }
+
+    private void takes(int timeout) throws Exception {
+        change("connect_timeout=" + timeout);
+        TestSupport.eventually("taken", () -> proxy.getConnectTimeout() == timeout && ConfigReloadProbe.turns(proxy) == 0);
+    }
+
+    /** Whatever a look throws, the next ones are made, and it is logged once until one succeeds. */
+    @Test
+    void aLookThatFailsDoesNotEndTheWatch() throws Exception {
+        Fault look = new Fault();
+        Fault line = new Fault();
+        String failed = "looking for changes";
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5); LogLines log = new LogLines("org.microproxy.impl.ConfigReloader");
+                AutoCloseable logs = asItLogs(failed, line::run)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            try (AutoCloseable looks = ConfigReloadProbe.asAWatcherLooksAt(f -> look.run())) {
+                look.left.set(5);
+                takes(2000);
+                assertEquals(5, look.thrown.get());
+                assertEquals(1, count(log, failed), log.toString());
+                // (Nor if that line cannot be logged, which is not tried at each look.)
+                line.left.set(Integer.MAX_VALUE);
+                look.left.set(5);
+                takes(3000);
+                assertEquals(10, look.thrown.get());
+                assertEquals(1, line.thrown.get());
+            }
+        }
+    }
+
+    /** That a file is not in use is said again though no look succeeds, and a file is taken though that cannot be said. */
+    @Test
+    void aReminderAndALookDoNotKeepEachOtherFromRunning() throws Exception {
+        Fault look = new Fault();
+        Fault line = new Fault();
+        String again = "is still not in use";
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5); AutoCloseable reminds = ConfigReloadProbe.remindsEvery(50);
+                LogLines log = new LogLines("org.microproxy.impl.ConfigReloader"); AutoCloseable logs = asItLogs(again, line::run)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            refusedByTheWatcher(() -> Files.writeString(logins, "bob:s3cret-b"));
+            try (AutoCloseable looks = ConfigReloadProbe.asAWatcherLooksAt(f -> look.run())) {
+                look.left.set(Integer.MAX_VALUE);
+                TestSupport.eventually("no look", () -> look.thrown.get() > 0);
+                long before = count(log, again);
+                TestSupport.eventually("said again", () -> count(log, again) >= before + 2);
+                look.left.set(0);
+            }
+            line.left.set(Integer.MAX_VALUE);
+            TestSupport.eventually("not said", () -> line.thrown.get() > 0);
+            write(logins, "bob:s3cret-b");
+            TestSupport.eventually("taken", () -> login("bob", "s3cret-b").equals(ReloadProbe.authenticator(proxy)));
+        }
+    }
+
+    /** An attempt that ends with an error is made again by itself, and is none that runs. */
+    @Test
+    void anAttemptThatFailsIsMadeAgain() throws Exception {
+        Fault fault = new Fault();
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5); LogLines log = new LogLines("org.microproxy.impl.ConfigReloader");
+                AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(fault::run)) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            fault.left.set(1);
+            takes(2000);
+            assertEquals(1, fault.thrown.get());
+            assertEquals(1, count(log, "could not begin: java.lang.InternalError"), log.toString());
+        }
+    }
+
+    /** What is in use is not said to be refused because the line about it could not be made or logged. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aLogThatFailsDoesNotChangeTheResult(boolean made) throws Exception {
+        Fault line = new Fault();
+        try (LogLines log = new LogLines("org.microproxy.impl.ConfigReloader");
+                AutoCloseable logs = made ? asItLogs("was read again", line::run) : ConfigReloadProbe.asItIsTold(line::run)) {
+            start(base("connect_timeout=1000", "metrics=true"));
+            change("connect_timeout=2000", "metrics=true");
+            line.left.set(1);
+            assertEquals(ConfigReloader.Outcome.APPLIED, reload().outcome());
+            assertEquals(1, line.thrown.get());
+            assertEquals(2000, proxy.getConnectTimeout());
+            String stats = admin("GET", "/stats").body();
+            assertTrue(stats.contains("config_reload.success: 1\n") && stats.contains("config_reload.failure: 0\n"), stats);
+        }
+    }
+
+    /** No thread can be made for what the watcher found: it asks again at the next look, not after the pause of one that was made. */
+    @Test
+    void aReloadThatCannotBeginIsAskedForAtTheNextLook() throws Exception {
+        AtomicInteger looks = new AtomicInteger();
+        AtomicInteger starts = new AtomicInteger();
+        int[] at = new int[3];
+        java.util.concurrent.atomic.AtomicBoolean overtakes = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try (AutoCloseable often = ConfigReloadProbe.looksEvery(5);
+                AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> {
+                    if (overtakes.get()) proxy.reload(b -> { });
+                });
+                AutoCloseable begins = ConfigReloadProbe.asAReloadBegins(() -> {
+                    int n = starts.incrementAndGet();
+                    // (After five attempts that did not finish the next one waits for 16 looks, and the one after it for 32.)
+                    if (n == 6 || n == 7) at[n - 6] = looks.get();
+                    if (n == 6) {
+                        overtakes.set(false);
+                        throw new InternalError("for a test");
+                    }
+                })) {
+            start(base("connect_timeout=1000"), "--config-watch");
+            try (AutoCloseable looked = ConfigReloadProbe.asItIsLookedAt(looks::incrementAndGet)) {
+                takes(2000);
+            }
+            assertEquals(7, starts.get());
+            assertEquals(1, at[1] - at[0]);
+        }
+    }
+
+    /** Whoever asks for a reload that cannot begin is told, also if it waited for another, and the next one runs. */
+    @Test
+    void whoAsksIsToldThatNoReloadCanBegin() throws Exception {
+        Fault fault = new Fault();
+        CountDownLatch runs = new CountDownLatch(1);
+        CountDownLatch asked = new CountDownLatch(1);
+        try (AutoCloseable begins = ConfigReloadProbe.asAReloadBegins(fault::run)) {
+            start(base("connect_timeout=1000"));
+            change("connect_timeout=2000");
+            fault.left.set(1);
+            ConfigReloader.Result r = reload();
+            assertEquals(ConfigReloader.Outcome.REFUSED, r.outcome());
+            assertEquals("it failed: java.lang.InternalError", r.reason());
+            assertEquals(0, ConfigReloadProbe.turns(proxy));
+            assertEquals(r, ConfigReloadProbe.of(proxy).last());
+            assertTrue(ConfigReloadProbe.pending(proxy));
+            assertEquals(1, ConfigReloadProbe.attempts(proxy));
+            try (AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> {
+                runs.countDown();
+                TestSupport.eventually("asked", () -> asked.getCount() == 0);
+            })) {
+                var first = ConfigReloadProbe.of(proxy).request();
+                TestSupport.await(runs, 30, TimeUnit.SECONDS);
+                var second = ConfigReloadProbe.of(proxy).request();
+                fault.left.set(1);
+                asked.countDown();
+                assertEquals(ConfigReloader.Outcome.APPLIED, first.get(30, TimeUnit.SECONDS).outcome());
+                assertEquals(ConfigReloader.Outcome.REFUSED, second.get(30, TimeUnit.SECONDS).outcome());
+                assertEquals(second.get(), ConfigReloadProbe.of(proxy).last());
+                assertTrue(ConfigReloadProbe.pending(proxy));
+                assertEquals(3, ConfigReloadProbe.attempts(proxy));
+            }
+            assertEquals(0, ConfigReloadProbe.turns(proxy));
+            change("connect_timeout=3000");
+            assertEquals(ConfigReloader.Outcome.APPLIED, reload().outcome());
+        }
+    }
+
+    /** A log whose lock somebody has who closes the proxy: neither waits for the other. */
+    @Test
+    void aReloadThatCannotBeginIsLoggedWithoutALock() throws Exception {
+        Fault fault = new Fault();
+        Object lock = new Object();
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch logs = new CountDownLatch(1);
+        try (AutoCloseable begins = ConfigReloadProbe.asAReloadBegins(fault::run); AutoCloseable log = asItLogs("could not begin", () -> {
+            logs.countDown();
+            synchronized (lock) {
+                // (As a handler does that writes.)
+            }
+        })) {
+            start(base("connect_timeout=1000"));
+            ConfigReloader reloader = ConfigReloadProbe.of(proxy);
+            fault.left.set(1);
+            var closes = apart(() -> {
+                synchronized (lock) {
+                    held.countDown();
+                    TestSupport.eventually("logged", () -> logs.getCount() == 0);
+                    reloader.close();
+                }
+                return true;
+            });
+            TestSupport.await(held, 30, TimeUnit.SECONDS);
+            var asks = apart(() -> reloader.request().get());
+            assertTrue(closes.get(10, TimeUnit.SECONDS));
+            assertEquals(ConfigReloader.Outcome.REFUSED, asks.get(10, TimeUnit.SECONDS).outcome());
+        }
+    }
+
+    /** What follows on a reload needs a lock that somebody has who waits for the next one, which cannot begin. */
+    @Test
+    void whatFollowsOnAReloadDoesNotHoldUpTheNextAnswer() throws Exception {
+        Fault fault = new Fault();
+        Object lock = new Object();
+        CountDownLatch runs = new CountDownLatch(1);
+        CountDownLatch asked = new CountDownLatch(1);
+        try (AutoCloseable begins = ConfigReloadProbe.asAReloadBegins(fault::run);
+                AutoCloseable prepared = ConfigReloadProbe.asItIsPrepared(() -> {
+                    runs.countDown();
+                    TestSupport.eventually("asked", () -> asked.getCount() == 0);
+                })) {
+            start(base("connect_timeout=1000"));
+            change("connect_timeout=2000");
+            var first = ConfigReloadProbe.of(proxy).request();
+            TestSupport.await(runs, 30, TimeUnit.SECONDS);
+            var second = ConfigReloadProbe.of(proxy).request();
+            var followed = first.thenRun(() -> {
+                synchronized (lock) {
+                    // (As whoever notes the result.)
+                }
+            });
+            fault.left.set(1);
+            var waits = apart(() -> {
+                synchronized (lock) {
+                    asked.countDown();
+                    return second.get(10, TimeUnit.SECONDS).outcome();
+                }
+            });
+            assertEquals(ConfigReloader.Outcome.REFUSED, waits.get(30, TimeUnit.SECONDS));
+            followed.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Runs {@code act} on a thread of its own. */
+    private static <T> java.util.concurrent.Future<T> apart(java.util.concurrent.Callable<T> act) {
+        var task = new java.util.concurrent.FutureTask<>(act);
+        Thread.ofPlatform().daemon().start(task);
+        return task;
+    }
+
     /** However often it gave up, a reload is made again within a minute or so: after 64 looks. */
     @Test
     void thePauseHasAnEnd() throws Exception {

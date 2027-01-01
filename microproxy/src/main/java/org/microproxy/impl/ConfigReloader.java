@@ -141,6 +141,8 @@ public final class ConfigReloader implements AutoCloseable {
     private final AtomicLong successes = new AtomicLong();
     private final AtomicLong failures = new AtomicLong();
     private volatile Result last;
+    /** What {@link #refusedFor} says if there is no memory for anything else. */
+    private final Result broken = new Result(Outcome.REFUSED, Instant.now(), 0, List.of(), List.of(), List.of(), "it failed", null);
 
     /** Guards the two below, and {@link #closed}. */
     private final Object turns = new Object();
@@ -224,36 +226,105 @@ public final class ConfigReloader implements AutoCloseable {
      *     and null is returned; null for whatever there was
      */
     private CompletableFuture<Result> request(boolean asked, Notes since) {
+        CompletableFuture<Result> turn;
+        Throwable none;
+        Result why;
         synchronized (turns) {
             if (since != null && (running != null || notes != since)) return null;
             if (closed) return CompletableFuture.completedFuture(refused("the proxy is stopping", List.of(), List.of()));
-            if (running == null) {
-                running = new CompletableFuture<>();
-                start(running, asked);
-                return running;
+            if (running != null) {
+                waitingAsked = waiting == null ? asked : waitingAsked || asked;
+                if (waiting == null) waiting = new CompletableFuture<>();
+                return waiting;
             }
-            waitingAsked = waiting == null ? asked : waitingAsked || asked;
-            if (waiting == null) waiting = new CompletableFuture<>();
-            return waiting;
+            turn = new CompletableFuture<>();
+            running = turn;
+            try {
+                start(turn, asked);
+                return turn;
+            } catch (RuntimeException | Error e) {
+                none = e;
+                why = notBegun(e);
+            }
         }
+        // (Nothing is logged and nobody is answered with the lock held: either may wait for who needs it.)
+        if (since != null) { // (The watcher says it, and asks again.)
+            failures.incrementAndGet();
+            if (none instanceof Error e) throw e;
+            throw (RuntimeException) none;
+        }
+        sayFailed(none);
+        turn.complete(why);
+        return turn;
     }
 
     private void start(CompletableFuture<Result> turn, boolean asked) {
+        Runnable hook = starts;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
         Thread.ofPlatform().daemon().name("microproxy-reload").start(() -> {
             Result result;
             try {
                 result = reload(asked);
             } catch (Throwable t) {
-                result = refused("it failed: " + t.getClass().getName(), List.of(), List.of());
+                result = refusedFor(t);
+                sayFailed(t);
             }
+            CompletableFuture<Result> next;
+            Throwable none = null;
+            Result why = null;
             synchronized (turns) {
                 last = result;
-                running = waiting;
+                next = waiting;
+                running = next;
                 waiting = null;
-                if (running != null) start(running, waitingAsked);
+                try {
+                    if (next != null) start(next, waitingAsked);
+                } catch (Throwable t) {
+                    none = t;
+                    why = notBegun(t);
+                }
+            }
+            if (none != null) {
+                sayFailed(none);
+                // (Elsewhere if that can be: what follows on the one may wait for who waits for the other.)
+                Result answer = why;
+                try {
+                    next.completeAsync(() -> answer);
+                } catch (Throwable t) {
+                    // (Here, below.)
+                }
             }
             turn.complete(result);
+            if (none != null) next.complete(why);
         });
+    }
+
+    /** Notes, with {@link #turns} held, that the turn that is {@link #running} has no thread, as {@code t} was thrown. */
+    private Result notBegun(Throwable t) {
+        running = null;
+        attempts.incrementAndGet();
+        last = refusedFor(t);
+        return last;
+    }
+
+    /** The answer to a reload that {@code t} ended, or kept from beginning: there always is one, as somebody waits for it. */
+    private Result refusedFor(Throwable t) {
+        try {
+            // (Not its message, which may have what a file says.)
+            return refused("it failed: " + t.getClass().getName(), List.of(), List.of());
+        } catch (Throwable again) {
+            return broken;
+        }
+    }
+
+    private void sayFailed(Throwable t) {
+        failures.incrementAndGet();
+        try {
+            LOG.log(Level.WARNING, "a reload of the configuration file failed, or could not begin: " + t.getClass().getName()
+                    + ". Ask for it again: " + ASK);
+        } catch (Throwable again) {
+            // (There is nowhere to say it.)
+        }
     }
 
     /** How many there were. */
@@ -550,16 +621,23 @@ public final class ConfigReloader implements AutoCloseable {
     }
 
     private Result done(Result r) {
-        if (r.outcome() == Outcome.REFUSED) {
-            failures.incrementAndGet();
-            LOG.log(Level.WARNING, "the configuration file was not taken, and nothing has changed: " + r.reason());
-        } else {
-            successes.incrementAndGet();
-            LOG.log(Level.INFO, "the configuration file was read again: " + (r.outcome() == Outcome.UNCHANGED ? "nothing has changed"
-                    : "version " + r.version() + " is in use; changed: " + String.join(", ", r.changed()))
-                    + (r.withoutEffect().isEmpty() ? "" : "; without effect, as a flag, a script or another setting wins: "
-                            + String.join(", ", r.withoutEffect()))
-                    + (r.reloaded() == null || r.reloaded().ended() == 0 ? "" : "; ended: " + r.reloaded().ended()));
+        boolean no = r.outcome() == Outcome.REFUSED;
+        (no ? failures : successes).incrementAndGet();
+        // (A line that cannot be made or logged changes nothing about what it is told of.)
+        try {
+            Runnable hook = told;
+            if (Tls.TEST_HOOKS && hook != null) hook.run();
+            if (no) {
+                LOG.log(Level.WARNING, "the configuration file was not taken, and nothing has changed: " + r.reason());
+            } else {
+                LOG.log(Level.INFO, "the configuration file was read again: " + (r.outcome() == Outcome.UNCHANGED ? "nothing has changed"
+                        : "version " + r.version() + " is in use; changed: " + String.join(", ", r.changed()))
+                        + (r.withoutEffect().isEmpty() ? "" : "; without effect, as a flag, a script or another setting wins: "
+                                + String.join(", ", r.withoutEffect()))
+                        + (r.reloaded() == null || r.reloaded().ended() == 0 ? "" : "; ended: " + r.reloaded().ended()));
+            }
+        } catch (Throwable t) {
+            // (There is nowhere to say it.)
         }
         return r;
     }
@@ -897,6 +975,12 @@ public final class ConfigReloader implements AutoCloseable {
 
     // ---- watching -------------------------------------------------------------------------------
 
+    /** Run before it is logged what became of a reload, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable told;
+
+    /** Run before the thread of a reload is made, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable starts;
+
     /** Run after each look, with {@link Tls#TEST_HOOKS}. */
     static volatile Runnable looked;
 
@@ -919,11 +1003,39 @@ public final class ConfigReloader implements AutoCloseable {
             watch = Executors.newSingleThreadScheduledExecutor(
                     Thread.ofPlatform().daemon().name("microproxy-config-watch").factory());
             watch.scheduleWithFixedDelay(() -> {
-                lookAgain();
-                remind();
-                Runnable hook = looked;
-                if (Tls.TEST_HOOKS && hook != null) hook.run();
+                // (Something that is thrown would end it for good: it goes on at the next look.)
+                try {
+                    Throwable thrown = null;
+                    try {
+                        lookAgain();
+                    } catch (Throwable t) {
+                        thrown = t;
+                    }
+                    try {
+                        remind();
+                    } catch (Throwable t) {
+                        if (thrown == null) thrown = t;
+                    }
+                    Runnable hook = looked;
+                    if (Tls.TEST_HOOKS && hook != null) hook.run();
+                    sayOnce(thrown);
+                } catch (Throwable t) {
+                    // (So does this.)
+                }
             }, lookMillis, lookMillis, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    /** Of the watcher's thread: whether it was said that a turn failed, and none has succeeded since. */
+    private boolean failing;
+
+    /** Says that a turn of the watcher failed, and not again before one succeeds, even if the line is lost. */
+    private void sayOnce(Throwable t) {
+        boolean before = failing;
+        failing = t != null;
+        if (failing && !before) {
+            LOG.log(Level.WARNING, "looking for changes of the configuration file failed: " + t.getClass().getName()
+                    + ". It is tried again at each look, and this is not said again before one succeeds");
         }
     }
 
@@ -961,11 +1073,12 @@ public final class ConfigReloader implements AutoCloseable {
                 pause = 0;
             }
             if (waited <= pause) return;
-            pause = Math.min(Math.max(1, 2 * pause), MOST_PAUSE);
-            waited = 0;
         }
-        tried = now;
         request(false, last);
+        // (Only now: if it could not be asked for, the next look asks.)
+        if (last.unfinished()) pause = Math.min(Math.max(1, 2 * pause), MOST_PAUSE);
+        waited = 0;
+        tried = now;
     }
 
     /** Of the watcher's thread: which refusal was said again, and when it was said last. */

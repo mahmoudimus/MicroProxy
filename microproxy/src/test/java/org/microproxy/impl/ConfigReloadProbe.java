@@ -35,6 +35,18 @@ public final class ConfigReloadProbe {
         return before;
     }
 
+    /** Has {@code act} run each time it is about to be logged what became of a reload. */
+    public static AutoCloseable asItIsTold(Runnable act) {
+        ConfigReloader.told = act;
+        return () -> ConfigReloader.told = null;
+    }
+
+    /** Has {@code act} run each time the thread of a reload is about to be made. */
+    public static AutoCloseable asAReloadBegins(Runnable act) {
+        ConfigReloader.starts = act;
+        return () -> ConfigReloader.starts = null;
+    }
+
     /** Has {@code act} run after each look at a watched file. */
     public static AutoCloseable asItIsLookedAt(Runnable act) {
         ConfigReloader.looked = act;
@@ -114,6 +126,10 @@ public final class ConfigReloadProbe {
 
     public static ConfigReloader of(HttpProxyServer proxy) {
         return ((DefaultHttpProxyServer) proxy).configReloader();
+    }
+
+    public static boolean pending(HttpProxyServer proxy) {
+        return of(proxy).pending();
     }
 
     public static int turns(HttpProxyServer proxy) {
