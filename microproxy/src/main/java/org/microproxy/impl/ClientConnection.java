@@ -13694,9 +13694,10 @@ final class ClientConnection implements Runnable {
 
     private ServerConnection connectVia(String hostAndPort, Exchange ex, ChainedProxy proxy, Mode mode)
             throws IOException {
-        Http2Origins.Key proxyKey = http2ProxyKey(proxy, ex, mode);
-        return proxyKey != null ? connectViaHttp2(hostAndPort, ex, proxy, mode, proxyKey)
-                : connectVia(hostAndPort, ex, proxy, mode, null);
+        ProxyRead read = ProxyRead.of(proxy);
+        Http2Origins.Key proxyKey = http2ProxyKey(read.seen, ex, mode);
+        return proxyKey != null ? connectViaHttp2(hostAndPort, ex, proxy, read, mode, proxyKey)
+                : connectVia(hostAndPort, ex, proxy, read, mode, null);
     }
 
     /**
@@ -13738,22 +13739,20 @@ final class ClientConnection implements Runnable {
     }
 
     /**
-     * Connects to {@code hostAndPort} directly, or through {@code proxy} (null for direct): over
-     * HTTP/1.1, SOCKS or a plain TCP connection. With {@code proxyKey}, {@code proxy} is offered
+     * Connects to {@code hostAndPort} directly, or through {@code proxy} (null for direct), which is
+     * what {@code read} says: over HTTP/1.1, SOCKS or a plain TCP connection. With {@code proxyKey}, {@code proxy} is offered
      * HTTP/2 ({@link ChainedProxy#http2()}): a connection that speaks it is returned as soon as it is
      * made, marked {@link ServerConnection#http2}, for {@link #connectViaHttp2} to start HTTP/2 on;
      * one whose TLS chose HTTP/1.1 goes on as any other.
      */
-    private ServerConnection connectVia(String hostAndPort, Exchange ex, ChainedProxy proxy, Mode mode,
+    private ServerConnection connectVia(String hostAndPort, Exchange ex, ChainedProxy proxy, ProxyRead read, Mode mode,
             Http2Origins.Key proxyKey) throws IOException {
         // (While it waited for a connection to an HTTP/2 proxy, say: none is made after the limit.)
         if (ex.durationUp()) throw new SocketTimeoutException("max_stream_duration reached");
         HttpFilters filters = ex.filters;
         HostAndPort target = HostAndPort.parse(hostAndPort, 80);
         HappyEyeballs.Addresses addresses;
-        // (The chained proxy's address, read once: what the socket connects to and what the connection
-        // is said to go through are the same, whatever another call would answer.)
-        InetSocketAddress given = proxy == null ? null : proxy.getChainedProxyAddress();
+        InetSocketAddress given = read.given;
         if (proxy == null) {
             addresses = ex.takePreResolved(hostAndPort);
             if (addresses == null) {
@@ -13779,18 +13778,7 @@ final class ClientConnection implements Runnable {
         ex.attempt = new FullFlowContext(ex.flow, hostAndPort, proxy, addresses.first(), serverSession(holder));
         ProxyStats.ClusterStats cluster = clusterStats(ex, proxy, hostAndPort);
 
-        // (What the chained proxy is, taken before the first socket is made: none of its code runs after that. Its
-        // getters' failures fail this attempt, as any other below, and the next route is tried.)
-        // What the proxy says it is (its type, TLS, credentials, local address) is read once too:
-        // the connection is made, and authenticated, as it is said to go through.
-        ChainedProxy read = null;
-        RuntimeException unread = null;
-        try {
-            if (proxy != null) read = new ProxySeen(proxy, given);
-        } catch (RuntimeException e) {
-            unread = e;
-        }
-        ChainedProxy seen = read;
+        ChainedProxy seen = read.seen;
         boolean overTls = mode == Mode.TLS || seen != null && seen.requiresEncryption();
         // (Before anybody is told of an attempt: without room there is none.)
         Socket first = serverSocket(ex, overTls);
@@ -13804,7 +13792,7 @@ final class ClientConnection implements Runnable {
         }
         Socket plain = null;
         try {
-            if (unread != null) throw unread;
+            if (read.failure != null) throw read.failure;
             String identity = seen == null ? "direct" : routeKey(seen, given);
             InetSocketAddress local = seen != null && seen.getLocalAddress() != null
                     ? seen.getLocalAddress() : server.localAddress;
@@ -14051,9 +14039,11 @@ final class ClientConnection implements Runnable {
      * exchange is a plain-HTTP upgrade (a WebSocket), which goes over HTTP/1.1. The key's authority
      * is the proxy's, its isolation everything else that tells its connections apart: the route
      * (address, TLS, credentials), the TLS context and the local address. Connections to a
-     * proxy carry nothing particular to one client, so every client shares them.
+     * proxy carry nothing particular to one client, so every client shares them. {@code proxy} is what
+     * the connection will be made with: asked again, it might answer otherwise, and a connection would be
+     * shared as what it is not.
      */
-    private Http2Origins.Key http2ProxyKey(ChainedProxy proxy, Exchange ex, Mode mode) {
+    private Http2Origins.Key http2ProxyKey(ProxySeen proxy, Exchange ex, Mode mode) {
         if (proxy == null || proxy.getChainedProxyType() != ChainedProxyType.HTTP || !proxy.http2()) return null;
         InetSocketAddress address = proxy.getChainedProxyAddress();
         if (address == null) return null;
@@ -14218,6 +14208,28 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    /**
+     * What a chained proxy says it is (its address, type, TLS, credentials, local address), read once for an attempt and
+     * before its first socket is made: the connection is made, authenticated, told apart and said to go through by that,
+     * and none of the proxy's getters runs after.
+     *
+     * @param given   its address; null for none, or without a proxy
+     * @param seen    what it is; null without a proxy, or if a getter failed
+     * @param failure why it is not known: it fails the attempt, as any other failure does, and the next route is tried
+     */
+    private record ProxyRead(InetSocketAddress given, ProxySeen seen, RuntimeException failure) {
+
+        static ProxyRead of(ChainedProxy proxy) {
+            if (proxy == null) return new ProxyRead(null, null, null);
+            InetSocketAddress given = proxy.getChainedProxyAddress();
+            try {
+                return new ProxyRead(given, new ProxySeen(proxy, given), null);
+            } catch (RuntimeException e) {
+                return new ProxyRead(given, null, e);
+            }
+        }
+    }
+
     /** Tells {@code proxy}'s credentials apart without naming them (SHA-256, shortened). */
     private static String credentialsId(ChainedProxy proxy) {
         try {
@@ -14246,7 +14258,7 @@ final class ClientConnection implements Runnable {
      * route, and the exchange fails over to the next ({@link #connect}). A proxy whose TLS chose
      * HTTP/1.1 gets the exchange over HTTP/1.1, as without HTTP/2.
      */
-    private ServerConnection connectViaHttp2(String hostAndPort, Exchange ex, ChainedProxy proxy, Mode mode,
+    private ServerConnection connectViaHttp2(String hostAndPort, Exchange ex, ChainedProxy proxy, ProxyRead read, Mode mode,
             Http2Origins.Key proxyKey) throws IOException {
         boolean headRequest = mode == Mode.PLAIN && ProxyUtils.isHEAD(ex.request);
         // (Once for the candidate: a manager may give a new TLS context at each call.)
@@ -14281,7 +14293,7 @@ final class ClientConnection implements Runnable {
                 Making making = new Making(server.http2Proxies, proxyKey, proxy);
                 try {
                     ServerConnection conn = connecting(ex, making,
-                            () -> connectVia(hostAndPort, ex, proxy, mode, proxyKey));
+                            () -> connectVia(hostAndPort, ex, proxy, read, mode, proxyKey));
                     reported = true;
                     if (!conn.http2) {
                         server.http2Proxies.negotiatedHttp1(proxyKey);
