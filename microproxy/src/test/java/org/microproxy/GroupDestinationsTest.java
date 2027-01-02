@@ -1087,6 +1087,9 @@ class GroupDestinationsTest extends GroupLoginSetup {
                         TestSupport.write(s.getOutputStream(), "CONNECT " + server(own) + " HTTP/1.1\r\nHost: " + server(own)
                                 + "\r\nProxy-Authorization: " + basic("u" + u, "p" + u) + "\r\n\r\n");
                         assertEquals(200, read(s.getInputStream()).status());
+                        // (A tunnel looks once more by itself after its 200. It has, once it takes bytes: what is asked from here on, the reload asks.)
+                        TestSupport.write(s.getOutputStream(), inside(server(own)));
+                        assertEquals("own", read(s.getInputStream()).body());
                         tunnels.add(s);
                     }
                 } catch (Throwable e) {
