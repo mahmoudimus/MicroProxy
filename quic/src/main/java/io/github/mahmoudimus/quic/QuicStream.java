@@ -369,15 +369,20 @@ public final class QuicStream implements Closeable {
      * Closes both directions: sends the FIN if the output is open, and STOP_SENDING (code 0) if the
      * input was not read to its end.
      *
+     * @throws QuicStreamException if the peer asked this side to stop sending (STOP_SENDING): the
+     *     input is closed all the same
      * @throws IOException if the connection is gone
      */
     @Override
     public void close() throws IOException {
-        if (output != null) {
-            output.close();
-        }
-        if (input != null) {
-            input.close();
+        try {
+            if (output != null) {
+                output.close();
+            }
+        } finally {
+            if (input != null) {
+                input.close();
+            }
         }
     }
 
