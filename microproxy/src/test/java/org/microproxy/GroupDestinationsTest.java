@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.Test;
@@ -461,8 +462,83 @@ class GroupDestinationsTest extends GroupLoginSetup {
         ask(http, Form.WEBSOCKET, "app.test:" + own.port(), ANN);
         TestSupport.eventually("all three", () -> own.heads.size() >= 3);
         for (String head : own.heads) {
-            String h = head.toLowerCase(Locale.ROOT);
+            // (The key of a WebSocket is random, and may have any letters.)
+            String h = head.toLowerCase(Locale.ROOT).replaceFirst("sec-websocket-key: [^\r]*", "");
             assertFalse(h.contains("proxy-auth") || h.contains(ANN.substring(6).toLowerCase(Locale.ROOT)) || h.contains("red") || h.contains("ann"), head);
+        }
+    }
+
+    /** A listed name leads to another group's server, which has a certificate for its own name: it gets no request. */
+    @ParameterizedTest
+    @EnumSource
+    void aServerHasToHaveTheNameThatWasAskedFor(Http http) throws Exception {
+        H2TestOrigin own = http2();
+        AtomicInteger blues = new AtomicInteger();
+        H2TestOrigin blue = new H2TestOrigin(SERVERS.serverContext("blue.test"), s -> {
+            blues.incrementAndGet();
+            s.respond(200, true);
+        });
+        closing.add(blue);
+        dns("app.test", "127.0.0.1");
+        serveOutbound(with(red("app.test"), GroupSettings.builder(BLUE)), b -> b.withHttp2Upstream(true)
+                .withManInTheMiddle(new CertificateAuthorityMitmManager(CA, SERVERS.clientContext())));
+        assertEquals(200, ask(http, Form.TLS, "app.test:" + own.port(), ANN).status());
+        assertEquals(502, ask(http, Form.TLS, "app.test:" + blue.port(), ANN).status());
+        assertEquals(List.of(1, 0), List.of(blue.accepts.get(), blues.get()));
+    }
+
+    /** A request has a {@code Host} that is another group's: the server that the URL names gets that name, or nothing. */
+    @ParameterizedTest
+    @EnumSource
+    void aServerIsToldTheNameThatWasAskedFor(Http http) throws Exception {
+        Listening own = listening("own 127.0.0.2").getFirst();
+        dns("app.test", "127.0.0.2");
+        serveOutbound(with(red("app.test"), GroupSettings.builder(BLUE).servers("blue.test:" + own.port())), b -> b);
+        String server = server(own);
+        String blue = "blue.test:" + own.port();
+        for (List<String> hosts : List.of(List.of(blue), List.of(server, blue), List.of(blue, server))) {
+            int status;
+            if (http == Http.H1) {
+                SSLSocket s = connect("red.test");
+                TestSupport.write(s.getOutputStream(), "GET http://" + server + "/ HTTP/1.1\r\nHost: " + String.join("\r\nHost: ", hosts)
+                        + "\r\nProxy-Authorization: " + ANN + "\r\n\r\n");
+                status = read(s.getInputStream()).status();
+            } else {
+                List<String[]> head = head(Form.PLAIN, server, ANN);
+                for (String host : hosts) head.add(new String[] {"host", host});
+                status = status(http, head);
+            }
+            // (Over HTTP/1.1 the URL's name replaces a single one. All else is a malformed request.)
+            if (http == Http.H1 && hosts.size() == 1) assertEquals(200, status);
+            else assertNotEquals(200, status, hosts.toString());
+        }
+        // (The other way round it is the URL that counts.)
+        if (http == Http.H1) {
+            SSLSocket s = connect("red.test");
+            TestSupport.write(s.getOutputStream(), "GET http://" + blue + "/ HTTP/1.1\r\nHost: " + server + "\r\nProxy-Authorization: " + ANN + "\r\n\r\n");
+            assertEquals(403, read(s.getInputStream()).status());
+        }
+        assertEquals(http == Http.H1 ? 1 : 0, own.heads.size());
+        for (String h : own.heads) {
+            assertTrue(h.toLowerCase(Locale.ROOT).contains("\r\nhost: " + server + "\r\n"), h);
+            assertFalse(h.contains("blue.test"), h);
+        }
+    }
+
+    /** The status of the answer to {@code head}; 0 if it is given back. */
+    private int status(Http http, List<String[]> head) throws Exception {
+        if (http == Http.H2) {
+            try (H2TestClient c = H2TestClient.over(connect("red.test", "h2"), "app.test").handshake()) {
+                c.headers(1, head.stream().map(f -> new io.github.mahmoudimus.http2.HeaderField(f[0], f[1])).toList(), true);
+                return c.response(1).status();
+            }
+        }
+        try (H3TestClient c = H3TestClient.connect(at(), "red.test", CA.getCertificate())) {
+            return c.readResponse(c.send(head.stream().map(f -> new io.github.mahmoudimus.http3.HeaderField(f[0], f[1])).toList(), true)).status();
+        } catch (java.net.SocketTimeoutException e) {
+            throw e;
+        } catch (IOException givenBack) {
+            return 0;
         }
     }
 

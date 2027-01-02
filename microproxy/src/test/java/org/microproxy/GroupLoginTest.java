@@ -578,6 +578,22 @@ class GroupLoginTest extends GroupLoginSetup {
         isServed("bob", c.ask(BOB));
     }
 
+    /** The group is sealed as a login is accepted, which ends the connection: nothing of its long head stays with the client's share. */
+    @ParameterizedTest
+    @EnumSource
+    void aLoginThatEndsItsConnectionKeepsNothing(Http http) throws Exception {
+        List<GroupSettings> sealed = List.of(GroupSettings.builder(RED).state(GroupSettings.State.SEALED).build(), ALL.get(1), ALL.get(2));
+        Asked second = new Asked(Groups.of(ALL, logins("pw-a")));
+        second.user = u -> proxy.reload(b -> b.withGroups(Groups.of(sealed, logins("pw-a")), GroupDirection.OUTBOUND));
+        AtomicInteger first = new AtomicInteger();
+        asked.user = u -> {
+            if (first.getAndIncrement() == 0) proxy.reload(b -> b.withGroups(second, GroupDirection.OUTBOUND));
+        };
+        serveLogins(asked, b -> b.withMaxInitialLineLength(60_000));
+        assertEquals(Answer.NONE, client(http).send("/" + "x".repeat(50_000), ANN).get());
+        TestSupport.eventually("nothing is held", () -> ConnectionLimitsProbe.current(proxy) == 0 && ConnectionLimitsProbe.bytes(proxy) == 0);
+    }
+
     /** A login in the trailers is none, and no filter or server gets it from there. */
     @Test
     void aLoginInTheTrailersIsTakenOut() throws Exception {
