@@ -354,7 +354,7 @@ class AdminTest {
         assertEquals(true, options.get("--metrics"));
         assertEquals("[redacted]", options.get("--admin-token"));
         assertEquals("[redacted]", options.get("--mitm-ca-password"));
-        assertEquals("http://[redacted]@proxy.example:3128", options.get("--upstream-proxy"));
+        assertEquals("[redacted]", options.get("--upstream-proxy"));
         assertEquals(List.of("1", "2"), options.get("--throttle"));
         assertEquals(List.of("a", "b"), options.get("--ignore-hosts"));
         assertEquals("SECRET=[redacted]", options.get("--script-var"));

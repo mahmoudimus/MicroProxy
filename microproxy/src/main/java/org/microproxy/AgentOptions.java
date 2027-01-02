@@ -917,7 +917,7 @@ public final class AgentOptions {
             // (The message never repeats the URI: it may carry a password.)
             if (!scheme.equals("http") && !scheme.equals("https")) {
                 throw new IllegalArgumentException("an agent reaches its relays through an http:// or https:// proxy"
-                        + " (CONNECT), not " + (scheme.isEmpty() ? "one without a scheme" : scheme + "://"));
+                        + " (CONNECT), given with its scheme");
             }
             if (proxy.getHost() == null || proxy.getHost().isEmpty()) {
                 throw new IllegalArgumentException("the agent's proxy URI has no host");
@@ -928,7 +928,8 @@ public final class AgentOptions {
                 throw new IllegalArgumentException("the agent's proxy URI has a path, query or fragment");
             }
             if (!portInRange(proxy.getPort())) {
-                throw new IllegalArgumentException("the agent's proxy port is not 1 to 65535: " + proxy.getPort());
+                throw new IllegalArgumentException("the agent's proxy port is not 1 to 65535"
+                        + (proxy.getRawUserInfo() == null ? ": " + proxy.getPort() : ""));
             }
             if (proxy.getRawUserInfo() != null && proxyUser(proxy).indexOf(':') >= 0) {
                 throw new IllegalArgumentException("the agent's proxy user name has a ':', which Basic credentials"

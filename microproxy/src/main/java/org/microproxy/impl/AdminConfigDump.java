@@ -33,6 +33,9 @@ final class AdminConfigDump {
     /** Command-line options whose values are secrets. */
     private static final Pattern SECRET_OPTION = Pattern.compile("(?i).*(password|token|secret|credential).*");
 
+    /** Command-line options whose values are the URL of a proxy. */
+    private static final Pattern PROXY_OPTION = Pattern.compile("--upstream-proxy|--upstream-https-proxy|--tunnel-via");
+
     private AdminConfigDump() {}
 
     /** Circuit breaker thresholds as Envoy's config dump names them, {@code "unlimited"} for no limit. */
@@ -630,7 +633,7 @@ final class AdminConfigDump {
      * A command line as an object, Envoy's way: each {@code --option} with its value, its values
      * (a list) or {@code true} for a flag, repeated options as lists; values of options named for
      * secrets (passwords, tokens, credentials) redacted, as are the values of {@code --script-var}
-     * ({@code NAME=[redacted]}) and the user information of URLs. A secret option always takes the
+     * ({@code NAME=[redacted]}) and the user information of URLs; of a proxy with a login nothing is shown. A secret or a proxy's option always takes the
      * argument after it as its value, even one that starts with {@code --}.
      */
     static Map<String, Object> commandLine(List<String> args) {
@@ -644,8 +647,8 @@ final class AdminConfigDump {
                 continue;
             }
             List<String> values = new ArrayList<>();
-            // A secret option's value is redacted whatever it looks like: a token may begin with "--".
-            if (SECRET_OPTION.matcher(option).matches() && i < args.size()) values.add(redactValue(option, args.get(i++)));
+            // A secret option's value is redacted whatever it looks like: a token may begin with "--", and so may a proxy's login.
+            if ((SECRET_OPTION.matcher(option).matches() || PROXY_OPTION.matcher(option).matches()) && i < args.size()) values.add(redactValue(option, args.get(i++)));
             while (i < args.size() && !args.get(i).startsWith("--")) values.add(redactValue(option, args.get(i++)));
             Object value = values.isEmpty() ? Boolean.TRUE : values.size() == 1 ? values.getFirst() : values;
             occurrences.computeIfAbsent(option, k -> new ArrayList<>()).add(value);
@@ -662,6 +665,8 @@ final class AdminConfigDump {
             int eq = value.indexOf('=');
             return eq < 0 ? REDACTED : value.substring(0, eq + 1) + REDACTED;
         }
+        // (No part of one with a login: it may be written in any way, and one that a later one takes the place of was not judged.)
+        if (PROXY_OPTION.matcher(option).matches()) return value.contains("@") ? REDACTED : ProxyUtils.withoutSecrets(value);
         return redactUrls(value);
     }
 }

@@ -2,12 +2,14 @@ package org.microproxy;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import org.microproxy.http.HttpHeaderNames;
 import org.microproxy.http.HttpMethod;
@@ -190,27 +192,42 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
     }
 
     /**
-     * Parses a proxy URL into a {@link ChainedProxy}.
+     * Parses a proxy URL into a {@link ChainedProxy}. Two of the same scheme, host, port and login are equal. In the
+     * login, a {@code /}, {@code ?} or {@code #} has to be percent-encoded.
      *
      * @param url the upstream proxy URL
      * @return the parsed upstream proxy
      */
     public static ChainedProxy proxy(String url) {
         String text = url.strip();
-        if (!text.contains("://")) text = "http://" + text;
-        URI uri = ProxyUtils.configuredUri("the proxy's URL", text);
+        if (!SCHEME.matcher(text).lookingAt()) text = "http://" + text;
+        // (http://user:12/34@host would be the host "user", and the rest of the password its path.)
+        if (LOGIN_IN_PATH.matcher(text).matches()) {
+            throw new IllegalArgumentException("the proxy's URL has an @ behind its host: in a login, / is %2F, ? is %3F and # is %23");
+        }
+        // (A URL with a login that is refused is not in the message, nor is any part of it: any may be the login's.)
+        boolean login = text.indexOf('@') >= 0;
+        URI uri;
+        try {
+            uri = new URI(text);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("the proxy's URL is invalid: " + e.getReason()
+                    + (login ? "" : ": " + ProxyUtils.withoutSecrets(text)));
+        }
         String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
         ChainedProxyType type = switch (scheme) {
             case "http", "https", "h2", "h2c" -> ChainedProxyType.HTTP;
             case "socks4", "socks4a" -> ChainedProxyType.SOCKS4;
             case "socks5", "socks5h", "socks" -> ChainedProxyType.SOCKS5;
-            default -> throw new IllegalArgumentException("unsupported proxy scheme: " + scheme);
+            default -> throw new IllegalArgumentException("unsupported proxy scheme" + (login ? "" : ": " + scheme));
         };
-        if (uri.getHost() == null) throw new IllegalArgumentException("the proxy's URL has no host, or an invalid port: "
-                + ProxyUtils.withoutSecrets(text));
+        if (uri.getHost() == null || uri.getPort() > 65535) {
+            throw new IllegalArgumentException("the proxy's URL has no host, or an invalid port"
+                    + (login ? "" : ": " + ProxyUtils.withoutSecrets(text)));
+        }
         boolean tls = scheme.equals("https") || scheme.equals("h2");
-        int port = uri.getPort() >= 0 ? uri.getPort()
-                : scheme.equals("http") || scheme.equals("h2c") ? 80 : tls ? 443 : 1080;
+        int defaultPort = scheme.equals("http") || scheme.equals("h2c") ? 80 : tls ? 443 : 1080;
+        int port = uri.getPort() >= 0 ? uri.getPort() : defaultPort;
         String user = null;
         String password = null;
         if (uri.getRawUserInfo() != null) {
@@ -221,7 +238,17 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
         }
         String host = uri.getHost().startsWith("[") ? uri.getHost().substring(1, uri.getHost().length() - 1) : uri.getHost();
         return new UrlProxy(InetSocketAddress.createUnresolved(host, port), type, user, password, tls,
-                scheme.startsWith("h2"), text);
+                scheme.startsWith("h2"), scheme + "://" + (user == null ? "" : "***@") + lowerCased(uri.getHost())
+                        + (port == defaultPort ? "" : ":" + port));
+    }
+
+    private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*://");
+    private static final Pattern LOGIN_IN_PATH = Pattern.compile("[^/?#]*//[^/?#]*[/?#].*@.*", Pattern.DOTALL);
+
+    /** (The zone of an IPv6 address is the name of an interface, whose case counts.) */
+    private static String lowerCased(String host) {
+        int zone = host.indexOf('%');
+        return zone < 0 ? host.toLowerCase(Locale.ROOT) : host.substring(0, zone).toLowerCase(Locale.ROOT) + host.substring(zone);
     }
 
     private static String decode(String s) {
@@ -246,10 +273,11 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
         private final byte[] passwordBytes;
         private final boolean tls;
         private final boolean http2;
+        /** Its scheme, host and port, and whether it has a login: nothing else of its URL. */
         private final String display;
 
         UrlProxy(InetSocketAddress address, ChainedProxyType type, String user, String password, boolean tls,
-                boolean http2, String url) {
+                boolean http2, String display) {
             this.address = address;
             this.type = type;
             this.user = user;
@@ -258,7 +286,7 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
             this.passwordBytes = password == null ? null : password.getBytes(StandardCharsets.UTF_8);
             this.tls = tls;
             this.http2 = http2;
-            this.display = url.replaceAll("//[^@/]*@", "//***@");
+            this.display = display;
         }
 
         @Override

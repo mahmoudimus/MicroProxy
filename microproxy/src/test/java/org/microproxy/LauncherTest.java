@@ -2647,7 +2647,7 @@ class LauncherTest {
         assertFalse(agent.noProxy().matches("relay.example.com", 443));
         // Proxy credentials are redacted in /server_info and toString().
         java.util.Map<String, Object> shown = BootstrapView.redactedCommandLine(b);
-        assertEquals("https://[redacted]@proxy.corp:8443", shown.get("--tunnel-via"));
+        assertEquals("[redacted]", shown.get("--tunnel-via"));
         assertFalse(shown.toString().contains("s3cr3tPw"), "/server_info: " + shown);
         assertFalse(agent.toString().contains("s3cr3tPw"), "toString: " + agent);
 

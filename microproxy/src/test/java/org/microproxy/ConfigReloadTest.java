@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -136,6 +137,85 @@ class ConfigReloadTest {
         assertEquals("unchanged", post(200).get("result"));
         String dump = admin("GET", "/config_dump").body();
         assertTrue(dump.contains("last_reload") && !dump.contains("s3cret") && !dump.contains("t0ken"), dump);
+    }
+
+    /**
+     * The login of an upstream proxy, from the file or the environment, is nowhere: not in what is printed, logged at any
+     * level, answered to a client or shown by the admin listener, nor when a reload brings another or a wrong one.
+     */
+    @ParameterizedTest
+    @CsvSource({"false, al:zq7pw@127.0.0.1:1", "false, http://al:zq7pw@127.0.0.1:1", "true, al:zq7pw@127.0.0.1:1", "true, http://al:zq7pw@127.0.0.1:1"})
+    void theLoginOfAnUpstreamProxyIsNowhere(boolean environment, String url) throws Exception {
+        List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Logger log = java.util.logging.Logger.getLogger("org.microproxy");
+        java.util.logging.Level level = log.getLevel();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord r) {
+                java.io.StringWriter trace = new java.io.StringWriter();
+                if (r.getThrown() != null) r.getThrown().printStackTrace(new java.io.PrintWriter(trace));
+                seen.add(new java.util.logging.SimpleFormatter().formatMessage(r) + trace);
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        handler.setLevel(java.util.logging.Level.ALL);
+        log.addHandler(handler);
+        log.setLevel(java.util.logging.Level.ALL);
+        try {
+            String admin = "admin_token=adm1n-t0ken-0123456789";
+            config = dir.resolve("proxy.properties");
+            if (environment) {
+                proxy = MicroProxy.bootstrap().withPort(0).withAdmin(new java.net.InetSocketAddress(TestSupport.LOOPBACK, 0))
+                        .withAdminToken("adm1n-t0ken-0123456789")
+                        .withChainProxyManager(UpstreamProxyManager.fromEnvironment(Map.of("http_proxy", url))).start();
+            } else {
+                write(config, "admin_port=0", admin, "upstream_proxy=" + url);
+                ByteArrayOutputStream console = new ByteArrayOutputStream();
+                proxy = Launcher.start(new String[] {"--port", "0", "--config", config.toString()}, new PrintStream(console));
+                seen.add(console.toString());
+            }
+            closing.add(proxy::abort);
+            try (java.net.Socket client = new java.net.Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+                client.setSoTimeout(30_000);
+                TestSupport.write(client.getOutputStream(), "GET http://h.test/ HTTP/1.1\r\nHost: h.test\r\nConnection: close\r\n\r\n");
+                String answer = new String(client.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1);
+                assertTrue(answer.startsWith("HTTP/1.1 502"), answer);
+                seen.add(answer);
+            }
+            if (!environment) {
+                for (String next : List.of("al:zq7pw2@127.0.0.1:1", "ftp://al:zq7pw@127.0.0.1:1", "al:zq7pw@127.0.0.1:x", "al:1/zq7pw@127.0.0.1",
+                        "al:zq 7pw@127.0.0.1:1", "al:zq7pw@")) {
+                    write(config, "admin_port=0", admin, "upstream_proxy=" + next);
+                    HttpResponse<String> r = admin("POST", "/reload_config");
+                    assertEquals(next.endsWith("2@127.0.0.1:1") ? 200 : 409, r.statusCode(), r.body());
+                    seen.add(r.body());
+                }
+                List<String> spellings = ProxyLogins.spellings();
+                for (int i = 0; i < spellings.size(); i += 97) {
+                    // (A properties file has its own use for a backslash.)
+                    write(config, "admin_port=0", admin, "upstream_proxy=" + spellings.get(i).replace("\\", "\\\\"));
+                    seen.add(admin("POST", "/reload_config").body());
+                    seen.add(admin("GET", "/config_dump").body());
+                }
+            }
+            for (String page : List.of("/config_dump", "/server_info", "/clusters", "/stats", "/certs", "/listeners", "/")) {
+                seen.add(admin("GET", page).body());
+            }
+        } finally {
+            log.removeHandler(handler);
+            log.setLevel(level);
+        }
+        String all = String.join("\n", seen);
+        assertTrue(all.contains("127.0.0.1:1"), "the proxy is shown");
+        assertEquals(List.of(), seen.stream().filter(ProxyLogins::has).toList());
+        for (String secret : List.of("zq7pw", "zq 7pw", "YWw6enE3cH")) {
+            assertEquals(List.of(), seen.stream().filter(s -> s.contains(secret)).toList());
+        }
     }
 
     /** Each reload is counted once by how it ended, and the settings in use have a number. */

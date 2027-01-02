@@ -23,7 +23,10 @@ import org.microproxy.impl.BootstrapView;
 class ConfigurationSecretsTest {
 
     private static String error(Executable parsing) {
-        String message = assertThrows(IllegalArgumentException.class, parsing).getMessage();
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, parsing);
+        // (Nor in a cause, which a log may have.)
+        for (Throwable t = refused.getCause(); t != null; t = t.getCause()) assertFalse(t.toString().contains("s3"), t.getClass().getName());
+        String message = refused.getMessage();
         // (The launcher's usage follows an unknown option.)
         String first = message.lines().findFirst().orElse("");
         assertFalse(message.contains("s3"), first);
@@ -40,20 +43,33 @@ class ConfigurationSecretsTest {
         return error(() -> BootstrapView.fromProperties(p));
     }
 
-    private static final String NO_HOST = ": the proxy's URL has no host, or an invalid port: ";
+    private static final String BEHIND = ": the proxy's URL has an @ behind its host: in a login, / is %2F, ? is %3F and # is %23";
+
+    private static final String NO_HOST = ": the proxy's URL has no host, or an invalid port";
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "http://al:s3cret@a.example:0x50     | NO_HOST http://***@a.example:***",
-        "al:s3cret@a.example:0x50            | NO_HOST http://***@a.example:***",
-        "http://al:s3@cret@a.example:81/x?y  | NO_HOST http://***@a.example:81/...",
+        "http://al:s3cret@a.example:0x50     | NO_HOST",
+        "al:s3cret@a.example:0x50            | NO_HOST",
+        "http://al:s3cret@a.example:99999    | NO_HOST",
+        "http://al:s3@cret@a.example:81      | NO_HOST",
         // Without its host, or its @.
-        "http://al:s3cret                    | NO_HOST http://al:***",
-        "http://al:s3 cret@a.example:81      | : the proxy's URL is invalid: Illegal character in authority at index 12: http://***@a.example:81",
-        "http://al:s3cret@a.example/%zz      | : the proxy's URL is invalid: Malformed escape pair at index 27: http://***@a.example/...",
-        "ftp://al:s3cret@a.example:81        | : unsupported proxy scheme: ftp"})
+        "http://al:s3cret                    | NO_HOST: http://al:***",
+        "http://a.example:99999              | NO_HOST: http://a.example:99999",
+        "http://al:s3 cret@a.example:81      | : the proxy's URL is invalid: Illegal character in authority",
+        "http://al:s3cret@a.example/%zz      | : the proxy's URL is invalid: Malformed escape pair",
+        "ftp://al:s3cret@a.example:81        | : unsupported proxy scheme",
+        "ftp://a.example:81                  | : unsupported proxy scheme: ftp",
+        // A login with a slash that is not encoded, of which a part would be the host.
+        "http://al:123/s3cret@a.example      | BEHIND",
+        "al:123/s3cret@a.example             | BEHIND",
+        "al?bad s3cret@a.example             | BEHIND",
+        "http://al?s3cret@a.example:81       | BEHIND",
+        "http://al:123#s3cret@a.example:81   | BEHIND",
+        "http://a.example:81/@s3             | BEHIND",
+        "s3cret:x://y@a.example              | BEHIND"})
     void aChainedProxysUrl(String url, String problem) {
-        String expected = problem.replace("NO_HOST ", NO_HOST);
+        String expected = problem.replace("NO_HOST", NO_HOST).replace("BEHIND", BEHIND);
         for (String flag : new String[] {"--upstream-proxy", "--upstream-https-proxy"}) {
             assertEquals(flag + expected, flags(flag, url));
         }
@@ -61,6 +77,71 @@ class ConfigurationSecretsTest {
         for (String variable : new String[] {"http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"}) {
             assertEquals(variable + expected, error(() -> UpstreamProxyManager.fromEnvironment(Map.of(variable, url))));
         }
+    }
+
+    /** As the admin listener shows the command line: what may have a login is not shown at all. */
+    @Test
+    void aProxyOnTheCommandLine() {
+        for (String flag : PROXY_FLAGS) {
+            for (String plain : java.util.List.of("http://a.example:81", "a.example", "env")) {
+                assertEquals(Map.of(flag, plain), shown(flag, plain));
+            }
+            // (Its @ is missing.)
+            assertEquals(Map.of(flag, java.util.List.of("http://al:***", "b.example")), shown(flag, "http://al:s3cret", flag, "b.example"));
+            assertEquals(Map.of(flag, java.util.List.of("[redacted]", "b.example"), "--metrics", true),
+                    shown(flag, "--al:s3cret@a.example", flag, "b.example", "--metrics"));
+        }
+    }
+
+    private static final java.util.List<String> PROXY_FLAGS = java.util.List.of("--upstream-proxy", "--upstream-https-proxy", "--tunnel-via");
+
+    private static Map<String, Object> shown(String... args) {
+        return BootstrapView.redactedCommandLine(TestBootstrap.bootstrap().withCommandLineOptions(java.util.List.of(args)));
+    }
+
+    /** However a login is written, rightly or not, no part of it is in what a start says, or is shown later. */
+    @Test
+    void noSpellingOfALoginShowsIt() {
+        PrintStream console = new PrintStream(OutputStream.nullOutputStream());
+        java.util.Set<String> shown = new java.util.TreeSet<>();
+        int taken = 0;
+        for (String url : ProxyLogins.spellings()) {
+            for (String flag : PROXY_FLAGS) {
+                look(url, shown(flag, url, "--metrics"), shown);
+                java.util.List<String> args = new java.util.ArrayList<>(java.util.List.of(flag, url));
+                if (flag.equals("--tunnel-via")) args.addAll(java.util.List.of("--mode", "agent:https://r.example", "--tunnel-backend", "b"));
+                try {
+                    BootstrapView.of(Launcher.parse(args.toArray(String[]::new), console).bootstrap());
+                } catch (IllegalArgumentException | java.io.IOException e) {
+                    for (Throwable t = e; t != null; t = t.getCause()) look(url, t, shown);
+                }
+            }
+            for (Executable parsing : java.util.List.<Executable>of(
+                    () -> look(url, UpstreamProxyManager.proxy(url), shown),
+                    () -> look(url, new UpstreamProxyManager(url, null, null), shown),
+                    () -> look(url, UpstreamProxyManager.fromEnvironment(Map.of("https_proxy", url)), shown),
+                    () -> {
+                        Properties p = new Properties();
+                        p.setProperty("upstream_proxy", url);
+                        look(url, BootstrapView.of(BootstrapView.fromProperties(p)).chainProxyManager(), shown);
+                    })) {
+                try {
+                    parsing.execute();
+                    taken++;
+                } catch (IllegalArgumentException e) {
+                    for (Throwable t = e; t != null; t = t.getCause()) look(url, t, shown);
+                } catch (Throwable t) {
+                    throw new AssertionError(t);
+                }
+            }
+        }
+        assertEquals(java.util.Set.of(), shown);
+        org.junit.jupiter.api.Assertions.assertTrue(taken > 100, "some of them are right: " + taken);
+    }
+
+    /** Keeps one spelling for each output that has a login. */
+    private static void look(String url, Object output, java.util.Set<String> shown) {
+        if (shown.size() < 20 && ProxyLogins.has(String.valueOf(output))) shown.add(url + " -> " + output.toString().lines().findFirst().orElse(""));
     }
 
     /** A variable that another takes the place of is not read. */

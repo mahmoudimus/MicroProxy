@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpVersion;
@@ -62,6 +64,25 @@ class UpstreamProxyManagerTest {
         assertThrows(IllegalArgumentException.class, () -> UpstreamProxyManager.proxy("ftp://x"));
         assertFalse(p.http2());
         assertFalse(tls.http2());
+    }
+
+    /** What it is, not how it is written: a path, which nothing uses, neither. */
+    @ParameterizedTest
+    @CsvSource({"http://a.test, HTTP://A.test:80/, http://a.test", "u:p@a.test, http://%75:p@A.test:80/x?y=z, http://***@a.test",
+        "h2://a.test, h2://a.test:443, h2://a.test", "socks5://[::1], socks5://[::1]:1080, socks5://[::1]",
+        "https://a.test:80, https://a.test:80/, https://a.test:80",
+        // (A zone is an interface's name, which has its case.)
+        "http://[FE80::A%ETH0], http://[fe80::a%ETH0]:80, http://[fe80::a%ETH0]"})
+    void aProxyIsOneHoweverItIsWritten(String one, String other, String shown) {
+        ChainedProxy proxy = UpstreamProxyManager.proxy(one);
+        assertEquals(proxy, UpstreamProxyManager.proxy(other));
+        assertEquals(proxy.hashCode(), UpstreamProxyManager.proxy(other).hashCode());
+        assertEquals(shown, proxy.toString());
+        assertEquals(shown, UpstreamProxyManager.proxy(other).toString());
+        for (String another : List.of("http://a.test:81", "https://a.test", "http://b.test", "http://u:q@a.test", "h2c://a.test", "http://[fe80::a%eth0]",
+                "http://v:p@a.test")) {
+            assertFalse(proxy.equals(UpstreamProxyManager.proxy(another)), another);
+        }
     }
 
     @Test
