@@ -443,7 +443,7 @@ class TunnelBootstrapTest {
         drain.join(10_000);
         assertEquals(0, recorder.overlaps.get(), recorder.calls.toString());
         assertEquals("stop PT30S", recorder.calls.get(1));
-        assertTrue(recorder.calls.subList(2, recorder.calls.size()).stream().allMatch("stop PT0S"::equals),
+        assertTrue(recorder.calls.stream().skip(2).allMatch("stop PT0S"::equals),
                 recorder.calls.toString());
     }
 
@@ -542,7 +542,7 @@ class TunnelBootstrapTest {
         assertNotNull(server);
         assertEquals(ServerState.STOPPED, server.state());
         assertEquals("start bound=true INITIALIZING 503", recorder.calls.get(0));
-        assertTrue(recorder.calls.subList(1, recorder.calls.size()).stream().allMatch("stop PT0S"::equals),
+        assertTrue(recorder.calls.stream().skip(1).allMatch("stop PT0S"::equals),
                 recorder.calls.toString());
         assertTrue(recorder.calls.size() > 1, recorder.calls.toString());
     }

@@ -305,7 +305,7 @@ class TunnelAgentViaProxyTest {
 
         TestSupport.eventually("three refused dials", () -> failures.size() >= 3);
         // Each 407 is a failed dial: the count goes up, and the agent waits between dials.
-        assertEquals(List.of(1, 2, 3), failures.subList(0, 3));
+        assertEquals(List.of(1, 2, 3), List.copyOf(failures).subList(0, 3));
         for (int i = 1; i < 3; i++) {
             long apart = waitsAt.get(i) - waitsAt.get(i - 1);
             assertTrue(apart >= wait.toNanos(), "dials " + TimeUnit.NANOSECONDS.toMillis(apart) + " ms apart");
@@ -393,7 +393,7 @@ class TunnelAgentViaProxyTest {
                     agent(origin, relay).via(proxy.uri("http", null)).build()), failures, n -> Duration.ofMillis(20),
                     Duration.ofSeconds(10)));
             TestSupport.eventually("two failed dials for " + reply, () -> failures.size() >= 2);
-            assertEquals(List.of(1, 2), failures.subList(0, 2), reply);
+            assertEquals(List.of(1, 2), List.copyOf(failures).subList(0, 2), reply);
             assertEquals(0, relay.dialNanos.size(), reply);
             // The proxy's answer, not a TLS failure after it, is what failed each dial.
             List<String> warnings = warnings(log, relay);
