@@ -442,6 +442,13 @@ final class DestinationGuard {
         to(ownOperator(to.host(), to.port())).call(() -> verifyConnect(remote, to.host()));
     }
 
+    /** The refusal of {@code remote}, which {@link #verifyGroups} allowed, for the reason {@code why} that another has found since. */
+    DestinationDeniedException noMoreTheGroups(String hostAndPort, InetSocketAddress remote, Reason why) {
+        String host = HostAndPort.parse(hostAndPort, 80).host();
+        Verdict v = new Verdict(false, why, remote.getAddress(), remote.getAddress());
+        return denied(v, host, remote.getAddress(), remote.getPort(), canonicalName(host) != null);
+    }
+
     /** The verdict on {@code address} of the configured destination {@code c}. */
     private Verdict configuredVerdict(Configured c, InetAddress address) {
         LiveSettings by = settings();

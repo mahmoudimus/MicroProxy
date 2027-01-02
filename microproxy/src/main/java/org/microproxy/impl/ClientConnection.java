@@ -444,11 +444,16 @@ final class ClientConnection implements Runnable {
     private void relayCounted(ClientChannel channel, Exchange ex, ServerConnection conn, WebSocketRelay webSocket,
             TcpSession tcp, String name, org.microproxy.stats.Counter kind) {
         // (Recorded or not by now, it lasts.)
-        admitted(ex, ex.admittedTo != null ? ex.admittedTo : conn.hostAndPort, conn.chainedProxy == null ? conn.remoteAddress : null, conn::close);
+        admitted(ex, ex.admitted != null ? ex.admitted.to() : conn.hostAndPort, conn.chainedProxy == null ? conn.remoteAddress : null, conn::close);
         ex.lasts = true;
         hold(ex);
+        // (It is there already, but for a connection that no request was sent on.)
+        GroupConnections.Places places = ex.places;
+        InetSocketAddress at = ex.admitted.at();
+        boolean asks = group != null && at != null && (places == null || !places.has(at));
+        if (asks) places = placesFor(ex, ex.admitted.to(), at);
         try {
-            if (disallowedNow(ex)) {
+            if (disallowedNow(ex) || asks && places.let(at) != null) {
                 conn.close();
                 channel.close();
                 return;
@@ -1110,12 +1115,10 @@ final class ClientConnection implements Runnable {
         volatile org.microproxy.ProxyAuthenticator loginBy;
         /** Whom it logged in as; null for nobody. */
         volatile String loggedInAs;
-        /** The server the exchange has been let through to, {@code host:port}; null before. */
-        volatile String admittedTo;
-        /** The address connected to, or null: through a chained proxy, or not connected yet. */
-        volatile InetSocketAddress admittedAt;
-        /** The addresses that a group's request has begun to connect to; null when it connects to none. */
-        volatile java.util.Set<InetSocketAddress> connectingTo;
+        /** The server the exchange has been let through to; null before. */
+        volatile Admitted admitted;
+        /** Where a group's request is, for whoever looks whether it may be there still; null if it has been nowhere. */
+        volatile GroupConnections.Places places;
         /** What is open to it: closed as the exchange ends for a change of settings. */
         volatile AutoCloseable opened;
         volatile boolean admittedUdp;
@@ -1159,7 +1162,7 @@ final class ClientConnection implements Runnable {
 
         /** Whether it has been judged by who its client is: before that there is nothing to judge again. */
         boolean loginJudged() {
-            return loggedInAs != null || loginWith != null || admittedTo != null;
+            return loggedInAs != null || loginWith != null || admitted != null;
         }
 
         /** Its body if it is decompressed, to release the decoders at the end; else null. */
@@ -2652,7 +2655,7 @@ final class ClientConnection implements Runnable {
     }
 
     /** Adds where the requests in progress are to {@code open}, each with what ends it there. Another thread's. */
-    void open(java.util.Map<GroupConnections.Place, java.util.List<Runnable>> open) {
+    void open(java.util.Map<GroupConnections.Place, java.util.List<java.util.function.Consumer<org.microproxy.DestinationPolicy.Reason>>> open) {
         java.util.Set<DefaultHttpProxyServer.Held> its = groupHolds;
         if (its != null) its.forEach(h -> h.open(open));
     }
@@ -5465,6 +5468,8 @@ final class ClientConnection implements Runnable {
         boolean moved = false;
         if (refused == null && conn.chainedProxy == null) {
             org.microproxy.DestinationPolicy.Reason reason = notGroups(now, conn.hostAndPort, conn.remoteAddress, false);
+            GroupConnections.Places places = ex.places;
+            if (reason == null && conn.remoteAddress != null && places != null) reason = places.let(conn.remoteAddress);
             if (reason == org.microproxy.DestinationPolicy.Reason.NO_ANSWER) refused = GroupConnections.Refusal.NO_ANSWER;
             else moved = reason != null;
         }
@@ -6309,6 +6314,7 @@ final class ClientConnection implements Runnable {
                 // (A connection that {@link #connect} did not make, a pooled one or a stream, took over.)
                 handOver(ex, hostAndPort, true);
                 admitted(ex, hostAndPort, conn.chainedProxy == null ? conn.remoteAddress : null, conn::close);
+                if (group != null) placesFor(ex, hostAndPort, ex.admitted.at());
                 judged("connected");
                 // (A group's is looked at right before it is sent: see mayGo.)
                 if (group == null) judgedAgain(ex);
@@ -9213,6 +9219,7 @@ final class ClientConnection implements Runnable {
             return respondFailure(ex, connectFailure(hostAndPort, e), false);
         }
         Http3Options options = server.http3Options;
+        // (Nobody's of a group: CONNECT-UDP does not go with groups, see GroupRules.)
         admitted(ex, hostAndPort, address, socket);
         ex.admittedUdp = true;
         ex.lasts = true;
@@ -13706,6 +13713,7 @@ final class ClientConnection implements Runnable {
      * @param lookedUp the name whose addresses they are: another than {@code host} where a filter chose it
      */
     private HappyEyeballs.Dial dial(String hostAndPort, String host, String lookedUp, InetSocketAddress given, InetSocketAddress local, ServerSockets sockets) {
+        GroupConnections.Places places = sockets.ex.places;
         return new HappyEyeballs.Dial() {
             @Override
             public Socket open() throws IOException {
@@ -13751,17 +13759,20 @@ final class ClientConnection implements Runnable {
             public void now(InetSocketAddress address) throws IOException {
                 if (group == null || given != null) return;
                 // (First: whatever changes after the look finds it.)
-                java.util.Set<InetSocketAddress> connectingTo = sockets.ex.connectingTo;
-                if (connectingTo != null) connectingTo.add(address);
+                places.ask(address);
+                judged("asking");
                 LiveSettings now = allowing(address);
                 server.decisions.enter(sockets.ex.flow, now).call(() -> {
                     server.destinations.verifyGroups(hostAndPort, address, connects(sockets.ex));
                     return null;
                 });
+                judged("answered");
                 // (The answer may have taken as long as a seal, which has ended the request then, or is still to be found.)
                 allowing(address);
                 // (Its client may have left: that is no reason if the connection is for others too, whom a seal ends as well.)
                 if (sockets.ex.connectingForOthers == null && clientGone(sockets.ex)) throw goneFailure();
+                org.microproxy.DestinationPolicy.Reason not = places.let(address);
+                if (not != null) throw server.destinations.noMoreTheGroups(hostAndPort, address, not);
             }
 
             /** The settings of now, by which the request may go on to {@code address}. */
@@ -13922,9 +13933,9 @@ final class ClientConnection implements Runnable {
             // (A group's is so as each attempt connects, by what the group has then.)
             if (proxy == null && group == null) server.destinations.verifyConnect(addresses.first(), target.host());
             admitted(ex, hostAndPort, proxy == null ? addresses.first() : null, null);
+            if (group != null) placesFor(ex, hostAndPort, null);
             judged("destination");
             if (proxy != null || group == null) judgedAgain(ex);
-            else ex.connectingTo = java.util.concurrent.ConcurrentHashMap.newKeySet();
             Http2Origins shared = ex.connectingForOthers;
             HappyEyeballs.Race race = server.happyEyeballs.race(addresses,
                     dial(hostAndPort, target.host(), addresses.host() == null ? target.host() : addresses.host(), given, local,
@@ -13962,7 +13973,7 @@ final class ClientConnection implements Runnable {
                 // (A reload has judged the first address until now.)
                 if (proxy == null) admitted(ex, hostAndPort, remote, null);
             }
-            ex.connectingTo = null;
+            if (group != null && proxy == null) ex.places.only(remote);
             long connectNanos = cluster.enabled ? ClientFlowContext.now() - connectStart : -1;
             ex.flow.mark(ClientFlowContext.CONNECT_END);
             try {
@@ -14161,7 +14172,7 @@ final class ClientConnection implements Runnable {
             Tls.closeQuietly(first);
             throw e;
         } finally {
-            ex.connectingTo = null;
+            if (holder[0] == null) leavePlaces(ex);
             if (wait != null) wait.close();
         }
     }
@@ -15677,7 +15688,15 @@ final class ClientConnection implements Runnable {
                     // (Its response is through, and it holds nothing any more, but a tunnel.)
                     if (ex.completed && !ex.lasts) return DefaultHttpProxyServer.Judged.GOES_ON;
                     // (GroupConnections, which has asked what the group has now, asks about each address once for all.)
-                    DefaultHttpProxyServer.Judged judged = judge(now, ex, all.group == null);
+                    // (A group's request may be at several addresses, or not have asked yet whether it may be: see Places.)
+                    // (Read before its login is asked about, which takes a while: where it comes to meanwhile, it asks whether it may be, by
+                    // these settings or later ones, and is not to be ended while it does.)
+                    Admitted seen = all.group == null ? ex.admitted : null;
+                    boolean itsPlaces = group != null && seen != null && seen.at() != null;
+                    DefaultHttpProxyServer.Judged judged = judge(now, ex, () -> group == null ? ex.admitted : itsPlaces || ex.admitted != seen ? null : seen);
+                    if (judged == DefaultHttpProxyServer.Judged.GOES_ON && itsPlaces && refusedWhereItIs(now, ex)) {
+                        judged = DefaultHttpProxyServer.Judged.ENDED;
+                    }
                     if (judged != DefaultHttpProxyServer.Judged.GOES_ON) endUnlessOver(ex);
                     return judged;
                 }
@@ -15688,20 +15707,10 @@ final class ClientConnection implements Runnable {
                 }
 
                 @Override
-                public void open(java.util.Map<GroupConnections.Place, java.util.List<Runnable>> open) {
-                    InetSocketAddress at = ex.admittedAt;
-                    String to = ex.admittedTo;
-                    if (to == null || at == null || ex.completed && !ex.lasts) return;
-                    java.util.Set<InetSocketAddress> connectingTo = ex.connectingTo;
-                    java.util.Set<InetSocketAddress> all = new java.util.HashSet<>(connectingTo == null ? List.of() : connectingTo);
-                    all.add(at);
-                    for (InetSocketAddress one : all) {
-                        open.computeIfAbsent(new GroupConnections.Place(to, one, connects(ex)), p -> new java.util.ArrayList<>()).add(() -> {
-                            // (It may be somewhere else by now, or nowhere.)
-                            boolean there = one.equals(ex.admittedAt) || connectingTo != null && connectingTo == ex.connectingTo;
-                            if (there && to.equals(ex.admittedTo)) endUnlessOver(ex);
-                        });
-                    }
+                public void open(java.util.Map<GroupConnections.Place, java.util.List<java.util.function.Consumer<org.microproxy.DestinationPolicy.Reason>>> open) {
+                    GroupConnections.Places places = ex.places;
+                    if (places == null || ex.completed && !ex.lasts) return;
+                    places.open(open, () -> endUnlessOver(ex));
                 }
 
                 @Override
@@ -15716,11 +15725,47 @@ final class ClientConnection implements Runnable {
         if (its != null) its.add(ex.held);
     }
 
+    /** A server, {@code host:port}, and its address that is connected to, or null: through a chained proxy, or not connected yet. */
+    private record Admitted(String to, InetSocketAddress at) {}
+
     /** {@code ex} has been let through to {@code hostAndPort}, at {@code remote} if that is known, by {@code opened} if it is open. */
     private static void admitted(Exchange ex, String hostAndPort, InetSocketAddress remote, AutoCloseable opened) {
-        ex.admittedAt = remote;
-        ex.admittedTo = hostAndPort;
+        ex.admitted = hostAndPort == null ? null : new Admitted(hostAndPort, remote);
         if (opened != null) ex.opened = opened;
+    }
+
+    /** Has {@code ex}, a group's request, ask for {@code at} of {@code hostAndPort}, unless that is null, and be nowhere else. */
+    private static GroupConnections.Places placesFor(Exchange ex, String hostAndPort, InetSocketAddress at) {
+        GroupConnections.Places before = ex.places;
+        GroupConnections.Places places = new GroupConnections.Places(hostAndPort, connects(ex));
+        if (at != null) places.ask(at);
+        // (First: no look finds it at neither.)
+        ex.places = places;
+        if (before != null) before.leave();
+        return places;
+    }
+
+    /**
+     * Whether {@code ex}, a group's request, is let in at an address where {@code now} does not allow it, or nobody says so. One that
+     * it only asks about is refused to it.
+     */
+    private boolean refusedWhereItIs(LiveSettings now, Exchange ex) {
+        GroupConnections.Places places = ex.places;
+        if (places == null) return false;
+        boolean[] ends = new boolean[1];
+        java.util.Map<GroupConnections.Place, java.util.List<java.util.function.Consumer<org.microproxy.DestinationPolicy.Reason>>> open = new java.util.HashMap<>();
+        places.open(open, () -> ends[0] = true);
+        open.forEach((p, refuse) -> {
+            org.microproxy.DestinationPolicy.Reason why = notGroups(now, p.hostAndPort(), p.at(), p.connect());
+            if (why != null) refuse.forEach(r -> r.accept(why));
+        });
+        return ends[0];
+    }
+
+    /** {@code ex} is at no server: whoever looks at where a group's requests are does not end it for that. */
+    private static void leavePlaces(Exchange ex) {
+        GroupConnections.Places places = ex.places;
+        if (places != null) places.leave();
     }
 
     /**
@@ -15733,7 +15778,7 @@ final class ClientConnection implements Runnable {
 
     /** As {@link #disallowedNow}, by {@code now}, which has just been asked for; without {@code where}, its server is judged by who asks. */
     private boolean disallowed(LiveSettings now, Exchange ex, boolean where) {
-        if (now != ex.live && judge(now, ex, where) != DefaultHttpProxyServer.Judged.GOES_ON) ex.disallowed = true;
+        if (now != ex.live && judge(now, ex, () -> where ? ex.admitted : null) != DefaultHttpProxyServer.Judged.GOES_ON) ex.disallowed = true;
         return ex.disallowed;
     }
 
@@ -15750,8 +15795,8 @@ final class ClientConnection implements Runnable {
         return ClientWaits.notAllowed();
     }
 
-    /** Whether {@code now} would let {@code ex}'s client log in as it did, and, with {@code where}, through to where it is. */
-    private DefaultHttpProxyServer.Judged judge(LiveSettings now, Exchange ex, boolean where) {
+    /** Whether {@code now} would let {@code ex}'s client log in as it did, and through to where {@code at} says, unless that is null. */
+    private DefaultHttpProxyServer.Judged judge(LiveSettings now, Exchange ex, java.util.function.Supplier<Admitted> at) {
         if (now.refused != null) return DefaultHttpProxyServer.Judged.ENDED;
         org.microproxy.ProxyAuthenticator login = now.proxyAuthenticator;
         org.microproxy.ProxyAuthenticator by = ex.loginBy != null ? ex.loginBy : ex.live.proxyAuthenticator;
@@ -15766,20 +15811,20 @@ final class ClientConnection implements Runnable {
                 GroupLogin its = ex.groupLogin;
                 if (its != null && now != its.live() && !its.holds(now, ex.flow.getClientAddress())) return DefaultHttpProxyServer.Judged.ENDED;
                 if (!tokensHold(now, ex)) return DefaultHttpProxyServer.Judged.ENDED;
-                String to = where ? ex.admittedTo : null;
-                if (to != null && now.group != null) {
-                    return server.destinations.notGroups(to, ex.admittedAt, connects(ex)) == null ? DefaultHttpProxyServer.Judged.GOES_ON
+                Admitted there = at.get();
+                if (there != null && now.group != null) {
+                    return server.destinations.notGroups(there.to(), there.at(), connects(ex)) == null ? DefaultHttpProxyServer.Judged.GOES_ON
                             : DefaultHttpProxyServer.Judged.ENDED;
                 }
-                return to == null || server.relay != null || server.agent != null || server.reverseProxy != null
-                        || server.destinations.admits(to, ex.admittedAt, connects(ex), ex.admittedUdp)
+                return there == null || server.relay != null || server.agent != null || server.reverseProxy != null
+                        || server.destinations.admits(there.to(), there.at(), connects(ex), ex.admittedUdp)
                         ? DefaultHttpProxyServer.Judged.GOES_ON : DefaultHttpProxyServer.Judged.ENDED;
             });
         } catch (java.util.concurrent.TimeoutException e) {
             LOG.log(Level.DEBUG, ex.log + "the new authenticator did not confirm the login in time");
             return DefaultHttpProxyServer.Judged.UNJUDGED;
         } catch (LoginsAgain.ReplacedException e) {
-            return judge(live(), ex, where);
+            return judge(live(), ex, at);
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, ex.log + "judging a request by changed settings failed; ending it", e);
             return DefaultHttpProxyServer.Judged.ENDED;
