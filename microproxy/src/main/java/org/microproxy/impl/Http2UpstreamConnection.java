@@ -2112,6 +2112,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         try {
             // A tunnel is the agent's to close: nothing would make another.
             idleNow = !tunnel && reserved == 0 && now - lastActiveNanos > idleNanos;
+            if (idleNow) goingAway = true; // (no stream from now on)
         } finally {
             stateLock.unlock();
         }
