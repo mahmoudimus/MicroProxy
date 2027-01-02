@@ -208,7 +208,8 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
 
     /**
      * How often it is asked for a request. What the group has: as it starts, as its server is chosen, as it has a connection, as it is
-     * sent, and as it connects. Whose the address is: as it is judged, and as it has a connection, and three times as it connects.
+     * sent, and as it connects, before and after the last question about the address. Whose the address is: as it is judged, and as
+     * it has a connection, and three times as it connects.
      */
     @Test
     void howOftenItIsAsked() throws Exception {
@@ -221,7 +222,7 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
         groups.asked = g -> settings.incrementAndGet();
         groups.to = (address, port) -> owners.incrementAndGet();
         assertEquals("red", ask(s, "red.test"));
-        assertEquals("4 5", settings + " " + owners, "the first one, which connects");
+        assertEquals("5 5", settings + " " + owners, "the first one, which connects");
         for (int i = 0; i < 10; i++) {
             settings.set(0);
             owners.set(0);

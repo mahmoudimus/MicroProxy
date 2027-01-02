@@ -535,6 +535,28 @@ class ConnectHooksTest {
         assertEquals(11, http3.requestLines().size(), "over TCP");
     }
 
+    /** A tracker that throws an error as it hears of one that nobody else can find does not keep that open. */
+    @Test
+    void oneAgreedToTooLateIsClosedIfATrackerThrows() throws Exception {
+        AtomicInteger thrown = new AtomicInteger();
+        extra = b -> b.plusActivityTracker(new ActivityTracker() {
+            @Override
+            public void serverConnected(FullFlowContext flow, InetSocketAddress address) {
+                if (decide.getCount() > 0) return;
+                thrown.incrementAndGet();
+                throw new AssertionError("a tracker's");
+            }
+        });
+        CompletableFuture<Integer> late = undecided(1).getFirst();
+        assertEquals(200, get("/echo/good"));
+        decide.countDown();
+        TestSupport.eventually("the request over", late::isDone);
+        assertEquals(1, thrown.get());
+        TestSupport.eventually("its connection closed, and that of all still open", () -> alive() == 1);
+        assertEquals(200, get("/echo/good"));
+        assertEquals(1, thrown.get());
+    }
+
     /** One that the server closes while the filters decide is not kept, nor is HTTP/3 to that server given up for it. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

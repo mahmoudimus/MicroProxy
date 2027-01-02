@@ -585,4 +585,41 @@ class TimedLookupsTest {
         assertEquals(80, lookups.resolve("a.test", 80).getPort());
         assertFalse(Thread.currentThread().isVirtual());
     }
+
+    /** A request whose client has left begins no lookup, and joins none. */
+    @Test
+    void nothingIsLookedUpForAClientThatLeft() throws Exception {
+        ClientWaits waits = new ClientWaits();
+        waits.end();
+        CompletableFuture<InetSocketAddress> gone = on("a", () -> {
+            try (ClientWaits.Scope own = waits.enter()) {
+                return lookups.resolve("a.test", 80);
+            }
+        });
+        failure(UnknownHostException.class, gone);
+        assertEquals(List.of(), asked);
+        running(0);
+    }
+
+    /** Nor does one whose client leaves as it waits for its turn at the lock. */
+    @Test
+    void nothingIsLookedUpForAClientThatLeftAtTheLock() throws Exception {
+        ClientWaits waits = new ClientWaits();
+        CompletableFuture<InetSocketAddress> gone;
+        lookups.lock.lock();
+        try {
+            gone = on("a", () -> {
+                try (ClientWaits.Scope own = waits.enter()) {
+                    return lookups.resolve("a.test", 80);
+                }
+            });
+            TestSupport.eventually("it waits for the lock", lookups.lock::hasQueuedThreads);
+            waits.end();
+        } finally {
+            lookups.lock.unlock();
+        }
+        failure(UnknownHostException.class, gone);
+        assertEquals(List.of(), asked);
+        running(0);
+    }
 }

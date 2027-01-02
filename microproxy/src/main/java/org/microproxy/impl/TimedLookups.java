@@ -129,7 +129,7 @@ final class TimedLookups implements HostResolver {
 
     private final Executor threads;
 
-    private final ReentrantLock lock = new ReentrantLock();
+    final ReentrantLock lock = new ReentrantLock();
     // Guarded by the lock:
     /** The networks of IPv6 clients that have lookups. */
     private final Map<Object, Account> networks = new HashMap<>();
@@ -321,6 +321,7 @@ final class TimedLookups implements HostResolver {
         lock.lock();
         try {
             if (closed) throw new UnknownHostException(host + ": the proxy is stopping");
+            if (ClientWaits.ended()) throw clientLeft(host);
             client = client(asker);
             try {
                 flight = join(name, host, lookup, client);
@@ -332,7 +333,7 @@ final class TimedLookups implements HostResolver {
             lock.unlock();
         }
         try {
-            return flight.result.get(Math.min(own, most), TimeUnit.NANOSECONDS);
+            return ClientWaits.get(flight.result, Math.min(own, most));
         } catch (ExecutionException | CancellationException e) {
             // (A CancellationException of the lookup's own comes as it is, not as a cause.)
             switch (e instanceof ExecutionException ? e.getCause() : e) {
@@ -346,6 +347,9 @@ final class TimedLookups implements HostResolver {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new UnknownHostException(host + ": interrupted during its lookup");
+        } catch (ClientConnection.ClientFailure e) {
+            // (Whoever asked sees that from ClientWaits too.)
+            throw clientLeft(host);
         } finally {
             leave(flight, client);
         }
@@ -365,6 +369,10 @@ final class TimedLookups implements HostResolver {
 
     private static UnknownHostException tooLate(String host) {
         return new UnknownHostException(host + ": not looked up within the request's duration limit");
+    }
+
+    private static UnknownHostException clientLeft(String host) {
+        return new UnknownHostException(host + ": not looked up for a client that left");
     }
 
     private static UnknownHostException noAnswer(String host) {

@@ -225,8 +225,9 @@ inside an opened HTTPS session each are.
   its `CONNECT`.
 - With `proxyToServerAllowOfflineMitm()`, the limit is still answered `408`. No session is opened without the server.
 - A filter's own answer ends the limit too. One that it gives after the limit is replaced by the `408`.
-- An HTTP/1 or SOCKS client that leaves meanwhile is noticed at the limit, or when the connection is made. So is an HTTP/2
-  or HTTP/3 one, if a connection is being made as it leaves. If it left before that, none is made.
+- An HTTP/1 or SOCKS client that leaves meanwhile is noticed at the limit, or when the connection is made. An HTTP/2 or
+  HTTP/3 one ends its requests as it leaves, except one that
+  [makes a connection others may share](forward-proxy.md#shared-server-connection-pool).
 
 </details>
 

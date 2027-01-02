@@ -1055,6 +1055,8 @@ final class Http2Connection extends Http2Endpoint {
             stateLock.unlock();
         }
         stats.streamsActive.inc();
+        // (Closed meanwhile, by another thread: it did not see this one.)
+        if (closing.get()) endStreams();
         // A plain CONNECT names the target of a tunnel, not this session's authority: the client
         // takes the intercepted server for its HTTPS proxy (ClientConnection.forwardConnect).
         boolean misdirected = !(head.isConnect() && head.protocol() == null) && !proxyRequest
@@ -1238,6 +1240,8 @@ final class Http2Connection extends Http2Endpoint {
             stateLock.unlock();
         }
         stats.streamsActive.inc();
+        // (Closed meanwhile, by another thread: it did not see this one.)
+        if (closing.get()) endStreams();
         try {
             Thread.ofVirtual().name(server.name + "-h2-" + connectionFlow.getConnectionId() + "-" + id)
                     .start(() -> {
@@ -1535,6 +1539,7 @@ final class Http2Connection extends Http2Endpoint {
         }
         // The exchange stops waiting on its server, whose connection is in an unknown state.
         if (serverConnection != null) serverConnection.closeAside();
+        if (s != null) s.waits.end();
         if (rapid) countUsers(RAPID_RESET);
     }
 
@@ -1660,6 +1665,8 @@ final class Http2Connection extends Http2Endpoint {
             stateLock.unlock();
         }
         stats.streamsActive.inc();
+        // (Closed meanwhile, by another thread: it did not see this one.)
+        if (closing.get()) endStreams();
         stream.flowContext().startExchange();
         try {
             Thread.ofVirtual().name(server.name + "-h2-" + connectionFlow.getConnectionId() + "-" + id)
@@ -1723,7 +1730,9 @@ final class Http2Connection extends Http2Endpoint {
                 s.flowContext().setResponseCodeDetails("misdirected_request");
                 client.recordAnswered(s.flowContext(), org.microproxy.FlowRecord.Kind.HTTP2, s.request, response);
             } else {
-                client.handleStream(s, s.request);
+                try (ClientWaits.Scope own = s.waits.enter()) {
+                    client.handleStream(s, s.request);
+                }
             }
         } catch (IOException e) {
             failure = e;
@@ -1881,6 +1890,7 @@ final class Http2Connection extends Http2Endpoint {
         if (leave) leaveReset(s, id, code);
         else writeReset(s, id, code);
         if (serverConnection != null) serverConnection.closeAside();
+        if (s != null) s.waits.end();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -2188,7 +2198,18 @@ final class Http2Connection extends Http2Endpoint {
         udpFlowsEnded();
         ScheduledFuture<?> w = watchdog;
         if (w != null) w.cancel(false);
+        endStreams();
+        // (The closing thread's counts, before the client's disconnection, once the streams fail.
+        // Bytes another thread still holds may be reported after it.)
+        dropHanded();
+        if (tracked != null) tracked.close();
+        return true;
+    }
+
+    /** Ends the streams there are, and what each does, as {@link #beginClosed} does and whoever adds one after it. */
+    private void endStreams() {
         List<Http2StreamChannel> open;
+        List<ServerConnection> inUse = new ArrayList<>();
         EndedBy.Side by = endedBy.get(); // (decided by endWrites, or before)
         stateLock.lock();
         try {
@@ -2197,6 +2218,8 @@ final class Http2Connection extends Http2Endpoint {
                 if (s.reset) continue;
                 IOException cause = new IOException("HTTP/2 connection closed");
                 s.markReset(cause, by);
+                ServerConnection serverConnection = s.cancelServer();
+                if (serverConnection != null) inUse.add(serverConnection);
                 ClientConnection.streamEnded();
             }
             windowOpened.signalAll();
@@ -2204,11 +2227,9 @@ final class Http2Connection extends Http2Endpoint {
             stateLock.unlock();
         }
         for (Http2StreamChannel s : open) s.tellEnded();
-        // (The closing thread's counts, before the client's disconnection, once the streams fail.
-        // Bytes another thread still holds may be reported after it.)
-        dropHanded();
-        if (tracked != null) tracked.close();
-        return true;
+        // (Each on a thread of its own: none waits for another's. A stream on a connection that others share is reset.)
+        inUse.forEach(ServerConnection::closeAside);
+        for (Http2StreamChannel s : open) s.waits.end();
     }
 
     /**

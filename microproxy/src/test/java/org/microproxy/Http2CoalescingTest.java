@@ -770,4 +770,55 @@ class Http2CoalescingTest {
         generator.initialize(new ECGenParameterSpec("secp256r1"));
         return generator.generateKeyPair();
     }
+
+    /** A request reset as it is about to take a stream, on its name's connection or another's, takes none: the next one gets it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"a.test", "b.test"})
+    void noStreamIsTakenForOneThatLeftAtTheLock(String name) throws Exception {
+        origin = origin(new H2TestOrigin.Options(), "a.test", "b.test");
+        java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch answers = new java.util.concurrent.CountDownLatch(1);
+        proxy = coalescing(mitm()).withHttp2Cleartext(true).withUpstreamMaxRequestsPerConnection(2).withServerResolver((host, port) -> {
+            if (host.equals("b.test")) {
+                asked.countDown();
+                try {
+                    answers.await();
+                } catch (InterruptedException e) {
+                    throw new UnknownHostException("interrupted");
+                }
+            }
+            return resolver.resolve(host, port);
+        }).start();
+        java.util.concurrent.locks.ReentrantLock lock = org.microproxy.impl.WaitsProbe.http2Lock(proxy);
+        try (H2StreamClient client = H2StreamClient.cleartext(proxy.getListenAddress(), "a.test")) {
+            assertEquals(200, client.open(https("a.test"), true).status());
+            H2StreamClient.Stream late = null;
+            // (For another name's, it has looked there, and looks that name up first.)
+            if (name.equals("b.test")) {
+                late = client.open(https(name), true);
+                org.junit.jupiter.api.Assertions.assertTrue(asked.await(20, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            lock.lock();
+            try {
+                answers.countDown();
+                if (late == null) late = client.open(https(name), true);
+                TestSupport.eventually("it waits for the lock", lock::hasQueuedThreads);
+                late.reset(io.github.mahmoudimus.http2.ErrorCode.CANCEL);
+                // (Once this one is refused, for its path, the reset has been read.)
+                assertThrows(IOException.class, () -> client.open(client.request("GET", "no-path"), true).status());
+            } finally {
+                lock.unlock();
+            }
+            assertEquals(200, client.open(https(name), true).status());
+        }
+        assertEquals(1, origin.accepts.get());
+        assertEquals(List.of("a.test", name), served);
+    }
+
+    private List<io.github.mahmoudimus.http2.HeaderField> https(String host) {
+        return List.of(new io.github.mahmoudimus.http2.HeaderField(":method", "GET"),
+                new io.github.mahmoudimus.http2.HeaderField(":scheme", "https"),
+                new io.github.mahmoudimus.http2.HeaderField(":authority", host + ":" + origin.port()),
+                new io.github.mahmoudimus.http2.HeaderField(":path", "/"));
+    }
 }

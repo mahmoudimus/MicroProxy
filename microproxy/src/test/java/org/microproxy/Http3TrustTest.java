@@ -1,6 +1,7 @@
 package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.mahmoudimus.quic.connection.TransportConfig;
@@ -318,6 +319,7 @@ class Http3TrustTest {
         assertEquals(2, Http3Probe.replacedConnections(proxy));
         for (int i = 0; i < 64; i++) Http3TrustProbe.look(proxy, new Unasked());
         assertEquals(65, Http3TrustProbe.trusts(proxy), "the connections' trust has requests");
+        assertThrows(IOException.class, () -> Http3TrustProbe.lookForNobody(proxy, new Unasked()));
         server.udp().release.countDown();
         for (Socket s : held) assertEquals("hello over h3", body(s));
         TestSupport.eventually("nothing is left of it", () -> Http3TrustProbe.trusts(proxy) == 64

@@ -188,7 +188,7 @@ class Http2UpstreamWriteFailureTest {
 
     /** Opens a stream with a {@code CONNECT}, whose HEADERS write is the one that fails. */
     private IOException openConnect() {
-        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, false, "[test] ", null);
         assertNotNull(stream);
         return assertThrows(IOException.class, () -> connection.open(stream, List.of(
                 new HeaderField(":method", "CONNECT"), new HeaderField(":authority", "origin.test:443")), false));
@@ -226,7 +226,7 @@ class Http2UpstreamWriteFailureTest {
         socket.writeFailure = new SocketException("Broken pipe");
         // (Into the HEADERS frame: its 9-byte header and some of its block.)
         socket.failPast = before + 12;
-        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", exchange);
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, false, "[test] ", exchange);
         assertNotNull(stream);
         assertThrows(IOException.class, () -> connection.open(stream, List.of(new HeaderField(":method", "GET"),
                 new HeaderField(":scheme", "http"), new HeaderField(":authority", "origin.test"),
@@ -263,7 +263,7 @@ class Http2UpstreamWriteFailureTest {
     @Test
     void aWindowWaitEndedAsTheProxyShutsTheConnectionDownFailsForTheShutdown() throws Exception {
         FakeSocket socket = start();
-        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, false, "[test] ", null);
         assertNotNull(stream);
         connection.open(stream, List.of(new HeaderField(":method", "POST"), new HeaderField(":scheme", "http"),
                 new HeaderField(":authority", "origin.test"), new HeaderField(":path", "/")), false);
@@ -318,7 +318,7 @@ class Http2UpstreamWriteFailureTest {
 
     /** Opens a {@code CONNECT} stream, its HEADERS written. */
     private Http2UpstreamConnection.StreamState openedConnect() throws IOException {
-        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, false, "[test] ", null);
         assertNotNull(stream);
         connection.open(stream, List.of(new HeaderField(":method", "CONNECT"),
                 new HeaderField(":authority", "origin.test:443")), false);
@@ -370,7 +370,7 @@ class Http2UpstreamWriteFailureTest {
             if (s != null && frame instanceof org.microproxy.frames.Http2Frame.Headers) connection.cut(s);
             return frame;
         }));
-        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, false, "[test] ", null);
         assertNotNull(stream);
         opening.set(stream);
         connection.open(stream, List.of(new HeaderField(":method", "CONNECT"),
@@ -385,7 +385,7 @@ class Http2UpstreamWriteFailureTest {
     @Test
     void anEmptyEndOfAResetStreamFailsAsTheStreamDoes() throws Exception {
         start();
-        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, false, "[test] ", null);
         assertNotNull(stream);
         connection.open(stream, List.of(new HeaderField(":method", "POST"), new HeaderField(":scheme", "http"),
                 new HeaderField(":authority", "origin.test"), new HeaderField(":path", "/")), false);

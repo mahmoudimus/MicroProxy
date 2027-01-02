@@ -80,7 +80,7 @@ class Http2StuckWriteTest {
     }
 
     private Http2UpstreamConnection.StreamState open(String method) throws IOException {
-        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, false, "[test] ", null);
         connection.open(stream, List.of(new HeaderField(":method", method), new HeaderField(":authority", "origin.test:443")),
                 false);
         return stream;
@@ -153,7 +153,7 @@ class Http2StuckWriteTest {
             intercepting.countDown();
             await(release);
         };
-        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", null);
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, false, "[test] ", null);
         Thread opening = Thread.ofVirtual().start(() -> {
             try {
                 connection.open(stream, List.of(new HeaderField(":method", "CONNECT"),
@@ -214,7 +214,7 @@ class Http2StuckWriteTest {
         Http2UpstreamConnection inner = new Http2UpstreamConnection(server, server.http2Proxies, carrier,
                 new Http2Origins.Key("test", "origin.test:443"), null);
         inner.start();
-        Http2UpstreamConnection.StreamState stream = inner.reserve(false, "[test] ", null);
+        Http2UpstreamConnection.StreamState stream = inner.reserve(false, false, "[test] ", null);
         inner.open(stream, List.of(new HeaderField(":method", "CONNECT"), new HeaderField(":authority", "other.test:443")),
                 false);
         CountDownLatch writing = new CountDownLatch(1);
@@ -423,7 +423,7 @@ class Http2StuckWriteTest {
         ClientFlowContext client = new ClientFlowContext(1, () -> null, () -> null, new org.microproxy.ClientDetails());
         FullFlowContext flow = new FullFlowContext(client, "origin.test:443", null, new InetSocketAddress("127.0.0.1", 443),
                 () -> null);
-        Http2UpstreamConnection.StreamState stream = connection.reserve(false, "[test] ", flow);
+        Http2UpstreamConnection.StreamState stream = connection.reserve(false, false, "[test] ", flow);
         connection.open(stream, List.of(new HeaderField(":method", "GET"), new HeaderField(":authority", "origin.test:443")),
                 true);
         assertTrue(client.upstreamSent() > 0);

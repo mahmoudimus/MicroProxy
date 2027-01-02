@@ -42,7 +42,7 @@ final class SharedConnectionPool {
     private final Duration idleTimeout;
     private final UpstreamConnectionLimits limits;
 
-    private final ReentrantLock lock = new ReentrantLock();
+    final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
     private final Map<String, ArrayDeque<ServerConnection>> idle = new HashMap<>();
     private final Map<ServerConnection, Long> idleSince = new IdentityHashMap<>();
@@ -78,6 +78,7 @@ final class SharedConnectionPool {
      *
      * @return an idle connection to reuse, or {@code null}: the caller then holds a reservation
      *     and must either {@link #register} the connection it creates or {@link #cancel}
+     * @throws ClientConnection.ClientFailure if the client left before it had any ({@link ClientWaits})
      */
     ServerConnection acquire(String poolKey, String hostKey, long waitMillis, Object owner) throws IOException {
         return acquire(poolKey, hostKey, waitMillis, owner, false);
@@ -94,6 +95,7 @@ final class SharedConnectionPool {
                 if (closed) {
                     throw new PoolExhaustedException("pool closed");
                 }
+                ClientWaits.check();
                 evictExpired(toClose);
                 ArrayDeque<ServerConnection> candidates = fresh ? null : idle.get(poolKey);
                 while (candidates != null && !candidates.isEmpty()) {
@@ -143,7 +145,7 @@ final class SharedConnectionPool {
                             + "/" + maxPerHost + " for host)");
                 }
                 try {
-                    changed.awaitNanos(remaining);
+                    ClientWaits.await(changed, remaining);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new InterruptedIOException("interrupted waiting for a pooled connection");

@@ -254,9 +254,14 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
         return new ClientConnection.ClientFailure(cause != null ? cause : new EOFException("stream " + id + " reset"));
     }
 
+    /** What its exchange waits for without a server's connection; to be ended after {@link #cancelServer}. */
+    final ClientWaits waits = new ClientWaits();
+
     /** The client cancelled the stream: the server connection in use, to close, or null. */
     ServerConnection cancelServer() {
         Object previous = server.getAndSet(CANCELLED);
+        // (Before what the caller does with the connection, which may wait.)
+        waits.leaving();
         return previous instanceof ServerConnection c ? c : null;
     }
 

@@ -78,8 +78,9 @@ group's by then, nothing is sent there, and the connection is closed.
 ### Seal a group
 
 Set `group.<name>.state = sealed` and [reload](#change-it-while-the-proxy-runs). New connections and requests are refused, and all that is
-open ends at once, without draining: requests in progress, WebSockets, HTTP/2 and HTTP/3. The same holds for a connection whose server name is
-taken away from the group, and for a request to a server, or to an address of one, that is. A reload that gives it back does so for
+open ends at once, without draining: requests in progress, WebSockets, HTTP/2 and HTTP/3. So does a connection to a server that is
+being made, also one whose client has left and that others of the group could have shared. The same holds for a connection whose
+server name is taken away from the group, and for a request to a server, or to an address of one, that is. A reload that gives it back does so for
 connections that come later: those of before end all the same. Until the first reload has returned, one of them may still have a
 request served by the later one. So whoever seals a group and opens it again waits for the first reload to return.
 

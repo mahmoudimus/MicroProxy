@@ -88,8 +88,9 @@ The channel owns:
   `multiplexed()` (exchanges run concurrently and need server connections of their own),
   `supportsTunnels()` (`CONNECT` and WebSockets are possible), and `serverConnectionInUse` /
   `serverConnectionDone`, through which a transport closes the server connection of an exchange
-  the client cancelled. All are constants or no-ops for HTTP/1, which allocates nothing more per
-  request.
+  the client cancelled, by a reset or with its connection. An exchange that has none yet waits through
+  `ClientWaits`, which the same cancellation ends, unless it makes a connection that others may share. All
+  are constants or no-ops for HTTP/1, which allocates nothing more per request.
 
 Write failures surface as `IOException`s, which the exchange logic treats as the client going
 away (`ClientFailure`).

@@ -333,9 +333,9 @@ class MaxStreamDurationSharedSetupTest {
         answer();
         assertEquals(408, status(second));
         TestSupport.eventually("both records", () -> flows.records.size() == 2);
-        // (Its connection to the server was made, and is told of as any other. One to a chained HTTP/2 proxy,
-        // or HTTP/3's, is as a request has a stream on it; the chained proxy hears of it all the same.)
-        boolean toServer = way.compareTo(Way.HTTP2_PROXY) < 0;
+        // (Its connection to the server was made, and is told of as any other. One to a chained HTTP/2 proxy
+        // is as a request has a stream on it; the chained proxy hears of it all the same.)
+        boolean toServer = way.compareTo(Way.HTTP2_PROXY) < 0 || way == Way.HTTP3;
         assertEquals(toServer ? 1 : 0, connected.get());
         assertEquals(way == Way.SERVER || way == Way.HTTP3 ? 0 : 1, proxySucceeded.get());
         assertEquals(0, proxyFailed.get());

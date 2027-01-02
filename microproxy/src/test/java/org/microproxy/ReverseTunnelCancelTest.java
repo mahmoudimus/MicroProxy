@@ -354,4 +354,54 @@ class ReverseTunnelCancelTest {
         assertEquals(0, agent.goAways.get());
         assertEquals(1, tunnel.agentsConnected());
     }
+
+    /** A user who leaves before an agent has answered the CONNECT: no failure of the agent's, and nothing else is tried. */
+    @Test
+    void aCancelledConnectIsNoFailure() throws Exception {
+        RecordedFlows flows = new RecordedFlows();
+        List<String> failures = new CopyOnWriteArrayList<>();
+        tunnel = ReverseTunnelHarness.builder("http://127.0.0.1:1").relay(this::relay)
+                .relay(b -> b.plusActivityTracker(flows).plusActivityTracker(new ActivityTracker() {
+                    @Override
+                    public void serverConnectionExceptionCaught(FullFlowContext flow, Throwable cause) {
+                        failures.add(cause.toString());
+                    }
+                }).withFiltersSource(new HttpFiltersSourceAdapter() {
+                    @Override
+                    public HttpFilters filterRequest(HttpRequest request, FlowContext flow) {
+                        return new HttpFiltersAdapter(request, flow) {
+                            @Override
+                            public HttpResponse proxyToServerFailure(ProxyFailure failure) {
+                                failures.add(failure.toString());
+                                return null;
+                            }
+                        };
+                    }
+                })).start();
+        tunnel.agent().abort();
+        tunnel.awaitAgents(0);
+        AtomicInteger arrived = new AtomicInteger();
+        H2TestOrigin agent = new H2TestOrigin(new H2TestOrigin.Options(), stream -> arrived.incrementAndGet());
+        closing.add(agent);
+        Socket plain = new Socket(TestSupport.LOOPBACK, tunnel.tunnelPort());
+        closing.add(plain);
+        Socket socket = tunnel.tunnelTrust().getSocketFactory().createSocket(plain, "localhost", tunnel.tunnelPort(), true);
+        closing.add(socket);
+        TunnelProbe.upgrade(socket, ReverseTunnelHarness.BACKEND, ReverseTunnelHarness.TOKEN);
+        agent.serve(socket);
+        tunnel.awaitAgents(1);
+
+        H2TestClient user = user();
+        user.headers(1, List.of(new HeaderField(":method", "CONNECT"), new HeaderField(":authority", HOST + ":443")), false);
+        await("the CONNECT", () -> arrived.get() == 1);
+        user.rst(1, ErrorCode.CANCEL);
+        FlowRecord record = flows.await("its record", f -> f.request() != null && f.request().method().name().equals("CONNECT"));
+        assertEquals(Set.of(ResponseFlag.DOWNSTREAM_REMOTE_RESET), record.responseFlags());
+        assertEquals("downstream_remote_reset", record.responseCodeDetails());
+        assertEquals(0, record.responseCode());
+        await("the agent told", () -> agent.resets.equals(List.of(ErrorCode.CANCEL)));
+        assertEquals(List.of(), failures);
+        assertEquals(1, arrived.get());
+        assertEquals(1, tunnel.agentsConnected());
+    }
 }
