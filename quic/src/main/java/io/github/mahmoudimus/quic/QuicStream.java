@@ -428,6 +428,7 @@ public final class QuicStream implements Closeable {
                             }
                             case RESET -> {
                                 reset = new QuicStreamException(QuicStreamException.Kind.RESET, e.errorCode());
+                                driver.wake(); // the peer may open another stream
                                 throw reset;
                             }
                             default -> {
@@ -439,6 +440,7 @@ public final class QuicStream implements Closeable {
                     if (n < 0) {
                         eof = true;
                         conn.releaseRead(id);
+                        driver.wake(); // the peer may open another stream
                         return -1;
                     }
                     break;
