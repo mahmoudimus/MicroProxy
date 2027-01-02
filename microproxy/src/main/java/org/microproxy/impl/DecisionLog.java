@@ -25,7 +25,7 @@ import org.microproxy.impl.ScopedState.Within;
  *
  * <p>{@code decision} is {@code denied} (INFO) or {@code allowed} (DEBUG, or INFO when a per-exchange
  * allowance is what let the connection through); {@code kind} is {@code
- * destination}, {@code host}, {@code loop}, {@code trace}, {@code auth} or {@code credential};
+ * destination}, {@code host}, {@code loop}, {@code trace}, {@code auth}, {@code credential} or {@code group};
  * {@code reason} is the code the counters use ({@code destination.denied.<reason>}, {@code
  * host.mismatch.<where>}, {@code auth.failures.<reason>}); {@code client} is {@link
  * org.microproxy.FlowContext#getClientAddress()} (the address a PROXY header or a trusted hop gave,
@@ -64,7 +64,9 @@ final class DecisionLog {
         /** A client that did not authenticate. */
         AUTH,
         /** A request a credential's binding refused. */
-        CREDENTIAL;
+        CREDENTIAL,
+        /** A client connection that asked for no name of a {@link org.microproxy.Group}. */
+        GROUP;
 
         String code() {
             return name().toLowerCase(Locale.ROOT);
@@ -398,6 +400,8 @@ final class DecisionLog {
             if (direct != null && !direct.equals(client)) field(b, "direct", address(direct));
             String user = flow.principal();
             if (user != null) field(b, "user", user);
+            LiveSettings by = c.by();
+            if (by != null && by.group != null) field(b, "group", by.group.group().name());
         }
         if (host != null) field(b, "host", host);
         if (upstream != null) field(b, "upstream", upstream);

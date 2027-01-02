@@ -1976,7 +1976,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
      * the operator's. A forward proxy's are anybody's. (An agent gets what its relay has judged.)
      */
     boolean servesOwnOrigins() {
-        return reverseProxy != null || reverseRoutes != null || relay != null;
+        return reverseProxy != null || reverseRoutes != null || relay != null || servesInboundGroups();
+    }
+
+    /** Whether the connections are groups', by the server name each asks for. */
+    boolean servesInboundGroups() {
+        return groups != null && groupDirection == org.microproxy.GroupDirection.INBOUND;
     }
 
     /** {@code normalize_path} as it is in effect: a forward proxy leaves the paths of others' servers alone. */

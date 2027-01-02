@@ -351,7 +351,8 @@ public sealed interface ProxyFailure {
      * The {@linkplain HttpProxyServerBootstrap#withSharedServerConnectionPool shared connection
      * pool} had no connection to spare within the connect timeout, or a {@linkplain
      * HttpProxyServerBootstrap#withRelay relay}'s agents stayed at their SETTINGS_MAX_CONCURRENT_STREAMS
-     * ({@code tunnel:<backend>}). Default {@code 503}.
+     * ({@code tunnel:<backend>}). Or whoever knows the {@link Groups} did not say in time whether the request may reach the
+     * server. Default {@code 503}.
      *
      * @param hostAndPort the destination host and port, or {@code null} when unavailable
      */

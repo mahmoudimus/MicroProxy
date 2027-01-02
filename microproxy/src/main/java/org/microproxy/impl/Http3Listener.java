@@ -18,6 +18,7 @@ import java.nio.channels.ClosedChannelException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import javax.net.ssl.X509TrustManager;
 import org.microproxy.Http3Options;
@@ -125,9 +126,9 @@ final class Http3Listener implements AutoCloseable {
             throws IOException {
         // A forward proxy's clients may send UDP payloads in QUIC DATAGRAM frames (RFC 9297).
         CertificateFiles files = server.sslContextSource instanceof CertificateFiles f ? f : null;
-        QuicAdmissions admissions = new QuicAdmissions(server, (window, retry) ->
+        QuicAdmissions admissions = new QuicAdmissions(server, (window, retry, named) ->
                 serverConfig(server, keys, server.reverseProxy == null, server.http3ClientTrust, files,
-                        window, retry));
+                        window, retry, named));
         QuicServer quic = QuicServer.bind(address, admissions.config(), EndpointConfig.defaults(), admissions);
         QuicStats.of(server, QuicStats.DOWNSTREAM).observe(server, quic, admissions);
         admissions.start(quic);
@@ -156,6 +157,11 @@ final class Http3Listener implements AutoCloseable {
                 server.http3Options.retry());
     }
 
+    static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys,
+            boolean datagrams, X509TrustManager clientTrust, CertificateFiles files, long window, boolean retry) {
+        return serverConfig(server, keys, datagrams, clientTrust, files, window, retry, null);
+    }
+
     /**
      * {@link #serverConfig(DefaultHttpProxyServer, Function)}, with a connection's receive window and
      * whether to ask for Retry in place of the options', accepting QUIC DATAGRAM frames (RFC
@@ -166,23 +172,29 @@ final class Http3Listener implements AutoCloseable {
      *     one: tickets are neither given nor taken; null to ask for none
      * @param files the certificates to choose from by what the client can check, in place of {@code
      *     keys}; null for none
+     * @param named takes the group that the handshake finds, where there are groups: without it nobody is let in. Nobody gets
+     *     a ticket there, and none is taken: a session of before would be resumed without asking whose the name is now
      */
-    static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys,
-            boolean datagrams, X509TrustManager clientTrust, CertificateFiles files, long window, boolean retry) {
+    private static ServerConfig serverConfig(DefaultHttpProxyServer server, Function<String, KeyMaterial> keys, boolean datagrams,
+            X509TrustManager clientTrust, CertificateFiles files, long window, boolean retry, AtomicReference<InboundGroups.Named> named) {
+        boolean groups = server.inboundGroups != null;
+        // (With groups each connection has one of these, made as it begins.)
+        long until = System.nanoTime() + (server.tlsHandshakeTimeout.isPositive() ? server.tlsHandshakeTimeout : Duration.ofDays(1)).toNanos();
         Http3Options options = server.http3Options;
         TlsConfig.Builder tls = TlsConfig.builder()
                 .alpnProtocols("h3")
                 .certificateSelector(hello -> {
+                    if (groups) refuseNobodys(server, hello.serverName(), named, until);
                     KeyMaterial key = files == null ? keys.apply(hello.serverName())
                             : files.getKeyMaterial(hello.serverName(), its -> hello.signatureSchemes().stream()
                                     .anyMatch(scheme -> scheme.compatibleWith(its)));
                     return key == null ? null : new CertifiedKey(key.chain(), key.privateKey());
                 })
-                .sessionTickets(ticketer(server))
-                .earlyData(options.zeroRtt());
+                .sessionTickets(groups ? null : ticketer(server))
+                .earlyData(options.zeroRtt() && !groups);
         if (clientTrust != null) tls.clientAuth(ClientAuth.REQUIRE).clientTrustManager(clientTrust);
         // A ticket's early data is accepted once by all the servers that take the ticket, not once by each
-        if (options.zeroRtt()) tls.earlyDataPolicy(earlyDataPolicy(server));
+        if (options.zeroRtt() && !groups) tls.earlyDataPolicy(earlyDataPolicy(server));
         int idle = server.idleTimeoutMillis();
         TransportConfig transport = TransportConfig.builder()
                 .maxIdleTimeout(idle > 0 ? Duration.ofMillis(idle) : Duration.ZERO)
@@ -197,6 +209,41 @@ final class Http3Listener implements AutoCloseable {
                 .build();
         return ServerConfig.builder(tls.build()).transport(transport).retry(retry).maxConnections(maxConnections(server))
                 .build();
+    }
+
+    /** {@link #refuseNobodys}: the same for all, as the client is told of it, with nothing of why. */
+    private static final class Nobodys extends RuntimeException {
+        Nobodys() {
+            super(null, null, false, false);
+        }
+
+        @Override
+        public String toString() {
+            return "no certificate";
+        }
+    }
+
+    /**
+     * Ends the handshake of a client that asks for no group's name ({@link InboundGroups}), before it sees a certificate. Not by
+     * choosing none: QUIC would tell a client without a name from one with a name that is nobody's. Nothing is waited for after
+     * {@code until}, when the handshake's time is up.
+     */
+    private static void refuseNobodys(DefaultHttpProxyServer server, String serverName, AtomicReference<InboundGroups.Named> named,
+            long until) {
+        InboundGroups.Named its = named == null ? null : server.inboundGroups.served(serverName, until);
+        if (its != null && its.refusal() == null) {
+            named.set(its);
+            return;
+        }
+        if (its != null) {
+            try {
+                server.decisions.denied(DecisionLog.Kind.GROUP, its.refusal().code(), serverName == null ? null : DestinationGuard.printable(serverName),
+                        null, "group", its.group() == null ? null : its.group().name(), "protocol", "http3");
+            } catch (Throwable ignored) {
+                // (A log that fails is not for the client to see.)
+            }
+        }
+        throw new Nobodys();
     }
 
     /**

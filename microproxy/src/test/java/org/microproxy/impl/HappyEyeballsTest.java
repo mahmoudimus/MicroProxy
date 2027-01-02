@@ -262,6 +262,50 @@ class HappyEyeballsTest {
         net.assertClosedBut(socket);
     }
 
+    /** Each is judged again right before its connect: none is connected to, and it was no failure to connect. */
+    @Test
+    void whatConnectionsOverHttp2HaveInCommon() {
+        String isolation = new String("direct|TLS");
+        org.junit.jupiter.api.Assertions.assertSame(isolation, new Http2Origins.Key(isolation, "app.test:443").apart(), "the text alone without groups");
+        org.microproxy.Group red = new org.microproxy.Group("red");
+        assertEquals(new Http2Origins.Key(isolation, red, "a.test:1").apart(), new Http2Origins.Key(isolation, red, "b.test:1").apart());
+        org.junit.jupiter.api.Assertions.assertNotEquals(new Http2Origins.Key(isolation, red, "a.test:1").apart(),
+                new Http2Origins.Key(isolation, new org.microproxy.Group("blue"), "a.test:1").apart());
+    }
+
+    @Test
+    void whatAnAddressIsRememberedBy() {
+        InetSocketAddress at = new InetSocketAddress("127.0.0.1", 1);
+        assertEquals("app.test:1", HappyEyeballs.Addresses.of("App.test", 1, List.of(at)).name(), "the text alone without groups");
+        org.microproxy.Group red = new org.microproxy.Group("red");
+        assertEquals(new HappyEyeballs.Name(red, "app.test:1"), HappyEyeballs.Addresses.of(red, "App.test", 1, List.of(at)).name());
+    }
+
+    @Test
+    void allRefusedRightBeforeTheirConnect() throws Exception {
+        DestinationDeniedException denied = new DestinationDeniedException(
+                DestinationPolicy.Verdict.denied(DestinationPolicy.Reason.ANOTHER_GROUP), "denied");
+        HappyEyeballs.Dial dial = new HappyEyeballs.Dial() {
+            @Override
+            public Socket open() {
+                return net.open();
+            }
+
+            @Override
+            public void judge(InetSocketAddress address) { }
+
+            @Override
+            public void now(InetSocketAddress address) throws IOException {
+                throw denied;
+            }
+        };
+        for (HappyEyeballs.Addresses of : List.of(name(A4), name(A4, A6))) {
+            assertSame(denied, assertThrows(IOException.class, () -> new HappyEyeballs(SOON).race(of, dial, () -> false).connect(0)));
+        }
+        assertEquals(List.of(), net.tried);
+        net.assertClosedBut(null);
+    }
+
     @Test
     void aRefusedAddressIsSkippedAndNotNamed() throws Exception {
         net.does.put(A4, Does.REFUSE);

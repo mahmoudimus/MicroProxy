@@ -365,7 +365,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
     Http2UpstreamConnection(DefaultHttpProxyServer server, Http2Origins origins, ServerConnection carrier,
             Http2Origins.Key key, Object owner) {
         // The larger receive window applies at once: it only lets the server send more sooner.
-        super(server, "[h2 " + carrier.hostAndPort + "] ",
+        super(server, "[h2 " + carrier.hostAndPort + (key.group() == null ? "" : " group " + key.group()) + "] ",
                 new FlowController(effective(server.http2Options, profileOf(carrier, server.http2Options)).initialWindowSize(),
                         Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE),
                 server.stats.http2Upstream, effective(server.http2Options, profileOf(carrier, server.http2Options)),

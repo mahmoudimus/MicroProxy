@@ -339,6 +339,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private volatile boolean drainImmediate;
     /** The admin listener, while it runs; null without one. */
     private volatile AdminServer admin;
+    /** Whose the client connections are, by server name; null where no connection is a group's. */
+    final InboundGroups inboundGroups;
     /** The read-only stats listener, while it runs; null without one. */
     private volatile AdminServer statsListener;
     /** The relay's or agent's reverse tunnels; null when the proxy is neither. */
@@ -423,7 +425,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             throw new IllegalStateException("HTTP/3 (withHttp3, --http3, http3) is served by a reverse proxy only for an"
                     + " http:// or https:// upstream (--mode reverse:https://host), not a tcp:// one");
         }
-        if (b.http3 && b.reverseProxy == null && b.reverseRoutes == null && b.relay == null && (b.sslContextSource == null || b.transparent)) {
+        if (b.http3 && b.reverseProxy == null && b.reverseRoutes == null && b.relay == null && !b.servesInboundGroups()
+                && (b.sslContextSource == null || b.transparent)) {
             // A forward proxy serves HTTP/3 next to its own TLS listener, to clients that know the
             // proxy speaks it (MASQUE clients): browsers never send HTTP/3 to a proxy otherwise.
             throw new IllegalStateException("HTTP/3 (withHttp3, --http3, http3) is served by a forward proxy only next"
@@ -444,7 +447,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
         this.outlierDetector = b.outlierDetection == null ? null
                 : new OutlierDetector(b.outlierDetection, this::clusterName, this::outlierStats);
-        this.stats = new ProxyStats(b.stats, b.name, outlierDetector);
+        this.stats = new ProxyStats(b.stats, b.name, outlierDetector, b.groups != null);
         if (b.reverseRoutes != null) {
             // (Its clusters' stats from the start, before any server's takes the room they need.)
             for (org.microproxy.UpstreamCluster c : b.reverseRoutes.clusters()) stats.routes(c.name());
@@ -459,7 +462,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.tunnelRouter = b.relay != null ? new TunnelRouter(b.relay) : null;
         // A relay serves its users as an origin: as a reverse proxy, which keeps their Host for
         // the agent (the tunnel's server is no host of its own to name).
-        this.reverseProxy = b.relay != null ? RELAY_ORIGIN : b.reverseRoutes != null ? ROUTES_ORIGIN : b.reverseProxy;
+        this.reverseProxy = b.relay != null ? RELAY_ORIGIN
+                : b.reverseRoutes != null || b.servesInboundGroups() ? ROUTES_ORIGIN : b.reverseProxy;
+        this.inboundGroups = b.servesInboundGroups() ? new InboundGroups(this::live) : null;
         this.live = new LiveSettings(b, new MirrorTargets(), jwtOf(b, null));
         measureKeys(live);
         RouteTable routes = live.routes;
@@ -1811,6 +1816,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     interface Held {
         /** Ends what {@code now} does not allow any more. Another thread's: it only closes. */
         Judged judgeAgain(LiveSettings now);
+
+        /** Whether it is a group's, about which others are asked. */
+        default boolean ofGroup() {
+            return false;
+        }
+
+        /** Adds the address of a group's server that it is at, if it is at one, to {@code open}, with what ends it there. */
+        default void open(java.util.Map<InboundGroups.Place, List<Runnable>> open) {}
     }
 
     /**
@@ -1887,12 +1900,49 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (reloading.isHeldByCurrentThread()) {
             throw new IllegalStateException("a reload cannot begin within another, from its change or a filter that is told of it");
         }
+        Reloaded done;
+        List<Held> open = List.of();
+        Runnable follow = null;
+        LiveSettings now;
         reloading.lock();
         try {
-            return reloadAlone(change, refuseWeaker);
+            done = reloadAlone(change, refuseWeaker);
+            now = live;
+            // (What is open now goes by these settings, also if the next reload takes them back before that is done.)
+            if (inboundGroups != null) {
+                open = heldOf(true);
+                follow = inboundGroups.reloaded(now);
+            }
         } finally {
             reloading.unlock();
         }
+        return inboundGroups == null ? done : groupsFollow(done, now, open, follow);
+    }
+
+    /**
+     * What was open for groups as a reload was done follows its settings {@code now}: requests, {@code open}, and connections, by
+     * {@code follow}. The reload's result so far is {@code done}. With no lock held, as whoever knows the groups may take time to
+     * answer: another reload does not wait for that.
+     */
+    private Reloaded groupsFollow(Reloaded done, LiveSettings now, List<Held> open, Runnable follow) {
+        List<String> notDone = new java.util.ArrayList<>(done.notEnded());
+        java.util.Map<Held, Judged> judged = judgeAgain(now, open);
+        judged.forEach((h, j) -> {
+            if (j == null) notDone.add(h.toString());
+        });
+        step("the connections of groups", notDone, follow);
+        step("connections to servers of groups", notDone, () -> {
+            java.util.Set<ServerConnection> theirs = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            retireKept(c -> {
+                if (c.judgedBy != null && c.judgedBy.group != null) theirs.add(c);
+                return false;
+            });
+            theirs.removeIf(c -> keeps(c, c.judgedBy.group.group()));
+            if (!theirs.isEmpty()) retireKept(theirs::contains);
+        });
+        int unjudged = java.util.Collections.frequency(judged.values(), Judged.UNJUDGED);
+        return new Reloaded(done.version(), done.weaker(), done.ended() + java.util.Collections.frequency(judged.values(), Judged.ENDED) + unjudged,
+                done.unjudged() + unjudged, notDone, done.unhealthy());
     }
 
     private Reloaded reloadAlone(java.util.function.Consumer<HttpProxyServerBootstrap> change, boolean refuseWeaker) {
@@ -2004,7 +2054,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     if (again || !next.trustedProxies.equals(before.config.trustedProxies)) judgePlacesAgain();
                 });
                 tellFilters(before, now, notDone);
-                java.util.Map<Held, Judged> judged = judgeAgain(now);
+                java.util.Map<Held, Judged> judged = judgeAgain(now, heldOf(false));
                 judged.forEach((h, j) -> {
                     if (j == null) notDone.add(h.toString());
                 });
@@ -2128,12 +2178,25 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     boolean keeps(ServerConnection conn) {
         LiveSettings now = live;
         LiveSettings by = conn.judgedBy;
+        // (Judged when it is taken: this is asked under locks, and a group's would have to be asked for.)
+        if (by != null && by.group != null) return true;
         if (by == now || by == null) return true;
         // (What a chained proxy manager would answer now is not known: another one is another way.)
         boolean kept = conn.chainedProxy == null || by.chainProxyManager == now.chainProxyManager;
         // (What the operator's own servers are, the routes say; a client chose any other.)
         if (kept && conn.stillMember != null) kept = conn.stillMember.test(conn.hostAndPort);
         else if (kept) kept = keeps(now, conn.hostAndPort, conn.chainedProxy == null ? conn.remoteAddress : null, false);
+        if (kept) conn.judgedBy = now;
+        return kept;
+    }
+
+    /** As {@link #keeps(ServerConnection)}, of a connection of {@code group}'s, which goes by what that has now. */
+    private boolean keeps(ServerConnection conn, org.microproxy.Group group) {
+        LiveSettings now = inboundGroups.now(group);
+        if (now == null) return false;
+        // (Though its own settings are the same, its address may be another group's by now.)
+        boolean kept = now.routes.balancers().stream().anyMatch(b -> b.has(conn.hostAndPort))
+                && decisions.by(now).call(() -> destinations.notGroups(conn.hostAndPort, conn.remoteAddress)) == null;
         if (kept) conn.judgedBy = now;
         return kept;
     }
@@ -2161,15 +2224,19 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         return decisions.by(now).call(() -> destinations.nobodys().call(() -> destinations.admits(hostAndPort, remote, false, udp)));
     }
 
+    /** What is {@link #held} now of groups, or all else. */
+    private List<Held> heldOf(boolean groups) {
+        return held.stream().filter(h -> h.ofGroup() == groups).toList();
+    }
+
     /** How long what is ended for a reload may take to close, past the time logins are waited for. */
     private static final long CLOSING_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     /**
-     * Has all that is {@link #held} judged by {@code now}, each on a thread of its own, so that none waits for another.
+     * Has {@code all}, which are {@link #held}, judged by {@code now}, each on a thread of its own, so that none waits for another.
      * Returns what became of each, with null for one that could not be closed, or not in time.
      */
-    private java.util.Map<Held, Judged> judgeAgain(LiveSettings now) {
-        List<Held> all = List.copyOf(held);
+    private java.util.Map<Held, Judged> judgeAgain(LiveSettings now, List<Held> all) {
         java.util.Map<Held, Judged> done = new java.util.concurrent.ConcurrentHashMap<>();
         java.util.concurrent.CountDownLatch left = new java.util.concurrent.CountDownLatch(all.size());
         for (Held h : all) {
@@ -2197,7 +2264,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     /** Closes the idle connections to servers that the settings in use do not allow, wherever they are kept. */
     private void retireKept() {
-        java.util.function.Predicate<ServerConnection> leaves = c -> !keeps(c);
+        retireKept(c -> !keeps(c));
+    }
+
+    /** Closes the idle connections to servers that {@code leaves} holds for, which is asked under locks. */
+    private void retireKept(java.util.function.Predicate<ServerConnection> leaves) {
         List<Runnable> closing = new java.util.ArrayList<>();
         if (pool != null) closing.add(pool.retiring(leaves));
         if (http2Origins != null) closing.add(http2Origins.retiring(leaves));
@@ -2254,7 +2325,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      *
      * @param admitted the place it has had since its first datagram; null if it has none yet
      */
-    void acceptHttp3(io.github.mahmoudimus.quic.QuicConnection quic, DownstreamConnectionLimits.Permit admitted) {
+    void acceptHttp3(io.github.mahmoudimus.quic.QuicConnection quic, QuicAdmissions.Handshake handshake) {
+        DownstreamConnectionLimits.Permit admitted = handshake == null ? null : handshake.permit();
         InetSocketAddress client = quic.remoteAddress();
         if (overload.saturated(org.microproxy.OverloadAction.REJECT_INCOMING_CONNECTIONS)) {
             // reject_incoming_connections: closed before any of its streams is read.
@@ -2277,7 +2349,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             connections.add(connection);
             connection.judgePlaceAgain(); // (as in accepted)
             ClientConnection served = connection;
-            executor.execute(() -> served.serveHttp3(quic));
+            executor.execute(() -> served.serveHttp3(quic, handshake == null || handshake.named() == null ? null : handshake.named().get()));
         } catch (RuntimeException | Error e) {
             if (connection != null) connections.remove(connection);
             permit.release();
@@ -2717,6 +2789,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         try {
             close(graceful);
         } finally {
+            if (inboundGroups != null) inboundGroups.stop();
             stopEnded.countDown();
             if (stopInterrupted) Thread.currentThread().interrupt();
         }
@@ -2974,7 +3047,9 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
      * or with {@linkplain HttpProxyServerBootstrap#withHappyEyeballs Happy Eyeballs} off that one.
      */
     HappyEyeballs.Addresses resolve(String host, int port) throws java.net.UnknownHostException {
-        return happyEyeballs.enabled() ? HappyEyeballs.Addresses.of(host, port, serverResolver.resolveAll(host, port))
+        LiveSettings by = decisions.live();
+        org.microproxy.Group group = by == null || by.group == null ? null : by.group.group();
+        return happyEyeballs.enabled() ? HappyEyeballs.Addresses.of(group, host, port, serverResolver.resolveAll(host, port))
                 : HappyEyeballs.Addresses.given(serverResolver.resolve(host, port));
     }
 

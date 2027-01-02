@@ -247,7 +247,7 @@ public final class GroupRules {
     public static void check(DefaultHttpProxyServerBootstrap b) {
         if (b.groups == null) return;
         checkJava();
-        Set<String> not = refused(b);
+        Set<String> not = Tls.TEST_HOOKS && anySettingsForTests ? Set.of() : refused(b);
         if (!not.isEmpty()) {
             throw new IllegalStateException("groups (withGroups, groups) do not go with these settings as they are: "
                     + String.join(", ", not) + WHY);
@@ -258,20 +258,23 @@ public final class GroupRules {
         }
     }
 
-    /** Has a proxy with groups start, with {@link Tls#TEST_HOOKS}. It serves nothing by group. */
+    /** Has other settings go with groups, with {@link Tls#TEST_HOOKS}: what keeps groups apart must do so whatever they are. */
+    static volatile boolean anySettingsForTests;
+
+    /** Has any proxy with groups start, with {@link Tls#TEST_HOOKS}: one for outbound serves nothing by group. */
     static volatile boolean startsForTests;
 
     /**
-     * Refuses any proxy with groups, for now: nothing is served by group yet.
+     * Refuses a proxy whose clients log in to groups, for now: nothing is served by login yet.
      *
      * @param b the settings, which are valid
      * @throws IllegalStateException if it has groups
      */
     static void checkAvailable(DefaultHttpProxyServerBootstrap b) {
-        if (b.groups == null || Tls.TEST_HOOKS && startsForTests) return;
+        if (b.groups == null || b.groupDirection == GroupDirection.INBOUND || Tls.TEST_HOOKS && startsForTests) return;
         b.listenAddress(); // (its port may be none)
-        throw new IllegalStateException("groups (withGroups, groups) are not available yet: these settings are valid, but"
-                + " no request is served by group so far, so the proxy does not start");
+        throw new IllegalStateException("groups with the direction outbound (withGroups, groups_direction) are not available"
+                + " yet: these settings are valid, but no login is served by group so far, so the proxy does not start");
     }
 
     /** The settings of {@code b} that do not go with groups. */
@@ -309,6 +312,10 @@ public final class GroupRules {
             case "http2Policy" -> right(b.http2Policy.build());
             case "http3Policy" -> right(b.http3Policy.build());
             case "destinationPolicy" -> right(b.destinationPolicy);
+            // (0 is no limit: who has no group yet, and may be anybody, could hold all places then, for as long as they like.)
+            case "tlsHandshakeTimeout" -> !b.tlsHandshakeTimeout.isZero();
+            case "globalDownstreamMaxConnections" -> b.globalDownstreamMaxConnections != 0;
+            case "maxConnectionsPerClient" -> b.maxConnectionsPerClient != 0;
             case "overloadManager" -> b.overloadManager == null || right(b.overloadManager, OVERLOAD_ACTIONS, OVERLOAD_TIMERS);
             case "socketBuffers" -> b.socketBuffers.getClass() == SocketBuffers.class && known(b.socketBuffers);
             // (One of a program's own may ask for client certificates, or answer by who asks. None is said more clearly.)

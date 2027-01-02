@@ -193,6 +193,103 @@ public final class TlsHellos {
         return message;
     }
 
+    /**
+     * A hand-built ClientHello message of TLS 1.3, for secp256r1. The first one has no key share, which a server asks for with a
+     * HelloRetryRequest; the second has one, and the cookie of that.
+     *
+     * @param retry the record of the HelloRetryRequest that this answers; null for none
+     */
+    public static byte[] tls13(List<String> serverNames, byte[] retry) throws Exception {
+        ByteArrayOutputStream more = new ByteArrayOutputStream();
+        extension(more, 10, new byte[] {0, 2, 0, 0x17});
+        extension(more, 13, new byte[] {0, 6, 4, 3, 8, 4, 4, 1});
+        ByteArrayOutputStream shares = new ByteArrayOutputStream();
+        if (retry != null) {
+            java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("EC");
+            g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+            byte[] encoded = g.generateKeyPair().getPublic().getEncoded();
+            u16(shares, 0x17);
+            shares.writeBytes(withU16Length(Arrays.copyOfRange(encoded, encoded.length - 65, encoded.length)));
+            byte[] cookie = cookie(message(retry));
+            if (cookie != null) extension(more, 44, cookie);
+        }
+        extension(more, 51, withU16Length(shares.toByteArray()));
+        return with(build(serverNames, null, 0x0304), more.toByteArray());
+    }
+
+    /**
+     * A hand-built ClientHello message of TLS 1.2, for TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, that offers the session of
+     * {@code ticket} ({@link #ticket}) whatever name that is for.
+     */
+    public static byte[] tls12(List<String> serverNames, byte[] ticket) {
+        ByteArrayOutputStream more = new ByteArrayOutputStream();
+        extension(more, 10, new byte[] {0, 2, 0, 0x17});
+        extension(more, 11, new byte[] {1, 0});
+        extension(more, 13, new byte[] {0, 6, 4, 3, 8, 4, 4, 1});
+        extension(more, 23, new byte[0]);
+        extension(more, 35, ticket);
+        byte[] hello = with(build(serverNames, null), more.toByteArray());
+        hello[4 + 2 + 32 + 1 + 2 + 2 + 1] = 0x2b;
+        return hello;
+    }
+
+    /** As {@link #tls12} without a ticket, with two lists of server names: an extension for each. */
+    public static byte[] twoLists(List<String> first, List<String> second) {
+        ByteArrayOutputStream list = new ByteArrayOutputStream();
+        for (String name : second) {
+            byte[] b = name.getBytes(StandardCharsets.ISO_8859_1);
+            list.write(0);
+            u16(list, b.length);
+            list.writeBytes(b);
+        }
+        ByteArrayOutputStream more = new ByteArrayOutputStream();
+        extension(more, 0, withU16Length(list.toByteArray()));
+        return with(tls12(first, new byte[0]), more.toByteArray());
+    }
+
+    /** The ticket that a server gave in the handshake of TLS 1.2 whose records, as it sent them, {@code sent} begins with. */
+    public static byte[] ticket(byte[] sent) {
+        for (int at = 0; at + 5 <= sent.length; ) {
+            int length = (sent[at + 3] & 0xff) << 8 | sent[at + 4] & 0xff;
+            // (A record may have several messages; the ticket's own is the last before the cipher is changed.)
+            for (int m = at + 5; sent[at] == 0x16 && m + 4 <= at + 5 + length; ) {
+                int size = (sent[m + 1] & 0xff) << 16 | (sent[m + 2] & 0xff) << 8 | sent[m + 3] & 0xff;
+                if (sent[m] == 4) return Arrays.copyOfRange(sent, m + 4 + 4 + 2, m + 4 + size);
+                m += 4 + size;
+            }
+            at += 5 + length;
+        }
+        throw new AssertionError("no ticket");
+    }
+
+    /** {@code hello} with {@code more} extensions. */
+    private static byte[] with(byte[] hello, byte[] more) {
+        // (Its extensions end it, and follow what has the same length in each: version, random, session, 3 ciphers, compression.)
+        int at = 4 + 2 + 32 + 1 + 8 + 2;
+        ByteArrayOutputStream all = new ByteArrayOutputStream();
+        all.write(hello, 0, at);
+        u16(all, hello.length - at - 2 + more.length);
+        all.write(hello, at + 2, hello.length - at - 2);
+        all.writeBytes(more);
+        byte[] message = all.toByteArray();
+        message[2] = (byte) (message.length - 4 >> 8);
+        message[3] = (byte) (message.length - 4);
+        return message;
+    }
+
+    /** The cookie extension of a HelloRetryRequest; null for none. */
+    private static byte[] cookie(byte[] retry) {
+        int at = 4 + 2 + 32;
+        at += 1 + retry[at] + 2 + 1 + 2;
+        while (at + 4 <= retry.length) {
+            int type = (retry[at] & 0xff) << 8 | retry[at + 1] & 0xff;
+            int length = (retry[at + 2] & 0xff) << 8 | retry[at + 3] & 0xff;
+            if (type == 44) return Arrays.copyOfRange(retry, at + 4, at + 4 + length);
+            at += 4 + length;
+        }
+        return null;
+    }
+
     private static void extension(ByteArrayOutputStream out, int type, byte[] body) {
         u16(out, type);
         u16(out, body.length);

@@ -381,7 +381,7 @@ class ServerConnection {
             // Last check before the request goes out: whatever the server sent while the connection
             // was idle would be read as this request's answer. Nothing was written, so the request
             // is sent again on another connection (a failure here is a stale connection's).
-            LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort
+            LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort + ofGroup()
                     + " sent bytes no request asked for on an idle connection; not sending the request on it");
             close();
             throw new NotSent("unsolicited bytes from the server on an idle connection", null);
@@ -390,18 +390,26 @@ class ServerConnection {
 
     /** Nothing of the request was written to the connection, so it may go on another, whatever its method. */
     static final class NotSent extends IOException {
-        /** The server has left its cluster: nothing is wrong with the connection. */
+        /** The server has left its cluster, or is its group's no more: nothing is wrong with the connection. */
         final boolean left;
+        /** Why the request may go on no connection at all; null if it may. */
+        final InboundGroups.Refusal refused;
 
         NotSent(String message, IOException cause) {
             super(message, cause);
             this.left = false;
+            this.refused = null;
         }
 
         /** For {@code hostAndPort}, which a reload took out of the clusters. */
         NotSent(String hostAndPort) {
-            super(hostAndPort + " has left its cluster");
+            this((InboundGroups.Refusal) null, hostAndPort + " has left its cluster");
+        }
+
+        NotSent(InboundGroups.Refusal refused, String message) {
+            super(message);
             this.left = true;
+            this.refused = refused;
         }
     }
 
@@ -938,7 +946,7 @@ class ServerConnection {
             if (retireIfDue(limits)) return false;
             if (hasUnsolicitedInput()) {
                 // Something the server sent that no request asked for: it would be read as the answer to the next one.
-                LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort
+                LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort + ofGroup()
                         + " sent bytes no request asked for on an idle connection; closing it instead of reusing it");
                 return false;
             }
@@ -947,6 +955,12 @@ class ServerConnection {
         } finally {
             idleLock.unlock();
         }
+    }
+
+    /** Whose connection it is, for a line that has nothing else to say so; empty without groups. */
+    private String ofGroup() {
+        LiveSettings by = judgedBy;
+        return by == null || by.group == null ? "" : " of the group " + by.group.group();
     }
 
     /**
@@ -965,7 +979,7 @@ class ServerConnection {
             idleLock.unlock();
         }
         if (poisoned) {
-            LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort
+            LOG.log(System.Logger.Level.WARNING, "the server " + hostAndPort + ofGroup()
                     + " sent bytes no request asked for on an idle connection; closing it");
             close();
         }
@@ -1259,8 +1273,8 @@ class ServerConnection {
 
     @Override
     public String toString() {
-        // (Fields set once only: no chained proxy's code runs, nor a field another thread changes.)
-        return "ServerConnection[" + hostAndPort + "@" + Integer.toHexString(System.identityHashCode(this)) + "]";
+        // (Fields set once only: no chained proxy's code runs, nor a field another thread changes. Whose it is stays too.)
+        return "ServerConnection[" + hostAndPort + "@" + Integer.toHexString(System.identityHashCode(this)) + "]" + ofGroup();
     }
 
     /**

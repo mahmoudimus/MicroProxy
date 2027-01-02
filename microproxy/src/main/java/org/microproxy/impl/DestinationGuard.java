@@ -235,8 +235,10 @@ final class DestinationGuard {
 
     /** Whether the operator configured {@code entry}: for good, or in the routes the calling thread goes by. */
     private boolean isConfigured(Configured entry) {
-        if (configured.contains(entry)) return true;
         LiveSettings by = settings();
+        // (A group's request has the group's servers only, by their names and addresses as they are written for it.)
+        if (by != null && by.group != null) return !entry.looked() && by.group.hasServer(host(entry), entry.port());
+        if (configured.contains(entry)) return true;
         return by != null && by.servers.contains(entry);
     }
 
@@ -335,8 +337,68 @@ final class DestinationGuard {
         member(name, remote.getAddress().getHostAddress(), remote.getPort()).call(() -> judge(remote, null, false, Transport.TCP));
     }
 
+    private static String host(Configured c) {
+        return c.name() != null ? c.name() : c.literal().getHostAddress();
+    }
+
+    /**
+     * The verdict on {@code address} for the group whose request the calling thread serves, as the server {@code c} of its:
+     * what the operator wrote is allowed, a literal or one of the blocks after a name, else what the policy allows anybody. But not
+     * what is written for another group too, unless both share it. Null for {@code c} is no server of the group's.
+     */
+    private Verdict groupVerdict(LiveSettings by, Configured c, InetAddress address, int port) {
+        Verdict v = policy().check(null, address);
+        Verdict others = new Verdict(false, Reason.ANOTHER_GROUP, address, v.judged());
+        if (c == null || !by.group.hasServer(host(c), c.port())) return others;
+        // (An address in a block is what a name was looked up to: the denylist is for that.)
+        if (v.denied() && (c.literal() != null || v.reason() != Reason.OWN_PLATFORM && by.group.hasAddress(c.name(), c.port(), address))) {
+            v = policy().checkConfigured(address);
+        }
+        if (v.denied()) return v;
+        try {
+            return by.groups.mayReach(by.group.group(), address, port) ? v : others;
+        } catch (RuntimeException e) {
+            // (Who only asks says it, once all else is done.)
+            if (!standing().asked()) {
+                try {
+                    LOG.log(System.Logger.Level.WARNING, "no answer about whose an address of the group " + by.group.group() + " is: refused", e);
+                } catch (Throwable ignored) {
+                    // (A log that fails changes nothing.)
+                }
+            }
+            return new Verdict(false, Reason.NO_ANSWER, address, v.judged());
+        }
+    }
+
+    /**
+     * Whether what is open to {@code hostAndPort} at {@code remote}, a server of the group whose settings the calling thread goes
+     * by, might be opened now: null if so, else why not, which may be that there was no answer ({@link Reason#NO_ANSWER}). Neither
+     * counted nor logged. Null for {@code remote} is through a chained proxy, which resolves it.
+     */
+    Reason notGroups(String hostAndPort, InetSocketAddress remote) {
+        HostAndPort to = HostAndPort.parse(hostAndPort, 80);
+        Own own = ownOperator(to.host(), to.port());
+        if (own == Own.NONE) return Reason.ANOTHER_GROUP;
+        if (remote == null) return to(own).call(() -> admits(hostAndPort, null, false, false)) ? null : Reason.ANOTHER_GROUP;
+        try {
+            // (Its address is all there is to judge: the name is the operator's, and no client's binding is about it.)
+            asking.run(() -> verifyGroups(hostAndPort, remote));
+            return null;
+        } catch (DestinationDeniedException e) {
+            return e.verdict().reason();
+        }
+    }
+
+    /** As {@link #verifyConnect}, of a server of the group whose settings the calling thread goes by, and refused if it is none. */
+    void verifyGroups(String hostAndPort, InetSocketAddress remote) throws DestinationDeniedException {
+        HostAndPort to = HostAndPort.parse(hostAndPort, 80);
+        to(ownOperator(to.host(), to.port())).call(() -> verifyConnect(remote, to.host()));
+    }
+
     /** The verdict on {@code address} of the configured destination {@code c}. */
     private Verdict configuredVerdict(Configured c, InetAddress address) {
+        LiveSettings by = settings();
+        if (by != null && by.group != null) return groupVerdict(by, c, address, c.port());
         Verdict v = policy().checkConfigured(address);
         if (c.looked() && v.allowed() && policy().hasDenylist()) {
             Verdict listed = policy().check(null, address);
@@ -403,6 +465,12 @@ final class DestinationGuard {
     boolean ofConfiguration(String name, int port) {
         Configured c = standing().now().asWritten();
         return c != null && c.port() == port && c.name() != null && c.name().equalsIgnoreCase(name);
+    }
+
+    /** Whether the calling thread serves a request of a group's, which goes to the group's servers only. */
+    private boolean ofGroup() {
+        LiveSettings by = settings();
+        return by != null && by.group != null;
     }
 
     private Configured configuredFor(String name, InetAddress address, int port) {
@@ -529,6 +597,8 @@ final class DestinationGuard {
             DestinationPolicy.Allowance allowance = currentAllowance();
             for (InetAddress address : target.addresses()) {
                 Configured match = target.ambiguous() ? null : configuredFor(null, address, port);
+                // (Whoever asks this judges the address next: whose it is need not be asked twice.)
+                if (match != null && ofGroup()) continue;
                 Verdict verdict = match != null ? configuredVerdict(match, address) : policy().check(null, address, allowance);
                 if (verdict.denied()) throw denied(verdict, target.host(), address, port);
             }
@@ -591,6 +661,8 @@ final class DestinationGuard {
             verdict = new Verdict(true, Reason.PERMIT_ALL, address, address);
         } else if (match != null) {
             verdict = configuredVerdict(match, address);
+        } else if (ofGroup()) {
+            verdict = groupVerdict(settings(), null, address, remote.getPort());
         } else {
             verdict = policy().check(name, address, currentAllowance());
         }

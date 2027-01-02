@@ -102,7 +102,7 @@ Markdown file, and the Java API (Javadoc) is at https://mahmoudimus.github.io/Mi
 
 - [Proxy authentication](https://mahmoudimus.github.io/MicroProxy/guides/authentication/): Let only clients with a password, a token or a check of your own use the proxy.
 - [JSON Web Tokens](https://mahmoudimus.github.io/MicroProxy/guides/jwt/): Let a reverse proxy check the tokens (JWT) that your identity provider gives to users and services.
-- [Groups](https://mahmoudimus.github.io/MicroProxy/guides/groups/): Let one MicroProxy serve several groups of servers or clients that must not reach each other, nor learn that the others exist. Status: not available yet.
+- [Groups](https://mahmoudimus.github.io/MicroProxy/guides/groups/): Let one MicroProxy serve several groups of servers or clients that must not reach each other, nor learn that the others exist. Status: `groups_direction = inbound` is served: clients from outside reach the groups' own servers.
 - [Changing settings while running](https://mahmoudimus.github.io/MicroProxy/guides/reloading/): Change the `--config` file, then have the proxy read it again.
 - [External authorization](https://mahmoudimus.github.io/MicroProxy/guides/external-authorization/): Ask a service of yours, over HTTP or Envoy's gRPC protocol, whether each request may go on.
 

@@ -53,6 +53,11 @@ public final class Http2OriginsProbe {
         return origins(proxy).mapToInt(o -> o.connections().size()).sum();
     }
 
+    /** How many streams those have for requests, open or about to be. */
+    public static int streams(HttpProxyServer proxy) {
+        return origins(proxy).flatMap(o -> o.connections().stream()).mapToInt(c -> c.streamCount()).sum();
+    }
+
     /** Has the proxy measure by {@code clock} how long ago a limit interrupted the making of a shared connection. */
     public static void clock(HttpProxyServer proxy, java.util.function.LongSupplier clock) {
         origins(proxy).forEach(o -> o.clock = clock);

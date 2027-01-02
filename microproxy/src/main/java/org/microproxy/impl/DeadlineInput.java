@@ -169,9 +169,37 @@ final class DeadlineInput extends InputStream {
         return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
     }
 
+    /** What is read goes through, while a handshake goes on whose ClientHellos are looked at; else null. */
+    private HelloNames names;
+
+    /** Whether the handshake on the socket was the last one. */
+    private boolean noHandshake;
+
+    /**
+     * Has reads fail once the client begins another handshake. Its record says so in the clear: TLS 1.3 has none of that type any
+     * more by then, and TLS 1.2 only those of a renegotiation, whose ClientHello could have another server name.
+     */
+    void noHandshake() {
+        noHandshake = true;
+    }
+
+    /** Has {@code names} look at what is read from now on. */
+    void through(HelloNames names) {
+        this.names = names;
+    }
+
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
         if (len == 0) return 0;
+        HelloNames through = names;
+        if (through == null) return next(b, off, len);
+        if (!through.done()) return through.read(b, off, len);
+        names = null;
+        return next(b, off, len);
+    }
+
+    /** As {@link #read(byte[], int, int)}, whatever it goes {@link #through}. */
+    int next(byte[] b, int off, int len) throws IOException {
         int n;
         if (given < before.length) {
             n = Math.min(len, before.length - given);
@@ -243,7 +271,7 @@ final class DeadlineInput extends InputStream {
     }
 
     /** Keeps track of where records begin and end. */
-    private void follow(byte[] b, int off, int n) {
+    private void follow(byte[] b, int off, int n) throws IOException {
         for (int end = off + n; off < end; ) {
             if (left > 0) {
                 int skipped = Math.min(left, end - off);
@@ -260,6 +288,7 @@ final class DeadlineInput extends InputStream {
                     if (awaiting) unbounded();
                     return;
                 }
+                if (noHandshake && type == 22) throw new javax.net.ssl.SSLException("another handshake on the connection");
                 recordBegins();
             }
             int at = header++;

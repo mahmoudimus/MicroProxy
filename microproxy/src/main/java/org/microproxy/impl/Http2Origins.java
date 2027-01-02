@@ -22,6 +22,7 @@ import java.util.function.LongSupplier;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import org.microproxy.ChainedProxy;
+import org.microproxy.Group;
 import org.microproxy.FullFlowContext;
 
 /**
@@ -109,11 +110,22 @@ final class Http2Origins {
      *
      * @param isolation what besides the authority two exchanges must have in common to share a
      *     connection
+     * @param group whose the exchanges are; null without groups
      * @param authority the server's {@code host:port}, kept as {@link Http2Coalescing#authority}
      *     normalizes it (the host in lower case); in {@link #TUNNEL_ISOLATION}, a backend's {@code
      *     tunnel:<backend>}, kept as it is
      */
-    record Key(String isolation, String authority) {
+    record Key(String isolation, Group group, String authority) {
+
+        /** One without groups. */
+        Key(String isolation, String authority) {
+            this(isolation, null, authority);
+        }
+
+        /** What two connections have in common that may serve each other's authority: the isolation alone without groups. */
+        Object apart() {
+            return group == null ? isolation : new Apart(isolation, group);
+        }
 
         Key {
             if (!TUNNEL_ISOLATION.equals(isolation)) {
@@ -124,9 +136,12 @@ final class Http2Origins {
 
         @Override
         public String toString() {
-            return isolation + "|" + authority;
+            return (group == null ? "" : "group " + group + "|") + isolation + "|" + authority;
         }
     }
+
+    /** The {@link Key}s whose connections may serve each other's authorities: no others are ever looked through. */
+    private record Apart(String isolation, Group group) {}
 
     private final DefaultHttpProxyServer server;
     /** Whether the connections go to chained proxies ({@link #forChainedProxies}), not to origin servers. */
@@ -151,7 +166,7 @@ final class Http2Origins {
      * Open connections by isolation, then by the authorities they serve: each under the one it
      * was made for, and under those coalesced onto it.
      */
-    private final Map<String, Map<String, List<Http2UpstreamConnection>>> open = new HashMap<>();
+    private final Map<Object, Map<String, List<Http2UpstreamConnection>>> open = new HashMap<>();
     /** Keys a connection is being made for, and by which thread. */
     private final Map<Key, Thread> connecting = new HashMap<>();
     /**
@@ -341,7 +356,7 @@ final class Http2Origins {
             if (closed) throw new IOException("the proxy is stopping");
             T found = take.apply(served(key, false));
             if (found != null) return found;
-            for (Http2UpstreamConnection c : members(key.isolation())) {
+            for (Http2UpstreamConnection c : members(key.apart())) {
                 if (c.coalescing == null || c.coalescing.serves(key.authority())) continue;
                 switch (c.coalescing.verdict(request)) {
                     case CHECK_TLS -> toCheck.add(c);
@@ -887,7 +902,7 @@ final class Http2Origins {
         lock.lock();
         try {
             c.coalescing.origins(origins);
-            Map<String, List<Http2UpstreamConnection>> group = open.get(c.key.isolation());
+            Map<String, List<Http2UpstreamConnection>> group = open.get(c.key.apart());
             if (group == null) return;
             for (String authority : List.copyOf(group.keySet())) {
                 if (!c.coalescing.serves(authority)) unindex(c, authority);
@@ -977,7 +992,7 @@ final class Http2Origins {
      * for it when {@code dedicated}), forgetting any that take no new streams.
      */
     private List<Http2UpstreamConnection> served(Key key, boolean dedicated) {
-        Map<String, List<Http2UpstreamConnection>> group = open.get(key.isolation());
+        Map<String, List<Http2UpstreamConnection>> group = open.get(key.apart());
         List<Http2UpstreamConnection> list = group == null ? null : group.get(key.authority());
         if (list == null) return List.of();
         for (Http2UpstreamConnection c : List.copyOf(list)) {
@@ -991,9 +1006,9 @@ final class Http2Origins {
     }
 
     /** The usable connections of {@code isolation}, each once. */
-    private List<Http2UpstreamConnection> members(String isolation) {
+    private List<Http2UpstreamConnection> members(Object apart) {
         List<Http2UpstreamConnection> members = new ArrayList<>();
-        Map<String, List<Http2UpstreamConnection>> group = open.get(isolation);
+        Map<String, List<Http2UpstreamConnection>> group = open.get(apart);
         if (group != null) addOwn(group, members);
         members.removeIf(c -> !c.usable());
         return members;
@@ -1017,23 +1032,23 @@ final class Http2Origins {
 
     /** Lists {@code c} under {@code authority}, in its isolation. */
     private void index(Http2UpstreamConnection c, String authority) {
-        List<Http2UpstreamConnection> list = open.computeIfAbsent(c.key.isolation(), k -> new HashMap<>())
+        List<Http2UpstreamConnection> list = open.computeIfAbsent(c.key.apart(), k -> new HashMap<>())
                 .computeIfAbsent(authority, k -> new ArrayList<>());
         if (!list.contains(c)) list.add(c);
     }
 
     /** Stops listing {@code c} under {@code authority}. */
     private void unindex(Http2UpstreamConnection c, String authority) {
-        Map<String, List<Http2UpstreamConnection>> group = open.get(c.key.isolation());
+        Map<String, List<Http2UpstreamConnection>> group = open.get(c.key.apart());
         List<Http2UpstreamConnection> list = group == null ? null : group.get(authority);
         if (list == null || !list.remove(c) || !list.isEmpty()) return;
         group.remove(authority);
-        if (group.isEmpty()) open.remove(c.key.isolation());
+        if (group.isEmpty()) open.remove(c.key.apart());
     }
 
     /** Stops listing {@code c} anywhere, telling {@link #forgotten} of a tunnel that was listed. */
     private void forget(Http2UpstreamConnection c) {
-        Map<String, List<Http2UpstreamConnection>> group = open.get(c.key.isolation());
+        Map<String, List<Http2UpstreamConnection>> group = open.get(c.key.apart());
         if (group == null) return;
         boolean[] listed = {false};
         group.values().removeIf(list -> {
@@ -1041,7 +1056,7 @@ final class Http2Origins {
             listed[0] |= removed;
             return removed && list.isEmpty();
         });
-        if (group.isEmpty()) open.remove(c.key.isolation());
+        if (group.isEmpty()) open.remove(c.key.apart());
         if (listed[0] && forgotten != null) forgotten.accept(c);
     }
 

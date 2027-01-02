@@ -56,7 +56,7 @@ final class Http1ClientChannel implements ClientChannel {
 
     private final DefaultHttpProxyServer server;
     private final ClientFlowContext flowContext;
-    private final String logPrefix;
+    private String logPrefix;
     /** Closes the whole client connection (and gives up its server connections). */
     private final Runnable closeConnection;
 
@@ -359,6 +359,11 @@ final class Http1ClientChannel implements ClientChannel {
      * Runs a TLS handshake as the server on the current socket, bytes the client already sent
      * included, and reads and writes through TLS from then on.
      */
+    /** Starts the lines about the connection with {@code prefix} from now on: before anything is served. */
+    void logPrefix(String prefix) {
+        this.logPrefix = prefix;
+    }
+
     SSLSocket startTls(SSLContext context, boolean needClientAuth, Consumer<SSLSocket> configurer, TlsLog.Peer peer)
             throws IOException {
         SSLSocket tls = Tls.serverHandshake(context, socket, reader().drainBuffered(), needClientAuth, server.tlsProtocols,

@@ -1467,14 +1467,18 @@ for results of direct connections; through a chained proxy it is the request's r
 
 ## Groups: `GroupAnswers`, `GroupTable`, `GroupFiles`, `GroupNames`, `GroupRules`
 
-Not served yet: `DefaultHttpProxyServer`'s constructor has `GroupRules.check` judge the settings first, makes its ordinary
-checks, and then `GroupRules.checkAvailable` refuses any proxy with groups. What there is:
+`DefaultHttpProxyServer`'s constructor has `GroupRules.check` judge the settings first, makes its ordinary
+checks, and then `GroupRules.checkAvailable` refuses one with the direction outbound, which is not served yet. What there is:
 
 - **Whose what is.** `Group` is only a name, and always an argument of its own: never a part of a text key, never bound to
   a thread. What it has is in `GroupSettings`, found through the public `Groups`. Ask it by `GroupAnswers` only, which takes an
   answer for what was asked and no other, and keeps nothing. Only `current` says what a group has and whether it is sealed: ask it
   for each request. `GroupTable` is all
   in memory and never changes: a reload makes another.
+- **Somebody's own may hang.** `LiveSettings.groups` is the `GroupAnswers` to ask. It asks on a thread of its own, limits the time and
+  the number of open questions, which a reload does not start anew, reads the answer on that thread too, and throws `NoAnswer`, which is a refusal. So ask it with none of the proxy's locks held: what is
+  kept (`Http2Origins`, `retireKept`) is listed under its lock, asked about outside it, and then retired. `groupsFollow` does so after a reload, once
+  that has given up `reloading`. Only a QUIC handshake holds a lock, its own connection's.
 - **One spelling.** `GroupNames` brings names and servers into the form in which they are compared, with
   `DestinationHost`, as for destinations. `checkRoutes` makes each route and cluster again from the options that groups have,
   and refuses it if that is another one: an option added to them is refused without a change there.
@@ -1487,6 +1491,26 @@ checks, and then `GroupRules.checkAvailable` refuses any proxy with groups. What
 - **Reload.** `ConfigReloader` takes the operator's file and the logins first, then the groups' own files, then the file of
   `--config`, each by a reload of its own. What is wrong with a later one keeps no earlier one out. If the operator's changes as the groups'
   are read, it begins again. In between, `GroupNames.narrowed` refuses what a group no longer has, without sealing it.
+- **Binding.** `InboundGroups` binds a client connection to a group, once: over TCP before the handshake, by the ClientHello that
+  `ClientConnection.bindToGroup` looks at; over QUIC after it, to what `Http3Listener.refuseNobodys` found before it chose a
+  certificate (`Named`, which `QuicAdmissions` keeps for each handshake). QUIC has no tickets with groups: it would resume without that. `ClientConnection.onlyItsName` holds the rest of the handshake to that name: `HelloNames` the
+  ClientHello after a HelloRetryRequest, which the JDK takes with any name or none; the `SNIMatcher` a session that is resumed, as the
+  JDK compares its name only if there is one. `DeadlineInput.noHandshake` ends a
+  connection whose client renegotiates.
+- **Each request.** `ClientConnection.live()` is a view of the settings with the group's routes and servers (`LiveSettings.group`),
+  or one that refuses (`refused`). It asks `Groups.current` each time. `ofItsGroup` compares the host before anything else sees the
+  request. It is asked again as a server is chosen and as the request is sent.
+- **Each address.** `HappyEyeballs.Dial.now` judges it right before the connect, and `ClientConnection.mayGo` right before the head of a
+  request is written, whether its connection was kept or made for it: an address may be another group's by then, though the server's
+  name is the same. `mayGo` is the one decision before the write: it asks whose the address is once, nothing goes past it, and no answer is a refusal. So is it for
+  `DestinationGuard`, whose reason is `NO_ANSWER` then: that is `503`, and no denial.
+- **Ending.** `InboundGroups.watch` asks for each group that has connections, one question after the other, and `look` ends what the group
+  has no more: connections, and requests in progress by the address that they are at, each address asked about once in each look. Only its own answers are signs of life (`Kept.answered`), not those to requests. What ends is cut first and logged then. A reload
+  does not wait for the next question: `reloaded` fixes what it goes by, its own settings and the connections of that moment, before
+  `reloading` is given up, and the cutting comes after.
+- **What is kept.** Whatever outlives a request and is found by the name of a cluster, server or host has the typed `Group` in
+  its key: `Http2Origins.Key`, `HappyEyeballs.Name`. The balancers are in the group's own `LiveSettings`. An answer of DNS is
+  shared, and each request judges its addresses by its own group's rules (`DestinationGuard.groupVerdict`).
 - **Watching.** A reload keeps what each file and folder that it needed was like right before it was read (`ConfigReloader.Seen`),
   a missing one too, however it ends. The watcher compares the files with that, not with what it saw itself: so nothing that
   changes around a reload is lost. One look says who can change a file, which file it is and what is read. The operator's files

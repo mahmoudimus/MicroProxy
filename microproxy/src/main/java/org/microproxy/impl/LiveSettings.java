@@ -70,6 +70,12 @@ final class LiveSettings {
     final org.microproxy.ChainedProxyManager chainProxyManager;
     /** Which destinations may be connected to. */
     final org.microproxy.DestinationPolicy destinations;
+    /** Asks the groups of {@link #config}; null without groups. */
+    final GroupAnswers groups;
+    /** What the group has whose requests go by these; null where there are no groups, or none is known yet. */
+    final org.microproxy.GroupSettings group;
+    /** Why nobody's requests go by these; null if somebody's do. */
+    final InboundGroups.Refusal refused;
     /** The settings as they were given: what a reload starts from. */
     final DefaultHttpProxyServerBootstrap config;
 
@@ -128,6 +134,57 @@ final class LiveSettings {
         this.forwardedHost = b.forwardedHost;
         this.strippedRequestHeaders = b.strippedRequestHeaders.values().toArray(String[]::new);
         this.stripsTracingHeaders = b.strippedRequestHeaders.containsKey("traceparent");
+        GroupAnswers asked = before == null ? null : before.groups;
+        this.groups = b.groups == null ? null : asked != null && asked.of(b.groups) ? asked : new GroupAnswers(b.groups, b.tlsHandshakeTimeout, asked);
+        this.group = null;
+        this.refused = null;
+    }
+
+    /**
+     * The settings {@code all} for the requests of one group: its routes, and no server but its own.
+     *
+     * @param group what the group has
+     * @param before those of the same group until now, whose clusters keep their places where they are equal; null for none
+     */
+    LiveSettings(LiveSettings all, org.microproxy.GroupSettings group, LiveSettings before) {
+        this(all, group, group.routes().orElse(InboundGroups.NOWHERE), before == null ? null : before.routes, null);
+    }
+
+    /** The settings {@code all} for what is nobody's, because of {@code refused}: they lead nowhere. */
+    LiveSettings(LiveSettings all, InboundGroups.Refusal refused) {
+        this(all, null, InboundGroups.NOWHERE, null, refused);
+    }
+
+    private LiveSettings(LiveSettings all, org.microproxy.GroupSettings group, org.microproxy.ReverseRoutes routes, RouteTable before,
+            InboundGroups.Refusal refused) {
+        this.groups = all.groups;
+        this.group = group;
+        this.refused = refused;
+        this.pathNormalizer = all.pathNormalizer;
+        this.routes = new RouteTable(routes, n -> ThreadLocalRandom.current().nextLong(n), pathNormalizer, all.config.keepHostHeader, before);
+        // (What may be connected to is the group's to say, by which the guard judges: see DestinationGuard#ownOperator.)
+        this.servers = java.util.Set.of();
+        this.proxyAuthenticator = all.proxyAuthenticator;
+        this.filtersSource = all.filtersSource;
+        this.retryPolicy = all.retryPolicy;
+        this.strippedRequestHeaders = all.strippedRequestHeaders;
+        this.stripsTracingHeaders = all.stripsTracingHeaders;
+        this.protectedHeaders = all.protectedHeaders;
+        this.allowTrace = all.allowTrace;
+        this.trustedProxies = all.trustedProxies;
+        this.trustedProxyHeader = all.trustedProxyHeader;
+        this.forwardedHeaders = all.forwardedHeaders;
+        this.forwardedHost = all.forwardedHost;
+        this.limits = all.limits;
+        this.requestLimits = all.requestLimits;
+        this.policies = all.policies;
+        this.jwt = all.jwt;
+        this.otherUsers = all.otherUsers;
+        this.routesBeyondUrl = all.routesBeyondUrl;
+        this.loginsAgain = all.loginsAgain;
+        this.chainProxyManager = all.chainProxyManager;
+        this.destinations = all.destinations;
+        this.config = all.config;
     }
 
     /** The policy of clients that speak HTTP major version {@code version} (1, 2 or 3). */

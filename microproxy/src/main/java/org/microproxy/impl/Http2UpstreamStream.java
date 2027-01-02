@@ -116,6 +116,11 @@ final class Http2UpstreamStream extends ServerConnection implements StreamSocket
         return connection;
     }
 
+    /** Has its connection take no other request, and close once those it has are done. */
+    void retireConnection() {
+        connection.retire(UpstreamConnectionLimits.Reason.REMOVED);
+    }
+
     /** The TLS session of the connection the stream is on with the server, or null for a chained proxy's. */
     @Override
     SSLSession serverSslSession() {

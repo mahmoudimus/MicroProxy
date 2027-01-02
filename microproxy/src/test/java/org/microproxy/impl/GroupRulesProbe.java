@@ -14,6 +14,32 @@ public final class GroupRulesProbe {
         GroupRules.javaForTests = feature;
     }
 
+    /** Has a proxy start with groups though they are not available yet. */
+    public static void starts() {
+        GroupRules.startsForTests = true;
+    }
+
+    /** Has other settings go with groups, as they may one day. */
+    public static void anySettings() {
+        GroupRules.anySettingsForTests = true;
+    }
+
+    /** How often groups are asked for, and how long they may give no answer. */
+    public static void watch(java.time.Duration every, java.time.Duration silence) {
+        InboundGroups.everyNanos = every.toNanos();
+        InboundGroups.silenceNanos = silence.toNanos();
+    }
+
+    /** How many client connections are {@code group}'s now. */
+    public static int connections(HttpProxyServer server, org.microproxy.Group group) {
+        return ((DefaultHttpProxyServer) server).inboundGroups.connections(group);
+    }
+
+    /** How many client connections there are now, whosever they are. */
+    public static int clients(HttpProxyServer server) {
+        return ((DefaultHttpProxyServer) server).connections.size();
+    }
+
     /** What the settings have that does not go with groups. */
     public static Set<String> refused(HttpProxyServerBootstrap b) {
         return GroupRules.refused((DefaultHttpProxyServerBootstrap) b);

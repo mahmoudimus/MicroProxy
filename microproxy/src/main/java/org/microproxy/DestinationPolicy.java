@@ -176,7 +176,11 @@ public final class DestinationPolicy {
         /** The client's address is outside the source CIDRs bound to the credential it authenticated with. */
         CREDENTIAL_SOURCE(true),
         /** The destination is outside the upstream list bound to the credential the client authenticated with. */
-        CREDENTIAL_UPSTREAM(true);
+        CREDENTIAL_UPSTREAM(true),
+        /** The address is written for a server of another {@link Group}, or the server is not one of the group's ({@link Groups#ownersOf}). */
+        ANOTHER_GROUP(true),
+        /** Whoever knows the {@link Groups} did not say whose the address is: the request is answered {@code 503}, as it may be allowed. */
+        NO_ANSWER(true);
 
         private final boolean denial;
 

@@ -51,7 +51,7 @@ class LauncherGroupsTest {
 
     private void config(String more) throws Exception {
         config = files.write("config.properties", "port=0\nlistener_keystore=" + files.dir.resolve("listener.p12")
-                + "\nlistener_keystore_password=ks-pa55\ngroups=" + files.dir.resolve("groups.properties") + "\ngroups_direction=inbound\n" + more);
+                + "\nlistener_keystore_password=ks-pa55\ngroups=" + files.dir.resolve("groups.properties") + "\ngroups_direction=outbound\n" + more);
     }
 
     /** What is said of the configuration file with these arguments. */
@@ -69,7 +69,7 @@ class LauncherGroupsTest {
     }
 
     private static void assertNotYet(String said) {
-        assertTrue(said.startsWith("groups (withGroups, groups) are not available yet"), said);
+        assertTrue(said.startsWith("groups with the direction outbound (withGroups, groups_direction) are not available yet"), said);
     }
 
     @Test

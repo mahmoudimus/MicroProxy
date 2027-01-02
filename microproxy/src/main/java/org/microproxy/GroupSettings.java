@@ -14,7 +14,7 @@ import org.microproxy.impl.GroupNames;
  * What a {@link Group} has: the names and servers that the operator assigned to it, and where its requests go. Checked as
  * it is built, so whatever a group itself has a say in stays within what is assigned to it.
  *
- * <p><b>This may change</b> until a release serves groups: no proxy starts with them yet.
+ * <p><b>This may change</b> until a release serves both directions: no proxy starts with {@link GroupDirection#OUTBOUND} yet.
  *
  * <p>Immutable. {@link #toString()} has no value but the names.
  */
@@ -148,6 +148,24 @@ public final class GroupSettings {
     public boolean hasServer(String host, int port) {
         String asked = GroupNames.serverOrNull(host, port);
         return asked != null && servers.containsKey(asked);
+    }
+
+    /**
+     * Whether an address is written for a server of the group: it is the server, or in one of the blocks after its name.
+     *
+     * @param host the server's host, an IPv6 address without brackets
+     * @param port its port
+     * @param address the address; an IPv6 one that stands for an IPv4 address ({@code ::ffff:10.0.0.5}) is that one
+     * @return whether it is; false for a server that is not assigned to the group
+     */
+    public boolean hasAddress(String host, int port, java.net.InetAddress address) {
+        String asked = GroupNames.serverOrNull(host, port);
+        List<String> ranges = asked == null ? null : servers.get(asked);
+        if (ranges == null) return false;
+        byte[] judged = DestinationPolicy.permitAll().check(address).judged().getAddress();
+        java.net.InetAddress literal = DestinationPolicy.parseLiteral(host);
+        if (literal != null) return java.util.Arrays.equals(DestinationPolicy.permitAll().check(literal).judged().getAddress(), judged);
+        return DestinationPolicy.Allowance.of(ranges).containsBytes(judged);
     }
 
     @Override
