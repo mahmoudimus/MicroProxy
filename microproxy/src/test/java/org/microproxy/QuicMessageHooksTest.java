@@ -488,8 +488,14 @@ class QuicMessageHooksTest {
         // One that fails, and bytes at the end that are no message: neither goes on.
         for (String bytes : List.of("boom\n", "unfinished")) {
             QuicStream s2 = c.openBidirectionalStream();
-            try (OutputStream o = s2.getOutputStream()) {
-                o.write(utf8(bytes));
+            OutputStream o = s2.getOutputStream();
+            o.write(utf8(bytes));
+            try {
+                o.close();
+            } catch (QuicStreamException stopped) {
+                // (The proxy may have refused the message by now, and wants no more.)
+                assertEquals(QuicStreamException.Kind.STOPPED, stopped.kind());
+                assertEquals(QuicFraming.DEFAULT_ERROR_CODE, stopped.errorCode());
             }
             QuicStreamException e = assertThrows(QuicStreamException.class, () -> s2.getInputStream().readAllBytes());
             assertEquals(QuicFraming.DEFAULT_ERROR_CODE, e.errorCode());
