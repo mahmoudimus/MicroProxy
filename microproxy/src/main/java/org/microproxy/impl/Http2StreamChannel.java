@@ -25,9 +25,7 @@ import org.microproxy.http.HttpHeaderNames;
 import org.microproxy.http.HttpHeaders;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
-import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpUtil;
-import org.microproxy.http.HttpVersion;
 import org.microproxy.http.LastHttpContent;
 
 /**
@@ -816,8 +814,7 @@ final class Http2StreamChannel extends Http2Endpoint.Stream implements ClientCha
     }
 
     @Override
-    public void reject(HttpResponseStatus status) {
-        FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1, status, status.reasonPhrase());
+    public void reject(FullHttpResponse response) {
         try {
             writeComplete(response, true);
         } catch (IOException ignored) {

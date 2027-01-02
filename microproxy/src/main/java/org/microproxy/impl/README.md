@@ -1491,12 +1491,26 @@ checks, and then `GroupRules.checkAvailable` refuses one with the direction outb
 - **Reload.** `ConfigReloader` takes the operator's file and the logins first, then the groups' own files, then the file of
   `--config`, each by a reload of its own. What is wrong with a later one keeps no earlier one out. If the operator's changes as the groups'
   are read, it begins again. In between, `GroupNames.narrowed` refuses what a group no longer has, without sealing it.
-- **Binding.** `InboundGroups` binds a client connection to a group, once: over TCP before the handshake, by the ClientHello that
+- **Binding.** `GroupConnections` binds a client connection to a group, once: over TCP before the handshake, by the ClientHello that
   `ClientConnection.bindToGroup` looks at; over QUIC after it, to what `Http3Listener.refuseNobodys` found before it chose a
   certificate (`Named`, which `QuicAdmissions` keeps for each handshake). QUIC has no tickets with groups: it would resume without that. `ClientConnection.onlyItsName` holds the rest of the handshake to that name: `HelloNames` the
   ClientHello after a HelloRetryRequest, which the JDK takes with any name or none; the `SNIMatcher` a session that is resumed, as the
   JDK compares its name only if there is one. `DeadlineInput.noHandshake` ends a
   connection whose client renegotiates.
+- **Logging in.** With the direction outbound (`groupsLogIn`), `ClientConnection.loggedIn` is the one place that says whose a request is. `handleRequest` calls it
+  before it reads any settings, and `LiveSettings.someones` ends a request that would be served by settings that are no group's. It takes the
+  login out of the head, and the first one that is accepted binds the connection, as the last step of `login`. One login at a time is looked at until then, so there is no
+  race to lose. Every request has a login of its own (`Exchange.groupLogin`), which is never the connection's: streams are those of several
+  users. The watch does not close a connection for a binding that is not its own yet: that would show that the password was right.
+- **One answer.** Whatever is wrong with a login, the client gets the same `407`, and the reason is only in the log line, which comes after the answer. Add no
+  case that answers otherwise. There is one: `503` without an answer about the very login that was accepted last on the connection. After
+  `GroupLogin.MOST_REFUSED` refusals, none of which is forgiven, a connection takes no more streams, and what was under way is given back unprocessed, right or wrong. Nobody's connection
+  has `tls_handshake_timeout` for its handshake and as long again to log in. Nothing but that limit and a client's share of the connections
+  bounds how often one address may guess.
+- **Places for logins.** A connection that is a group's asks out of that group's places. Strangers share `GroupAnswers.LOGINS`, half the processors, since looking at a
+  password may be work. `GroupTable` is asked directly: one SHA-256, also for a user who is not there.
+- **Another password.** `judge` asks about the login again if the settings are others than those the request began with. A reload has every open request judged, so one that
+  changes only a login needs no more; `GroupSettings` may be the same object then. The watch sees only another `GroupSettings`, which is why `Groups.byLogin` asks for one.
 - **Each request.** `ClientConnection.live()` is a view of the settings with the group's routes and servers (`LiveSettings.group`),
   or one that refuses (`refused`). It asks `Groups.current` each time. `ofItsGroup` compares the host before anything else sees the
   request. It is asked again as a server is chosen and as the request is sent.
@@ -1504,7 +1518,7 @@ checks, and then `GroupRules.checkAvailable` refuses one with the direction outb
   request is written, whether its connection was kept or made for it: an address may be another group's by then, though the server's
   name is the same. `mayGo` is the one decision before the write: it asks whose the address is once, nothing goes past it, and no answer is a refusal. So is it for
   `DestinationGuard`, whose reason is `NO_ANSWER` then: that is `503`, and no denial.
-- **Ending.** `InboundGroups.watch` asks for each group that has connections, one question after the other, and `look` ends what the group
+- **Ending.** `GroupConnections.watch` asks for each group that has connections, one question after the other, and `look` ends what the group
   has no more: connections, and requests in progress by the address that they are at, each address asked about once in each look. Only its own answers are signs of life (`Kept.answered`), not those to requests. What ends is cut first and logged then. A reload
   does not wait for the next question: `reloaded` fixes what it goes by, its own settings and the connections of that moment, before
   `reloading` is given up, and the cutting comes after.

@@ -72,7 +72,7 @@ class GroupAnswersTest {
     @Test
     void anAnswerIsForWhatWasAsked() {
         refused("a group and answered with another group", () -> of(saying(null, null, BLUE)).current(RED));
-        refused("a login and answered with another user", () -> of(saying(null, Groups.Login.of(RED, "ann"), HAS)).byLogin("tom", "pw"));
+        refused("a login and answered with another user", () -> of(saying(null, Groups.Login.of(RED, "ann"), HAS)).byLogin(null, "tom", "pw"));
     }
 
     @Test
@@ -80,8 +80,8 @@ class GroupAnswersTest {
         CredentialBinding bound = CredentialBinding.builder().source("10.0.0.0/8").build();
         Groups groups = Groups.of(List.of(HAS), Map.of(RED, BasicCredentials.builder().add("ann", "pw", bound).build()));
         assertEquals(RED, of(groups).byServerName("RED.test.").orElseThrow());
-        assertEquals(bound, of(groups).byLogin("ann", "pw").orElseThrow().binding());
-        assertEquals(Optional.empty(), of(groups).byLogin("ann", "other"));
+        assertEquals(bound, of(groups).byLogin(null, "ann", "pw").orElseThrow().binding());
+        assertEquals(Optional.empty(), of(groups).byLogin(null, "ann", "other"));
         // (What is no name is not asked for.)
         for (String no : new String[] {null, "", "10.0.0.1", "r\u00e9d.test"}) {
             assertEquals(Optional.empty(), of(saying(RED, null, HAS)).byServerName(no));
@@ -218,8 +218,11 @@ class GroupAnswersTest {
         GroupAnswers answers = new GroupAnswers(groups, Duration.ofMillis(800));
         together(GroupAnswers.NAMES + 10, () -> answers.byServerName("red.test"));
         assertEquals(GroupAnswers.NAMES, groups.open.get());
-        together(20, () -> answers.byLogin("ann", "pw"));
-        assertEquals(GroupAnswers.NAMES, groups.open.get());
+        // (Strangers' logins have places of their own, and those of a group's connections the group's.)
+        together(GroupAnswers.LOGINS + 10, () -> answers.byLogin(null, "ann", "pw"));
+        assertEquals(GroupAnswers.NAMES + GroupAnswers.LOGINS, groups.open.get());
+        together(GroupAnswers.OF_ONE + 10, () -> answers.byLogin(new Group("blue"), "ann", "pw"));
+        assertEquals(GroupAnswers.NAMES + GroupAnswers.LOGINS + GroupAnswers.OF_ONE, groups.open.get());
         AtomicInteger next = new AtomicInteger();
         together(GroupAnswers.ALL + 100, () -> answers.current(new Group("g" + next.getAndIncrement())));
         assertEquals(GroupAnswers.ALL, groups.open.get());

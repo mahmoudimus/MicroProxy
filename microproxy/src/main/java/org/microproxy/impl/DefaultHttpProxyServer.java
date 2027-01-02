@@ -339,8 +339,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private volatile boolean drainImmediate;
     /** The admin listener, while it runs; null without one. */
     private volatile AdminServer admin;
-    /** Whose the client connections are, by server name; null where no connection is a group's. */
-    final InboundGroups inboundGroups;
+    /** Whose the client connections are, by server name or by login; null where no connection is a group's. */
+    final GroupConnections groupConnections;
+    /** Whether the clients of groups log in, and say by that whose they are. */
+    final boolean groupsLogIn;
     /** The read-only stats listener, while it runs; null without one. */
     private volatile AdminServer statsListener;
     /** The relay's or agent's reverse tunnels; null when the proxy is neither. */
@@ -464,7 +466,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         // the agent (the tunnel's server is no host of its own to name).
         this.reverseProxy = b.relay != null ? RELAY_ORIGIN
                 : b.reverseRoutes != null || b.servesInboundGroups() ? ROUTES_ORIGIN : b.reverseProxy;
-        this.inboundGroups = b.servesInboundGroups() ? new InboundGroups(this::live) : null;
+        this.groupConnections = b.groups != null ? new GroupConnections(this::live) : null;
+        this.groupsLogIn = b.groups != null && !b.servesInboundGroups();
         this.live = new LiveSettings(b, new MirrorTargets(), jwtOf(b, null));
         measureKeys(live);
         RouteTable routes = live.routes;
@@ -1823,7 +1826,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         }
 
         /** Adds the address of a group's server that it is at, if it is at one, to {@code open}, with what ends it there. */
-        default void open(java.util.Map<InboundGroups.Place, List<Runnable>> open) {}
+        default void open(java.util.Map<GroupConnections.Place, List<Runnable>> open) {}
     }
 
     /**
@@ -1909,14 +1912,14 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             done = reloadAlone(change, refuseWeaker);
             now = live;
             // (What is open now goes by these settings, also if the next reload takes them back before that is done.)
-            if (inboundGroups != null) {
+            if (groupConnections != null) {
                 open = heldOf(true);
-                follow = inboundGroups.reloaded(now);
+                follow = groupConnections.reloaded(now);
             }
         } finally {
             reloading.unlock();
         }
-        return inboundGroups == null ? done : groupsFollow(done, now, open, follow);
+        return groupConnections == null ? done : groupsFollow(done, now, open, follow);
     }
 
     /**
@@ -2192,10 +2195,10 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
 
     /** As {@link #keeps(ServerConnection)}, of a connection of {@code group}'s, which goes by what that has now. */
     private boolean keeps(ServerConnection conn, org.microproxy.Group group) {
-        LiveSettings now = inboundGroups.now(group);
+        LiveSettings now = groupConnections.now(group);
         if (now == null) return false;
         // (Though its own settings are the same, its address may be another group's by now.)
-        boolean kept = now.routes.balancers().stream().anyMatch(b -> b.has(conn.hostAndPort))
+        boolean kept = now.routes != null && now.routes.balancers().stream().anyMatch(b -> b.has(conn.hostAndPort))
                 && decisions.by(now).call(() -> destinations.notGroups(conn.hostAndPort, conn.remoteAddress)) == null;
         if (kept) conn.judgedBy = now;
         return kept;
@@ -2789,7 +2792,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         try {
             close(graceful);
         } finally {
-            if (inboundGroups != null) inboundGroups.stop();
+            if (groupConnections != null) groupConnections.stop();
             stopEnded.countDown();
             if (stopInterrupted) Thread.currentThread().interrupt();
         }

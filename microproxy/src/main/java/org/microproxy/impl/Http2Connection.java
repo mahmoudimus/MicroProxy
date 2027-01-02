@@ -2081,6 +2081,11 @@ final class Http2Connection extends Http2Endpoint {
         });
     }
 
+    /** No stream is taken after those there are: GOAWAY now. The connection closes a while after they are done. */
+    void takesNoMore(String why) {
+        goAway(ErrorCode.NO_ERROR, why);
+    }
+
     boolean isIdle() {
         return activeStreams == 0;
     }

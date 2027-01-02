@@ -7,7 +7,9 @@ import org.microproxy.http.HttpContent;
 import org.microproxy.http.HttpHeaders;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
+import org.microproxy.http.FullHttpResponse;
 import org.microproxy.http.HttpResponseStatus;
+import org.microproxy.http.HttpVersion;
 
 /**
  * The client side of an exchange: how the request's body arrives and how the response goes back,
@@ -285,7 +287,12 @@ interface ClientChannel {
      * Answers a request that cannot be served with a plain {@code status} error, then closes as
      * {@link #closeAfterResponse} does.
      */
-    void reject(HttpResponseStatus status);
+    default void reject(HttpResponseStatus status) {
+        reject(ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1, status, status.reasonPhrase()));
+    }
+
+    /** As {@link #reject(HttpResponseStatus)}, with this response. */
+    void reject(FullHttpResponse response);
 
     /**
      * Ends the client connection (for a stream of a multiplexed connection, the stream): after a

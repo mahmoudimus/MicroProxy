@@ -60,7 +60,7 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
     /** How a connection is accepted: with the options' window or the small one, after a Retry or at once. */
     interface Configs {
         /** @param named takes the group that the handshake finds; null for one that may find none */
-        ServerConfig of(long window, boolean retry, AtomicReference<InboundGroups.Named> named);
+        ServerConfig of(long window, boolean retry, AtomicReference<GroupConnections.Named> named);
     }
 
     /**
@@ -68,7 +68,7 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
      *
      * @param named whose the server name is that it asked for; null without groups
      */
-    record Handshake(InetAddress address, DownstreamConnectionLimits.Permit permit, AtomicReference<InboundGroups.Named> named) {}
+    record Handshake(InetAddress address, DownstreamConnectionLimits.Permit permit, AtomicReference<GroupConnections.Named> named) {}
 
     private final DefaultHttpProxyServer server;
     private final long window;
@@ -163,7 +163,7 @@ final class QuicAdmissions implements QuicServer.DatagramFilter, QuicConnection.
             }
         }
         // (What one handshake found is no other's: with groups each has a configuration of its own.)
-        AtomicReference<InboundGroups.Named> named = server.inboundGroups == null ? null : new AtomicReference<>();
+        AtomicReference<GroupConnections.Named> named = server.groupConnections == null || server.groupsLogIn ? null : new AtomicReference<>();
         boolean large = window <= SMALL_WINDOW || permit != null && permit.takeSpare(window - SMALL_WINDOW);
         lock.lock();
         try {

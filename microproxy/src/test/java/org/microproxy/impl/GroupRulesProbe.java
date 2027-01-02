@@ -26,13 +26,13 @@ public final class GroupRulesProbe {
 
     /** How often groups are asked for, and how long they may give no answer. */
     public static void watch(java.time.Duration every, java.time.Duration silence) {
-        InboundGroups.everyNanos = every.toNanos();
-        InboundGroups.silenceNanos = silence.toNanos();
+        GroupConnections.everyNanos = every.toNanos();
+        GroupConnections.silenceNanos = silence.toNanos();
     }
 
     /** How many client connections are {@code group}'s now. */
     public static int connections(HttpProxyServer server, org.microproxy.Group group) {
-        return ((DefaultHttpProxyServer) server).inboundGroups.connections(group);
+        return ((DefaultHttpProxyServer) server).groupConnections.connections(group);
     }
 
     /** How many client connections there are now, whosever they are. */

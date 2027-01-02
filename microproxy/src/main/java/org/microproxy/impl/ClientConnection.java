@@ -1148,6 +1148,9 @@ final class ClientConnection implements Runnable {
             this.clientKeepAlive = clientKeepAlive;
         }
 
+        /** Who sent it, where the clients of groups log in; null elsewhere. */
+        GroupLogin groupLogin;
+
         /** Whether it has been judged by who its client is: before that there is nothing to judge again. */
         boolean loginJudged() {
             return loggedInAs != null || loginWith != null || admittedTo != null;
@@ -1481,8 +1484,8 @@ final class ClientConnection implements Runnable {
     private final ClientFlowContext flowContext;
     /** Starts every log line about this connection: {@code [conn <id>] }, with the group once it is one's ({@link #bind}). */
     private String logPrefix = "[conn " + id + "] ";
-    /** Whose this connection is, with {@link DefaultHttpProxyServer#inboundGroups}: set once, before the client is told anything. */
-    private volatile InboundGroups.Binding group;
+    /** Whose this connection is, with {@link DefaultHttpProxyServer#groupConnections}: set once, before the client is told anything but to log in. */
+    private volatile GroupConnections.Binding group;
     final Map<String, ServerConnection> serverConnections = new ConcurrentHashMap<>();
     /**
      * The server connections of an HTTP/2 session's streams, which run concurrently and so never
@@ -2015,7 +2018,9 @@ final class ClientConnection implements Runnable {
          * downstream_cx_overload_disable_keepalive}. No {@code drain_timeout} follows: what the
          * connection has in progress finishes, as Envoy lets it.
          */
-        OVERLOAD("overload");
+        OVERLOAD("overload"),
+        /** So many logins were refused on it ({@link GroupLogin#MOST_REFUSED}): {@code downstream_cx_drain_close}. */
+        REFUSED_LOGINS("refused_logins");
 
         /** The response code details of what {@code drain_timeout} cut off after this retired the connection. */
         final String details;
@@ -2046,6 +2051,7 @@ final class ClientConnection implements Runnable {
                 case MAX_REQUESTS -> http.cxMaxRequestsReached;
                 case MAX_DURATION -> http.cxMaxDurationReached;
                 case OVERLOAD -> http.cxOverloadDisableKeepalive;
+                case REFUSED_LOGINS -> http.cxDrainClose;
             }).inc();
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, logPrefix + "retiring the connection: " + reason);
         }
@@ -2055,7 +2061,7 @@ final class ClientConnection implements Runnable {
             cancelIfClosed();
         }
         if (reason != Retirement.MAX_DURATION && http2 != null) {
-            // Http2Connection.onHeaders wrote GOAWAY already, and the connection closes a grace period
+            // Http2Connection wrote GOAWAY already (as its last stream came, or takesNoMore), and the connection closes a grace period
             // after its last stream ends: a stream the client sent meanwhile is refused, not met by a
             // connection the graceful stop closed the moment its streams were done. (The graceful
             // stop decides that on a thread of its own, after the stream that reached the limit may
@@ -2216,8 +2222,10 @@ final class ClientConnection implements Runnable {
 
     /** The last: the client's server connections. */
     private Throwable finishClose(Throwable failed) {
-        InboundGroups.Binding its = group;
+        GroupConnections.Binding its = group;
         if (its != null) its.release();
+        Tls.TimeLimit time = toLogIn;
+        if (time != null) time.keep();
         return ServerConnection.step(failed, this::releaseServerConnections);
     }
 
@@ -2415,12 +2423,13 @@ final class ClientConnection implements Runnable {
             // (A reload may have come since: what waits for the first bytes has the idle timeout of now.)
             http1.readTimeout(server.clientIdleTimeoutMillis());
             if (server.sslContextSource != null) {
-                SSLSocket tls = server.inboundGroups != null ? handshakeOfAGroup()
+                SSLSocket tls = server.groupConnections != null ? handshakeOfAGroup()
                         : handshakeWithClient(server.sslContextSource.getSslContext(), server.authenticateSslClients, s -> {
                             server.sslContextSource.configure(s, false);
                             if (server.http2) offerHttp2(s);
                         }, null, flowContext);
                 if (tls == null) return;
+                if (server.groupsLogIn) timeToLogIn();
                 flowContext.clientCertificate(flowContext.getClientCertificate());
                 preCxDone();
                 if (server.http2 && "h2".equals(tls.getApplicationProtocol())) {
@@ -2502,27 +2511,30 @@ final class ClientConnection implements Runnable {
 
     /** The settings that what is this connection's goes by now: its group's, if it is one's. */
     private LiveSettings live() {
-        InboundGroups.Binding its = group;
+        GroupConnections.Binding its = group;
         return its == null ? server.live() : its.live();
     }
 
     /** As {@link #live()}, where {@code now} are those of the proxy. */
     private LiveSettings live(LiveSettings now) {
-        InboundGroups.Binding its = group;
+        GroupConnections.Binding its = group;
         return its == null ? now : its.live(now);
     }
 
-    /** Binds the connection to a group and runs its handshake, all from the first byte on in one handshake's time; null if it is nobody's. */
+    /**
+     * Binds the connection to a group, if its server name says to which, and runs its handshake, all from the first byte on in one
+     * handshake's time; null if it is nobody's.
+     */
     private SSLSocket handshakeOfAGroup() throws IOException {
         try (Tls.TimeLimit whole = new Tls.TimeLimit(http1.socket(), ByteReader.nanos(server.tlsHandshakeTimeout))) {
-            if (!bindToGroup()) return null;
+            if (!server.groupsLogIn && !bindToGroup()) return null;
             HelloNames[] names = new HelloNames[1];
             SSLSocket tls = handshakeWithClient(server.sslContextSource.getSslContext(), server.authenticateSslClients, s -> {
                 server.sslContextSource.configure(s, false);
                 if (server.http2) offerHttp2(s);
-                names[0] = onlyItsName(s);
+                if (!server.groupsLogIn) names[0] = onlyItsName(s);
             }, null, flowContext);
-            names[0].over();
+            if (names[0] != null) names[0].over();
             return whole.keep() ? tls : null;
         }
     }
@@ -2537,7 +2549,7 @@ final class ClientConnection implements Runnable {
             if (start.kind() != StartKind.CLOSED) LOG.log(Level.DEBUG, logPrefix + "no TLS where groups are served: " + start.note());
             return false;
         }
-        if (bind(server.inboundGroups.named(start.hello().sni()), start.hello().sni())) return true;
+        if (bind(server.groupConnections.named(start.hello().sni()), start.hello().sni())) return true;
         try {
             http1.writeRaw(UNRECOGNIZED_NAME_ALERT);
         } catch (IOException ignored) {
@@ -2547,15 +2559,19 @@ final class ClientConnection implements Runnable {
     }
 
     /** Binds the connection to the group that its handshake found by {@code serverName}; false, which is logged, if it is refused. */
-    private boolean bind(InboundGroups.Named named, String serverName) {
-        InboundGroups.Binding its = server.inboundGroups.bind(this, named, (group, why) -> deniedGroup(why.code(), serverName, group));
+    private boolean bind(GroupConnections.Named named, String serverName) {
+        GroupConnections.Binding its = server.groupConnections.bind(this, named, (group, why) -> deniedGroup(why.code(), serverName, group));
         if (its == null) return false;
+        bound(its);
+        return true;
+    }
+
+    private void bound(GroupConnections.Binding its) {
         groupHolds = ConcurrentHashMap.newKeySet();
         group = its;
         logPrefix = "[conn " + id + " group " + its.group() + "] ";
         http1.logPrefix(logPrefix);
         if (closed) its.release(); // (closed meanwhile, and released before it was bound)
-        return true;
     }
 
     /**
@@ -2564,7 +2580,7 @@ final class ClientConnection implements Runnable {
      */
     private HelloNames onlyItsName(SSLSocket socket) {
         HelloNames names = new HelloNames(Tls.records(socket), socket, name -> {
-            if (InboundGroups.same(group, name)) return true;
+            if (GroupConnections.same(group, name)) return true;
             deniedGroup("another_server_name", name, group.group());
             try {
                 http1.writeRaw(UNRECOGNIZED_NAME_ALERT);
@@ -2581,7 +2597,7 @@ final class ClientConnection implements Runnable {
         params.setSNIMatchers(List.of(new javax.net.ssl.SNIMatcher(javax.net.ssl.StandardConstants.SNI_HOST_NAME) {
             @Override
             public boolean matches(SNIServerName name) {
-                return InboundGroups.same(group, new String(name.getEncoded(), java.nio.charset.StandardCharsets.ISO_8859_1));
+                return GroupConnections.same(group, new String(name.getEncoded(), java.nio.charset.StandardCharsets.ISO_8859_1));
             }
         }));
         socket.setSSLParameters(params);
@@ -2608,7 +2624,9 @@ final class ClientConnection implements Runnable {
     }
 
     /** Ends the connection and all that is open for it: it is its group's no more. Another thread's. */
-    void endOfGroup() {
+    void endOfGroup(GroupConnections.Binding its) {
+        // (Nobody has logged in by that yet, and a client is not to see that the login would have been right: login sees to it.)
+        if (server.groupsLogIn && group != its) return;
         try {
             judgeAgain(server.live());
         } finally {
@@ -2617,7 +2635,7 @@ final class ClientConnection implements Runnable {
     }
 
     /** Adds where the requests in progress are to {@code open}, each with what ends it there. Another thread's. */
-    void open(java.util.Map<InboundGroups.Place, java.util.List<Runnable>> open) {
+    void open(java.util.Map<GroupConnections.Place, java.util.List<Runnable>> open) {
         java.util.Set<DefaultHttpProxyServer.Held> its = groupHolds;
         if (its != null) its.forEach(h -> h.open(open));
     }
@@ -2635,19 +2653,170 @@ final class ClientConnection implements Runnable {
         }
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Groups whose clients log in
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Held by the one login that is looked at while the connection is nobody's: so it becomes one group's, once, and its streams do not
+     * all ask at the same time.
+     */
+    private final java.util.concurrent.Semaphore stranger = new java.util.concurrent.Semaphore(1);
+    /** How many logins were refused on the connection, whatever the reason. Nothing takes one back. */
+    private final java.util.concurrent.atomic.AtomicInteger refusedLogins = new java.util.concurrent.atomic.AtomicInteger();
+    /** The time a client has to log in, which is over once the connection is a group's; null where nobody does. */
+    private volatile Tls.TimeLimit toLogIn;
+    /** Which login was accepted last ({@link GroupLogin.Said#digest}). */
+    private volatile byte[] lastLogin;
+
+    /** Gives the client, whose handshake is done, as long again to log in. */
+    private void timeToLogIn() {
+        toLogIn = new Tls.TimeLimit(() -> Thread.ofVirtual().name("microproxy-group-end").start(this::close), ByteReader.nanos(server.tlsHandshakeTimeout));
+        if (closed) toLogIn.keep();
+    }
+
+    /**
+     * Whose {@code request} is, by the login that it carries: the one place where that is decided, before anything else sees it. The
+     * first login that is accepted makes the connection its group's, for good; from then on each has to be of that group. Whatever is
+     * wrong, the client gets the same answer, and after so many the connection ends: the log alone says what it was.
+     *
+     * @return the login; null if the request was answered, and is not served
+     */
+    private GroupLogin loggedIn(ClientChannel channel, HttpRequest request) throws IOException {
+        ClientFlowContext flow = channel.flowContext();
+        flow.unauthenticated();
+        boolean missing = !request.headers().contains(HttpHeaderNames.PROXY_AUTHORIZATION);
+        GroupLogin.Said said = GroupLogin.taken(request);
+        boolean alone = group == null;
+        if (alone) stranger.acquireUninterruptibly();
+        String why;
+        int refused;
+        try {
+            LoginAnswer answer = closed || refusedLogins.get() >= GroupLogin.MOST_REFUSED ? null
+                    : said == null ? new LoginAnswer(null, missing ? "missing" : "rejected") : login(said, flow);
+            // (Nor is one served that was asked about as another used up what there was: it is not to be told from a wrong one.)
+            if (closed || refusedLogins.get() >= GroupLogin.MOST_REFUSED) {
+                channel.leaveUnprocessed();
+                return null;
+            }
+            if (answer.login() != null) {
+                loggedInAs(channel, answer.login().user());
+                lastLogin = said.digest();
+                return answer.login();
+            }
+            why = answer.why();
+            byte[] last = lastLogin;
+            if (why.equals("no_answer") && last != null && java.security.MessageDigest.isEqual(last, said.digest())) {
+                // (Its client has logged in so, and is not to forget its password.)
+                refuseRequest(channel, request, HttpResponseStatus.SERVICE_UNAVAILABLE);
+                return null;
+            }
+            refused = refusedLogins.incrementAndGet();
+        } finally {
+            if (alone) stranger.release();
+        }
+        if (refused > GroupLogin.MOST_REFUSED) {
+            channel.leaveUnprocessed();
+            return null;
+        }
+        FullHttpResponse response = ProxyUtils.createFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.PROXY_AUTHENTICATION_REQUIRED,
+                HttpResponseStatus.PROXY_AUTHENTICATION_REQUIRED.reasonPhrase());
+        response.headers().set(HttpHeaderNames.PROXY_AUTHENTICATE, GroupLogin.CHALLENGE);
+        flow.addResponseFlag(ResponseFlag.UNAUTHORIZED_EXTERNAL_SERVICE);
+        flow.setResponseCodeDetails("auth_rejected");
+        channel.reject(response);
+        if (refused == GroupLogin.MOST_REFUSED) {
+            Http2Connection h2 = http2;
+            if (h2 != null) h2.takesNoMore(Retirement.REFUSED_LOGINS.details);
+            retire(Retirement.REFUSED_LOGINS);
+        }
+        server.stats.auth.failed(why);
+        HostAndPort target = targetOf(request);
+        server.decisions.enter(flow, server.live()).run(() -> server.decisions.denied(DecisionLog.Kind.AUTH, why,
+                target == null ? null : DestinationGuard.printable(target.host()), null, "port", target == null ? null : Integer.toString(target.port())));
+        // (Last: the flow is the connection's user's again then.)
+        recordRejected(flow, kind(channel), request, response.status());
+        return null;
+    }
+
+    /** @param why there is none: for the log */
+    private record LoginAnswer(GroupLogin login, String why) {}
+
+    /**
+     * Asks whose login {@code said} is, and binds the connection to that group if it is nobody's. That comes last: a connection whose
+     * client is refused stays nobody's, with the time that one has.
+     */
+    private LoginAnswer login(GroupLogin.Said said, ClientFlowContext flow) throws IOException {
+        GroupConnections.Binding its = group;
+        LiveSettings all = server.live();
+        org.microproxy.Groups.Login login;
+        try {
+            login = all.groups.byLogin(its == null ? null : its.group(), said.user(), said.password()).orElse(null);
+        } catch (RuntimeException e) {
+            server.groupConnections.failed(its == null ? null : its.group(), e);
+            return new LoginAnswer(null, "no_answer");
+        }
+        if (login == null) return new LoginAnswer(null, "rejected");
+        if (!login.binding().permitsSource(flow.getClientAddress())) return new LoginAnswer(null, "credential_source");
+        if (its != null && !its.group().equals(login.group())) return new LoginAnswer(null, "another_login");
+        GroupConnections.Binding made = null;
+        if (its == null) {
+            GroupConnections.Refusal[] refusal = new GroupConnections.Refusal[1];
+            made = server.groupConnections.bind(this, server.groupConnections.loggedIn(login.group(), all.groups), (g, why) -> refusal[0] = why);
+            if (made == null) return new LoginAnswer(null, refusal[0].code());
+        }
+        LiveSettings live = made != null ? made.first() : its.live();
+        if (live.refused == GroupConnections.Refusal.NO_ANSWER) return new LoginAnswer(null, "no_answer");
+        if (live.refused != null) throw noGroups();
+        GroupLogin accepted = new GroupLogin(live, said.user(), said.password());
+        boolean bound = false;
+        try {
+            // (By the groups that it goes by from now on, if they are others: a reload has come since.)
+            if (live.groups != all.groups && !accepted.holds(live, flow.getClientAddress())) return new LoginAnswer(null, "rejected");
+            if (made != null) {
+                if (!toLogIn.keep()) throw new java.net.SocketException("the time to log in is up");
+                bound(made);
+                bound = true;
+            }
+        } catch (GroupAnswers.NoAnswer e) {
+            return new LoginAnswer(null, "no_answer");
+        } finally {
+            if (made != null && !bound) made.release();
+        }
+        // (Ended before it was this connection's, which endOfGroup left open then.)
+        if (made != null && made.ended()) throw noGroups();
+        return new LoginAnswer(accepted, null);
+    }
+
+    /** {@code user} has logged in with the request on {@code channel}: a stream's own, or the connection's until the next request. */
+    private void loggedInAs(ClientChannel channel, String user) {
+        if (!channel.multiplexed()) {
+            // (Another user's connections to servers are not for this one.)
+            if (acceptedUser != null && !acceptedUser.equals(user)) releaseServerConnections();
+            acceptedUser = user;
+        }
+        ClientFlowContext flow = channel.flowContext();
+        flow.authenticated();
+        flow.exchangeUser(user);
+        flow.principal(user);
+    }
+
+    /** Ends the connection, whose group is gone: there is nobody to answer for. */
+    private IOException noGroups() {
+        close();
+        return new java.net.SocketException("the connection is no group's");
+    }
+
     /** Whether {@code request} may be served by {@code live}, the settings of this connection's group; it is refused if not. */
     private boolean ofItsGroup(LiveSettings live, ClientChannel channel, HttpRequest request) throws IOException {
-        InboundGroups.Binding its = group;
+        GroupConnections.Binding its = group;
         if (its == null || live.refused != null) {
             // (The group is gone, and with it the connection: there is nobody to answer for.)
-            if (live.refused != InboundGroups.Refusal.NO_ANSWER) {
-                close();
-                throw new java.net.SocketException("the connection is no group's");
-            }
+            if (live.refused != GroupConnections.Refusal.NO_ANSWER) throw noGroups();
             refuseRequest(channel, request, HttpResponseStatus.SERVICE_UNAVAILABLE);
             return false;
         }
-        int refusal = InboundGroups.refusal(its, request);
+        int refusal = GroupConnections.refusal(its, request);
         if (refusal == 0) return true;
         server.hosts.mismatch(HostConsistency.Where.GROUP, String.valueOf(request.headers().get(HttpHeaderNames.HOST)), its.serverName(), "" + refusal);
         refuseRequest(channel, request, HttpResponseStatus.valueOf(refusal));
@@ -3185,13 +3354,25 @@ final class ClientConnection implements Runnable {
      */
     private boolean handleRequest(ClientChannel channel, HttpRequest request) throws IOException {
         ClientFlowContext flow = channel.flowContext();
-        LiveSettings live = live();
-        deriveClientAddress(live, flow, request);
+        GroupLogin login = null;
+        if (server.groupsLogIn) {
+            // (Before the settings are looked at: they are the group's, which this request may be the first to say.)
+            deriveClientAddress(server.live(), flow, request);
+            login = loggedIn(channel, request);
+            if (login == null) {
+                requestEnded(flow);
+                if (channel instanceof Http1ClientChannel h1) h1.headDone();
+                return false;
+            }
+        }
+        GroupLogin its = login;
+        LiveSettings live = its != null ? its.live() : live();
+        if (its == null) deriveClientAddress(live, flow, request);
         // The request this thread serves, for the log of policy decisions and the credential's binding.
         InetSocketAddress client = flow.getClientAddress();
         try (HeldBytes.Share held = server.bodiesOf(client == null ? null : client.getAddress(), bodyFloor)) {
             Within counted = HeldBytes.serving(held);
-            ScopedState.Body<Boolean, IOException> serve = () -> serveRequest(live, channel, request);
+            ScopedState.Body<Boolean, IOException> serve = () -> serveRequest(live, channel, request, its);
             return server.decisions.enter(flow, live).call(() -> counted.call(serve));
         } finally {
             // (Whatever ended it, even unexpectedly while it was no one's: the connection is its user's again.)
@@ -3221,9 +3402,10 @@ final class ClientConnection implements Runnable {
     }
 
     /** Handles one request, as {@link #handleRequest} says, with the decision log and the client address in place. */
-    private boolean serveRequest(LiveSettings live, ClientChannel channel, HttpRequest request) throws IOException {
+    private boolean serveRequest(LiveSettings live, ClientChannel channel, HttpRequest request, GroupLogin login) throws IOException {
         // Before all else: what is not for the connection's own name is nobody's.
-        if (server.inboundGroups != null && !ofItsGroup(live, channel, request)) return false;
+        if (server.groupConnections != null && login == null && !ofItsGroup(live, channel, request)) return false;
+        live.someones();
         // Before anything is added to the request: the client's Connection field is about its own fields.
         applyConnectionTokens(live, request);
         // First, for whatever judges or records it (trackers, filters, scripts, the access log): the
@@ -3249,7 +3431,7 @@ final class ClientConnection implements Runnable {
         } else {
             // (Whom a filter names is the user of this request, not of the connection's next, which may be another
             // client's behind the same hop, nor of its other streams.)
-            channel.flowContext().exchangeUser(clientDetails.getUserName());
+            channel.flowContext().exchangeUser(login != null ? login.user() : clientDetails.getUserName());
         }
         // Header names first, for every protocol: what the trackers, authentication and filters see
         // has no dropped field, and a refused request reaches none of them. (A made-up CONNECT has
@@ -3302,6 +3484,10 @@ final class ClientConnection implements Runnable {
         if (snapshot != null) body = new CountedBody(body, channel.flowContext());
         // Its trailers too, once read, before they go on (outermost, for HeaderNameRules.refused).
         java.util.function.Predicate<String> not = tokens == null ? unwanted : unwanted == null ? live.jwt::writes : unwanted.or(live.jwt::writes);
+        if (login != null) {
+            java.util.function.Predicate<String> logsIn = name -> TunnelIdentity.sameField(name, HttpHeaderNames.PROXY_AUTHORIZATION.toString());
+            not = not == null ? logsIn : not.or(logsIn);
+        }
         body = HeaderNameRules.checkTrailers(underscores, not, body, channel.flowContext(), server.stats.http);
         // (From here on, what is changed in the head is taken out of the trailers: trailersToServer. What was taken out
         // before is judged by its own rules: above, by TunnelIdentity.arrived, and the path before a rewrite here.)
@@ -3336,6 +3522,7 @@ final class ClientConnection implements Runnable {
         ex.trace = trace;
         ex.logRequest = snapshot;
         ex.tokens = tokens;
+        ex.groupLogin = login;
         hold(ex);
         ex.kind = kind(channel);
         ex.implicit = implicitConnect;
@@ -3559,7 +3746,8 @@ final class ClientConnection implements Runnable {
         org.microproxy.VerifiedIdentity identity = ex.flow.verifiedIdentity().orElse(null);
         // (Whom a token names is somebody else than a user of the same name.)
         if (user == null && identity != null) user = identity.id().map(id -> new TokensUser(id)).orElse(null);
-        if (server.relay == null && !letIn(ex, live.proxyAuthenticator != null || identity != null, user)) {
+        if (login != null) user = new GroupLogin.User(live.group.group(), login.user());
+        if (server.relay == null && !letIn(ex, live.proxyAuthenticator != null || identity != null || login != null, user)) {
             requestStarted(ex);
             try {
                 return placeLost(ex);
@@ -4297,7 +4485,7 @@ final class ClientConnection implements Runnable {
         LiveSettings live = server.live();
         // (Inside a session, the session's client address stays: no request derives one there.)
         if (derivesClientAddress(live)) flowContext.derivedClientAddress(null);
-        if (live.proxyAuthenticator != null && mitmHostAndPort == null && mustAuthenticateAnyway(live, false)) {
+        if (server.groupsLogIn || live.proxyAuthenticator != null && mitmHostAndPort == null && mustAuthenticateAnyway(live, false)) {
             flowContext.unauthenticated();
         }
         try {
@@ -4314,7 +4502,7 @@ final class ClientConnection implements Runnable {
      * proxy authenticator would authenticate it, not the user another stream set on the connection.
      */
     void refusingStream(ClientFlowContext flow) {
-        if (server.live().proxyAuthenticator != null && mitmHostAndPort == null) flow.unauthenticated();
+        if (server.groupsLogIn || server.live().proxyAuthenticator != null && mitmHostAndPort == null) flow.unauthenticated();
     }
 
     /**
@@ -4323,7 +4511,7 @@ final class ClientConnection implements Runnable {
      * intercepted session is the session's opening CONNECT's user's, as the connection is.)
      */
     ClientFlowContext streamOpened(ClientFlowContext flow) {
-        if (server.live().proxyAuthenticator != null && mitmHostAndPort == null) flow.ownStream();
+        if (server.groupsLogIn || server.live().proxyAuthenticator != null && mitmHostAndPort == null) flow.ownStream();
         return flow;
     }
 
@@ -4356,6 +4544,7 @@ final class ClientConnection implements Runnable {
             if (status == 413) server.stats.http.rqTooLarge.inc();
         }
         if (server.trackers.isEmpty() && server.tracer == FlowTracer.NOOP) return;
+        if (server.groupsLogIn && flow.isUnauthenticated()) return; // (nobody's: no hook is told of it)
         flow.responseSource(ResponseSource.PROXY);
         // (As every record, the exchange's identity as it is now: see recordExchangeFlow.)
         FlowRecord record = FlowRecord.builder(flow.snapshot(), kind)
@@ -5242,20 +5431,20 @@ final class ClientConnection implements Runnable {
      * connection is no more used. Nothing goes either that is being ended, which interrupts it.
      */
     private void mayGo(LiveSettings now, Exchange ex, ServerConnection conn) throws ServerConnection.NotSent {
-        InboundGroups.Refusal refused = now.refused;
+        GroupConnections.Refusal refused = now.refused;
         boolean moved = false;
         if (refused == null && conn.chainedProxy == null) {
             org.microproxy.DestinationPolicy.Reason reason = notGroups(now, conn.hostAndPort, conn.remoteAddress);
-            if (reason == org.microproxy.DestinationPolicy.Reason.NO_ANSWER) refused = InboundGroups.Refusal.NO_ANSWER;
+            if (reason == org.microproxy.DestinationPolicy.Reason.NO_ANSWER) refused = GroupConnections.Refusal.NO_ANSWER;
             else moved = reason != null;
         }
         // (Whose the address is has been asked: once, and no answer has been none.)
-        boolean ended = Thread.currentThread().isInterrupted() || refused != InboundGroups.Refusal.NO_ANSWER && !moved && disallowed(now, ex, false);
+        boolean ended = Thread.currentThread().isInterrupted() || refused != GroupConnections.Refusal.NO_ANSWER && !moved && disallowed(now, ex, false);
         if (refused == null && !moved && !ended) return;
         if (conn instanceof Http2UpstreamStream stream) stream.retireConnection();
         conn.close();
         if (now.refused == null && refused != null) LOG.log(Level.WARNING, ex.log + "no answer about whose the address of " + conn + " is: refused");
-        throw new ServerConnection.NotSent(ended ? InboundGroups.Refusal.SEALED : refused, moved
+        throw new ServerConnection.NotSent(ended ? GroupConnections.Refusal.SEALED : refused, moved
                 ? "the address of " + conn.hostAndPort + " is the group's no more" : "the group does not allow it any more, or there was no answer");
     }
 
@@ -6146,7 +6335,7 @@ final class ClientConnection implements Runnable {
                 if (!e.left) conn.closedByServer = true;
                 conn.close();
                 ex.undoHopChanges();
-                if (e.refused == InboundGroups.Refusal.NO_ANSWER) {
+                if (e.refused == GroupConnections.Refusal.NO_ANSWER) {
                     return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                 }
                 // (Each attempt may find an address that has moved: not without end, if whose it is changes all the time.)
@@ -9375,7 +9564,7 @@ final class ClientConnection implements Runnable {
                     return ClientStart.other("the client closed within its ClientHello");
                 }
                 byte[] data = in.peekBuffered();
-                if (server.inboundGroups != null && HelloNames.records(data) > HelloNames.MAX_RECORDS) {
+                if (server.groupConnections != null && HelloNames.records(data) > HelloNames.MAX_RECORDS) {
                     return ClientStart.other("a ClientHello in too many records");
                 }
                 try {
@@ -10879,7 +11068,7 @@ final class ClientConnection implements Runnable {
      * Serves a QUIC connection to the HTTP/3 listener, on the calling thread, until it ends: each
      * of its request streams runs its exchange ({@link #handleStream}) on a thread of its own.
      */
-    void serveHttp3(io.github.mahmoudimus.quic.QuicConnection quic, InboundGroups.Named named) {
+    void serveHttp3(io.github.mahmoudimus.quic.QuicConnection quic, GroupConnections.Named named) {
         serveHttp3(quic, true, named);
     }
 
@@ -10887,18 +11076,19 @@ final class ClientConnection implements Runnable {
     static volatile Runnable http3Begins;
 
     /**
-     * Serves HTTP/3 to a QUIC connection, as {@link #serveHttp3(io.github.mahmoudimus.quic.QuicConnection, InboundGroups.Named)}
+     * Serves HTTP/3 to a QUIC connection, as {@link #serveHttp3(io.github.mahmoudimus.quic.QuicConnection, GroupConnections.Named)}
      * does; {@code connected} is false when trackers were told of the client before (a transparent
      * QUIC flow, decided on before its handshake).
      */
-    private void serveHttp3(io.github.mahmoudimus.quic.QuicConnection quic, boolean connected, InboundGroups.Named named) {
+    private void serveHttp3(io.github.mahmoudimus.quic.QuicConnection quic, boolean connected, GroupConnections.Named named) {
         // (A transparent QUIC flow's was recorded when it was decided on.)
         if (flowContext.localAddress() == null) flowContext.localAddress(quic.localAddress());
         try {
             if (connected) {
                 cxOpened(null);
                 cxCarries(4);
-                if (server.inboundGroups != null && (named == null || !bind(named, quic.serverName()))) {
+                if (server.groupsLogIn) timeToLogIn();
+                else if (server.groupConnections != null && (named == null || !bind(named, quic.serverName()))) {
                     // (The group was sealed, or the name moved, since the certificate was chosen.)
                     quic.close(0x0100, ""); // H3_NO_ERROR
                     return;
@@ -13444,7 +13634,7 @@ final class ClientConnection implements Runnable {
             public void now(InetSocketAddress address) throws IOException {
                 if (group == null || given != null) return;
                 LiveSettings now = live();
-                if (now.refused == InboundGroups.Refusal.NO_ANSWER) {
+                if (now.refused == GroupConnections.Refusal.NO_ANSWER) {
                     throw new DestinationDeniedException(new org.microproxy.DestinationPolicy.Verdict(false,
                             org.microproxy.DestinationPolicy.Reason.NO_ANSWER, address.getAddress(), null), "no answer about the group");
                 }
@@ -15301,7 +15491,7 @@ final class ClientConnection implements Runnable {
                     LiveSettings now = all.group != null ? all : live(all);
                     // (Its response is through, and it holds nothing any more, but a tunnel.)
                     if (ex.completed && !ex.lasts) return DefaultHttpProxyServer.Judged.GOES_ON;
-                    // (InboundGroups, which has asked what the group has now, asks about each address once for all.)
+                    // (GroupConnections, which has asked what the group has now, asks about each address once for all.)
                     DefaultHttpProxyServer.Judged judged = judge(now, ex, all.group == null);
                     if (judged != DefaultHttpProxyServer.Judged.GOES_ON) endUnlessOver(ex);
                     return judged;
@@ -15313,11 +15503,11 @@ final class ClientConnection implements Runnable {
                 }
 
                 @Override
-                public void open(java.util.Map<InboundGroups.Place, java.util.List<Runnable>> open) {
+                public void open(java.util.Map<GroupConnections.Place, java.util.List<Runnable>> open) {
                     InetSocketAddress at = ex.admittedAt;
                     String to = ex.admittedTo;
                     if (to == null || at == null || ex.completed && !ex.lasts) return;
-                    open.computeIfAbsent(new InboundGroups.Place(to, at), p -> new java.util.ArrayList<>()).add(() -> {
+                    open.computeIfAbsent(new GroupConnections.Place(to, at), p -> new java.util.ArrayList<>()).add(() -> {
                         // (It may be somewhere else by now, or nowhere.)
                         if (ex.admittedAt != at || !to.equals(ex.admittedTo)) return;
                         endUnlessOver(ex);
@@ -15378,6 +15568,8 @@ final class ClientConnection implements Runnable {
                     ex.loginBy = login;
                 }
                 if (login != null && !permitsSource(login, ex.loggedInAs, ex.flow)) return DefaultHttpProxyServer.Judged.ENDED;
+                GroupLogin its = ex.groupLogin;
+                if (its != null && now != its.live() && !its.holds(now, ex.flow.getClientAddress())) return DefaultHttpProxyServer.Judged.ENDED;
                 if (!tokensHold(now, ex)) return DefaultHttpProxyServer.Judged.ENDED;
                 String to = where ? ex.admittedTo : null;
                 if (to != null && now.group != null) {

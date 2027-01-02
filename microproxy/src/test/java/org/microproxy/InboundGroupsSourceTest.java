@@ -257,7 +257,7 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
         GroupRulesProbe.watch(Duration.ofMillis(50), Duration.ofSeconds(silence ? 1 : 10));
         serve(groups, false);
         Groups both = groups.now;
-        whileLogging("InboundGroups", record -> {
+        whileLogging("GroupConnections", record -> {
             throw new InternalError("for a test");
         }, () -> {
             for (int i = 0; i < 2; i++) {
@@ -440,7 +440,7 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
             if (looks.incrementAndGet() > 1) throw new IllegalStateException("not now");
         };
         AtomicInteger failures = new AtomicInteger();
-        whileLogging("InboundGroups", record -> {
+        whileLogging("GroupConnections", record -> {
             if (record.getMessage().startsWith("no answer") && failures.incrementAndGet() > 1) hang();
         }, () -> ends(s, 10_000));
         assertTrue(looks.get() >= 3, looks + " looks");
@@ -455,7 +455,7 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
         groups.asked = g -> {
             if (interrupted.get() == 0) throw new IllegalStateException("not now");
         };
-        whileLogging("InboundGroups", record -> {
+        whileLogging("GroupConnections", record -> {
             interrupted.incrementAndGet();
             Thread.currentThread().interrupt();
         }, () -> {
