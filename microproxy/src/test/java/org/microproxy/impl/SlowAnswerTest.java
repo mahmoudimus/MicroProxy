@@ -291,7 +291,7 @@ class SlowAnswerTest {
         int origin = listen(scheme.equals("https") ? CA.serverContext("localhost").getServerSocketFactory()
                 .createServerSocket(0, 50, TestSupport.LOOPBACK) : new ServerSocket(0, 50, TestSupport.LOOPBACK), answers);
         HttpProxyServer through = start(TestBootstrap.bootstrap().withPort(0)
-                .withSslContextSource(() -> CA.serverContext("127.0.0.1")).withAuthenticateSslClients(false));
+                .withSslContextSource(() -> CA.serverContext("localhost")).withAuthenticateSslClients(false));
         Via via = new Via(inFrontOf(through.getListenAddress().getPort()));
         HttpProxyServer proxy = start(proxy().withRetryPolicy(PER_TRY).withReverseProxy(scheme + "://localhost:" + origin)
                 .withChainProxyManager((request, queue, details) -> queue.add(via)));
@@ -343,7 +343,7 @@ class SlowAnswerTest {
     /** A read throttle that is still paying for an answer when its time is up has not read it in time. */
     @Test
     void aThrottledAnswerToConnectIsLateToo() throws Exception {
-        int port = listen(CA.serverContext("127.0.0.1").getServerSocketFactory()
+        int port = listen(CA.serverContext("localhost").getServerSocketFactory()
                 .createServerSocket(0, 50, TestSupport.LOOPBACK), s -> {
                     if (TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").isEmpty()) return;
                     TestSupport.write(s.getOutputStream(), "HTTP/1.1 200 OK\r\n" + FILLER + "\r\n");

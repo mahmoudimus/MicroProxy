@@ -185,8 +185,9 @@ final class HealthProbes {
             try {
                 plain.setSoTimeout(remainingMillis(deadline));
                 if (context != null) {
-                    active = Tls.clientHandshake(context, plain, remote.getHostString(), remote.getPort(), false,
-                            server.tlsProtocols, s -> {
+                    boolean verify = proxy.verifiesHostName();
+                    if (!verify) SecurityWarnings.anyProxyName(server, configured);
+                    active = Tls.proxyHandshake(context, plain, configured, verify, server.tlsProtocols, s -> {
                                 if (http2) ClientConnection.offerAlpn(s, List.of(org.microproxy.ClientHello.H2, org.microproxy.ClientHello.HTTP_1_1));
                                 proxy.configure(s, true);
                             }, remaining(deadline),
@@ -604,8 +605,9 @@ final class HealthProbes {
                 if (context == null) {
                     throw new ConnectException("chained proxy requires encryption but has no SSLContext");
                 }
-                active = Tls.clientHandshake(context, plain, remote.getHostString(), remote.getPort(), false,
-                        server.tlsProtocols, s -> {
+                boolean verify = proxy.verifiesHostName();
+                if (!verify) SecurityWarnings.anyProxyName(server, configured);
+                active = Tls.proxyHandshake(context, plain, configured, verify, server.tlsProtocols, s -> {
                             // (As a request offers it.)
                             if (spokenToInHttp2(server, proxy)) {
                                 ClientConnection.offerAlpn(s, List.of(org.microproxy.ClientHello.H2, org.microproxy.ClientHello.HTTP_1_1));

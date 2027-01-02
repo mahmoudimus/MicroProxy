@@ -260,7 +260,7 @@ class RequestBodyStallTest {
             case HTTP_PROXY, HTTP_PROXY_TLS ->
                 ChainTestSupport.http(proxies.start(TestBootstrap.bootstrap()).getListenAddress());
             case TLS_PROXY_TLS -> ChainTestSupport.encrypted(proxies.start(TestBootstrap.bootstrap()
-                    .withSslContextSource(() -> CA.serverContext("127.0.0.1")).withAuthenticateSslClients(false))
+                    .withSslContextSource(() -> CA.serverContext("localhost")).withAuthenticateSslClients(false))
                     .getListenAddress(), CA.clientContext());
             case SOCKS_PROXY -> ChainTestSupport.socks(proxies.start(TestBootstrap.bootstrap().withSocksServer(true))
                     .getListenAddress(), ChainedProxyType.SOCKS5, null, null);
