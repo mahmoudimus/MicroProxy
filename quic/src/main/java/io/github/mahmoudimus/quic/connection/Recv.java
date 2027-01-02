@@ -90,7 +90,8 @@ final class Recv {
         }
         stopped = true;
         assembler.clear();
-        long readCredits = end - assembler.bytesRead();
+        // (The reset gave it for all of them.)
+        long readCredits = resetReceived ? 0 : end - assembler.bytesRead();
         // Possibly spurious if everything already arrived, but useful if data is still missing
         return new long[] {readCredits, isReceiving() ? 1 : 0};
     }

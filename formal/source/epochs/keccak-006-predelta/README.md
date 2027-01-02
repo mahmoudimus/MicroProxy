@@ -56,8 +56,8 @@ current-checkout inputs that the delta declares (`NativeShake.dfy`, for one), so
 | `quic/.../connection/StreamsState.java` | `590546f6…` | `4fc0e9b1…` | stream send priorities (#116 F4); RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6); close #116 MUST gaps and Handshake-PTO rebind deadlock; review fixes for #116 MUST gaps; a send window that grows with the congestion window; every freed stream lets the peer open another |
 | `quic/src/test/.../StreamPriorityLoopbackTest.java` | absent | `7b58c2b2…` | stream send priorities (#116 F4) |
 | `quic/src/test/.../StreamPriorityTest.java` | absent | `230d0c25…` | stream send priorities (#116 F4) |
-| `quic/src/test/.../StreamsStateTest.java` | `3a4fc7ba…` | `a9706bca…` | stream send priorities (#116 F4); close #116 MUST gaps and Handshake-PTO rebind deadlock |
-| `quic/.../connection/Recv.java` | `93aaebca…` | `4b1c288d…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6) |
+| `quic/src/test/.../StreamsStateTest.java` | `3a4fc7ba…` | `04ca8528…` | stream send priorities (#116 F4); close #116 MUST gaps and Handshake-PTO rebind deadlock; stopping a reset stream credits its unread bytes once |
+| `quic/.../connection/Recv.java` | `93aaebca…` | `32e716e7…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6); stopping a reset stream credits its unread bytes once |
 | `quic/.../connection/TransportConfig.java` | `55d2aaa2…` | `cb9e6c65…` | RESET_STREAM_AT (#116 F5); reliable stream reset delivery (#116 F6); FFM UDP ECN socket and QUIC ECN recovery (#257); RESET_STREAM_AT with aioquic |
 | `quic/.../frame/Frame.java` | `3c05d2e3…` | `e492c1c2…` | RESET_STREAM_AT (#116 F5) |
 | `quic/.../frame/FrameDecoder.java` | `eeae54c8…` | `3e3bc9c8…` | RESET_STREAM_AT (#116 F5) |

@@ -225,6 +225,24 @@ class StreamsStateTest {
         }
     }
 
+    /** The peer may send as much more as it sent, and not twice that. */
+    @Test
+    void resetStopped() throws Exception {
+        for (long finalOffset : new long[] {32, 48}) {
+            StreamsState client = make(Side.CLIENT);
+            long initialMaxData = client.localMaxData;
+            StreamId id = StreamId.of(Side.SERVER, Dir.UNI, 0);
+            assertFalse(client.received(stream(id, 0, 32, false), 32));
+            assertFalse(client.receivedReset(resetFrame(id, 0, finalOffset)));
+            assertEquals(initialMaxData + finalOffset, client.localMaxData);
+
+            client.stop(id, 0, new Retransmits());
+            assertFalse(client.recv.containsKey(id), "stream state is freed");
+            assertEquals(finalOffset, client.dataRecvd);
+            assertEquals(initialMaxData + finalOffset, client.localMaxData);
+        }
+    }
+
     @Test
     void sendStopped() throws Exception {
         StreamsState server = make(Side.SERVER);
