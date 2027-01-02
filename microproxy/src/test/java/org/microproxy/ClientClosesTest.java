@@ -1143,6 +1143,63 @@ class ClientClosesTest {
         assertEquals(List.of(), failures);
     }
 
+    /** As {@link #theOnlyStreamIsLeftToOthersByAMakerThatLeftAtTheLock}, over HTTP/3: it left just before the connection was there for all. */
+    @ParameterizedTest
+    @EnumSource(value = Closes.class, names = {"H2_CLOSE", "H2_RESET", "H3_CLOSE", "H3_RESET"})
+    void theOnlyHttp3StreamIsLeftToOthersByAMakerThatLeft(Closes how) throws Exception {
+        H3TestOrigin origin = http3(CertificateAuthority.generate("Client Closes CA"), how, b -> b.withUpstreamMaxRequestsPerConnection(1));
+        Pause pause = new Pause();
+        closing.add(pause::goOn);
+        org.microproxy.impl.Http3Probe.onNewConnection(pause);
+        try {
+            Client client = client(how);
+            client.send("GET", "/late", false);
+            pause.await();
+            leave(client, how);
+            pause.goOn();
+            how.check(flows.await("the record", f -> f.request().uri().endsWith("/late")));
+        } finally {
+            org.microproxy.impl.Http3Probe.onNewConnection(null);
+        }
+        assertEquals(200, client(how).status("/hello"));
+        assertEquals(1, origin.connections.get());
+        assertEquals(List.of(), arrived);
+        assertEquals(List.of(), failures);
+    }
+
+    /** Taken, and the client left before it was opened: the connection, which has no other, does not wait for it. */
+    @ParameterizedTest
+    @CsvSource({"H2_RESET, false", "H2_RESET, true", "H3_RESET, false", "H3_RESET, true"})
+    void anHttp3StreamThatIsNotOpenedIsGivenBack(Closes how, boolean later) throws Exception {
+        Pause pause = new Pause();
+        closing.add(pause::goOn);
+        H3TestOrigin origin = http3(CertificateAuthority.generate("Client Closes CA"), how, b -> {
+            b.withUpstreamMaxRequestsPerConnection(1);
+            return later ? b : b.plusActivityTracker(new ActivityTracker() {
+                @Override
+                public void serverConnected(FullFlowContext flow, InetSocketAddress address) {
+                    pause.run();
+                }
+            });
+        });
+        if (later) org.microproxy.impl.Http3Probe.onConnectionFound(spent -> pause.run());
+        try {
+            Client client = client(how);
+            client.send("GET", "/late", false);
+            pause.await();
+            leave(client, how);
+            pause.goOn();
+            how.check(flows.await("the record", f -> f.request().uri().endsWith("/late")));
+        } finally {
+            org.microproxy.impl.Http3Probe.onConnectionFound(null);
+        }
+        MetricsAssertions.awaitValue(stats, "cluster.direct.upstream_cx_active", 0);
+        assertEquals(200, client(how).status("/hello"));
+        assertEquals(2, origin.connections.get());
+        assertEquals(List.of(), arrived);
+        assertEquals(List.of(), failures);
+    }
+
     /** A connection that the server ended as it started is kept for nobody, whether its maker is still there or not. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

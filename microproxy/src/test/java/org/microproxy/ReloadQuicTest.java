@@ -30,6 +30,7 @@ class ReloadQuicTest {
     private final RecordedFlows flows = new RecordedFlows();
     private H3TestOrigin origin;
     private HttpProxyServer proxy;
+    private java.util.function.Consumer<HttpProxyServerBootstrap> more = b -> {};
 
     @AfterEach
     void tearDown() {
@@ -46,6 +47,7 @@ class ReloadQuicTest {
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(PROXY_CA, ORIGIN_CA.clientContext())).plusActivityTracker(flows);
         if (flow == Flow.RELAYED) b.withIgnoreHosts("^origin\\.test:");
         if (flow == Flow.STREAMS) b.withQuicHosts("^origin\\.test");
+        more.accept(b);
         proxy = b.start();
         return H3TestClient.connect(new InetSocketAddress(TestSupport.LOOPBACK, proxy.getTransparentQuicAddress().getPort()), HOST,
                 (flow == Flow.RELAYED ? ORIGIN_CA : PROXY_CA).getCertificate());
@@ -85,14 +87,24 @@ class ReloadQuicTest {
         }
     }
 
-    /** Its address is denied as the proxy's own connection to it has just been made: that one is for nobody. */
-    @org.junit.jupiter.api.Test
-    void aConnectionThatStartsMeanwhileIsNotShared() throws Exception {
+    /**
+     * Its address is denied as the proxy's own connection to it has just been made, or as the request that made it is about to
+     * open its stream there: that one is for nobody, the request included, whether that has the only stream that the
+     * connection may give out or one of many.
+     */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"0, false", "1, false", "0, true", "1, true"})
+    void aConnectionThatStartsMeanwhileIsNotShared(int maxRequests, boolean found) throws Exception {
+        more = b -> b.withUpstreamMaxRequestsPerConnection(maxRequests);
         java.util.concurrent.atomic.AtomicInteger reloads = new java.util.concurrent.atomic.AtomicInteger();
-        try (H3TestClient client = start(Flow.HTTP3); AutoCloseable hook = ReloadProbe.asHttp3Starts(() -> {
+        java.util.concurrent.atomic.AtomicInteger streams = new java.util.concurrent.atomic.AtomicInteger();
+        org.microproxy.impl.Http3Probe.onStreamAllowed(streams::incrementAndGet);
+        Runnable deny = () -> {
             reloads.incrementAndGet();
             proxy.reload(b -> b.withDestinationPolicy(TestBootstrap.policy().toBuilder().deny("127.0.0.1/32").build()));
-        })) {
+        };
+        try (H3TestClient client = start(Flow.HTTP3);
+                AutoCloseable hook = found ? ReloadProbe.asHttp3IsFound(deny) : ReloadProbe.asHttp3Starts(deny)) {
             int status;
             try {
                 status = client.get("/hello").status();
@@ -102,7 +114,10 @@ class ReloadQuicTest {
             assertTrue(status != 200, "" + status);
             assertEquals(1, reloads.get());
             assertEquals(0, origin.requests.get());
+            assertEquals(0, streams.get(), "it opened a stream");
             TestSupport.eventually("no connection to it", () -> ReloadProbe.sharedHttp3Connections(proxy) == 0);
+        } finally {
+            org.microproxy.impl.Http3Probe.onStreamAllowed(null);
         }
     }
 

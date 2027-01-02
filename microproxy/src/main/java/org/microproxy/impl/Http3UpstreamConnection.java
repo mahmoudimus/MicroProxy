@@ -408,7 +408,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
 
     /**
      * A request stream for an exchange, waiting while the server's stream limit is reached, and,
-     * for a request not safe to replay, until the handshake has completed.
+     * for a request not safe to replay, until the handshake has completed. The exchange has taken it
+     * before ({@link #take}), and has no other claim to one once this has returned or thrown.
      *
      * @param replaySafe whether the request may go as 0-RTT data
      * @param waitNanos how long to wait at most for the server to allow a stream
@@ -418,15 +419,14 @@ final class Http3UpstreamConnection extends Http3Endpoint {
      */
     Http3UpstreamStream open(ClientFlowContext flow, String log, boolean headRequest, boolean replaySafe,
             long waitNanos, java.util.function.LongSupplier left) throws IOException {
-        if (!usable()) throw new Unprocessed("the HTTP/3 connection to " + hostAndPort + " takes no new streams");
-        if (!replaySafe && !quic.isHandshakeComplete()
-                && !ClientWaits.interruptibly(() -> quic.awaitHandshake(
-                        Http3Origins.within(server.http3Options.upstreamHandshakeTimeout(), left)), done -> {})) {
-            throw new Unprocessed("the QUIC handshake with " + hostAndPort + " is not complete");
-        }
-        take();
         boolean counted = true; // (in opening)
         try {
+            if (!replaySafe && !quic.isHandshakeComplete()
+                    && !ClientWaits.interruptibly(() -> quic.awaitHandshake(
+                            Http3Origins.within(server.http3Options.upstreamHandshakeTimeout(), left)), done -> {})) {
+                throw new Unprocessed("the QUIC handshake with " + hostAndPort + " is not complete");
+            }
+            if (!goesOn()) throw new Unprocessed("the HTTP/3 connection to " + hostAndPort + " takes no new streams");
             // (Before the wait for a stream, which its age ends too.)
             startAge();
             boolean briefly = vainLately();
@@ -479,6 +479,25 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         }
     }
 
+    /**
+     * Whether a request that took a stream may still open it: others that took the rest of them since do not matter, nor that
+     * it took the last. Not if the server ends the connection, nor if the settings in use now do not allow it: a connection
+     * that has given out its last stream is retired already, and would not be for that.
+     */
+    private boolean goesOn() {
+        if (closed) return false;
+        if (!server.keeps(this)) {
+            retire(UpstreamConnectionLimits.Reason.REMOVED);
+            return false;
+        }
+        stateLock.lock();
+        try {
+            return peerGoAway < 0 && retired != UpstreamConnectionLimits.Reason.REMOVED;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
     /** How many requests are about to open a stream, or wait for one (for tests). */
     int opening() {
         stateLock.lock();
@@ -487,6 +506,17 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         } finally {
             stateLock.unlock();
         }
+    }
+
+    /** One that took a stream ({@link #take}) does not ask to open it: another may, unless it was the last. */
+    void giveBack() {
+        stateLock.lock();
+        try {
+            if (retired == null) streamsTaken--;
+        } finally {
+            stateLock.unlock();
+        }
+        openedNone();
     }
 
     /** One that was about to open a stream ({@link #take}) does not. */
@@ -501,21 +531,22 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     }
 
     /**
-     * Takes one of the streams the upstream limits allow, before it is opened: the one that
-     * reaches max_requests_per_connection retires the connection, and none is taken on one past
-     * max_connection_duration, which is retired instead.
+     * Takes one of the streams the upstream limits allow, before it is opened ({@link #open} has to
+     * follow, or {@link #giveBack}): the one that reaches max_requests_per_connection retires the connection, and
+     * none is taken on one past max_connection_duration, which is retired instead. Taken as the
+     * exchange gets the connection, under the lock of {@link Http3Origins}: no other comes between.
      *
-     * @throws Unprocessed if the connection is retired (now or before)
-     * @throws ClientConnection.ClientFailure if the client has left
+     * @return false if the connection takes no new streams (now or before): it is not {@link #usable}
+     * @throws ClientConnection.ClientFailure if the client has left: nothing is taken for it
      */
-    private void take() throws IOException {
+    boolean take() throws ClientConnection.ClientFailure {
         UpstreamConnectionLimits limits = server.upstreamLimits;
         UpstreamConnectionLimits.Reason retiring = null;
         boolean refused = false;
         stateLock.lock();
         try {
-            ClientWaits.check();
-            if (retired != null || none || givenUp) {
+            if (ClientWaits.overForStream()) throw ClientWaits.left();
+            if (closed || peerGoAway >= 0 || retired != null || none || givenUp) {
                 refused = true;
             } else if (agedFrom != null && limits.expired(agedFrom, System.nanoTime())) {
                 retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
@@ -534,7 +565,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         } finally {
             if (!told && !refused) openedNone();
         }
-        if (refused) throw new Unprocessed("the HTTP/3 connection to " + hostAndPort + " is retired");
+        return !refused;
     }
 
     /** A stream's exchange is over. */

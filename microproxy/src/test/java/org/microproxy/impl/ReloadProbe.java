@@ -60,6 +60,15 @@ public final class ReloadProbe {
         return () -> Http3Origins.made = null;
     }
 
+    /** Has {@code act} run once, as a request has an HTTP/3 connection to a server and is about to open its stream there. */
+    public static AutoCloseable asHttp3IsFound(Runnable act) {
+        AtomicBoolean once = new AtomicBoolean();
+        Http3Origins.found = c -> {
+            if (once.compareAndSet(false, true)) act.run();
+        };
+        return () -> Http3Origins.found = null;
+    }
+
     /** The idle and the connect timeout of {@code b}, in milliseconds. */
     public static long[] timeouts(org.microproxy.HttpProxyServerBootstrap b) {
         DefaultHttpProxyServerBootstrap d = (DefaultHttpProxyServerBootstrap) b;
