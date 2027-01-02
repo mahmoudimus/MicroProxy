@@ -220,8 +220,13 @@ final class ProxyStats {
         }
         InetSocketAddress address = proxy.getChainedProxyAddress();
         if (address == null) return clusters.get("chained_proxy", CHAINED_PROXY);
+        return clusters.get(chainedCluster(address), CHAINED_PROXY);
+    }
+
+    /** The name of the cluster of the chained proxy at {@code address}. */
+    static String chainedCluster(InetSocketAddress address) {
         String host = HostNames.of(UpstreamCircuitBreakers.withoutZone(address.getHostString()));
-        return clusters.get(TagExtractor.sanitize(host + "_" + address.getPort()), CHAINED_PROXY);
+        return TagExtractor.sanitize(host + "_" + address.getPort());
     }
 
     /**
@@ -303,7 +308,7 @@ final class ProxyStats {
      * take: its {@link StatsSource#statsPrefix()} would mix its stats with the proxy's, or fail
      * where both register a name as different kinds of metric.
      */
-    static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "cluster", "config_reload", "connection_pool",
+    static final java.util.Set<String> RESERVED_PREFIXES = java.util.Set.of("cache", "chained_proxy", "cluster", "config_reload", "connection_pool",
             "auth", "credential",
             "destination", "dns", "hooks", "host", "http", "http2", "http3", "listener", "listener_manager", "masque", "proxy_proto", "quic",
             "quic_transparent", "request_decompressor", "reverse_tunnel", "script", "server", "socks", "tls_inspector", "tunnel",

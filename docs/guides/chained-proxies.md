@@ -230,8 +230,87 @@ down does not: a client could name such servers until your proxy is passed over 
 on to the next proxy. [What counts](upstream-resilience.md#settings-and-defaults) has the details.
 
 **A proxy whose own way out is dead is not skipped,** as it still answers. If it says `502`, each request takes the detour. If it
-says nothing, each request first waits up to 70 seconds; a shorter `--idle-timeout` shortens that. To take such a proxy out,
-have your `ChainedProxyManager` count what `connectionFailed` tells, or remove it from the list.
+says nothing, each request first waits up to 70 seconds; a shorter `--idle-timeout` shortens that. The next section finds such a
+proxy.
+
+### Check that a proxy gets through
+
+<a id="health-checks"></a>
+
+MicroProxy can open a tunnel through each proxy every 10 seconds, to a server of yours. A proxy that fails three times in a row is
+tried last, until it passes twice:
+
+<div class="mp-tabs" markdown>
+
+**Command line**
+
+```bash
+java -jar microproxy.jar --upstream-proxy http://a.corp:3128,http://b.corp:3128 \
+    --chained-proxy-health-check target=probe.corp.example:443
+```
+
+**Java**
+
+```java
+MicroProxy.bootstrap()
+        .withChainProxyManager(UpstreamProxyManager.of(
+                List.of("http://a.corp:3128", "http://b.corp:3128"), List.of(), null))
+        .withChainedProxyHealthCheck(ChainedProxyHealthCheck.to("probe.corp.example:443"), List.of())
+        .start();
+```
+
+</div>
+
+- **Pick a target of your own** that every proxy can reach, not somebody's website. Up to four, separated by `;`: reaching one is
+  enough, so one that is down does not condemn a good proxy.
+- **A check only changes the order.** An unhealthy proxy is tried after the healthy ones of its list. If none is healthy, the list
+  is used as it is, so a dead target stops no traffic.
+- **No check sends a request past the proxies.** With `upstream_fallback_to_direct`, a request goes direct only after every proxy
+  really failed, the unhealthy ones too. [A direct connection that was made then](#send-everything-through-a-proxy) stays in use.
+- **The proxies of a script or your own `ChainedProxyManager`** are not known before a request. List them with
+  `--chained-proxy-health-check-for <urls>`, or as the second argument in Java.
+
+| Setting | What it sets | Default |
+|---|---|---|
+| `target` | where the tunnels go: `<host>:<port>[;<host>:<port>...]` | required |
+| `interval_ms` | the time between checks of a proxy, 100 to 3600000 | 10000 |
+| `timeout_ms` | how long a check may take, at most the interval | 5000 |
+| `unhealthy_threshold` | failures in a row that make a proxy unhealthy, 1 to 1000 | 3 |
+| `healthy_threshold` | passes in a row that make it healthy again, 1 to 1000 | 2 |
+| `uneject` | whether a pass also ends an [ejection](upstream-resilience.md#outlier-detection) | `true` |
+| `to_direct` | go direct, where that is a last resort, before an unhealthy proxy | `false` |
+
+**Think twice about `to_direct=true`.** Whoever can take your targets down then sends everybody's requests past the proxies. The
+proxy [warns of it](../security.md#settings-that-weaken-a-protection) at the start.
+
+<details markdown>
+<summary>How a check runs, what it costs, and its limits</summary>
+
+- It passes if the proxy answers the `CONNECT` with a `2xx`, or lets the SOCKS request through. Nothing is sent through the tunnel. Any
+  other answer fails, a `403` or `407` too: the target and the login are yours. A proxy that says `2xx` before it has connected always
+  passes.
+- It speaks to the proxy as requests do: with TLS, HTTP/2 and the proxy's own login, never with a client's. A proxy listed with several
+  logins is checked with the first.
+- A proxy counts as healthy until its checks say otherwise. A silent one is found after 38 seconds at most, with the defaults.
+- Clients' requests do not count, and no client can choose the target. The target needs no `--allow-internal`, but may not be instance
+  metadata.
+- Each proxy has one check at a time, on a connection of its own that is closed at once. At most 64 run together. They take no place
+  in [circuit breakers](upstream-resilience.md#circuit-breakers).
+- **When all of a list fail a request,** the unhealthy proxy is waited for as well, only later: the check saves no time then, and costs
+  none.
+- **A proxy can be judged wrongly:** its way to your target is dead, but not the one to the server of a request. It still comes after
+  the others, one of which may be silent for that server.
+- **Connections at hand** through an unhealthy proxy take no new request if a healthy proxy is there. Requests and tunnels that run go on.
+- **A stop** ends the checks at once and counts none of them. What they found last holds for the requests that are still finished. A drain
+  goes on checking.
+- **A [reload](reloading.md) may bring other proxies.** They are checked from then on, and those that stay are as healthy as they
+  were. The check itself changes only with a restart. A reload that leaves it no proxy is refused.
+- [Outlier detection](upstream-resilience.md#outlier-detection) works beside this, or without it. A failed check adds nothing to its counts.
+- The admin's `/clusters` shows each proxy's `health_flags` (`healthy` or `/failed_active_hc`) and `last_health_check_failure`: a status or the kind of failure, in none of the proxy's words. The
+  [stats](../reference/stats.md) are `chained_proxy.<host_port>.health_check.*`. If a cluster of a [reverse proxy](reverse-proxy.md)
+  has the name `<host_port>` too, `/clusters` lists the chained proxy as `chained_proxy.<host_port>`.
+
+</details>
 
 ### When a chained proxy refuses the CONNECT
 

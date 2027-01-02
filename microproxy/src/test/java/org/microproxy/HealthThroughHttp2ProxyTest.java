@@ -278,6 +278,34 @@ class HealthThroughHttp2ProxyTest {
         if (!healthy) assertTrue(ClusterHealthProbe.lastFailure(proxy, "web", 0).contains("GOAWAY"), ClusterHealthProbe.lastFailure(proxy, "web", 0));
     }
 
+    /** What a proxy sends back is not said of the server: it may be the login that it was sent, and the admin listener shows it. */
+    @ParameterizedTest
+    @CsvSource({"type=http,/up, a malformed :status", "type=tcp,, no valid answer"})
+    void nothingThatTheProxySendsIsShown(String type, String path, String why) throws Exception {
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = true;
+        HttpProxyServer proxy = checkedThrough(new H2TestOrigin(null, options,
+                stream -> stream.trailers(":status", "2000 s3cret", "X-s3cret", "s3cret")), path == null ? type : type + ",path=" + path);
+        assertEquals("/failed_active_hc", ClusterHealthProbe.flags(proxy, "web"));
+        assertFalse(ClusterHealthProbe.lastFailure(proxy, "web", 0).contains("s3cret"), ClusterHealthProbe.lastFailure(proxy, "web", 0));
+        assertTrue(ClusterHealthProbe.lastFailure(proxy, "web", 0).endsWith(why), ClusterHealthProbe.lastFailure(proxy, "web", 0));
+    }
+
+    /** The same where the proxy answers a gRPC check itself, in the tunnel: there is no TLS to the server. */
+    @ParameterizedTest
+    @CsvSource({"application/grpc, grpc-status 14", "text/s3cret, no gRPC content-type"})
+    void nothingThatTheProxySaysForAGrpcServerIsShown(String type, String why) throws Exception {
+        H2TestOrigin.Options options = new H2TestOrigin.Options();
+        options.cleartext = true;
+        H2TestOrigin answers = new H2TestOrigin(null, options,
+                stream -> stream.respond(200, true, "content-type", type, "grpc-status", "14", "grpc-message", "login s3cret"));
+        closing.add(answers);
+        HttpProxyServer proxy = start(chained(false, "pw"), "web=h2c://127.0.0.1:" + answers.address().getPort()
+                + " health_check:type=grpc" + TIMES);
+        assertEquals("/failed_active_hc", ClusterHealthProbe.flags(proxy, "web"));
+        assertEquals(why, ClusterHealthProbe.lastFailure(proxy, "web", 0));
+    }
+
     /** What the proxy or the server says still counts: a login that is refused, a server that is down. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

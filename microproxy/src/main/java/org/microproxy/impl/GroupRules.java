@@ -70,7 +70,7 @@ public final class GroupRules {
             "forwardedHost", "sendProxyProtocol", "allowChunkedLength", "halfClosedClients", "sharedServerConnectionPool",
             "serverConnectionPoolType", "maxConnectionsPerHost", "maxConnections", "circuitBreakers", "circuitBreakersGiven",
             "retryPolicy", "outlierDetection", "poolIdleTimeout", "poolSharedMitmConnections", "poolPerRequestInMitm",
-            "chainedProxyBackoff", "altSvcH3Stripping", "http2Cleartext", "http2CleartextOnly", "http2Options", "http3Upstream",
+            "chainedProxyBackoff", "chainedProxyHealthCheck", "healthCheckedProxies", "altSvcH3Stripping", "http2Cleartext", "http2CleartextOnly", "http2Options", "http3Upstream",
             "http3UpstreamHosts", "http3Options", "connectUdp", "frameInterceptor", "hookFailureModeAllow", "scriptCallObserver",
             "tcpInterceptor", "udpInterceptor", "quicInterceptor", "quicFraming", "healthCheckPath", "healthCheckPassThrough",
             "adminAddress", "adminToken", "adminInsecure", "statsAddress", "statsPaths", "readinessCheck", "logQueryValues");

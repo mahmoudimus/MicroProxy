@@ -797,10 +797,13 @@ final class AdminServer {
     private List<Map<String, Object>> clusterList() {
         LiveSettings live = server.live();
         Map<String, Map<String, Object>> statsByCluster = new TreeMap<>();
+        Map<String, Map<String, Object>> statsByProxy = new TreeMap<>(); // (those of the checks)
         for (Metric m : registry().metrics()) {
             String name = m.name();
-            if (!name.startsWith("cluster.")) continue;
-            int dot = name.indexOf('.', 8);
+            boolean ofProxy = name.startsWith(ChainedProxyHealth.STATS);
+            if (!ofProxy && !name.startsWith("cluster.")) continue;
+            int start = name.indexOf('.') + 1;
+            int dot = name.indexOf('.', start);
             if (dot < 0) continue;
             Object value = switch (m) {
                 case Counter c -> c.value();
@@ -808,22 +811,33 @@ final class AdminServer {
                 case Histogram h -> histogram(h.snapshot());
                 default -> null;
             };
-            statsByCluster.computeIfAbsent(name.substring(8, dot), k -> new TreeMap<>()).put(name.substring(dot + 1), value);
+            (ofProxy ? statsByProxy : statsByCluster).computeIfAbsent(name.substring(start, dot), k -> new TreeMap<>()).put(name.substring(dot + 1), value);
         }
         // (A route cluster whose members change (strict DNS) or are checked is listed once, with its
         // members: with its stats, under its stats' name, if it has any.)
         Map<String, ClusterBalancer> listed = new java.util.LinkedHashMap<>();
         ClusterDns dns = server.clusterDns;
+        java.util.Set<String> routes = new java.util.HashSet<>();
         if (live.routes != null) {
             for (ClusterBalancer b : live.routes.balancers()) {
+                routes.add(TagExtractor.sanitize(b.cluster().name()));
                 if (b.cluster().healthCheck() != null) listed.put(TagExtractor.sanitize(b.cluster().name()), b);
             }
         }
         if (dns != null) {
             for (ClusterDns.Target t : dns.targets()) listed.put(TagExtractor.sanitize(t.cluster.name()), t.balancer);
         }
+        Map<String, ChainedProxyHealth.Checked> proxies = new java.util.LinkedHashMap<>();
+        if (server.chainedProxyHealth != null) {
+            for (ChainedProxyHealth.Checked p : server.chainedProxyHealth.proxies()) proxies.putIfAbsent(p.cluster, p);
+        }
         List<Map<String, Object>> list = new ArrayList<>();
-        for (ProxyStats.Cluster c : server.stats.clusters()) {
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (ProxyStats.Cluster known : server.stats.clusters()) {
+            // (Its stats are kept by name. What has the name now may be another than what had it first.)
+            ProxyStats.Cluster c = routes.contains(known.name()) ? new ProxyStats.Cluster(known.name(), ProxyStats.ROUTES)
+                    : proxies.containsKey(known.name()) && !ProxyStats.HOST.equals(known.kind())
+                            ? new ProxyStats.Cluster(known.name(), ProxyStats.CHAINED_PROXY) : known;
             Map<String, Object> stats = statsByCluster.getOrDefault(c.name(), Map.of());
             boolean configured = switch (c.kind()) {
                 case ProxyStats.CACHE -> server.config.httpCache != null;
@@ -834,8 +848,17 @@ final class AdminServer {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("name", c.name());
             m.put("type", c.kind());
-            // (A cluster's own health is not tracked, only its members': it is taken for healthy.)
-            m.put("health_flags", "healthy");
+            // (A cluster's own health is not tracked, only its members', and a checked chained proxy's: it is taken for healthy.)
+            ChainedProxyHealth.Checked checked = ProxyStats.CHAINED_PROXY.equals(c.kind()) ? proxies.remove(c.name()) : null;
+            health(m, checked);
+            if (ProxyStats.CHAINED_PROXY.equals(c.kind())) {
+                // (Another server with the same registry may have a cluster of this name: what only a cluster has is that one's.)
+                stats = new TreeMap<>(stats);
+                for (List<String> ofClusters : List.of(ClusterDns.METRICS, ClusterHealth.METRICS, RouteTable.METRICS)) {
+                    stats.keySet().removeAll(ofClusters);
+                }
+                if (checked != null) stats.putAll(statsByProxy.getOrDefault(c.name(), Map.of()));
+            }
             if (c.kind().equals(ProxyStats.DIRECT)) {
                 PoolMetrics pool = server.getServerConnectionPoolMetrics();
                 if (pool != null) {
@@ -855,6 +878,7 @@ final class AdminServer {
             if (b != null) members(m, b);
             m.put("stats", stats);
             list.add(m);
+            names.add(c.name());
         }
         // (Those with no stats: the stats are off.)
         for (ClusterBalancer b : listed.values()) {
@@ -867,8 +891,26 @@ final class AdminServer {
             members(m, b);
             m.put("stats", Map.of());
             list.add(m);
+            names.add(name);
+        }
+        // (Checked proxies that nothing went through yet, and those whose name another has: a cluster's has no dot.)
+        for (ChainedProxyHealth.Checked p : proxies.values()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", names.contains(p.cluster) || routes.contains(p.cluster) ? ChainedProxyHealth.STATS + p.cluster : p.cluster);
+            m.put("type", ProxyStats.CHAINED_PROXY);
+            health(m, p);
+            breakers(m, breakerThresholds(new ProxyStats.Cluster(p.cluster, ProxyStats.CHAINED_PROXY)));
+            m.put("stats", statsByProxy.getOrDefault(p.cluster, Map.of()));
+            list.add(m);
         }
         return list;
+    }
+
+    /** The health in an entry {@code m}: what the checks of a chained proxy say, or healthy for null. */
+    private static void health(Map<String, Object> m, ChainedProxyHealth.Checked checked) {
+        m.put("health_flags", checked == null ? "healthy" : checked.flags());
+        String failure = checked == null ? null : checked.lastFailure;
+        if (failure != null) m.put("last_health_check_failure", failure);
     }
 
     /** The circuit breaker {@code thresholds} in a cluster's entry {@code m}; none if null. */
@@ -993,6 +1035,10 @@ final class AdminServer {
             sb.append(name).append("::type::").append(c.get("type")).append('\n');
             if (c.get("discovery") != null) sb.append(name).append("::discovery::").append(c.get("discovery")).append('\n');
             sb.append(name).append("::health_flags::").append(c.get("health_flags")).append('\n');
+            if (c.get("last_health_check_failure") != null) {
+                sb.append(name).append("::last_health_check_failure::")
+                        .append(oneLine(String.valueOf(c.get("last_health_check_failure")))).append('\n');
+            }
             if (c.get("circuit_breakers") instanceof Map<?, ?> breakers
                     && breakers.get("thresholds") instanceof List<?> thresholds) {
                 for (Object t : thresholds) {

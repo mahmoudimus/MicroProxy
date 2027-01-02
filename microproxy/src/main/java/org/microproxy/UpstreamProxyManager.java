@@ -154,6 +154,13 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
         }
     }
 
+    /** {@return the upstream proxies, those for plain HTTP first, each once} */
+    public List<ChainedProxy> proxies() {
+        List<ChainedProxy> all = new ArrayList<>(httpProxies);
+        for (ChainedProxy proxy : httpsProxies) if (!all.contains(proxy)) all.add(proxy);
+        return List.copyOf(all);
+    }
+
     /** {@return whether any of the upstream proxies is spoken to in HTTP/2 ({@code h2://} or {@code h2c://})} */
     public boolean usesHttp2() {
         return httpProxies.stream().anyMatch(ChainedProxy::http2) || httpsProxies.stream().anyMatch(ChainedProxy::http2);

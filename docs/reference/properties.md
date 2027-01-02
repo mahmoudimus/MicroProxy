@@ -178,6 +178,8 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `upstream_drain_timeout` | milliseconds an HTTP/2 or HTTP/3 upstream connection retired for its age keeps its requests in progress (`0` = until they are done) | `5000` |
 | `pool_shared_mitm_connections` / `pool_per_request_in_mitm` | pool intercepted TLS connections, per session / per request | `false` |
 | `upstream_proxy` / `upstream_https_proxy` | chain to `http(s)://[user:pw@]host:port`, `h2://...` or `h2c://...` ([HTTP/2 to the proxy](../guides/chained-proxies.md#http2-to-chained-proxies)) or `socks4/5://...` (HTTPS / CONNECT may use a different upstream). Several with commas, each with its scheme: the next is tried when one fails | none |
+| `chained_proxy_health_check` | [check that the chained proxies get through](../guides/chained-proxies.md#health-checks), and try those that do not last: `target=<host>:<port>[;<host>:<port>...][,interval_ms=<ms>][,timeout_ms=<ms>][,unhealthy_threshold=<n>][,healthy_threshold=<n>][,uneject=true\|false][,to_direct=true\|false]` | off |
+| `chained_proxy_health_check_for` | more proxies to check, those that a script chooses; several with commas | none |
 | `no_proxy` | hosts reached directly, curl `NO_PROXY` syntax | none |
 | `use_env_proxy` | take upstreams from `http_proxy` / `https_proxy` / `all_proxy` / `no_proxy` | `false` |
 | `upstream_fallback_to_direct` | connect directly if the upstream is unreachable, or all of them | `false` |

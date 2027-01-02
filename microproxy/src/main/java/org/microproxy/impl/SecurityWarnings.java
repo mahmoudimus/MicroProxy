@@ -316,6 +316,11 @@ final class SecurityWarnings {
             out.add(new Warning("stickycookie_shared", "each client acts with the logins of every other, by the cookies all"
                     + " share", "leave out --stickycookie-shared, and use --proxy-auth-file to tell users apart"));
         }
+        if (b.chainedProxyHealthCheck != null && b.chainedProxyHealthCheck.toDirect()) {
+            out.add(new Warning("chained_proxy_health_check", "whoever can take the health check's targets down sends every"
+                    + " request past the chained proxies, where the route has a direct connection as its last resort",
+                    "leave out to_direct=true"));
+        }
         ExternalAuthorization authorization = ExternalAuthorization.find(b.filtersSource);
         if (authorization != null && authorization.failureModeAllow()) {
             out.add(new Warning("ext_authz_failure_mode_allow", "requests pass unchecked while the authorization service fails,"
