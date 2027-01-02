@@ -53,6 +53,29 @@ public final class Http3Probe {
         };
     }
 
+    /** Runs {@code hook} as an HTTP/3 connection to a server has started, before others can find it; null for no more. */
+    public static void onNewConnection(Runnable hook) {
+        Http3Origins.made = hook == null ? null : c -> hook.run();
+    }
+
+    /**
+     * Runs {@code hook} as a request has an HTTP/3 connection to a server, made or found, before it opens its stream there; with
+     * whether the connection takes no other requests any more. Null for no more.
+     */
+    public static void onConnectionFound(java.util.function.Consumer<java.util.function.BooleanSupplier> hook) {
+        Http3Origins.found = hook == null ? null : c -> hook.accept(() -> !c.usable());
+    }
+
+    /** Gives {@code hook} the time a request has left, in nanoseconds, as others are about to find the connection it made; null for no more. */
+    public static void onPublishing(java.util.function.Consumer<java.util.function.LongSupplier> hook) {
+        Http3Origins.publishing = hook;
+    }
+
+    /** How many requests wait for an HTTP/3 connection that another makes. */
+    public static int waitingForConnections(HttpProxyServer proxy) {
+        return ((DefaultHttpProxyServer) proxy).http3Origins.waiting();
+    }
+
     /** Holds each HTTP/3 connection to a server that starts from now on for {@code time} before its request is sent; null for no more. */
     public static void holdNewConnections(java.time.Duration time) {
         Http3Origins.made = time == null ? null : c -> {

@@ -33,7 +33,7 @@ class UpstreamStreamWaitTest {
     private static final CertificateAuthority originCa = CertificateAuthority.generate("Stream Wait Origin CA");
     private static final CertificateAuthority proxyCa = CertificateAuthority.generate("Stream Wait Proxy CA");
 
-    private final List<AutoCloseable> closeables = new ArrayList<>();
+    private final List<AutoCloseable> closeables = new java.util.concurrent.CopyOnWriteArrayList<>();
     private HttpProxyServer proxy;
 
     @AfterEach
@@ -337,6 +337,133 @@ class UpstreamStreamWaitTest {
         assertEquals(6, origin.udp().connections.get());
         origin.udp().release.countDown();
         for (Socket s : held) assertEquals("hello over h3", body(s));
+    }
+
+    /**
+     * A request that makes a connection has its stream there, however long it takes to ask for it: another that waited for the
+     * connection makes one for itself.
+     */
+    @Test
+    void nobodyOvertakesTheRequestThatMadeTheConnection() throws Exception {
+        TestSupport.SamePort<H3TestOrigin> origin = h3Origin(4);
+        closeables.add(origin.udp().release::countDown);
+        startHttp3(bootstrap().withUpstreamMaxRequestsPerConnection(1).withConnectTimeout(20_000), origin.udp());
+        List<Socket> others = new java.util.concurrent.CopyOnWriteArrayList<>();
+        AtomicInteger made = new AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<Thread> slow = new java.util.concurrent.atomic.AtomicReference<>();
+        // (As each of the first four connections starts, one more request waits for it, and goes first if it can.)
+        org.microproxy.impl.Http3Probe.onNewConnection(() -> {
+            slow.compareAndSet(null, Thread.currentThread());
+            if (made.incrementAndGet() > 4) return;
+            others.add(sendUnchecked("/hold"));
+            TestSupport.eventually("it waits", () -> org.microproxy.impl.Http3Probe.waitingForConnections(proxy) == 1);
+        });
+        org.microproxy.impl.Http3Probe.onConnectionFound(spent -> {
+            if (slow.get() == Thread.currentThread() && made.get() <= 4) TestSupport.eventually("its only request", spent);
+        });
+        try {
+            Socket first = send("/hold");
+            TestSupport.eventually("all have a stream, or went over TCP", () -> origin.udp().requests.get()
+                    + MetricsAssertions.value(proxy.getStats(), "cluster.direct.upstream_cx_http1_total") == 5);
+            origin.udp().release.countDown();
+            assertEquals("hello over h3", body(first));
+            for (Socket s : others) assertEquals("hello over h3", body(s));
+        } finally {
+            org.microproxy.impl.Http3Probe.onNewConnection(null);
+            org.microproxy.impl.Http3Probe.onConnectionFound(null);
+        }
+        assertEquals(5, origin.udp().connections.get());
+    }
+
+    /** A request that found a connection with room for it has its stream there: those that come after it do not take the last one. */
+    @Test
+    void nobodyOvertakesARequestThatFoundAConnection() throws Exception {
+        TestSupport.SamePort<H3TestOrigin> origin = h3Origin(4);
+        startHttp3(bootstrap().withUpstreamMaxRequestsPerConnection(2).withConnectTimeout(20_000), origin.udp());
+        assertEquals("hello over h3", body(send("/hello")));
+        java.util.concurrent.atomic.AtomicReference<Thread> slow = new java.util.concurrent.atomic.AtomicReference<>();
+        org.microproxy.impl.Http3Probe.onConnectionFound(spent -> {
+            if (!slow.compareAndSet(null, Thread.currentThread()) && slow.get() != Thread.currentThread()) return;
+            while (!spent.getAsBoolean()) {
+                try {
+                    assertEquals("hello over h3", body(sendUnchecked("/hello")));
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }
+        });
+        try {
+            assertEquals("hello over h3", body(send("/hello")));
+        } finally {
+            org.microproxy.impl.Http3Probe.onConnectionFound(null);
+        }
+        assertEquals(1, origin.udp().connections.get());
+        assertEquals(2, origin.udp().requests.get());
+    }
+
+    /** The server ends the connection before a request that has found it opens its stream: another, and the first is not kept for it. */
+    @Test
+    void aRequestWhoseConnectionEndsLeavesItToEnd() throws Exception {
+        TestSupport.SamePort<H3TestOrigin> origin = h3Origin(4);
+        startHttp3(bootstrap(), origin.udp());
+        assertEquals("hello over h3", body(send("/hello")));
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        org.microproxy.impl.Http3Probe.onConnectionFound(spent -> {
+            if (!once.compareAndSet(false, true)) return;
+            try {
+                assertEquals("ok", body(sendUnchecked("/goaway")));
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            TestSupport.eventually("the GOAWAY seen", spent);
+        });
+        try {
+            assertEquals("hello over h3", body(send("/hello")));
+        } finally {
+            org.microproxy.impl.Http3Probe.onConnectionFound(null);
+        }
+        assertEquals(2, origin.udp().connections.get());
+        TestSupport.eventually("the first has ended", () -> org.microproxy.impl.Http3Probe.replacedConnections(proxy) == 0);
+    }
+
+    /** Over HTTP/2 too, each has the stream of the connection that it made, though others wait for it. */
+    @Test
+    void oneHttp2RequestForEachConnectionMayMakeMany() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch connect = new CountDownLatch(1);
+        closeables.add(release::countDown);
+        closeables.add(connect::countDown);
+        AtomicInteger requests = new AtomicInteger();
+        H2TestOrigin origin = new H2TestOrigin(originCa.serverContext("localhost"), new H2TestOrigin.Options(), s -> {
+            requests.incrementAndGet();
+            TestSupport.await(release, 20, TimeUnit.SECONDS);
+            s.respond(200, true);
+        });
+        closeables.add(origin);
+        proxy = bootstrap().withUpstreamMaxRequestsPerConnection(1).withConnectTimeout(20_000).withServerResolver((host, port) -> {
+            try {
+                TestSupport.await(connect, 20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new InetSocketAddress(TestSupport.LOOPBACK, port);
+        }).withReverseProxy("https://localhost:" + java.net.URI.create(origin.url("/")).getPort()).start();
+        List<Socket> held = new ArrayList<>();
+        for (int i = 0; i < 6; i++) held.add(send("/hold"));
+        TestSupport.eventually("five wait for the first's", () -> Http2OriginsProbe.waiting(proxy) == 5);
+        connect.countDown();
+        TestSupport.eventually("all over HTTP/2", () -> requests.get() == 6);
+        assertEquals(6, origin.accepts.get());
+        release.countDown();
+        for (Socket s : held) assertEquals(200, status(s));
+    }
+
+    private Socket sendUnchecked(String path) {
+        try {
+            return send(path);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     /** One request for each connection: the connection is nobody else's as it waits, and the server has failed all the same. */

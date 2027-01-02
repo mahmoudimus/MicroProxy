@@ -68,6 +68,8 @@ class MaxStreamDurationSharedSetupTest {
     private Consumer<HttpProxyServerBootstrap> more = b -> {};
     private org.microproxy.tls.BrowserProfile http3Profile;
     private Runnable slowFilter = () -> {};
+    /** Run as a tracker is told of a connection to the server. */
+    private volatile Runnable told = () -> {};
     /** Requests are {@code CONNECT}s, whose sessions the proxy intercepts. */
     private boolean connects;
     /** The chained proxies tried before the test's. */
@@ -139,6 +141,7 @@ class MaxStreamDurationSharedSetupTest {
                     @Override
                     public void serverConnected(FullFlowContext flow, InetSocketAddress address) {
                         connected.incrementAndGet();
+                        told.run();
                     }
                 })
                 .withFiltersSource((request, flow) -> new HttpFilters() {
@@ -348,6 +351,41 @@ class MaxStreamDurationSharedSetupTest {
         // (Made, it is forgotten that a limit interrupted one.)
         silentAgain();
         assertAtItsLimit();
+    }
+
+    /**
+     * The time of the request that made an HTTP/3 connection runs out just before others can find it, or just after: it has no
+     * stream there, and none of those that the connection may give out is lost for it, unless it took the only one.
+     */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void aStreamIsNotTakenInVainAsTheTimeRunsOut(boolean found) throws Exception {
+        if (found) more = b -> b.withUpstreamMaxRequestsPerConnection(2);
+        start(Way.HTTP3);
+        assertEquals(408, status(send(LIMITED)));
+        java.util.concurrent.atomic.AtomicReference<java.util.function.LongSupplier> left = new java.util.concurrent.atomic.AtomicReference<>();
+        AtomicInteger inTime = new AtomicInteger();
+        Runnable runsOut = () -> TestSupport.eventually("its time is up", () -> left.get().getAsLong() <= 0);
+        if (found) told = runsOut;
+        Http3Probe.onPublishing(time -> {
+            if (!left.compareAndSet(null, time)) return;
+            if (time.getAsLong() > 0) inTime.incrementAndGet();
+            if (!found) runsOut.run();
+        });
+        try {
+            answer();
+            assertEquals(408, status(send("X-Limited: 5000\r\n")));
+        } finally {
+            Http3Probe.onPublishing(null);
+            told = () -> {};
+        }
+        assertEquals(1, inTime.get(), "it was made in time");
+        assertEquals(0, origin.requests.get());
+        for (int i = 1; i <= (found ? 2 : 1); i++) {
+            assertEquals(200, status(send("")));
+            assertEquals(i, origin.requests.get());
+        }
+        assertEquals(1, origin.connections.get());
     }
 
     /** A connection whose request had gone by the time it was made has an age all the same: it is not kept for ever. */
