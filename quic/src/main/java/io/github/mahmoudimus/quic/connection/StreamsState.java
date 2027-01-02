@@ -637,7 +637,7 @@ public final class StreamsState {
      *
      * @param id the stream
      * @param errorCode the application error code
-     * @param retransmits where to queue STOP_SENDING and MAX_DATA
+     * @param retransmits where to queue STOP_SENDING, MAX_DATA and MAX_STREAMS
      * @throws StreamException {@code CLOSED_STREAM} if the stream is gone or already stopped
      */
     public void stop(StreamId id, long errorCode, Retransmits retransmits) throws StreamException {
@@ -654,6 +654,7 @@ public final class StreamsState {
         if (!stream.finalOffsetUnknown()) {
             recv.remove(id);
             streamRecvFreed(id);
+            queueMaxStreamId(retransmits);
         }
         if (addReadCredits(r[0])) {
             retransmits.maxData = true;
