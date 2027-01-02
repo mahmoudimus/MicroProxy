@@ -103,7 +103,7 @@ class ReloadSettingsTest {
         assertEquals("host path pathRewrite port responseCode scheme stripQuery", fields(ReverseRoutes.Redirect.class));
         assertEquals("prefix regex substitution", fields(ReverseRoutes.PathRewrite.class));
         assertEquals("clusters routes", fields(ReverseRoutes.class));
-        assertEquals("fallbackToDirect httpProxy httpsProxy noProxy", fields(UpstreamProxyManager.class));
+        assertEquals("fallbackToDirect httpProxies httpsProxies noProxy", fields(UpstreamProxyManager.class));
         assertEquals("rules", fields(NoProxyRules.class));
     }
 

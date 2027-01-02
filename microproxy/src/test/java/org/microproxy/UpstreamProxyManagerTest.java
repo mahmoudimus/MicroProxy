@@ -2,6 +2,7 @@ package org.microproxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,16 +13,22 @@ import static org.microproxy.TestSupport.get;
 import static org.microproxy.TestSupport.url;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.Socket;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.microproxy.http.DefaultHttpRequest;
 import org.microproxy.http.HttpMethod;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.BootstrapView;
 
 class UpstreamProxyManagerTest {
 
@@ -83,6 +90,18 @@ class UpstreamProxyManagerTest {
                 "http://v:p@a.test")) {
             assertFalse(proxy.equals(UpstreamProxyManager.proxy(another)), another);
         }
+    }
+
+    /** Two names of one scheme are one proxy: a list may not have both, and each is shown as it was written. */
+    @ParameterizedTest
+    @CsvSource({"socks4a://a.test, socks4://a.test:1080", "socks5h://a.test, socks5://a.test", "socks5h://u:p@a.test, socks://u:p@a.test",
+        "socks5://a.test, socks://a.test"})
+    void twoNamesOfASchemeAreOneProxy(String one, String other) {
+        assertEquals(UpstreamProxyManager.proxy(one), UpstreamProxyManager.proxy(other));
+        assertEquals(UpstreamProxyManager.proxy(one).hashCode(), UpstreamProxyManager.proxy(other).hashCode());
+        assertEquals(one.replace("u:p", "***"), UpstreamProxyManager.proxy(one).toString());
+        assertThrows(IllegalArgumentException.class, () -> UpstreamProxyManager.of(List.of(one, other), List.of(), null));
+        assertFalse(UpstreamProxyManager.proxy("socks4://a.test").equals(UpstreamProxyManager.proxy("socks5://a.test")));
     }
 
     @Test
@@ -191,6 +210,150 @@ class UpstreamProxyManagerTest {
             proxy.abort();
             upstream.abort();
             origin.stop(0);
+        }
+    }
+
+    private static final String THREE = "http://a:1, socks5://us,er:p,w@b:2,h2c://c:3";
+
+    private static List<String> names(ChainedProxyManager m, HttpMethod method, String uri) {
+        return route(m, method, uri).stream().map(p -> p == ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION ? "direct" : p.toString())
+                .toList();
+    }
+
+    private static ChainedProxyManager flags(String... args) throws IOException {
+        return BootstrapView.of(Launcher.parse(args, new java.io.PrintStream(java.io.OutputStream.nullOutputStream())).bootstrap())
+                .chainProxyManager();
+    }
+
+    private static ChainedProxyManager properties(String... keysAndValues) {
+        Properties p = new Properties();
+        for (int i = 0; i < keysAndValues.length; i += 2) p.setProperty(keysAndValues[i], keysAndValues[i + 1]);
+        return BootstrapView.of(BootstrapView.fromProperties(p)).chainProxyManager();
+    }
+
+    /** As they are written: with commas, which a password may have too. (Of an option given twice, the last counts.) */
+    @Test
+    void severalProxiesAreTriedInTheirOrder() throws Exception {
+        List<String> three = List.of("http://a:1", "socks5://***@b:2", "h2c://c:3");
+        for (ChainedProxyManager m : List.of(flags("--upstream-proxy", THREE),
+                flags("--upstream-proxy", "http://z:1,http://y:2", "--upstream-proxy", THREE),
+                properties("upstream_proxy", THREE),
+                UpstreamProxyManager.of(List.of("http://a:1", "socks5://us,er:p,w@b:2", "h2c://c:3"), List.of(), null))) {
+            assertEquals(three, names(m, HttpMethod.GET, "http://x/"));
+            assertEquals(three, names(m, HttpMethod.CONNECT, "x:443"), "and for HTTPS, without proxies of its own");
+            assertEquals("p,w", route(m, HttpMethod.GET, "http://x/").get(1).getPassword());
+            assertTrue(((UpstreamProxyManager) m).usesHttp2(), "one of them");
+        }
+    }
+
+    @Test
+    void httpsMayHaveAListOfItsOwn() throws Exception {
+        for (ChainedProxyManager m : List.of(
+                flags("--upstream-proxy", "h2c://a:1,http://b:2", "--upstream-https-proxy", "http://c:3,h2c://a:1"),
+                properties("upstream_proxy", "h2c://a:1,http://b:2", "upstream_https_proxy", "http://c:3,h2c://a:1"))) {
+            assertEquals(List.of("h2c://a:1", "http://b:2"), names(m, HttpMethod.GET, "http://x/"));
+            assertEquals(List.of("http://c:3", "h2c://a:1"), names(m, HttpMethod.CONNECT, "x:443"));
+            assertSame(route(m, HttpMethod.GET, "http://x/").getFirst(), route(m, HttpMethod.CONNECT, "x:443").getLast(),
+                    "one proxy, whose connections both share");
+            assertEquals("UpstreamProxyManager[http=[h2c://a:1, http://b:2], https=[http://c:3, h2c://a:1], fallbackToDirect=false]",
+                    m.toString());
+        }
+        for (String[] lists : new String[][] {{"http://a:1,h2c://b:2", "http://c:3"}, {"http://c:3", "http://a:1,h2c://b:2"}}) {
+            assertTrue(((UpstreamProxyManager) flags("--upstream-proxy", lists[0], "--upstream-https-proxy", lists[1])).usesHttp2());
+        }
+        ChainedProxyManager only = flags("--upstream-https-proxy", "http://c:3,http://d:4");
+        assertEquals(List.of("direct"), names(only, HttpMethod.GET, "http://x/"));
+        assertEquals(List.of("http://c:3", "http://d:4"), names(only, HttpMethod.CONNECT, "x:443"));
+    }
+
+    /** Going direct is the last resort, and none unless it is asked for. */
+    @Test
+    void theDirectFallbackComesAfterAllProxies() {
+        assertEquals(List.of("http://a:1", "http://b:2", "direct"), names(properties("upstream_proxy", "http://a:1,http://b:2",
+                "upstream_fallback_to_direct", "true", "no_proxy", "skip.me"), HttpMethod.GET, "http://x/"));
+        assertEquals(List.of("direct"), names(properties("upstream_proxy", "http://a:1,http://b:2", "no_proxy", "skip.me"),
+                HttpMethod.GET, "http://skip.me/"));
+    }
+
+    @Test
+    void oneProxyIsWhatItWas() throws Exception {
+        for (String url : List.of("http://a:1", "a:1", " http://a:1 ", "http://us,er:p,w@a:1", "http://a:1/x,y")) {
+            assertEquals(List.of(UpstreamProxyManager.proxy(url)), route(flags("--upstream-proxy", url), HttpMethod.GET, "http://x/"), url);
+            assertEquals(List.of(UpstreamProxyManager.proxy(url)), route(properties("upstream_proxy", url), HttpMethod.GET, "http://x/"), url);
+        }
+        // (An empty one is none.)
+        assertEquals(List.of("direct"), names(flags("--upstream-proxy", ""), HttpMethod.GET, "http://x/"));
+        assertEquals(List.of("direct"), names(properties("upstream_proxy", " "), HttpMethod.GET, "http://x/"));
+    }
+
+    @Test
+    void aProxyListedTwiceIsRefused() throws Exception {
+        for (Executable twice : List.<Executable>of(
+                () -> flags("--upstream-proxy", "http://u:s3cret@a:1,http://b:1,http://u:s3cret@a:1"),
+                () -> properties("upstream_https_proxy", "http://u:s3cret@a:1,http://u:s3cret@a:1"),
+                // (Also if it is written in another way.)
+                () -> flags("--upstream-proxy", "u:s3cret@a:1,HTTP://%75:s3cret@A:1/"))) {
+            assertEquals("a proxy is listed twice, with the same login", assertThrows(IllegalArgumentException.class, twice).getMessage());
+        }
+        // (With another login it is another.)
+        assertEquals(2, route(flags("--upstream-proxy", "http://u:1@a:1,http://u:2@a:1"), HttpMethod.GET, "http://x/").size());
+    }
+
+    /** A reload with an equal one keeps what goes through the proxies; another order is another way to go. */
+    @Test
+    void theOrderAndTheLoginsTellTwoListsApart() {
+        UpstreamProxyManager two = UpstreamProxyManager.of(List.of("http://u:1@a:1", "http://b:2"), List.of(), null);
+        UpstreamProxyManager same = UpstreamProxyManager.of(List.of("http://u:1@a:1", "http://b:2"), List.of(), null);
+        assertEquals(two, same);
+        assertEquals(two.hashCode(), same.hashCode());
+        for (List<String> other : List.of(List.of("http://b:2", "http://u:1@a:1"), List.of("http://u:2@a:1", "http://b:2"),
+                List.of("http://u:1@a:1"))) {
+            assertNotEquals(two, UpstreamProxyManager.of(other, List.of(), null));
+            assertNotEquals(two, UpstreamProxyManager.of(List.of("http://u:1@a:1", "http://b:2"), other, null));
+        }
+        assertEquals(UpstreamProxyManager.of(List.of("http://a:1"), List.of("http://b:2"), null),
+                UpstreamProxyManager.of(List.of("http://a:1"), List.of("http://b:2"), null));
+    }
+
+    /** The next one is asked only once the first fails, and nothing goes past them when all do. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theNextProxyServesWhenOneFails(boolean connect) throws Exception {
+        HttpServer origin = TestSupport.origin(echo());
+        List<String> saw = new CopyOnWriteArrayList<>();
+        HttpProxyServer second = TestBootstrap.bootstrap().withPort(0).withFiltersSource(new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(org.microproxy.http.HttpRequest req, FlowContext ctx) {
+                saw.add(req.uri());
+                return null;
+            }
+        }).start();
+        try (Socket dead = TestSupport.refusingPort()) {
+            ChainedProxyManager both = properties("upstream_proxy", "http://127.0.0.1:" + dead.getLocalPort() + ",http://127.0.0.1:"
+                    + second.getListenAddress().getPort());
+            HttpProxyServer proxy = TestBootstrap.bootstrap().withPort(0).withChainProxyManager(both).start();
+            try {
+                String target = "127.0.0.1:" + origin.getAddress().getPort();
+                assertEquals(200, ask(proxy, connect, target));
+                assertEquals(1, saw.size());
+                second.abort();
+                assertEquals(502, ask(proxy, connect, target), "the server itself is there");
+                assertEquals(1, saw.size());
+            } finally {
+                proxy.abort();
+            }
+        } finally {
+            second.abort();
+            origin.stop(0);
+        }
+    }
+
+    private static int ask(HttpProxyServer proxy, boolean connect, String target) throws Exception {
+        try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
+            client.setSoTimeout(30_000);
+            TestSupport.write(client.getOutputStream(), (connect ? "CONNECT " + target : "GET http://" + target + "/")
+                    + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n");
+            return Integer.parseInt(TestSupport.readUntil(client.getInputStream(), "\r\n\r\n").split(" ")[1]);
         }
     }
 }

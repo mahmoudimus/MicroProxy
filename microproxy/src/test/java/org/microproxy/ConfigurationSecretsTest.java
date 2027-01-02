@@ -88,6 +88,7 @@ class ConfigurationSecretsTest {
             }
             // (Its @ is missing.)
             assertEquals(Map.of(flag, java.util.List.of("http://al:***", "b.example")), shown(flag, "http://al:s3cret", flag, "b.example"));
+            assertEquals(Map.of(flag, "a.example:81,http://al:***,h2://b.example"), shown(flag, "a.example:81,http://al:s3cret,h2://b.example"));
             assertEquals(Map.of(flag, java.util.List.of("[redacted]", "b.example"), "--metrics", true),
                     shown(flag, "--al:s3cret@a.example", flag, "b.example", "--metrics"));
         }
@@ -99,13 +100,30 @@ class ConfigurationSecretsTest {
         return BootstrapView.redactedCommandLine(TestBootstrap.bootstrap().withCommandLineOptions(java.util.List.of(args)));
     }
 
+    /** Of a list, only the one that is wrong is shown, and nothing if any of them has a login. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "http://al:s3cret@a.example:81,ftp://al:s3@b.example       | : unsupported proxy scheme",
+        "http://al:s3cret@a.example:81,http://al:s3cret@b.example:x | NO_HOST",
+        "http://al:s3cret@a.example:81,ftp://s3.example             | : number 2 of the list is no proxy's URL",
+        "http://al:s3cret@a.example:81,b.example:81                | : the proxy's URL has no host, or an invalid port (in a list, each proxy needs its scheme)",
+        "http://a.example:81,b.example:81                          | NO_HOST: http://a.example:*** (in a list, each proxy needs its scheme)",
+        "a.example,b.example                                       | NO_HOST: http://a.example,b.example (in a list, each proxy needs its scheme)",
+        "http://al:s3cret@a.example:81 http://al:s3cret@b.example  | BEHIND",
+        "http://a.example:81,,http://b.example                     | NO_HOST: http://a.example:*** (in a list, each proxy needs its scheme)"})
+    void aListOfChainedProxies(String urls, String problem) {
+        String expected = problem.replace("NO_HOST", NO_HOST).replace("BEHIND", BEHIND);
+        for (String flag : new String[] {"--upstream-proxy", "--upstream-https-proxy"}) assertEquals(flag + expected, flags(flag, urls));
+        for (String key : new String[] {"upstream_proxy", "upstream_https_proxy"}) assertEquals(key + expected, property(key, urls));
+    }
+
     /** However a login is written, rightly or not, no part of it is in what a start says, or is shown later. */
     @Test
     void noSpellingOfALoginShowsIt() {
         PrintStream console = new PrintStream(OutputStream.nullOutputStream());
         java.util.Set<String> shown = new java.util.TreeSet<>();
         int taken = 0;
-        for (String url : ProxyLogins.spellings()) {
+        for (String url : ProxyLogins.listed()) {
             for (String flag : PROXY_FLAGS) {
                 look(url, shown(flag, url, "--metrics"), shown);
                 java.util.List<String> args = new java.util.ArrayList<>(java.util.List.of(flag, url));

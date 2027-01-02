@@ -6,6 +6,8 @@ import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
@@ -19,7 +21,8 @@ import org.microproxy.tls.SslContexts;
 
 /**
  * A {@link ChainedProxyManager} configured like command-line HTTP clients: an upstream proxy URL
- * for plain HTTP, one for HTTPS (CONNECT), and {@link NoProxyRules} for hosts reached directly.
+ * for plain HTTP, one for HTTPS (CONNECT), and {@link NoProxyRules} for hosts reached directly. Or
+ * several for each ({@link #of}), tried in their order until one works.
  *
  * <p>Proxy URLs take the forms {@code http://[user:password@]host[:port]}, {@code https://...}
  * (TLS to the proxy itself), {@code h2://...} (TLS, offering HTTP/2 with ALPN), {@code h2c://...}
@@ -38,8 +41,9 @@ import org.microproxy.tls.SslContexts;
  */
 public final class UpstreamProxyManager implements ChainedProxyManager {
 
-    private final ChainedProxy httpProxy;
-    private final ChainedProxy httpsProxy;
+    /** In the order they are tried; empty for a direct connection. */
+    private final List<ChainedProxy> httpProxies;
+    private final List<ChainedProxy> httpsProxies;
     private final NoProxyRules noProxy;
     private volatile boolean fallbackToDirect;
 
@@ -52,27 +56,61 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
      * @param noProxy the rules identifying destinations that bypass upstream proxies
      */
     public UpstreamProxyManager(String httpProxyUrl, String httpsProxyUrl, NoProxyRules noProxy) {
-        this.httpProxy = httpProxyUrl == null || httpProxyUrl.isBlank() ? null : proxy(httpProxyUrl);
-        ChainedProxy https = httpsProxyUrl == null || httpsProxyUrl.isBlank() ? httpProxy : proxy(httpsProxyUrl);
-        // (The same URL twice is one proxy, whose HTTP/2 connections both kinds of request share.)
-        this.httpsProxy = https != null && https.equals(httpProxy) ? httpProxy : https;
+        this(one(httpProxyUrl), one(httpsProxyUrl), noProxy);
+    }
+
+    private UpstreamProxyManager(List<String> httpProxyUrls, List<String> httpsProxyUrls, NoProxyRules noProxy) {
+        httpProxies = proxies(httpProxyUrls, List.of());
+        httpsProxies = httpsProxyUrls.isEmpty() ? httpProxies : proxies(httpsProxyUrls, httpProxies);
         this.noProxy = noProxy == null ? NoProxyRules.none() : noProxy;
     }
 
     /**
-     * Whether {@code o} sends the same requests to the same proxies, with the same credentials. A {@linkplain
-     * HttpProxyServer#reload reload} with an equal one keeps the connections through them.
+     * Creates upstream routing with several proxies: each request tries them in their order, and goes
+     * to the next only if one fails. An empty list is what {@code null} is to the constructor.
+     *
+     * @param httpProxyUrls proxies for plain HTTP requests, or an empty list for direct
+     * @param httpsProxyUrls proxies for CONNECT / HTTPS, or an empty list to use {@code httpProxyUrls}
+     * @param noProxy the rules identifying destinations that bypass upstream proxies
+     * @return the manager
+     * @throws IllegalArgumentException if a list has a proxy twice
+     */
+    public static UpstreamProxyManager of(List<String> httpProxyUrls, List<String> httpsProxyUrls, NoProxyRules noProxy) {
+        return new UpstreamProxyManager(httpProxyUrls, httpsProxyUrls, noProxy);
+    }
+
+    private static List<String> one(String url) {
+        return url == null || url.isBlank() ? List.of() : List.of(url);
+    }
+
+    /** (A URL of {@code known} too is one proxy, whose HTTP/2 connections both kinds of request share.) */
+    private static List<ChainedProxy> proxies(List<String> urls, List<ChainedProxy> known) {
+        List<ChainedProxy> proxies = new ArrayList<>();
+        for (String url : urls) {
+            ChainedProxy proxy = proxy(url);
+            if (proxies.contains(proxy)) {
+                throw new IllegalArgumentException("a proxy is listed twice" + (proxy.getUsername() == null ? ": " + proxy : ", with the same login"));
+            }
+            int at = known.indexOf(proxy);
+            proxies.add(at < 0 ? proxy : known.get(at));
+        }
+        return List.copyOf(proxies);
+    }
+
+    /**
+     * Whether {@code o} sends the same requests to the same proxies, in the same order and with the same
+     * credentials. A {@linkplain HttpProxyServer#reload reload} with an equal one keeps the connections
+     * through them.
      */
     @Override
     public boolean equals(Object o) {
-        return o instanceof UpstreamProxyManager m && java.util.Objects.equals(httpProxy, m.httpProxy)
-                && java.util.Objects.equals(httpsProxy, m.httpsProxy) && noProxy.equals(m.noProxy)
-                && fallbackToDirect == m.fallbackToDirect;
+        return o instanceof UpstreamProxyManager m && httpProxies.equals(m.httpProxies)
+                && httpsProxies.equals(m.httpsProxies) && noProxy.equals(m.noProxy) && fallbackToDirect == m.fallbackToDirect;
     }
 
     @Override
     public int hashCode() {
-        return java.util.Objects.hash(httpProxy, httpsProxy, noProxy);
+        return java.util.Objects.hash(httpProxies, httpsProxies, noProxy);
     }
 
     /**
@@ -92,7 +130,7 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
     }
 
     /**
-     * Also try a direct connection when the upstream proxy cannot be reached.
+     * Also try a direct connection when no upstream proxy can be reached.
      *
      * @param fallbackToDirect whether to try connecting directly after upstream proxy failure
      * @return this manager
@@ -105,12 +143,12 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
     @Override
     public void lookupChainedProxies(HttpRequest request, Queue<ChainedProxy> chainedProxies, ClientDetails clientDetails) {
         Target target = target(request);
-        ChainedProxy proxy = target.secure() ? httpsProxy : httpProxy;
-        if (proxy == null || noProxy.matches(target.host(), target.port())) {
+        List<ChainedProxy> proxies = target.secure() ? httpsProxies : httpProxies;
+        if (proxies.isEmpty() || noProxy.matches(target.host(), target.port())) {
             chainedProxies.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
             return;
         }
-        chainedProxies.add(proxy);
+        chainedProxies.addAll(proxies);
         if (fallbackToDirect) {
             chainedProxies.add(ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
         }
@@ -118,14 +156,18 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
 
     /** {@return whether any of the upstream proxies is spoken to in HTTP/2 ({@code h2://} or {@code h2c://})} */
     public boolean usesHttp2() {
-        return httpProxy != null && httpProxy.http2() || httpsProxy != null && httpsProxy.http2();
+        return httpProxies.stream().anyMatch(ChainedProxy::http2) || httpsProxies.stream().anyMatch(ChainedProxy::http2);
     }
 
     /** {@return the upstream proxies, their credentials masked ({@code http://***@host:port}), and whether direct is a fallback} */
     @Override
     public String toString() {
-        return "UpstreamProxyManager[http=" + httpProxy + ", https=" + httpsProxy + ", fallbackToDirect="
+        return "UpstreamProxyManager[http=" + shown(httpProxies) + ", https=" + shown(httpsProxies) + ", fallbackToDirect="
                 + fallbackToDirect + "]";
+    }
+
+    private static Object shown(List<ChainedProxy> proxies) {
+        return proxies.isEmpty() ? null : proxies.size() == 1 ? proxies.getFirst() : proxies;
     }
 
     private record Target(String host, int port, boolean secure) {}
@@ -192,8 +234,8 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
     }
 
     /**
-     * Parses a proxy URL into a {@link ChainedProxy}. Two of the same scheme, host, port and login are equal. In the
-     * login, a {@code /}, {@code ?} or {@code #} has to be percent-encoded.
+     * Parses a proxy URL into a {@link ChainedProxy}. Two of the same scheme, host, port and login are equal; {@code
+     * socks4a} is {@code socks4}, and {@code socks5h} and {@code socks} are {@code socks5}. In the login, a {@code /}, {@code ?} or {@code #} has to be percent-encoded.
      *
      * @param url the upstream proxy URL
      * @return the parsed upstream proxy
@@ -237,9 +279,11 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
             password = colon >= 0 ? decode(info.substring(colon + 1)) : "";
         }
         String host = uri.getHost().startsWith("[") ? uri.getHost().substring(1, uri.getHost().length() - 1) : uri.getHost();
+        String place = "://" + (user == null ? "" : "***@") + lowerCased(uri.getHost()) + (port == defaultPort ? "" : ":" + port);
+        // (Several names of one scheme are one proxy.)
+        String one = (type == ChainedProxyType.HTTP ? scheme : type.toString()) + place;
         return new UrlProxy(InetSocketAddress.createUnresolved(host, port), type, user, password, tls,
-                scheme.startsWith("h2"), scheme + "://" + (user == null ? "" : "***@") + lowerCased(uri.getHost())
-                        + (port == defaultPort ? "" : ":" + port));
+                scheme.startsWith("h2"), scheme + place, one);
     }
 
     private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*://");
@@ -275,9 +319,11 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
         private final boolean http2;
         /** Its scheme, host and port, and whether it has a login: nothing else of its URL. */
         private final String display;
+        /** The same, in one spelling: what it is compared by. */
+        private final String one;
 
         UrlProxy(InetSocketAddress address, ChainedProxyType type, String user, String password, boolean tls,
-                boolean http2, String display) {
+                boolean http2, String display, String one) {
             this.address = address;
             this.type = type;
             this.user = user;
@@ -287,6 +333,7 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
             this.tls = tls;
             this.http2 = http2;
             this.display = display;
+            this.one = one;
         }
 
         @Override
@@ -326,7 +373,7 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
 
         @Override
         public boolean equals(Object o) {
-            if (!(o instanceof UrlProxy p) || !display.equals(p.display)) return false;
+            if (!(o instanceof UrlProxy p) || !one.equals(p.one)) return false;
             // The redacted display omits the account. Compare both credentials, without a
             // content-dependent String.equals or skipping the password on a username mismatch.
             return MessageDigest.isEqual(userBytes, p.userBytes) & MessageDigest.isEqual(passwordBytes, p.passwordBytes);
@@ -334,7 +381,7 @@ public final class UpstreamProxyManager implements ChainedProxyManager {
 
         @Override
         public int hashCode() {
-            return display.hashCode();
+            return one.hashCode();
         }
 
         @Override

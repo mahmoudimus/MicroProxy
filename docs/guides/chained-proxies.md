@@ -40,11 +40,17 @@ MicroProxy.bootstrap()
 - **The certificate of an `https://` or `h2://` proxy** has to be from an authority that Java trusts, and for the host in the
   URL: for its name, or for its IP address if you give that. Otherwise the proxy gets no login and no request, and your
   client gets a `502`.
-- **Another proxy for HTTPS:** `--upstream-https-proxy <url>`.
+- **Several proxies:** list them with commas, each with its scheme: `--upstream-proxy http://a.corp:3128,http://b.corp:3128`.
+  Every request tries them in this order and goes to the next only [if one fails](#when-a-proxy-fails). Requests are not
+  spread over them. A connection that is open goes on being used, so a client that came to the second proxy stays there for as long as its
+  connection is, also when the first one is back. In Java it is `UpstreamProxyManager.of(...)`.
+- **Another proxy for HTTPS:** `--upstream-https-proxy <url>`, or a list. Without it, HTTPS takes the proxies above.
 - **From the environment:** `--env-proxy` (`use_env_proxy=true`, `UpstreamProxyManager.fromEnvironment(System.getenv())`)
   reads `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy`, as curl does.
-- **Connect directly if the proxy is down:** `upstream_fallback_to_direct=true` next to `upstream_proxy` in a properties
-  file, or `withFallbackToDirect(true)`. It is off by default.
+- **Connect directly if the proxy is down, or all of a list:** `upstream_fallback_to_direct=true` next to `upstream_proxy` in a properties
+  file, or `withFallbackToDirect(true)`. It is off by default. **A direct connection stays in use too:** one that was
+  made while the proxies were down goes on taking requests past them, also once they are back, until it closes: when it is idle for too
+  long, or by `--upstream-max-connection-duration` if you set that.
 
 Hosts in `--no-proxy` are reached directly:
 
