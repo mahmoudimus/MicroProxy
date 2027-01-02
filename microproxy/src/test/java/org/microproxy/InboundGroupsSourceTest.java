@@ -75,6 +75,7 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
     /** One question hangs for good. Those after it are answered: the connection goes on, and a seal is found. */
     @Test
     void oneQuestionHangs() throws Exception {
+        GroupRulesProbe.answers(null);
         serve(groups, false);
         SSLSocket s = connect("red.test");
         AtomicInteger asked = new AtomicInteger();
@@ -93,6 +94,7 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
      */
     @Test
     void answersToOthersDoNotKeepAConnection() throws Exception {
+        GroupRulesProbe.answers(null);
         GroupRulesProbe.watch(Duration.ofMillis(50), Duration.ofSeconds(2));
         String at = slow();
         groups.now = groups(group(RED, at));
@@ -133,6 +135,7 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
     /** Requests are answered all the time, and never what the watch itself asks: that is silence. */
     @Test
     void onlyItsOwnQuestionsAreSignsOfLife() throws Exception {
+        GroupRulesProbe.answers(null);
         GroupRulesProbe.watch(Duration.ofMillis(50), Duration.ofSeconds(2));
         serve(groups, false);
         SSLSocket s = connect("red.test");
@@ -281,6 +284,7 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void whoseNameItIsHangs(boolean quic) throws Exception {
+        GroupRulesProbe.answers(null);
         serve(groups, true);
         groups.asked = g -> hang();
         long began = System.nanoTime();
@@ -334,28 +338,25 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
         TestSupport.write(s.getOutputStream(), "GET / HTTP/1.1\r\nHost: red.test\r\n\r\n");
         assertTrue(TestSupport.readUntil(s.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
         AtomicInteger reloaded = new AtomicInteger();
-        // (Once would do, but for a machine that is so busy that the question's time is up.)
-        for (int i = 0; i < 5 && reloaded.get() == 0; i++) {
-            AtomicInteger asked = new AtomicInteger();
-            groups.asked = g -> {
-                if (asked.incrementAndGet() > 1) return;
-                try {
-                    Thread.ofVirtual().start(() -> proxy.reload(b -> b.withConnectTimeout(6_000))).join();
-                    reloaded.incrementAndGet();
-                } catch (InterruptedException e) {
-                    // (Its time is up.)
-                }
-            };
-            int timeout = 7_000 + i;
-            proxy.reload(b -> b.withConnectTimeout(timeout));
-            assertTrue(asked.get() > 0);
-        }
+        AtomicInteger asked = new AtomicInteger();
+        groups.asked = g -> {
+            if (asked.incrementAndGet() > 1) return;
+            try {
+                Thread.ofVirtual().start(() -> proxy.reload(b -> b.withConnectTimeout(6_000))).join();
+                reloaded.incrementAndGet();
+            } catch (InterruptedException e) {
+                // (Its time is up.)
+            }
+        };
+        proxy.reload(b -> b.withConnectTimeout(7_000));
+        assertTrue(asked.get() > 0);
         assertEquals(1, reloaded.get());
     }
 
     /** Settings are loaded again while nothing answers about one group: that ends, and another group's requests go on meanwhile. */
     @Test
     void aReloadDoesNotWaitForOneGroup() throws Exception {
+        GroupRulesProbe.answers(null);
         H2TestOrigin app = http2();
         dns.put("app.test", List.of(new InetSocketAddress("127.0.0.1", 1)));
         String server = "app.test:" + app.port() + " 127.0.0.0/8 shared";
@@ -395,21 +396,18 @@ class InboundGroupsSourceTest extends InboundGroupsSetup {
         TestSupport.write(streaming.getOutputStream(), "GET / HTTP/1.1\r\nHost: red.test\r\n\r\n");
         assertTrue(TestSupport.readUntil(streaming.getInputStream(), "\r\n\r\n").startsWith("HTTP/1.1 200"));
         AtomicInteger back = new AtomicInteger();
-        // (Once would do, but for a machine that is so busy that the question's time is up.)
-        for (int i = 0; i < 5 && back.get() == 0; i++) {
-            AtomicInteger asked = new AtomicInteger();
-            Changing seals = new Changing(sealed());
-            seals.asked = g -> {
-                if (!g.equals(RED) || asked.incrementAndGet() > 1) return;
-                try {
-                    Thread.ofVirtual().start(() -> proxy.reload(b -> b.withGroups(before, GroupDirection.INBOUND))).join();
-                    back.incrementAndGet();
-                } catch (InterruptedException e) {
-                    // (Its time is up.)
-                }
-            };
-            proxy.reload(b -> b.withGroups(seals, GroupDirection.INBOUND));
-        }
+        AtomicInteger asked = new AtomicInteger();
+        Changing seals = new Changing(sealed());
+        seals.asked = g -> {
+            if (!g.equals(RED) || asked.incrementAndGet() > 1) return;
+            try {
+                Thread.ofVirtual().start(() -> proxy.reload(b -> b.withGroups(before, GroupDirection.INBOUND))).join();
+                back.incrementAndGet();
+            } catch (InterruptedException e) {
+                // (Its time is up.)
+            }
+        };
+        proxy.reload(b -> b.withGroups(seals, GroupDirection.INBOUND));
         assertEquals(1, back.get());
         ends(idle, 5_000);
         endsAfterAll(streaming);

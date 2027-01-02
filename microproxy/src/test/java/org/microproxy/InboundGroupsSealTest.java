@@ -182,6 +182,7 @@ class InboundGroupsSealTest extends InboundGroupsSetup {
     /** Nothing answers for a while: what is open goes on, and ends when it has lasted too long. */
     @Test
     void whoKnowsTheGroupsIsSilent() throws Exception {
+        GroupRulesProbe.answers(null);
         GroupRulesProbe.watch(SOON, Duration.ofSeconds(2));
         start(By.THE_PROGRAM, false);
         SSLSocket s = connect("red.test");

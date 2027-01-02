@@ -46,6 +46,8 @@ final class GroupAnswers {
     static final int ALL = 1024;
     /** How long there is for an answer; a quarter of a handshake's time if that is less, as a handshake has up to three questions. */
     static final Duration WITHIN = Duration.ofSeconds(1);
+    /** For tests, with {@link Tls#TEST_HOOKS}: how long there is instead, whatever a handshake has; 0 for what there is without tests. */
+    static volatile long withinForTests;
 
     /** There was no answer, or none that is taken. */
     static final class NoAnswer extends IllegalStateException {
@@ -78,8 +80,13 @@ final class GroupAnswers {
 
     /** @param before those in use until now, which may have questions open; null for none */
     GroupAnswers(Groups groups, Duration handshake, GroupAnswers before) {
-        this(groups, handshake.isPositive() ? Math.min(WITHIN.toNanos(), handshake.toNanos() / 4) : WITHIN.toNanos(),
-                before == null ? new Places() : before.places, null);
+        this(groups, within(handshake), before == null ? new Places() : before.places, null);
+    }
+
+    private static long within(Duration handshake) {
+        long tests = withinForTests;
+        if (Tls.TEST_HOOKS && tests != 0) return tests;
+        return handshake.isPositive() ? Math.min(WITHIN.toNanos(), handshake.toNanos() / 4) : WITHIN.toNanos();
     }
 
     private GroupAnswers(Groups groups, long withinNanos, Places places, Long latest) {
