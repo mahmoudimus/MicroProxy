@@ -1114,6 +1114,8 @@ final class ClientConnection implements Runnable {
         volatile String admittedTo;
         /** The address connected to, or null: through a chained proxy, or not connected yet. */
         volatile InetSocketAddress admittedAt;
+        /** The addresses that a group's request has begun to connect to; null when it connects to none. */
+        volatile java.util.Set<InetSocketAddress> connectingTo;
         /** What is open to it: closed as the exchange ends for a change of settings. */
         volatile AutoCloseable opened;
         volatile boolean admittedUdp;
@@ -13741,6 +13743,9 @@ final class ClientConnection implements Runnable {
             @Override
             public void now(InetSocketAddress address) throws IOException {
                 if (group == null || given != null) return;
+                // (First: whatever changes after the look finds it.)
+                java.util.Set<InetSocketAddress> connectingTo = sockets.ex.connectingTo;
+                if (connectingTo != null) connectingTo.add(address);
                 LiveSettings now = allowing(address);
                 server.decisions.enter(sockets.ex.flow, now).call(() -> {
                     server.destinations.verifyGroups(hostAndPort, address, connects(sockets.ex));
@@ -13924,6 +13929,7 @@ final class ClientConnection implements Runnable {
             admitted(ex, hostAndPort, proxy == null ? addresses.first() : null, null);
             judged("destination");
             if (proxy != null || group == null) judgedAgain(ex);
+            else ex.connectingTo = java.util.concurrent.ConcurrentHashMap.newKeySet();
             Http2Origins shared = ex.connectingForOthers;
             HappyEyeballs.Race race = server.happyEyeballs.race(addresses,
                     dial(hostAndPort, target.host(), addresses.host() == null ? target.host() : addresses.host(), given, local,
@@ -13961,6 +13967,7 @@ final class ClientConnection implements Runnable {
                 // (A reload has judged the first address until now.)
                 if (proxy == null) admitted(ex, hostAndPort, remote, null);
             }
+            ex.connectingTo = null;
             long connectNanos = cluster.enabled ? ClientFlowContext.now() - connectStart : -1;
             ex.flow.mark(ClientFlowContext.CONNECT_END);
             try {
@@ -14159,6 +14166,7 @@ final class ClientConnection implements Runnable {
             Tls.closeQuietly(first);
             throw e;
         } finally {
+            ex.connectingTo = null;
             if (wait != null) wait.close();
         }
     }
@@ -15665,11 +15673,16 @@ final class ClientConnection implements Runnable {
                     InetSocketAddress at = ex.admittedAt;
                     String to = ex.admittedTo;
                     if (to == null || at == null || ex.completed && !ex.lasts) return;
-                    open.computeIfAbsent(new GroupConnections.Place(to, at, connects(ex)), p -> new java.util.ArrayList<>()).add(() -> {
-                        // (It may be somewhere else by now, or nowhere.)
-                        if (ex.admittedAt != at || !to.equals(ex.admittedTo)) return;
-                        endUnlessOver(ex);
-                    });
+                    java.util.Set<InetSocketAddress> connectingTo = ex.connectingTo;
+                    java.util.Set<InetSocketAddress> all = new java.util.HashSet<>(connectingTo == null ? List.of() : connectingTo);
+                    all.add(at);
+                    for (InetSocketAddress one : all) {
+                        open.computeIfAbsent(new GroupConnections.Place(to, one, connects(ex)), p -> new java.util.ArrayList<>()).add(() -> {
+                            // (It may be somewhere else by now, or nowhere.)
+                            boolean there = one.equals(ex.admittedAt) || connectingTo != null && connectingTo == ex.connectingTo;
+                            if (there && to.equals(ex.admittedTo)) endUnlessOver(ex);
+                        });
+                    }
                 }
 
                 @Override

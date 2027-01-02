@@ -195,7 +195,7 @@ class HappyEyeballsProxyTest {
     }
 
     /** Listens on {@code port} of {@code address}, or any port for 0, where connections hang: its backlog is full. */
-    private static ServerSocket silent(java.util.function.Consumer<AutoCloseable> closing, String address, int port) throws IOException {
+    static ServerSocket silent(java.util.function.Consumer<AutoCloseable> closing, String address, int port) throws IOException {
         ServerSocket full;
         try {
             full = new ServerSocket(port, 1, InetAddress.getByName(address));
