@@ -357,6 +357,9 @@ class GroupDestinationsTest extends GroupLoginSetup {
         // (Listed, and as one that nobody knows.)
         Told unknown = ask(http, form, "nobody.wild.test:" + port, ANN);
         assertEquals(502, unknown.status());
+        // (A record may come after its answer: each of those until here is there before they are cleared.)
+        int asked = form == Form.PLAIN || form == Form.CONNECT ? 13 : 11;
+        TestSupport.eventually("the records until here", () -> records.size() == asked);
         records.clear();
         lookedUp.clear();
         for (String server : List.of("blue-app.wild.test", "BLUE-app.wild.test.")) assertEquals(unknown, ask(http, form, server + ":" + port, ANN), server);
