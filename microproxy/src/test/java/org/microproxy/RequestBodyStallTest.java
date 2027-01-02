@@ -59,9 +59,16 @@ class RequestBodyStallTest {
     private final List<AutoCloseable> closing = new CopyOnWriteArrayList<>();
     private final ChainTestSupport.Proxies proxies = new ChainTestSupport.Proxies();
     private final RecordedFlows flows = new RecordedFlows();
+    /** The idle timeout that a proxy starts with, and has again as a client connects: enough for one on a machine that stands still. */
+    private static final Duration PATIENT = Duration.ofSeconds(30);
+    /** The proxy that a request was sent to last. */
+    private volatile HttpProxyServer tested;
+    /** The idle timeout that it has once it has a request's head; null for the one it started with. */
+    private volatile Duration fromHead;
 
     @AfterEach
     void close() throws Exception {
+        StallProbe.answerBeforeStall(null);
         proxies.close();
         for (AutoCloseable c : closing) c.close();
     }
@@ -185,21 +192,60 @@ class RequestBodyStallTest {
         }
     }
 
+    /**
+     * A proxy whose idle timeout is {@code idleSeconds} for the server. A client connection takes its limit as it is
+     * accepted and keeps it; the ways to servers take theirs later. So a short timeout begins as the proxy has a
+     * request's head ({@link #headRead}), and a client has the long one ({@link #patient}): it may be late with its
+     * head or its body, which is not what these tests are about.
+     */
     private HttpProxyServerBootstrap proxy(Seen seen, int idleSeconds) {
+        Duration idle = Duration.ofSeconds(idleSeconds);
+        boolean shortOne = idleSeconds > 0 && idle.compareTo(PATIENT) < 0;
+        fromHead = shortOne ? idle : null;
         HttpProxyServerBootstrap b = TestBootstrap.bootstrap().plusActivityTracker(flows)
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(CA, CA.clientContext()))
-                .withIdleConnectionTimeout(Duration.ofSeconds(idleSeconds));
+                .withIdleConnectionTimeout(shortOne ? PATIENT : idle);
         return seen == Seen.WHOLE ? b.withFiltersSource(new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(org.microproxy.http.HttpRequest request, FlowContext flow) {
+                headRead();
+                return super.filterRequest(request, flow);
+            }
+
             @Override
             public int getMaximumRequestBufferSizeInBytes() {
                 return LARGE;
             }
-        }) : b.withFiltersSource((request, flow) -> new HttpFiltersAdapter(request, flow) {
-            @Override
-            public org.microproxy.http.HttpResponse clientToProxyRequest(HttpObject httpObject) {
-                return null;
-            }
+        }) : b.withFiltersSource((request, flow) -> {
+            headRead();
+            return new HttpFiltersAdapter(request, flow) {
+                @Override
+                public org.microproxy.http.HttpResponse clientToProxyRequest(HttpObject httpObject) {
+                    return null;
+                }
+            };
         });
+    }
+
+    /** The proxy has a request's head, and no connection for it yet: the idle timeout of the test begins. */
+    private void headRead() {
+        HttpProxyServer proxy = tested;
+        Duration idle = fromHead;
+        if (proxy != null && idle != null) proxy.setIdleConnectionTimeout(idle);
+    }
+
+    /**
+     * Has the answer of a server that stopped reading waited for: the server may be late with it as well, and it is
+     * the answer that a test is about, not the moment it comes at.
+     */
+    private static void answersMayBeLate() {
+        StallProbe.answerBeforeStall(PATIENT);
+    }
+
+    /** Before a client connects to {@code proxy}: its connection gets the long limit. */
+    private void patient(HttpProxyServer proxy) {
+        tested = proxy;
+        if (fromHead != null) proxy.setIdleConnectionTimeout(PATIENT);
     }
 
     /** {@link #proxy} for {@link #http3Server}. After a longer handshake a request goes over TCP, and is answered there. */
@@ -211,6 +257,7 @@ class RequestBodyStallTest {
 
     /** Sends a large POST; returns the status it is answered with. */
     private int post(HttpProxyServer proxy, String uri, String... lines) throws Exception {
+        patient(proxy);
         Socket client = closing(new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort()));
         client.setSoTimeout(40_000);
         Thread.ofVirtual().start(() -> {
@@ -321,6 +368,7 @@ class RequestBodyStallTest {
     @ParameterizedTest
     @CsvSource({"PLAIN, IN_PIECES", "PLAIN, WHOLE", "TLS, IN_PIECES", "TLS, WHOLE", "HTTP_PROXY_TLS, IN_PIECES"})
     void anEarlyAnswerIsRelayed(Route route, Seen seen) throws Exception {
+        answersMayBeLate();
         HttpProxyServer proxy = to(route, proxy(seen, 1), "HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\n\r\n");
         assertEquals(413, post(proxy, "/"));
         assertEquals("via_upstream", posted().responseCodeDetails());
@@ -400,15 +448,21 @@ class RequestBodyStallTest {
     /** The client's next request does not go to the connection whose output has ended, though its answer was whole. */
     @Test
     void theNextRequestGoesToAnotherConnection() throws Exception {
+        answersMayBeLate();
         AtomicInteger attempts = new AtomicInteger();
         int port = server(false, "HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\n\r\n");
         HttpProxyServer proxy = proxies.start(proxy(Seen.WHOLE, 1).withReverseProxy("http://localhost:" + port)
                 .withFiltersSource(new HttpFiltersSourceAdapter() {
                     @Override
                     public HttpFilters filterRequest(org.microproxy.http.HttpRequest request, FlowContext flow) {
+                        // (The short time is for the server of the first request, which stops reading.)
+                        if (attempts.get() == 0) headRead();
                         return new HttpFiltersAdapter(request, flow) {
                             @Override
                             public void proxyToServerRequestSending() {
+                                // (The connection to the server is made, with its time. The client's next wait takes
+                                // the proxy's anew, and the second request's server only answers: the long one.)
+                                patient(tested);
                                 attempts.incrementAndGet();
                             }
                         };
@@ -419,6 +473,7 @@ class RequestBodyStallTest {
                         return LARGE;
                     }
                 }));
+        patient(proxy);
         try (Socket client = new Socket(TestSupport.LOOPBACK, proxy.getListenAddress().getPort())) {
             client.setSoTimeout(40_000);
             for (int request = 1; request <= 2; request++) {
@@ -463,6 +518,7 @@ class RequestBodyStallTest {
     /** Trackers are not told that a request was sent whose body the server did not take. */
     @Test
     void aWholeBodyThatWasNotSentIsNotSaidToBe() throws Exception {
+        answersMayBeLate();
         AtomicInteger sent = new AtomicInteger();
         HttpProxyServer proxy = to(Route.PLAIN, proxy(Seen.WHOLE, 1).plusActivityTracker(new ActivityTracker() {
             @Override
