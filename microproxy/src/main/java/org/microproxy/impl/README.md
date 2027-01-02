@@ -1530,7 +1530,9 @@ checks. What there is:
 - **Asked together.** What a reload judges at once goes through `GroupAnswers.together()`: each question is asked once, and all who have it share the answer. So few users with many
   tunnels do not take the group's places from each other. Nothing else may share an answer: a request is judged by one that was asked for it. Answers of other `Groups` are never mixed up.
 - **Ending.** `GroupConnections.watch` asks for each group that has connections, one question after the other, and `look` ends what the group
-  has no more: connections, and requests in progress by the address that they are at, each address asked about once in each look. Only its own answers are signs of life (`Kept.answered`), not those to requests. What ends is cut first and logged then. A reload
+  has no more: connections, and requests in progress by the address that they are at, each address asked about once in each look. `Places` has these: a request adds an address before it asks about it, and is
+  ended there only once it has been let in. Before that, the look only says there that it may not, and the request is answered as by its own refusal; once refused, nobody judges it by that
+  address again, so its answer goes out whole. Only its own answers are signs of life (`Kept.answered`), not those to requests. What ends is cut first and logged then. A reload
   does not wait for the next question: `reloaded` fixes what it goes by, its own settings and the connections of that moment, before
   `reloading` is given up, and the cutting comes after.
 - **What is kept.** Whatever outlives a request and is found by the name of a cluster, server or host has the typed `Group` in

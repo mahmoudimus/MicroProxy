@@ -363,6 +363,70 @@ final class GroupConnections {
     /** Where a request of a group's is: a server that it may reach, the address that this is at, and whether by a {@code CONNECT}. */
     record Place(String hostAndPort, java.net.InetSocketAddress at, boolean connect) {}
 
+    /**
+     * The addresses of one server that a request of a group's is at, or is about to be. The request adds each before it asks whether it
+     * may be there, so whatever changes after that answer is found here. Until it has the answer, whoever else finds that it may not only
+     * says so here, and the request is refused as by its own answer: it is ended only where it has been let in, and not where it was refused,
+     * or has left, as it is being answered then.
+     */
+    static final class Places {
+        private final String hostAndPort;
+        private final boolean connect;
+        /** Each address, and whether the request has been let in there. */
+        private final Map<java.net.InetSocketAddress, Boolean> at = new java.util.HashMap<>();
+        /** Why it may not be at each that another has found so, until it asks again. */
+        private final Map<java.net.InetSocketAddress, org.microproxy.DestinationPolicy.Reason> refused = new java.util.HashMap<>();
+        private boolean left;
+
+        Places(String hostAndPort, boolean connect) {
+            this.hostAndPort = hostAndPort;
+            this.connect = connect;
+        }
+
+        synchronized void ask(java.net.InetSocketAddress address) {
+            if (left) return;
+            at.put(address, false);
+            refused.remove(address);
+        }
+
+        /** The request may be at {@code address} by its own answer. Returns null, or why not if another has found so since it asked. */
+        synchronized org.microproxy.DestinationPolicy.Reason let(java.net.InetSocketAddress address) {
+            if (at.replace(address, true) != null) return null;
+            return refused.getOrDefault(address, org.microproxy.DestinationPolicy.Reason.ANOTHER_GROUP);
+        }
+
+        synchronized boolean has(java.net.InetSocketAddress address) {
+            return at.containsKey(address);
+        }
+
+        /** It is at {@code address} alone: another was tried in vain. */
+        synchronized void only(java.net.InetSocketAddress address) {
+            at.keySet().retainAll(Set.of(address));
+        }
+
+        /** It is at none any more, and comes to none through this. */
+        synchronized void leave() {
+            left = true;
+            at.clear();
+        }
+
+        /** It may not be at {@code address} any more. Returns whether it is to be ended for that. */
+        private synchronized boolean refuse(java.net.InetSocketAddress address, org.microproxy.DestinationPolicy.Reason why) {
+            Boolean in = at.remove(address);
+            if (in != null) refused.put(address, why);
+            return Boolean.TRUE.equals(in);
+        }
+
+        /** Adds each address to {@code open}, with what has {@code end} run if the request is there still. */
+        synchronized void open(Map<Place, List<java.util.function.Consumer<org.microproxy.DestinationPolicy.Reason>>> open, Runnable end) {
+            for (java.net.InetSocketAddress one : at.keySet()) {
+                open.computeIfAbsent(new Place(hostAndPort, one, connect), p -> new ArrayList<>()).add(why -> {
+                    if (refuse(one, why)) end.run();
+                });
+            }
+        }
+    }
+
     /** @param answered whether there was an answer to all that was asked; @param say logs what came of it */
     private record Looked(boolean answered, Runnable say) {}
 
@@ -413,7 +477,7 @@ final class GroupConnections {
      * @return whether there was an answer about each; without one they go on for now
      */
     private boolean look(LiveSettings now, java.util.Collection<Binding> those, int[] moved) {
-        Map<Place, List<Runnable>> open = new java.util.HashMap<>();
+        Map<Place, List<java.util.function.Consumer<org.microproxy.DestinationPolicy.Reason>>> open = new java.util.HashMap<>();
         ClientConnection any = null;
         for (Binding b : those) {
             any = b.connection;
@@ -445,7 +509,7 @@ final class GroupConnections {
                 answered = false;
                 continue;
             }
-            for (Runnable end : open.get(e.getKey())) Thread.ofVirtual().name("microproxy-group-end").start(end);
+            for (java.util.function.Consumer<org.microproxy.DestinationPolicy.Reason> end : open.get(e.getKey())) Thread.ofVirtual().name("microproxy-group-end").start(() -> end.accept(e.getValue()));
             moved[0] += open.get(e.getKey()).size();
         }
         return answered;

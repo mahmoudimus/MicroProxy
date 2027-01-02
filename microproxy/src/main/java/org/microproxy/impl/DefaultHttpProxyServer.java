@@ -1831,8 +1831,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             return false;
         }
 
-        /** Adds the address of a group's server that it is at, if it is at one, to {@code open}, with what ends it there. */
-        default void open(java.util.Map<GroupConnections.Place, List<Runnable>> open) {}
+        /** Adds the address of a group's server that it is at, if it is at one, to {@code open}, with what ends it there, told why. */
+        default void open(java.util.Map<GroupConnections.Place, List<java.util.function.Consumer<org.microproxy.DestinationPolicy.Reason>>> open) {}
     }
 
     /**

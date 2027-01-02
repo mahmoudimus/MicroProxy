@@ -27,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 import javax.net.ssl.SSLSocket;
@@ -38,6 +39,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.microproxy.extras.BasicCredentials;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.impl.GroupRulesProbe;
+import org.microproxy.impl.ReloadProbe;
 import org.microproxy.tls.CertificateAuthorityMitmManager;
 
 /** What the clients of a group reach that log in, and what they learn of the rest. */
@@ -655,7 +657,9 @@ class GroupDestinationsTest extends GroupLoginSetup {
             dns.put("app.test", List.of(new InetSocketAddress(InetAddress.getByName("127.0.0.3"), 0), new InetSocketAddress(InetAddress.getByName("127.0.0.2"), 0)));
         }
         serveOutbound(with(red("app.test"), GroupSettings.builder(BLUE)), b -> b);
-        long before = connections(port);
+        // (An earlier one to this port may still be listed, and go meanwhile.)
+        java.util.Set<String> before = connections(port);
+        java.util.function.LongSupplier since = () -> connections(port).stream().filter(c -> !before.contains(c)).count();
         String server = "app.test:" + port;
         switch (http) {
             case H1 -> TestSupport.write(connect("red.test").getOutputStream(), (form == Form.CONNECT ? "CONNECT " + server : "GET "
@@ -671,7 +675,7 @@ class GroupDestinationsTest extends GroupLoginSetup {
                 c.send(head(form, server, ANN).stream().map(f -> new io.github.mahmoudimus.http3.HeaderField(f[0], f[1])).toList(), form != Form.CONNECT);
             }
         }
-        TestSupport.eventually("it connects", () -> connections(port) == before + 1);
+        TestSupport.eventually("it connects", () -> since.getAsLong() == 1);
         Groups now = changed(what, port);
         if (!reload) {
             groups.now = now;
@@ -682,27 +686,222 @@ class GroupDestinationsTest extends GroupLoginSetup {
             });
         }
         // (The server takes none until the test is over: one that is gone was not made.)
-        TestSupport.eventually("the end of the connect", () -> connections(port) == before);
+        TestSupport.eventually("the end of the connect", () -> since.getAsLong() == 0);
         TestSupport.eventually("the record", () -> records.size() == 1);
-        assertEquals(before, connections(port));
+        assertEquals(0, since.getAsLong());
+    }
+
+    /** Has the watch look at what is open, from the start to the end at least once. */
+    private void looks() {
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        question = asked::incrementAndGet;
+        TestSupport.eventually("looks", () -> asked.get() > 5);
+        question = () -> {};
+    }
+
+    /** A server that is refused is answered as a name that nobody knows, in full, also if others find meanwhile that it is refused. */
+    @ParameterizedTest
+    @CsvSource({"H1, PLAIN", "H1, TLS", "H1, CONNECT", "H1, WEBSOCKET", "H2, PLAIN", "H2, TLS", "H2, CONNECT", "H2, WEBSOCKET", "H3, PLAIN", "H3, TLS", "H3, CONNECT",
+            "H3, WEBSOCKET"})
+    void nobodyEndsWhatIsRefused(Http http, Form form) throws Exception {
+        GroupRulesProbe.watch(Duration.ofMillis(1), Duration.ofDays(2));
+        dns("self.wild.test", "127.0.0.1");
+        java.util.concurrent.atomic.AtomicReference<Runnable> failed = new java.util.concurrent.atomic.AtomicReference<>(() -> {});
+        serveOutbound(with(red("*.wild.test"), GroupSettings.builder(BLUE)), b -> failing(b, failed));
+        int port = at().getPort();
+        Told unknown = ask(http, form, "nobody.wild.test:" + port, ANN);
+        assertEquals(502, unknown.status());
+        java.util.concurrent.atomic.AtomicInteger looked = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable looks = () -> {
+            looks();
+            looked.incrementAndGet();
+        };
+        try (AutoCloseable hook = ReloadProbe.asItWasJudged("asking", looks)) {
+            assertEquals(unknown, ask(http, form, "self.wild.test:" + port, ANN), "while it asks");
+        }
+        failed.set(looks);
+        assertEquals(unknown, ask(http, form, "self.wild.test:" + port, ANN), "before it is answered");
+        // (One that it may reach, where nobody listens, and which is another group's by the time that it knows.)
+        int nobodys = TestSupport.onFreePorts(() -> TestSupport.atLocalAddress(InetAddress.getByName("127.0.0.2"), closing::add, a -> a)).getPort();
+        dns("gone.wild.test", "127.0.0.2");
+        failed.set(() -> {
+            groups.now = with(red("*.wild.test"), GroupSettings.builder(BLUE).servers("blue.test:" + nobodys + " 127.0.0.2/32"));
+            looks.run();
+        });
+        assertEquals(unknown, ask(http, form, "gone.wild.test:" + nobodys, ANN), "after it did not connect");
+        assertEquals(3, looked.get());
+    }
+
+    /**
+     * A reload asks about the login of a request first. One that comes to its server meanwhile asks whether it may be there by the settings of
+     * the reload: so it is refused as by its own answer, and the reload does not end it for a server that it did not know of.
+     */
+    @ParameterizedTest
+    @CsvSource({"H1, PLAIN, false", "H1, CONNECT, false", "H2, PLAIN, false", "H2, CONNECT, false", "H3, PLAIN, false", "H3, CONNECT, false", "H1, PLAIN, true",
+            "H1, CONNECT, true", "H2, PLAIN, true", "H2, CONNECT, true", "H3, PLAIN, true", "H3, CONNECT, true"})
+    void aReloadDoesNotEndWhatComesMeanwhile(Http http, Form form, boolean moves) throws Exception {
+        GroupRulesProbe.watch(Duration.ofDays(1), Duration.ofDays(2));
+        Listening own = listening("own 127.0.0.2").getFirst();
+        CountDownLatch looksUp = new CountDownLatch(1);
+        CountDownLatch asksLogin = new CountDownLatch(1);
+        CountDownLatch asksPlace = new CountDownLatch(1);
+        CountDownLatch reloaded = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean holds = new java.util.concurrent.atomic.AtomicBoolean();
+        GroupSettings.Builder blue = GroupSettings.builder(BLUE);
+        serveOutbound(with(red("*.wild.test"), blue), b -> b.withFiltersSource(new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(HttpRequest request, FlowContext flow) {
+                return new HttpFiltersAdapter(request, flow) {
+                    @Override
+                    public InetSocketAddress proxyToServerResolutionStarted(String server) {
+                        if (holds.get()) {
+                            looksUp.countDown();
+                            await(asksLogin);
+                        }
+                        return null;
+                    }
+                };
+            }
+        }));
+        dns("self.wild.test", "127.0.0.1");
+        dns("app.wild.test", "127.0.0.2");
+        int port = moves ? own.port() : at().getPort();
+        Told unknown = ask(http, form, "nobody.wild.test:" + port, ANN);
+        assertEquals(502, unknown.status());
+        Asked after = new Asked(with(red("*.wild.test"), moves ? blue.servers("blue.test:" + port + " 127.0.0.2/32") : blue));
+        java.util.concurrent.atomic.AtomicBoolean first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        after.user = user -> {
+            if (!first.getAndSet(false)) return;
+            asksLogin.countDown();
+            await(asksPlace);
+        };
+        holds.set(true);
+        java.util.concurrent.CompletableFuture<Void> reload = java.util.concurrent.CompletableFuture.runAsync(() -> {
+            await(looksUp);
+            try {
+                proxy.reload(b -> b.withGroups(after, GroupDirection.OUTBOUND));
+            } finally {
+                reloaded.countDown();
+            }
+        }, r -> Thread.ofPlatform().daemon().start(r));
+        try (AutoCloseable hook = ReloadProbe.asItWasJudged("asking", () -> {
+            asksPlace.countDown();
+            await(reloaded);
+        })) {
+            assertEquals(unknown, ask(http, form, (moves ? "app" : "self") + ".wild.test:" + port, ANN));
+        }
+        reload.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        assertFalse(first.get(), "the reload asked about the login");
+        assertEquals(0, own.connections.size());
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(30, java.util.concurrent.TimeUnit.SECONDS), "in time");
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A reload that gets no answer about a server, while a request asks about it, has the request refused as without an answer of its own. */
+    @ParameterizedTest
+    @CsvSource({"H1, PLAIN, answered", "H1, CONNECT, answered", "H2, PLAIN, answered", "H3, CONNECT, answered", "H1, PLAIN, connected", "H2, PLAIN, connected"})
+    void noAnswerToAReloadIsNoAnswer(Http http, Form form, String step) throws Exception {
+        GroupRulesProbe.watch(Duration.ofDays(1), Duration.ofDays(2));
+        Listening own = listening("own 127.0.0.2").getFirst();
+        dns("app.test", "127.0.0.2");
+        Groups now = with(red("app.test"), GroupSettings.builder(BLUE));
+        serveOutbound(now, b -> b);
+        Asked silent = new Asked(now);
+        silent.to = (address, port) -> {
+            throw new IllegalStateException("not now");
+        };
+        try (AutoCloseable hook = ReloadProbe.asItWasJudged(step, () -> {
+            proxy.reload(b -> b.withGroups(silent, GroupDirection.OUTBOUND));
+            // (The request's own question has an answer.)
+            silent.to = (address, port) -> { };
+        })) {
+            assertEquals(503, ask(http, form, "app.test:" + own.port(), ANN).status());
+        }
+        assertEquals(List.of(), own.heads);
+    }
+
+    /** Has {@code failed} run as a request has failed, before its client is told. */
+    private static HttpProxyServerBootstrap failing(HttpProxyServerBootstrap b, java.util.concurrent.atomic.AtomicReference<Runnable> failed) {
+        return b.withFiltersSource(new HttpFiltersSourceAdapter() {
+            @Override
+            public HttpFilters filterRequest(HttpRequest request, FlowContext flow) {
+                return new HttpFiltersAdapter(request, flow) {
+                    @Override
+                    public org.microproxy.http.HttpResponse proxyToServerFailure(ProxyFailure failure) {
+                        failed.get().run();
+                        return super.proxyToServerFailure(failure);
+                    }
+                };
+            }
+        });
+    }
+
+    /** What another group has by the time that the request has its answer is refused like that, and not reached; another address is. */
+    @ParameterizedTest
+    @CsvSource({"H1, PLAIN, asking, false", "H1, PLAIN, answered, false", "H1, PLAIN, connected, false", "H1, CONNECT, asking, false", "H1, CONNECT, answered, false",
+            "H2, PLAIN, answered, false", "H2, PLAIN, connected, false", "H2, CONNECT, answered, false", "H3, PLAIN, answered, false", "H3, PLAIN, connected, false",
+            "H3, CONNECT, answered, false", "H1, PLAIN, asking, true", "H1, PLAIN, answered, true", "H1, PLAIN, connected, true", "H2, CONNECT, answered, true",
+            "H3, CONNECT, answered, true"})
+    void whatMovesMeanwhileIsRefused(Http http, Form form, String step, boolean reload) throws Exception {
+        GroupRulesProbe.watch(reload ? Duration.ofDays(1) : Duration.ofMillis(1), Duration.ofDays(2));
+        List<Listening> all = listening("own 127.0.0.2", "next 127.0.0.3");
+        Listening own = all.getFirst();
+        int port = own.port();
+        dns("app.wild.test", "127.0.0.2");
+        Groups before = with(red("*.wild.test"), GroupSettings.builder(BLUE));
+        Groups after = with(red("*.wild.test"), GroupSettings.builder(BLUE).servers("blue.test:" + port + " 127.0.0.2/32"));
+        serveOutbound(before, b -> b);
+        Told unknown = ask(http, form, "nobody.wild.test:" + port, ANN);
+        assertEquals(502, unknown.status());
+        Runnable moves = () -> {
+            if (reload) {
+                proxy.reload(b -> b.withGroups(after, GroupDirection.OUTBOUND));
+            } else {
+                groups.now = after;
+                looks();
+            }
+        };
+        try (AutoCloseable hook = ReloadProbe.asItWasJudged(step, moves)) {
+            assertEquals(unknown, ask(http, form, "app.wild.test:" + port, ANN));
+        }
+        assertEquals(List.of(), own.heads);
+        if (!step.equals("connected")) assertEquals(0, own.connections.size());
+
+        if (reload) proxy.reload(b -> b.withGroups(before, GroupDirection.OUTBOUND));
+        else groups.now = before;
+        dns.put("app.wild.test", List.of(new InetSocketAddress(InetAddress.getByName("127.0.0.2"), 0), new InetSocketAddress(InetAddress.getByName("127.0.0.3"), 0)));
+        try (AutoCloseable hook = ReloadProbe.asItWasJudged(step, moves)) {
+            // (With a connection made, its name is looked up again: refused for its first address, unless it goes by the groups of before the reload.)
+            assertEquals(step.equals("connected") && !reload ? unknown.body() : "next", ask(http, form, "app.wild.test:" + port, ANN).body());
+        }
+        assertEquals(List.of(), own.heads);
     }
 
     /** Where Linux lists the connections of the host, each with its two ends. */
     private static final List<Path> CONNECTIONS = List.of(Path.of("/proc/net/tcp"), Path.of("/proc/net/tcp6"));
 
-    /** How many connections to {@code port} of 127.0.0.2 there are, in any state: those that are being made too. */
-    private static long connections(int port) {
+    /** The connections to {@code port} of 127.0.0.2, in any state: those that are being made too. */
+    private static java.util.Set<String> connections(int port) {
         String to = String.format("0200007F:%04X", port);
-        long n = 0;
+        java.util.Set<String> all = new java.util.HashSet<>();
         for (Path p : CONNECTIONS) {
             if (!Files.exists(p)) continue;
             try {
-                n += Files.readAllLines(p).stream().skip(1).filter(l -> l.trim().split(" +")[2].endsWith(to)).count();
+                for (String l : Files.readAllLines(p)) {
+                    String[] its = l.trim().split(" +");
+                    if (its[2].endsWith(to)) all.add(its[1] + " " + its[2]);
+                }
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
         }
-        return n;
+        return all;
     }
 
     /** What is open at one address is not another group's by a change that is none for it. */
