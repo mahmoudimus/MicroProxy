@@ -27,6 +27,13 @@ public final class GroupDir implements AutoCloseable {
         return mode(file, name.endsWith(".logins") ? "rw-------" : "rw-r--r--");
     }
 
+    /** As {@link #write}, in one step: whoever looks at the file meanwhile sees the old one or the new one, and none that is empty. */
+    public Path replace(String name, String text) throws IOException {
+        Path next = write(name + ".next", text);
+        mode(next, name.endsWith(".logins") ? "rw-------" : "rw-r--r--");
+        return Files.move(next, dir.resolve(name), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
     public static Path mode(Path file, String mode) throws IOException {
         return Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(mode));
     }

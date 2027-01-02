@@ -76,7 +76,7 @@ class GroupReloadTest {
     }
 
     private void operators(String more) throws Exception {
-        files.write("groups.properties", "directory=groups\ngroup.red.server_names=red.test\ngroup.blue.server_names=blue.test\n" + more);
+        files.replace("groups.properties", "directory=groups\ngroup.red.server_names=red.test\ngroup.blue.server_names=blue.test\n" + more);
     }
 
     private void group(String name, String text) throws Exception {
@@ -369,7 +369,7 @@ class GroupReloadTest {
     }
 
     private void login(String file, String text) throws Exception {
-        files.write(file, text);
+        files.replace(file, text);
     }
 
     /** A group whose file never stands still does not keep the operator's word from being taken. */
