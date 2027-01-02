@@ -37,6 +37,9 @@ MicroProxy.bootstrap()
 | `h2c://...` | HTTP/2 without TLS | 80 |
 | `socks4://...`, `socks5://...` | SOCKS4a or SOCKS5; the proxy looks up the names | 1080 |
 
+- **The certificate of an `https://` or `h2://` proxy** has to be from an authority that Java trusts, and for the host in the
+  URL: for its name, or for its IP address if you give that. Otherwise the proxy gets no login and no request, and your
+  client gets a `502`.
 - **Another proxy for HTTPS:** `--upstream-https-proxy <url>`.
 - **From the environment:** `--env-proxy` (`use_env_proxy=true`, `UpstreamProxyManager.fromEnvironment(System.getenv())`)
   reads `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy`, as curl does.
@@ -95,6 +98,18 @@ MicroProxy.bootstrap()
 For a proxy whose certificate comes from a private authority, return `SslContexts.systemDefaultPlus(caCert)` from its
 `getSslContext()`. Keep one instance and reuse it.
 
+### A proxy whose certificate is for another name
+
+The certificate is checked against the host of `getChainedProxyAddress()`, as you give it there, whatever the DNS says. If
+it is for another name, give the proxy by that name, or get a certificate for the one you use. A
+`HostResolver` can lead the name to any address.
+
+If neither is possible, return `false` from `verifiesHostName()`, for that proxy alone.
+
+> **Then trust nothing but that proxy's own certificate**: `SslContexts.trusting(proxyCert)` in `getSslContext()`. With any
+> wider trust, whoever is between the two proxies can show a certificate for a name of their own, and gets the login. The
+> first connection to such a proxy logs a [security warning](../security.md#settings-that-weaken-a-protection).
+
 <details markdown>
 <summary>When the manager is asked again, what it sees, and when two proxies count as the same</summary>
 
@@ -115,7 +130,7 @@ For a proxy whose certificate comes from a private authority, return `SslContext
 **The same proxy**
 
 - Proxies are compared by type, address, TLS, credentials and local address, not by object. Without TLS, two names for one
-  address are the same proxy. With TLS, the name counts too.
+  address are the same proxy. With TLS, the name counts too, and whether it is checked (`verifiesHostName()`).
 - An HTTP/2 proxy over TLS is the same only with the same `SSLContext` instance. The connection pool compares in the same
   way.
 - The getters of a `ChainedProxy` must always return the same values and never throw. For other credentials, return another

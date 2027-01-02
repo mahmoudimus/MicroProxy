@@ -2,6 +2,7 @@ package org.microproxy.impl;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.security.cert.Certificate;
@@ -120,6 +121,41 @@ final class Tls {
             closeQuietly(socket);
             throw e;
         }
+    }
+
+    /**
+     * Starts a client handshake with a chained proxy over {@code plain}. Its certificate is checked against the host
+     * of {@code configured}, the address that the proxy was given by: never against what that was looked up to. The
+     * {@code configurer} cannot turn this off.
+     *
+     * @param verifyHostname whether the certificate has to be for that host ({@link
+     *     org.microproxy.ChainedProxy#verifiesHostName()})
+     */
+    static SSLSocket proxyHandshake(
+            SSLContext context,
+            Socket plain,
+            InetSocketAddress configured,
+            boolean verifyHostname,
+            String[] protocols,
+            Consumer<SSLSocket> configurer,
+            Duration deadline,
+            TlsLog.Peer peer)
+            throws IOException {
+        return clientHandshake(context, plain, certificateHost(configured.getHostString()), configured.getPort(), verifyHostname,
+                protocols, s -> {
+                    configurer.accept(s);
+                    if (!verifyHostname) return;
+                    SSLParameters params = s.getSSLParameters();
+                    if ("HTTPS".equalsIgnoreCase(params.getEndpointIdentificationAlgorithm())) return;
+                    params.setEndpointIdentificationAlgorithm("HTTPS");
+                    s.setSSLParameters(params);
+                }, deadline, peer);
+    }
+
+    /** {@code host} as a certificate names it: without the zone of an IPv6 address, or the dot at the end of a name. */
+    private static String certificateHost(String host) {
+        if (host.indexOf(':') >= 0) return UpstreamCircuitBreakers.withoutZone(host);
+        return host.length() > 1 && host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
     }
 
     /**

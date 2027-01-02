@@ -399,7 +399,7 @@ class ClientServerConnectionsTest {
         TestSupport.RawServer chained = closing(TestSupport.rawServer(raw -> {
             Socket s = raw;
             if (tls) {
-                s = ca.serverContext("127.0.0.1").getSocketFactory().createSocket(raw, null, raw.getPort(), true);
+                s = ca.serverContext("localhost").getSocketFactory().createSocket(raw, null, raw.getPort(), true);
                 ((javax.net.ssl.SSLSocket) s).setUseClientMode(false);
             }
             readUntil(s.getInputStream(), "\r\n\r\n");

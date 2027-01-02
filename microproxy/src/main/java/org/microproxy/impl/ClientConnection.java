@@ -11914,10 +11914,15 @@ final class ClientConnection implements Runnable {
     /** {@link #routeKey(ChainedProxy)} with {@code address}, the proxy's address as read already. */
     private static String routeKey(ChainedProxy proxy, InetSocketAddress address) {
         return proxy.getChainedProxyType() + ":" + (address == null ? "?:0" : addressKey(proxy, address))
-                + (proxy.requiresEncryption() ? ":tls" : "")
+                + tlsKey(proxy)
                 + (proxy.getUsername() != null ? ":cred" + credentialsId(proxy) : "")
                 + (proxy.getLocalAddress() != null ? ":local" + numeric(proxy.getLocalAddress()) : "")
                 + protocolKey(proxy);
+    }
+
+    /** A proxy whose certificate may be for any name is another one than the same with that checked. */
+    private static String tlsKey(ChainedProxy proxy) {
+        return !proxy.requiresEncryption() ? "" : proxy.verifiesHostName() ? ":tls" : ":tls:anyname";
     }
 
     /**
@@ -13857,8 +13862,8 @@ final class ClientConnection implements Runnable {
                 connectHook(ex, "proxyToServerConnectionSSLHandshakeStarted", filters::proxyToServerConnectionSSLHandshakeStarted);
                 try {
                     ex.flow.markFirst(ClientFlowContext.TLS_START);
-                    active = Tls.clientHandshake(context, plain, remote.getHostString(), remote.getPort(), false,
-                            server.tlsProtocols,
+                    if (!seen.verifiesHostName()) SecurityWarnings.anyProxyName(server, given);
+                    active = Tls.proxyHandshake(context, plain, given, seen.verifiesHostName(), server.tlsProtocols,
                             s -> {
                                 // (Before the proxy's own settings, which may change it.)
                                 if (proxyKey != null) offerAlpn(s, List.of(ClientHello.H2, ClientHello.HTTP_1_1));
@@ -14099,7 +14104,7 @@ final class ClientConnection implements Runnable {
         InetSocketAddress address = proxy.getChainedProxyAddress();
         StringBuilder key = new StringBuilder().append(proxy.getChainedProxyType()).append(':');
         key.append(address == null ? "?:0" : address.getHostString() + ":" + address.getPort());
-        if (proxy.requiresEncryption()) key.append(":tls");
+        key.append(tlsKey(proxy));
         if (proxy.getUsername() != null) key.append(":cred").append(credentialsId(proxy));
         if (proxy.getLocalAddress() != null) key.append(":local").append(numeric(proxy.getLocalAddress()));
         return key.toString();
@@ -14118,6 +14123,7 @@ final class ClientConnection implements Runnable {
         private final String username;
         private final String password;
         private final boolean tls;
+        private final boolean verifiesHostName;
         private final boolean http2;
         private final SSLContext context;
 
@@ -14131,6 +14137,7 @@ final class ClientConnection implements Runnable {
             // for an HTTP proxy.)
             this.password = username != null || type == ChainedProxyType.SOCKS5 ? proxy.getPassword() : null;
             this.tls = proxy.requiresEncryption();
+            this.verifiesHostName = !tls || proxy.verifiesHostName();
             this.http2 = type == ChainedProxyType.HTTP && proxy.http2();
             this.context = tls ? proxy.getSslContext() : null;
         }
@@ -14163,6 +14170,11 @@ final class ClientConnection implements Runnable {
         @Override
         public boolean requiresEncryption() {
             return tls;
+        }
+
+        @Override
+        public boolean verifiesHostName() {
+            return verifiesHostName;
         }
 
         @Override

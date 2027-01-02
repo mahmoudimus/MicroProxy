@@ -43,6 +43,27 @@ public interface ChainedProxy extends SslContextSource {
     }
 
     /**
+     * Whether this proxy's certificate has to be for the host of {@link #getChainedProxyAddress()}, if it {@linkplain
+     * #requiresEncryption() uses TLS}: for its name as it is given there, whatever name or address it is looked up to,
+     * or for its IP address if that is given. True by default. Anything else fails the connection before the proxy
+     * gets a login or a request, and the next proxy is tried. {@link #configure} cannot change this.
+     *
+     * <p><b>Return false only if the {@link #getSslContext() SSLContext} trusts nothing but this proxy's own
+     * certificate.</b> Otherwise whoever is between the two, with a certificate of any authority it trusts, for any
+     * name, gets the login, and sees the names of the servers and the requests in clear text. The first connection to
+     * such a proxy logs a security warning. An {@code SSLContext} that trusts every certificate checks no names either.
+     *
+     * <p>Give the address by its name ({@link InetSocketAddress#createUnresolved}). One made from an {@link
+     * java.net.InetAddress} without a name has its number, until its {@code getHostName()} is called: Java then
+     * keeps the name that the DNS has for the number, and the certificate has to be for that.
+     *
+     * @return whether the name or IP address in this proxy's certificate is checked
+     */
+    default boolean verifiesHostName() {
+        return true;
+    }
+
+    /**
      * Whether to speak HTTP/2 to this proxy (an {@link ChainedProxyType#HTTP} one) rather than
      * HTTP/1.1: its connections are then shared, each {@code CONNECT} tunnel and each plain-HTTP
      * request a stream of one (RFC 9113 section 8.5), up to the proxy's

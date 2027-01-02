@@ -133,6 +133,7 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | By default | Change it with | More |
 |---|---|---|
 | Servers' certificates are checked. | `--mitm-trust-all`, for tests only | [Trust settings](#trust-settings) |
+| So is a chained proxy's, before it gets a login or a request: it has to be for the host you name. | in Java, `ChainedProxy.verifiesHostName()` | [Its name](guides/chained-proxies.md#a-proxy-whose-certificate-is-for-another-name) |
 | Only TLS 1.3 and 1.2 are spoken. | `--tls-protocols` | [TLS versions](guides/mitm.md#tls-protocol-versions) |
 | HTTP/3 early data, which can be replayed, is refused. | `--http3-0rtt` | [0-RTT](guides/http3.md#0-rtt-to-the-proxy) |
 | `Proxy-Authorization` is never forwarded. | cannot be turned off | [Authentication](guides/authentication.md) |
@@ -225,6 +226,7 @@ that others use.
 | **Servers that are trusted** | |
 | `mitm_trust_all` | `--mitm-trust-all` |
 | in Java, an agent whose `trust` takes any certificate | none |
+| in Java, a chained proxy whose `verifiesHostName()` is `false`: logged when the first one is connected to, and not in the admin API's list | none |
 
 - Each is logged once at the start, at WARNING, by `org.microproxy.impl.SecurityWarnings`. A clone logs only what the first
   proxy did not. In a program that means it, turn that logger off.

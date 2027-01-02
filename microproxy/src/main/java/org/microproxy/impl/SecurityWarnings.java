@@ -164,6 +164,20 @@ final class SecurityWarnings {
         }
     }
 
+    /**
+     * Logs, for the first one that {@code server} or one it is a clone of connects to, that the chained proxy at
+     * {@code address} may have a certificate for any name: only the proxy itself knows, and it may be another for
+     * each request.
+     */
+    static void anyProxyName(DefaultHttpProxyServer server, InetSocketAddress address) {
+        String setting = "ChainedProxy.verifiesHostName";
+        if (!server.live().config.securityWarningsTold.add(setting)) return;
+        log(server, new Warning(setting, "whoever is between this proxy and the chained proxy "
+                + new HostAndPort(address.getHostString(), address.getPort()) + " gets its login and sees the requests,"
+                + " with a certificate for any name that the proxy's SSLContext trusts",
+                "return true, and give the chained proxy a certificate for the name it is reached by"));
+    }
+
     private static void log(DefaultHttpProxyServer server, Warning w) {
         try {
             LOG.log(Level.WARNING, server.name + " security warning setting=" + w.setting() + " allows: " + w.allows()
