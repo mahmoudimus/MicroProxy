@@ -159,7 +159,11 @@ final class Http2Origins {
      * nothing. Replaceable by tests.
      */
     volatile Consumer<Http2UpstreamConnection> afterTunnelStart;
-    private final ReentrantLock lock = new ReentrantLock();
+    /** Run as a stream is about to be reserved, with {@link Tls#TEST_HOOKS}. */
+    volatile Runnable reserving;
+    /** Run once HTTP/2 has started on a connection that nobody can find yet, with {@link Tls#TEST_HOOKS}. */
+    volatile Runnable started;
+    final ReentrantLock lock = new ReentrantLock();
     /** Signalled when a connection is made, or making one ended. */
     private final Condition changed = lock.newCondition();
     /**
@@ -354,6 +358,7 @@ final class Http2Origins {
         lock.lock();
         try {
             if (closed) throw new IOException("the proxy is stopping");
+            ClientWaits.check();
             T found = take.apply(served(key, false));
             if (found != null) return found;
             for (Http2UpstreamConnection c : members(key.apart())) {
@@ -379,6 +384,7 @@ final class Http2Origins {
         lock.lock();
         try {
             if (closed) throw new IOException("the proxy is stopping");
+            ClientWaits.check();
             List<Http2UpstreamConnection> admitted = new ArrayList<>();
             for (Http2UpstreamConnection c : toCheck) {
                 if (c.usable() && c.coalescing.admit(request, lookup.context(), lookup.address())) {
@@ -406,6 +412,7 @@ final class Http2Origins {
         try {
             while (true) {
                 if (closed) throw new IOException("the proxy is stopping");
+                ClientWaits.check();
                 T found = take.apply(served(key, dedicated));
                 if (found != null) return found;
                 if (waitMillis == 0) return null;
@@ -413,6 +420,7 @@ final class Http2Origins {
                 served(key, dedicated).forEach(Http2UpstreamConnection::otherTried);
                 Thread maker = connecting.get(key);
                 if (!http1 && (maker == null || !maker.isAlive())) {
+                    ClientWaits.check();
                     connecting.put(key, Thread.currentThread());
                     return null;
                 }
@@ -429,7 +437,7 @@ final class Http2Origins {
                     Long since = awaitingClient.get(key);
                     if (since != null) limit = Math.min(limit, since + CLIENT_HELLO_GRACE_NANOS - System.nanoTime());
                     if (limit <= 0) break;
-                    changed.awaitNanos(limit);
+                    ClientWaits.await(changed, limit);
                     remaining = deadline - System.nanoTime();
                 }
                 waitedFor = maker;
@@ -463,7 +471,7 @@ final class Http2Origins {
         }
         for (Http2UpstreamConnection c : list) {
             boolean coalesced = !c.key.authority().equals(key.authority());
-            ServerConnection stream = streamOn(c, coalesced, proxy, flow, hostAndPort, log, headRequest);
+            ServerConnection stream = streamOn(c, false, coalesced, proxy, flow, hostAndPort, log, headRequest);
             if (stream != null) return stream;
         }
         return null;
@@ -503,12 +511,14 @@ final class Http2Origins {
      * A stream on {@code c} for an exchange with {@code hostAndPort}, if it has room; {@code
      * coalesced} when {@code c} was made for another authority. Holds lock.
      */
-    private ServerConnection streamOn(Http2UpstreamConnection c, boolean coalesced, ChainedProxy proxy,
+    private ServerConnection streamOn(Http2UpstreamConnection c, boolean first, boolean coalesced, ChainedProxy proxy,
             ClientFlowContext flow, String hostAndPort, String log, boolean headRequest) {
         if (proxy == null) proxy = c.carrier.chainedProxy;
         FullFlowContext context = new FullFlowContext(flow, hostAndPort, proxy, c.carrier.remoteAddress,
                 () -> c.toProxy ? null : c.carrier.serverSslSession());
-        Http2UpstreamConnection.StreamState state = c.reserve(headRequest, log, context);
+        Runnable hook = reserving;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+        Http2UpstreamConnection.StreamState state = c.reserve(first, headRequest, log, context);
         if (state == null) return null;
         Http2UpstreamStream stream;
         try {
@@ -582,30 +592,51 @@ final class Http2Origins {
         Http2UpstreamConnection c = null;
         try {
             if (isClosed()) throw new IOException("the proxy is stopping");
-            c = new Http2UpstreamConnection(server, this, carrier, key, owner);
-            // The carrier now belongs to the HTTP/2 connection, not to a client or the pool's idle list.
-            carrier.onDetach = null;
-            carrier.perRequestLease = false;
-            c.start(limitNanos);
+            // (Over before anybody finds the connection: from then on no client's leaving closes it.)
+            try (ClientWaits.Wait wait = ClientWaits.begin(carrier::closeAside)) {
+                c = new Http2UpstreamConnection(server, this, carrier, key, owner);
+                // The carrier now belongs to the HTTP/2 connection, not to a client or the pool's idle list.
+                carrier.onDetach = null;
+                carrier.perRequestLease = false;
+                c.start(limitNanos);
+                wait.done();
+            }
         } catch (IOException | RuntimeException | Error e) {
             // However it fails, an Error too: no exchange waits for the connection, and the carrier
             // (which start closes) is closed, so that what it holds is given back.
             connectFailed(lookupKey, key.equals(lookupKey) ? bounded && left.getAsLong() <= 0 : null);
             if (c == null) carrier.close();
+            else if (e instanceof ClientConnection.ClientFailure) c.shutdown("its client left");
+            if (e instanceof IOException) ClientWaits.check();
             throw e;
         }
         ServerConnection first = null;
         boolean late = false;
         boolean kept = false;
         boolean tooLate = false;
+        Runnable hook = started;
+        if (Tls.TEST_HOOKS && hook != null) hook.run();
+        boolean gone = false;
+        boolean refused = false;
+        boolean ownerGone = false;
+        boolean ended = false;
         lock.lock();
         try {
             // (Looked at here: a stream reserved in vain would count against the connection's limits.)
             tooLate = flow != null && left.getAsLong() <= 0;
-            if (flow != null && !tooLate) first = streamOn(c, false, null, flow, hostAndPort, log, headRequest);
+            // (Here: closeOwnedBy, which closes what is listed, comes after the owner is closed.)
+            ownerGone = ClientConnection.ownerClosed(owner);
+            // (Here: what ends it from now on takes it off the list, which needs this lock.)
+            ended = !c.usable();
+            gone = ClientWaits.overForStream();
+            // (Its group is gone, or may not reach the server any more: nobody is to have the connection.)
+            refused = ClientWaits.overForAll();
+            if (flow != null && !tooLate && !gone && !ownerGone && !ended) {
+                first = streamOn(c, true, false, null, flow, hostAndPort, log, headRequest);
+            }
             c.startAge();
             late = closed;
-            if (!late) {
+            if (!late && !ownerGone && !ended && !refused) {
                 index(c, key.authority());
                 http1Only.remove(key);
                 http1Only.remove(lookupKey);
@@ -618,7 +649,10 @@ final class Http2Origins {
             lock.unlock();
             if (!kept) c.shutdown("its first stream could not be made");
         }
-        if (late) c.shutdown("the proxy is stopping");
+        if (late || ownerGone || ended || refused) {
+            c.shutdown(late ? "the proxy is stopping" : ownerGone ? "client connection closed"
+                    : refused ? "not allowed any more" : "the server takes no streams on it");
+        }
         // (Made for a strict DNS cluster's member that left as it was made, after the connections to
         // it were retired: retired too, taking no stream but the one it was made for. Kept first, so
         // that a member leaving after this look finds it among those it retires.)
@@ -627,8 +661,11 @@ final class Http2Origins {
         if (!late && (member != null && !member.test(carrier.hostAndPort) || allowed != null && !allowed.test(carrier))) {
             c.retire(UpstreamConnectionLimits.Reason.REMOVED);
         }
+        if (gone || ownerGone) throw ClientWaits.left();
         if (tooLate) throw new TooLate();
+        if (ended) throw new IOException("the server ended the HTTP/2 connection as it started");
         if (flow != null && first == null) {
+            ClientWaits.check();
             throw new IOException("the server allows no HTTP/2 streams (SETTINGS_MAX_CONCURRENT_STREAMS 0)");
         }
         return first;

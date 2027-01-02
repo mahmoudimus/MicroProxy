@@ -1088,6 +1088,8 @@ final class ClientConnection implements Runnable {
         boolean failedToTheEnd;
         /** The last attempt got as far as the server, or its chained proxy, before the limit. */
         boolean attemptBegun;
+        /** What a connection is being made for that other clients may share: it goes on if this one leaves. Null for none. */
+        Http2Origins connectingForOthers;
         /** The HTTP/2 connection to a server that the exchange claimed to make, while it does; null for none. */
         Making making;
         /** The exchange's thread has ended it for {@link #durationExceeded}: counted, flagged, answered. */
@@ -1112,6 +1114,8 @@ final class ClientConnection implements Runnable {
         volatile String admittedTo;
         /** The address connected to, or null: through a chained proxy, or not connected yet. */
         volatile InetSocketAddress admittedAt;
+        /** The addresses that a group's request has begun to connect to; null when it connects to none. */
+        volatile java.util.Set<InetSocketAddress> connectingTo;
         /** What is open to it: closed as the exchange ends for a change of settings. */
         volatile AutoCloseable opened;
         volatile boolean admittedUdp;
@@ -1119,6 +1123,8 @@ final class ClientConnection implements Runnable {
         volatile boolean lasts;
         /** The settings changed, and do not allow it any more. */
         volatile boolean disallowed;
+        /** What its thread waits for. */
+        volatile ClientWaits waits;
         /** It is {@link #held} no more: see {@link #endUnlessOver}. */
         volatile boolean over;
 
@@ -2222,11 +2228,20 @@ final class ClientConnection implements Runnable {
 
     /** The last: the client's server connections. */
     private Throwable finishClose(Throwable failed) {
-        GroupConnections.Binding its = group;
-        if (its != null) its.release();
+        releaseFromGroup();
         Tls.TimeLimit time = toLogIn;
         if (time != null) time.keep();
         return ServerConnection.step(failed, this::releaseServerConnections);
+    }
+
+    /**
+     * The connection is its group's no more, once it is closed and none of its requests goes on: one that makes a connection
+     * which others may share does so when its client has left, and a seal is to end that as well.
+     */
+    private void releaseFromGroup() {
+        GroupConnections.Binding its = group;
+        java.util.Set<DefaultHttpProxyServer.Held> holds = groupHolds;
+        if (its != null && closed && (holds == null || holds.isEmpty())) its.release();
     }
 
     /** Gives up this client's server connections: idle pooled ones go back to the pool. */
@@ -2571,7 +2586,7 @@ final class ClientConnection implements Runnable {
         group = its;
         logPrefix = "[conn " + id + " group " + its.group() + "] ";
         http1.logPrefix(logPrefix);
-        if (closed) its.release(); // (closed meanwhile, and released before it was bound)
+        releaseFromGroup(); // (if it was closed meanwhile, before it was bound)
     }
 
     /**
@@ -2620,7 +2635,9 @@ final class ClientConnection implements Runnable {
         if (held == null) return;
         server.held.remove(held);
         java.util.Set<DefaultHttpProxyServer.Held> its = groupHolds;
-        if (its != null) its.remove(held);
+        if (its == null) return;
+        its.remove(held);
+        releaseFromGroup();
     }
 
     /** Ends the connection and all that is open for it: it is its group's no more. Another thread's. */
@@ -3376,7 +3393,13 @@ final class ClientConnection implements Runnable {
         InetSocketAddress client = flow.getClientAddress();
         try (HeldBytes.Share held = server.bodiesOf(client == null ? null : client.getAddress(), bodyFloor)) {
             Within counted = HeldBytes.serving(held);
-            ScopedState.Body<Boolean, IOException> serve = () -> serveRequest(live, channel, request, its);
+            ScopedState.Body<Boolean, IOException> serve = () -> {
+                // (That of an HTTP/2 or HTTP/3 client has its own, which its leaving ends. By now a login has said whose this is.)
+                if (group == null || channel.multiplexed()) return serveRequest(live, channel, request, its);
+                try (ClientWaits.Scope own = new ClientWaits().enter()) {
+                    return serveRequest(live, channel, request, its);
+                }
+            };
             return server.decisions.enter(flow, live).call(() -> counted.call(serve));
         } finally {
             // (Whatever ended it, even unexpectedly while it was no one's: the connection is its user's again.)
@@ -5836,6 +5859,7 @@ final class ClientConnection implements Runnable {
             try {
                 ex.preResolve(hostAndPort, resolveServer(hostAndPort, ex));
             } catch (UnknownHostException e) {
+                if (ClientWaits.over()) return leftBefore(ex, hostAndPort, ClientWaits.left());
                 reportServerFailure(new FullFlowContext(ex.flow, hostAndPort, null, null), e);
                 return respondFailure(ex, unresolved(hostAndPort, e), false);
             }
@@ -6110,6 +6134,7 @@ final class ClientConnection implements Runnable {
                     // A stream on the HTTP/3 connection to the server, if it speaks HTTP/3.
                     conn = http3Stream(ex, hostAndPort);
                     if (conn == null && ex.durationUp() && !ex.durationHandled) return durationReachedUnsent(ex);
+                    if (conn == null && ClientWaits.over()) return leftBefore(ex, hostAndPort, ClientWaits.left());
                 }
                 // A stream on an HTTP/2 connection to the server, if there is one with room.
                 http2Key = http2 && conn == null ? http2Key(ex, mode, hostAndPort, route.getFirst()) : null;
@@ -6144,6 +6169,8 @@ final class ClientConnection implements Runnable {
                         existing = new Existing(http2Key, coalescing, route.getFirst(), eligible, retireRefused);
                         // (Found by the first route's key: the route it is taken for.)
                         matchedRoute(ex, route.getFirst(), conn);
+                    } catch (ClientFailure e) {
+                        return leftBefore(ex, hostAndPort, e);
                     } catch (IOException e) {
                         LOG.log(Level.DEBUG, ex.log + "no HTTP/2 stream to " + hostAndPort + ": " + e.getMessage());
                         if (serverLeft(ex, hostAndPort)) {
@@ -6162,7 +6189,7 @@ final class ClientConnection implements Runnable {
             if (conn == null) {
                 // (Making a connection for an HTTP/2 key is reported back, so others stop waiting for it.)
                 boolean reported = http2Key == null;
-                ex.making = making(http2Key, route.getFirst());
+                ex.making = making(http2Key, route.getFirst(), mode, ex.proxyForm);
                 try {
                     try {
                         // (A plain proxy request needs a way to the session's server itself: a
@@ -6189,11 +6216,7 @@ final class ClientConnection implements Runnable {
                         clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                         return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                     } catch (ClientFailure e) {
-                        LOG.log(Level.DEBUG, ex.log + "client left before " + hostAndPort + " could be reached: "
-                                + e.getCause());
-                        clientFailed(ex, e);
-                        ex.channel.close();
-                        return false;
+                        return leftBefore(ex, hostAndPort, e);
                     } catch (IOException e) {
                         LOG.log(Level.DEBUG, ex.log + "unable to connect to " + hostAndPort + ": " + unwrap(e));
                         // The duration limit ended the attempts (in a backoff, say): no retry is
@@ -6232,11 +6255,16 @@ final class ClientConnection implements Runnable {
                             conn = adoptHttp2(carrier, http2Key, mode, hostAndPort, ex);
                             // (The route matched on the carrier is the stream's now, its first.)
                             if (ex.routeMatchedOn == carrier) ex.routeMatchedOn = conn;
+                        } catch (ClientFailure e) {
+                            return leftBefore(ex, hostAndPort, e);
                         } catch (IOException e) {
                             LOG.log(Level.DEBUG, ex.log + "HTTP/2 with " + hostAndPort + " failed: " + e.getMessage());
-                            conn = ex.durationUp() ? null : stream(existing, ex, hostAndPort,
+                            // (Made for others, it failed for them: this exchange had ended before.)
+                            if (ClientWaits.over()) return leftBefore(ex, hostAndPort, ClientWaits.left());
+                            conn = ex.durationUp() ? null : streamInstead(existing, ex, hostAndPort,
                                     carrier.chainedProxy != null ? carrier.chainedProxy
                                             : ChainedProxyAdapter.FALLBACK_TO_DIRECT_CONNECTION);
+                            if (conn == null && ClientWaits.over()) return leftBefore(ex, hostAndPort, ClientWaits.left());
                             if (conn == null) {
                                 if (serverLeft(ex, hostAndPort)) {
                                     route = null;
@@ -6257,6 +6285,7 @@ final class ClientConnection implements Runnable {
                             conn.ownForExchange(this);
                             if (multiplexed) {
                                 if (!streamConnections.add(conn)) {
+                                    traceAttemptEnded(ex, "downstream_disconnect");
                                     throw new ClientFailure(new java.net.SocketException("the client connection closed"));
                                 }
                             } else {
@@ -6572,6 +6601,8 @@ final class ClientConnection implements Runnable {
                         + (avoid != null ? " (again, after an unprocessed one)" : ""));
             }
             return stream;
+        } catch (ClientFailure e) {
+            throw e;
         } catch (IOException e) {
             LOG.log(Level.DEBUG, ex.log + "no tunnel stream to " + ex.tunnelBackend + ": " + e.getMessage());
             return null;
@@ -6587,6 +6618,16 @@ final class ClientConnection implements Runnable {
         ex.flow.setResponseCodeDetails("inverting_proxy_requests_only");
         return respondDirect(ex, errorResponse(ex, HttpResponseStatus.valueOf(501),
                 "Not Implemented: the backend's agents carry no WebSockets and no CONNECT"), true, ResponseSource.PROXY);
+    }
+
+    /** The client left before {@code ex} had a connection to {@code hostAndPort}: ends the exchange, and returns false. */
+    private boolean leftBefore(Exchange ex, String hostAndPort, ClientFailure e) {
+        LOG.log(Level.DEBUG, ex.log + "client left before " + hostAndPort + " could be reached: " + e.getCause());
+        // (A connection that was made for it, and that others have now, or nobody.)
+        traceAttemptEnded(ex, "downstream_disconnect");
+        clientFailed(ex, e);
+        ex.channel.close();
+        return false;
     }
 
     /**
@@ -6747,6 +6788,8 @@ final class ClientConnection implements Runnable {
             ex.attempt = stream.flowContext;
             try (RateLimiter.Bound bound = boundByLimit(ex)) {
                 conn = tunnelOverHttp2((Http2UpstreamStream) stream, hostAndPort, ex, null, Mode.TUNNEL);
+            } catch (ClientFailure e) {
+                return leftBefore(ex, hostAndPort, e);
             } catch (Http2UpstreamConnection.Unprocessed e) {
                 LOG.log(Level.DEBUG, ex.log + "CONNECT " + hostAndPort + " not processed by an agent of " + backend
                         + ": " + e.getMessage());
@@ -6821,13 +6864,13 @@ final class ClientConnection implements Runnable {
                         HappyEyeballs.Addresses ahead = ex.peekPreResolved(hostAndPort);
                         return server.happyEyeballs.order(ahead != null ? ahead : resolveServer(hostAndPort, ex)).getFirst();
                     }, routedCluster(ex), TimeUnit.MILLISECONDS.toNanos(streamWaitMillis(ex)), ex::durationLeft,
-                    made -> approveHttp3(ex, hostAndPort, made));
+                    made -> approveHttp3(ex, hostAndPort, made),
+                    made -> {
+                        FullFlowContext context = new FullFlowContext(ex.flow, hostAndPort, null, made.remote);
+                        server.trackers.fire(t -> t.serverConnected(context, made.remote));
+                    });
             if (stream == null) return null;
-            if (stream.newConnection) {
-                Http3UpstreamStream first = stream;
-                recordUpstream(ex, first);
-                server.trackers.fire(t -> t.serverConnected(first.flowContext, first.remoteAddress));
-            }
+            if (stream.newConnection) recordUpstream(ex, stream);
             if (LOG.isLoggable(Level.DEBUG)) LOG.log(Level.DEBUG, ex.log + "new stream on the HTTP/3 connection to " + hostAndPort);
             stream.chosenKey = chosenKey(ex, hostAndPort);
             Http3UpstreamStream made = stream;
@@ -8872,6 +8915,8 @@ final class ClientConnection implements Runnable {
                 serverSession = server.http2Origins.session(http2Key,
                         coalescing(ex, mode, hostAndPort, route.getFirst()),
                         ex.within(Math.max(1000, connectTimeoutMillis(ex))));
+            } catch (ClientFailure e) {
+                return leftBefore(ex, hostAndPort, e);
             } catch (IOException e) {
                 clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                 return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
@@ -8883,7 +8928,7 @@ final class ClientConnection implements Runnable {
         // (Making a connection for an HTTP/2 key is reported back, so others stop waiting for it.)
         boolean reported = http2Key == null || serverSession != null;
         // (With TLS after the answer, nobody else gets what the limit is on.)
-        ex.making = reported || ex.deferServerTls ? null : making(http2Key, route.getFirst());
+        ex.making = reported || ex.deferServerTls ? null : making(http2Key, route.getFirst(), mode, false);
         try {
             if (serverSession == null) {
                 List<ChainedProxy> healthy = healthyRoute(route, hostAndPort);
@@ -8918,10 +8963,7 @@ final class ClientConnection implements Runnable {
                     clusterStats(ex, route.getFirst(), hostAndPort).cxPoolOverflow.inc();
                     return respondFailure(ex, new ProxyFailure.NoConnectionAvailable(hostAndPort), false);
                 } catch (ClientFailure e) {
-                    LOG.log(Level.DEBUG, ex.log + "client left before " + hostAndPort + " could be reached: " + e.getCause());
-                    clientFailed(ex, e);
-                    ex.channel.close();
-                    return false;
+                    return leftBefore(ex, hostAndPort, e);
                 } catch (IOException e) {
                     LOG.log(Level.DEBUG, ex.log + "CONNECT to " + hostAndPort + " failed: " + unwrap(e));
                     // (An open circuit breaker is an answer of its own: no interception without the server.
@@ -9142,6 +9184,7 @@ final class ClientConnection implements Runnable {
             address = resolveServer(hostAndPort, ex).first();
         } catch (UnknownHostException e) {
             place.release();
+            if (ClientWaits.over()) return leftBefore(ex, hostAndPort, ClientWaits.left());
             return respondFailure(ex, unresolved(hostAndPort, e), false);
         }
         if (address.isUnresolved()) {
@@ -9279,8 +9322,11 @@ final class ClientConnection implements Runnable {
         Boolean toTheEnd;
         /** Whether the exchange's duration limit interrupted the last attempt, or it failed by itself; null if none began. */
         Boolean cut;
+        /** Whether other clients may share it: then it is made whether its exchange's client leaves or not. */
+        final boolean shared;
 
-        Making(Http2Origins origins, Http2Origins.Key key, ChainedProxy by) {
+        Making(Http2Origins origins, Http2Origins.Key key, ChainedProxy by, boolean shared) {
+            this.shared = shared;
             this.origins = origins;
             this.key = key;
             this.by = by;
@@ -9288,17 +9334,36 @@ final class ClientConnection implements Runnable {
     }
 
     /** The making of {@code key}'s connection to a server; null for none, or through a hop, whose connections are one client's. */
-    private Making making(Http2Origins.Key key, ChainedProxy by) {
-        return key == null || via != null ? null : new Making(server.http2Origins, key, by);
+    private Making making(Http2Origins.Key key, ChainedProxy by, Mode mode, boolean proxyForm) {
+        return key == null || via != null ? null
+                : new Making(server.http2Origins, key, by, http2Owner(mode, null, proxyForm) == null);
+    }
+
+    /** Whether {@code owner} ({@link #http2Owner}) has closed: connections of its own that are made after that are nobody's. */
+    static boolean ownerClosed(Object owner) {
+        ClientConnection c = owner instanceof Hop hop ? hop.consumer : (ClientConnection) owner;
+        return c != null && c.closed;
     }
 
     /**
      * Runs {@code step} of {@code making} (null for a connection nobody else waits for): to the end,
      * whatever {@code ex}'s duration limit, if that of the last exchange to try interrupted it ({@link
-     * Http2Origins#toTheEnd}). The exchange is still answered {@code 408} then, once the step is over.
+     * Http2Origins#toTheEnd}), when it is still answered {@code 408} once the step is over; and whether its client leaves
+     * or not, if other clients may share the connection.
      */
     private static <T> T connecting(Exchange ex, Making making, Attempt<T> step) throws IOException {
         if (making == null) return step.run();
+        Http2Origins before = ex.connectingForOthers;
+        // (An HTTP/1.1 client is watched instead, in a tunnel too: its leaving ends the attempt, see connect.)
+        if (making.shared && !(ex.channel instanceof Http1ClientChannel)) ex.connectingForOthers = making.origins;
+        try (ClientWaits.Scope others = making.shared ? ClientWaits.forOthers() : null) {
+            return connectingInTime(ex, making, step);
+        } finally {
+            ex.connectingForOthers = before;
+        }
+    }
+
+    private static <T> T connectingInTime(Exchange ex, Making making, Attempt<T> step) throws IOException {
         ex.failedToTheEnd = ex.attemptBegun = false;
         if (ex.durationLeft() != Long.MAX_VALUE && making.toTheEnd == null) {
             making.toTheEnd = making.origins.toTheEnd(making.key);
@@ -9364,6 +9429,7 @@ final class ClientConnection implements Runnable {
             if (ex.channel.multiplexed()) {
                 // An intercepted stream's session takes the connection over (serveTunnel).
                 if (!mitm && !streamConnections.add(conn)) {
+                    traceAttemptEnded(ex, "downstream_disconnect");
                     throw new ClientFailure(new java.net.SocketException("the client connection closed"));
                 }
             } else {
@@ -9802,6 +9868,8 @@ final class ClientConnection implements Runnable {
                 conn.close();
                 return tunnelAfterPeek(ex, null, hostAndPort, route, e.getMessage());
             } catch (ClientFailure e) {
+                // (The client left during the handshake: no failure of the server's.)
+                traceAttemptEnded(ex, "downstream_disconnect");
                 throw e;
             } catch (IOException e) {
                 // The route's handshake failed: the next routes, after the backoff, as any failed
@@ -10113,14 +10181,17 @@ final class ClientConnection implements Runnable {
      * Runs the TLS handshake with the server that {@code conn} waited with, mirroring the client's
      * ClientHello: its ALPN protocols (those the proxy speaks, or all of them when none is HTTP:
      * the session is then relayed as raw TCP), and its SNI when the {@code CONNECT} named an IP
-     * address.
+     * address. The client's leaving ends it.
      *
      * @return the ALPN protocols offered to the server, or null for none
      */
     private List<String> startServerTls(Exchange ex, ServerConnection conn, ClientHello hello, HostAndPort target,
             String hostAndPort) throws IOException {
         List<String> alpn = mirroredAlpn(ex, hello);
-        layerServerTls(ex, conn, target, mirroredSni(target, hello), hostAndPort, alpn);
+        try (ClientWaits.Wait wait = ClientWaits.begin(conn::closeAside)) {
+            layerServerTls(ex, conn, target, mirroredSni(target, hello), hostAndPort, alpn);
+            wait.done();
+        }
         return alpn;
     }
 
@@ -12458,6 +12529,16 @@ final class ClientConnection implements Runnable {
         return matchedRoute(ex, candidate, stream);
     }
 
+    /** {@link #stream(Existing, Exchange, String, ChainedProxy)}; null too if the client has left: what failed is told first. */
+    private ServerConnection streamInstead(Existing existing, Exchange ex, String hostAndPort, ChainedProxy candidate)
+            throws IOException {
+        try {
+            return stream(existing, ex, hostAndPort, candidate);
+        } catch (ClientFailure e) {
+            return null;
+        }
+    }
+
     /**
      * Connects as {@link #connect(String, Exchange, List, Mode, Hop)} does, after {@code
      * priorFailures} attempts at the routes before {@code route} failed, the last with {@code
@@ -12572,8 +12653,10 @@ final class ClientConnection implements Runnable {
                     server.circuitBreakers.tryAcquire(UpstreamCircuitBreakers.Resource.CONNECTIONS, proxy, hostAndPort,
                             routedCluster(ex), byCluster);
             if (connectionSlot == null) {
-                ServerConnection stream = stream(existing, ex, hostAndPort, candidate);
+                ServerConnection stream = streamInstead(existing, ex, hostAndPort, candidate);
                 if (stream != null) return stream;
+                gone = clientGone(ex);
+                if (gone) break;
                 last = connectionOverflow(ex, proxy, hostAndPort);
                 if (byCluster[0]) break;
                 continue;
@@ -12606,6 +12689,7 @@ final class ClientConnection implements Runnable {
             } catch (Throwable t) {
                 // The client left during the backoff, or a hook threw: no attempt, and its slot goes back.
                 connectionSlot.release();
+                if (t instanceof ClientFailure && connecting && !ex.redialing) connectionFailed(ex);
                 throw t;
             }
             ServerConnection conn = null;
@@ -12644,19 +12728,24 @@ final class ClientConnection implements Runnable {
             } catch (NotTlsServer e) {
                 // The route works; the server just is not a TLS server. The caller retries as a tunnel.
                 traceAttemptEnded(ex, "not_tls_server");
-                ServerConnection stream = ex.durationUp() ? null : stream(existing, ex, hostAndPort, candidate);
+                ServerConnection stream = ex.durationUp() ? null : streamInstead(existing, ex, hostAndPort, candidate);
                 if (stream != null) return stream;
                 throw e;
             } catch (ClientFailure e) {
                 // The client left while the proxy connected: no failure of the upstream, and no attempt after it.
                 traceAttemptEnded(ex, "downstream_disconnect");
-                if (!ex.redialing) connectionFailed(ex);
+                // (Not one that was still looked up.)
+                if (!ex.redialing && (connecting || ex.attempt != null)) connectionFailed(ex);
+                // (Trackers that count attempts hear that it is over, as of one that fails after the client left.)
+                if (ClientWaits.over() && ex.attempt != null) reportServerFailure(ex.attempt, e.getCause());
                 throw e;
             } catch (NoServerFiles e) {
                 // (Nothing was tried, and by the other routes there is no more room.)
                 traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
-                ServerConnection stream = stream(existing, ex, hostAndPort, candidate);
+                ServerConnection stream = streamInstead(existing, ex, hostAndPort, candidate);
                 if (stream != null) return stream;
+                gone = clientGone(ex);
+                if (gone) break;
                 server.serverFilesOverflowed(permit());
                 ex.flow.noServerFiles = true;
                 last = e;
@@ -12672,7 +12761,7 @@ final class ClientConnection implements Runnable {
                     // (The trace first: a tracer that throws would leave the stream. Else reported to nobody
                     // if an existing connection serves instead.)
                     traceAttemptEnded(ex, ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
-                    ServerConnection stream = stream(existing, ex, hostAndPort, candidate);
+                    ServerConnection stream = streamInstead(existing, ex, hostAndPort, candidate);
                     if (stream != null) {
                         LOG.log(Level.DEBUG, ex.log + "no other connection to " + hostAndPort + ": " + cause);
                         return stream;
@@ -12713,6 +12802,8 @@ final class ClientConnection implements Runnable {
                         : new FullFlowContext(ex.flow, hostAndPort, proxy, proxy == null ? null : proxy.getChainedProxyAddress());
                 reportServerFailure(failed, cause);
                 traceAttemptEnded(ex, gone ? "downstream_disconnect" : ClientFlowContext.failureKind(connectFailure(hostAndPort, e)));
+                // (Left since, as it asked for a stream instead, say: the attempt failed by itself, and is the last.)
+                gone |= !durationCut && ClientWaits.over();
                 if (durationCut || gone) break;
             }
             } finally {
@@ -13553,7 +13644,8 @@ final class ClientConnection implements Runnable {
             // Refused, not unresolved: filters were told the name did not resolve for no reason it has.
             throw e;
         } catch (UnknownHostException e) {
-            filters.proxyToServerResolutionFailed(hostAndPort);
+            // (Not for a client that left during the lookup.)
+            if (!ClientWaits.over()) filters.proxyToServerResolutionFailed(hostAndPort);
             throw e;
         }
         // An address a filter chose (or the flow's pinned server) is judged like any other.
@@ -13651,18 +13743,29 @@ final class ClientConnection implements Runnable {
             @Override
             public void now(InetSocketAddress address) throws IOException {
                 if (group == null || given != null) return;
+                // (First: whatever changes after the look finds it.)
+                java.util.Set<InetSocketAddress> connectingTo = sockets.ex.connectingTo;
+                if (connectingTo != null) connectingTo.add(address);
+                LiveSettings now = allowing(address);
+                server.decisions.enter(sockets.ex.flow, now).call(() -> {
+                    server.destinations.verifyGroups(hostAndPort, address, connects(sockets.ex));
+                    return null;
+                });
+                // (The answer may have taken as long as a seal, which has ended the request then, or is still to be found.)
+                allowing(address);
+                // (Its client may have left: that is no reason if the connection is for others too, whom a seal ends as well.)
+                if (sockets.ex.connectingForOthers == null && clientGone(sockets.ex)) throw goneFailure();
+            }
+
+            /** The settings of now, by which the request may go on to {@code address}. */
+            private LiveSettings allowing(InetSocketAddress address) throws IOException {
                 LiveSettings now = live();
                 if (now.refused == GroupConnections.Refusal.NO_ANSWER) {
                     throw new DestinationDeniedException(new org.microproxy.DestinationPolicy.Verdict(false,
                             org.microproxy.DestinationPolicy.Reason.NO_ANSWER, address.getAddress(), null), "no answer about the group");
                 }
                 if (disallowed(now, sockets.ex, false)) throw disallowed();
-                server.decisions.enter(sockets.ex.flow, now).call(() -> {
-                    server.destinations.verifyGroups(hostAndPort, address, connects(sockets.ex));
-                    return null;
-                });
-                // (The answer may have taken as long as a seal, which has ended the request then.)
-                if (clientGone(sockets.ex)) throw disallowed();
+                return now;
             }
 
             @Override
@@ -13675,8 +13778,10 @@ final class ClientConnection implements Runnable {
     /** Connects {@code race} for {@code ex}; with several addresses to try, only until the client leaves. */
     private Socket connect(HappyEyeballs.Race race, Exchange ex) throws IOException {
         int timeout = ex.within(connectTimeoutMillis(ex));
-        // (An HTTP/2 or HTTP/3 client's leaving is seen by clientGone.)
-        if (!race.several() || !(ex.channel instanceof Http1ClientChannel h1)) return race.connect(timeout);
+        // (An HTTP/2 or HTTP/3 client's leaving cancels it: ClientWaits.)
+        if (!race.several() || !(ex.channel instanceof Http1ClientChannel h1)) {
+            return race.connect(timeout);
+        }
         h1.awaitingServer(() -> true, () -> {
             try {
                 if (h1.watch().endedByProxy()) endedUnderneath();
@@ -13749,6 +13854,7 @@ final class ClientConnection implements Runnable {
             Http2Origins.Key proxyKey) throws IOException {
         // (While it waited for a connection to an HTTP/2 proxy, say: none is made after the limit.)
         if (ex.durationUp()) throw new SocketTimeoutException("max_stream_duration reached");
+        ClientWaits.check();
         HttpFilters filters = ex.filters;
         HostAndPort target = HostAndPort.parse(hostAndPort, 80);
         HappyEyeballs.Addresses addresses;
@@ -13756,7 +13862,12 @@ final class ClientConnection implements Runnable {
         if (proxy == null) {
             addresses = ex.takePreResolved(hostAndPort);
             if (addresses == null) {
-                addresses = resolveServer(hostAndPort, ex);
+                try {
+                    addresses = resolveServer(hostAndPort, ex);
+                } catch (UnknownHostException e) {
+                    ClientWaits.check();
+                    throw e;
+                }
             }
         } else {
             if (given == null) {
@@ -13769,6 +13880,7 @@ final class ClientConnection implements Runnable {
             } catch (DestinationDeniedException e) {
                 throw e;
             } catch (UnknownHostException e) {
+                ClientWaits.check();
                 // The route failed, not the server's name: a ConnectFailed, not an UnresolvedHost.
                 throw new UnresolvedChainedProxy(given, e);
             }
@@ -13791,6 +13903,7 @@ final class ClientConnection implements Runnable {
             throw e;
         }
         Socket plain = null;
+        ClientWaits.Wait wait = null;
         try {
             if (read.failure != null) throw read.failure;
             String identity = seen == null ? "direct" : routeKey(seen, given);
@@ -13804,13 +13917,23 @@ final class ClientConnection implements Runnable {
             admitted(ex, hostAndPort, proxy == null ? addresses.first() : null, null);
             judged("destination");
             if (proxy != null || group == null) judgedAgain(ex);
-            ex.attemptBegun = ex.limitLeft() > 0;
+            else ex.connectingTo = java.util.concurrent.ConcurrentHashMap.newKeySet();
+            Http2Origins shared = ex.connectingForOthers;
             HappyEyeballs.Race race = server.happyEyeballs.race(addresses,
                     dial(hostAndPort, target.host(), addresses.host() == null ? target.host() : addresses.host(), given, local,
                             new ServerSockets(ex, overTls, first)),
-                    () -> clientGone(ex));
+                    () -> shared != null ? shared.isClosed() || ex.disallowed : clientGone(ex));
+            // (An HTTP/2 or HTTP/3 client that leaves ends it, until the exchange has the connection.)
+            java.util.concurrent.atomic.AtomicReference<Socket> connected = new java.util.concurrent.atomic.AtomicReference<>();
+            wait = ClientWaits.begin(() -> {
+                race.cancel();
+                Tls.closeQuietly(connected.get());
+            });
+            ex.attemptBegun = ex.limitLeft() > 0;
             try {
                 plain = connect(race, ex);
+                connected.set(plain);
+                wait.check();
             } catch (java.net.SocketException e) {
                 // An HTTP chained proxy that accepted the connection and reset it before the
                 // CONNECT went out is the same failure as one resetting while it is written or
@@ -13832,6 +13955,7 @@ final class ClientConnection implements Runnable {
                 // (A reload has judged the first address until now.)
                 if (proxy == null) admitted(ex, hostAndPort, remote, null);
             }
+            ex.connectingTo = null;
             long connectNanos = cluster.enabled ? ClientFlowContext.now() - connectStart : -1;
             ex.flow.mark(ClientFlowContext.CONNECT_END);
             try {
@@ -13861,6 +13985,7 @@ final class ClientConnection implements Runnable {
                     ex.flow.mark(ClientFlowContext.TLS_END);
                     cluster.sslHandshake.inc();
                 } catch (IOException e) {
+                    wait.check();
                     cluster.sslConnectionError.inc();
                     ex.flow.transportFailure(e);
                     server.trackers.fire(t -> t.tlsHandshakeFailed(serverContext, false, e));
@@ -13870,6 +13995,8 @@ final class ClientConnection implements Runnable {
             boolean http2 = proxyKey != null
                     && (!(active instanceof SSLSocket tls) || ClientHello.H2.equals(tls.getApplicationProtocol()));
             if (http2) {
+                // (Before anything is counted. From here on the client's leaving does not close it.)
+                wait.done();
                 // HTTP/2 to the proxy (ALPN h2, or prior knowledge): a connection to it, not to the
                 // server, which streams on it reach. Its frames count in the proxy's cluster.
                 ServerConnection carrier = new ServerConnection(proxyKey.toString(), proxyKey.authority(), proxy, identity,
@@ -13981,6 +14108,8 @@ final class ClientConnection implements Runnable {
                         .records(Tls.records(active));
                 output = new PooledOutputStream(serverOutput(active, currentContext, cluster), server.ioBuffers);
             }
+            // (From here on the exchange's channel closes it, as it is put in use.)
+            wait.done();
             holder[0] = new ServerConnection(mode + "|" + hostAndPort, hostAndPort, proxy, identity, mode != Mode.PLAIN,
                     active, reader, output, remote, serverContext, server.trackers);
             ServerConnection created = holder[0];
@@ -14005,7 +14134,8 @@ final class ClientConnection implements Runnable {
         } catch (IOException e) {
             Tls.closeQuietly(plain);
             Tls.closeQuietly(first);
-            // (A server that does not speak TLS was reached: it is tunnelled to instead.)
+            if (wait != null) wait.check();
+            if (e instanceof ClientFailure) throw e;
             // (A server that does not speak TLS was reached: it is tunnelled to instead. A
             // rejected name is the same attempt again, without SNI: counted if that fails.)
             if (!(e instanceof NotTlsServer) && !(e instanceof SniRejected)) cluster.connectFailed(e);
@@ -14023,6 +14153,9 @@ final class ClientConnection implements Runnable {
             Tls.closeQuietly(plain);
             Tls.closeQuietly(first);
             throw e;
+        } finally {
+            ex.connectingTo = null;
+            if (wait != null) wait.close();
         }
     }
 
@@ -14290,7 +14423,7 @@ final class ClientConnection implements Runnable {
             } else {
                 // (Making a connection for the key is reported back, so others stop waiting for it.)
                 boolean reported = false;
-                Making making = new Making(server.http2Proxies, proxyKey, proxy);
+                Making making = new Making(server.http2Proxies, proxyKey, proxy, true);
                 try {
                     ServerConnection conn = connecting(ex, making,
                             () -> connectVia(hostAndPort, ex, proxy, read, mode, proxyKey));
@@ -14357,7 +14490,9 @@ final class ClientConnection implements Runnable {
     private ServerConnection tunnelOverHttp2(Http2UpstreamStream stream, String hostAndPort, Exchange ex,
             ChainedProxy proxy, Mode mode) throws IOException {
         ServerConnection conn = null;
+        ClientWaits.Wait wait = null;
         try {
+            wait = ClientWaits.begin(stream::closeAside);
             // (What the stream's connection went through, taken as it was made: none of the proxy's
             // code runs for it.)
             String identity = proxy == null ? "direct" : stream.routeIdentity;
@@ -14375,6 +14510,7 @@ final class ClientConnection implements Runnable {
                 stream.writeRequestHead(connect, false, false);
                 reply = connectAnswer(stream, tunnelAnswerMillis(ex), ex.live.limits);
             } catch (Http2UpstreamConnection.Unprocessed e) {
+                wait.check();
                 throw e; // sent again on another connection (connectViaHttp2)
             } catch (IOException e) {
                 throw chainedProxyEnded(e);
@@ -14419,6 +14555,7 @@ final class ClientConnection implements Runnable {
             if (mode == Mode.TLS && !deferTls) created.tlsContext = ex.serverTlsContext;
             created.http2 = active instanceof SSLSocket tls && ClientHello.H2.equals(tls.getApplicationProtocol());
             created.onDetach = () -> detach(created);
+            wait.done();
             return created;
         } catch (IOException | RuntimeException | Error e) {
             // (Closing the connection closes the stream it runs on.)
@@ -14427,7 +14564,10 @@ final class ClientConnection implements Runnable {
             } else {
                 stream.close();
             }
+            if (wait != null && e instanceof IOException) wait.check();
             throw e;
+        } finally {
+            if (wait != null) wait.close();
         }
     }
 
@@ -14489,6 +14629,7 @@ final class ClientConnection implements Runnable {
             cluster.sslHandshake.inc();
             return tls;
         } catch (IOException e) {
+            ClientWaits.check();
             if (e instanceof SSLException ssl && NotTlsServer.isCause(ssl)) {
                 throw new NotTlsServer(hostAndPort, ssl);
             }
@@ -15544,11 +15685,16 @@ final class ClientConnection implements Runnable {
                     InetSocketAddress at = ex.admittedAt;
                     String to = ex.admittedTo;
                     if (to == null || at == null || ex.completed && !ex.lasts) return;
-                    open.computeIfAbsent(new GroupConnections.Place(to, at, connects(ex)), p -> new java.util.ArrayList<>()).add(() -> {
-                        // (It may be somewhere else by now, or nowhere.)
-                        if (ex.admittedAt != at || !to.equals(ex.admittedTo)) return;
-                        endUnlessOver(ex);
-                    });
+                    java.util.Set<InetSocketAddress> connectingTo = ex.connectingTo;
+                    java.util.Set<InetSocketAddress> all = new java.util.HashSet<>(connectingTo == null ? List.of() : connectingTo);
+                    all.add(at);
+                    for (InetSocketAddress one : all) {
+                        open.computeIfAbsent(new GroupConnections.Place(to, one, connects(ex)), p -> new java.util.ArrayList<>()).add(() -> {
+                            // (It may be somewhere else by now, or nowhere.)
+                            boolean there = one.equals(ex.admittedAt) || connectingTo != null && connectingTo == ex.connectingTo;
+                            if (there && to.equals(ex.admittedTo)) endUnlessOver(ex);
+                        });
+                    }
                 }
 
                 @Override
@@ -15557,6 +15703,7 @@ final class ClientConnection implements Runnable {
                 }
             };
         }
+        ex.waits = ClientWaits.ofThread();
         server.held.add(ex.held);
         java.util.Set<DefaultHttpProxyServer.Held> its = groupHolds;
         if (its != null) its.add(ex.held);
@@ -15593,7 +15740,7 @@ final class ClientConnection implements Runnable {
     }
 
     private static ClientFailure disallowed() {
-        return new ClientFailure(new java.net.SocketException("the settings changed, and do not allow the request any more"));
+        return ClientWaits.notAllowed();
     }
 
     /** Whether {@code now} would let {@code ex}'s client log in as it did, and, with {@code where}, through to where it is. */
@@ -15678,8 +15825,13 @@ final class ClientConnection implements Runnable {
         } catch (Exception e) {
             LOG.log(Level.DEBUG, ex.log + "closing what the settings do not allow any more: " + e);
         }
+        ClientWaits waits = group == null ? null : ex.waits;
+        if (waits != null) waits.refuse();
         if (ex.channel.multiplexed()) ex.channel.close();
-        else close();
+        else if (waits != null) http1.closing(); // (who ends it is known before it ends)
+        // (Before what may wait for the client.)
+        if (waits != null) waits.endAll();
+        if (!ex.channel.multiplexed()) close();
     }
 
     /** Told, with {@link Tls#TEST_HOOKS}, of each step an exchange has just been judged for: its login, its destination, its connection. */

@@ -44,6 +44,9 @@ public final class H2StreamClient implements AutoCloseable {
 
     private static final long WAIT_NANOS = TimeUnit.SECONDS.toNanos(20);
 
+    private static final long PING = 0x6d6963726f70L;
+
+    private final java.util.concurrent.CountDownLatch pong = new java.util.concurrent.CountDownLatch(1);
     private final Socket raw;
     private final Socket socket;
     private final String scheme;
@@ -104,6 +107,11 @@ public final class H2StreamClient implements AutoCloseable {
         Socket s = new Socket(proxy.getAddress(), proxy.getPort());
         TestSupport.write(s.getOutputStream(), proxyHeader(address));
         return new H2StreamClient(s, s, "http", authority, 65_535).start();
+    }
+
+    /** Speaks HTTP/2 on {@code s}, whose handshake is over. */
+    static H2StreamClient on(SSLSocket s, String authority) throws IOException {
+        return new H2StreamClient(s, s, "https", authority, 65_535).start();
     }
 
     /** Speaks HTTP/2 over TLS (ALPN {@code h2}) to the proxy's own TLS listener. */
@@ -726,6 +734,12 @@ public final class H2StreamClient implements AutoCloseable {
         void run() throws IOException;
     }
 
+    /** Returns once the proxy has read all that was sent before. Once for a client. */
+    void ping() throws IOException, InterruptedException {
+        write(() -> writer.writePing(false, PING));
+        if (!pong.await(WAIT_NANOS, TimeUnit.NANOSECONDS)) throw new SocketTimeoutException("no answer to a PING");
+    }
+
     private void write(Write action) throws IOException {
         writeLock.lock();
         try {
@@ -786,6 +800,7 @@ public final class H2StreamClient implements AutoCloseable {
             }
             case Frame.Ping p -> {
                 if (!p.ack()) write(() -> writer.writePing(true, p.opaqueData()));
+                else if (p.opaqueData() == PING) pong.countDown();
             }
             case Frame.WindowUpdate w -> {
                 lock.lock();
@@ -866,6 +881,22 @@ public final class H2StreamClient implements AutoCloseable {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         s.in().transferTo(out);
         return out.toString(StandardCharsets.UTF_8);
+    }
+
+    /** Ends the client's side of the connection, over cleartext: it sends no more. */
+    void halfClose() throws IOException {
+        raw.shutdownOutput();
+    }
+
+    /** Tells the proxy that it opens no more streams. */
+    void sendGoAway() throws IOException {
+        write(() -> writer.writeGoAway(0, ErrorCode.NO_ERROR, new byte[0]));
+    }
+
+    /** Closes the connection with a TCP reset. */
+    void abort() throws IOException {
+        raw.setSoLinger(true, 0);
+        raw.close();
     }
 
     @Override

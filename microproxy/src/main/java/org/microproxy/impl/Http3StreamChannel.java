@@ -108,9 +108,14 @@ final class Http3StreamChannel implements ClientChannel, StreamSocket.Stream, Ud
         return writer.finished();
     }
 
+    /** What its exchange waits for without a server's connection; to be ended after {@link #cancelServer}. */
+    final ClientWaits waits = new ClientWaits();
+
     /** The client cancelled the stream: the server connection in use, to close, or null. */
     ServerConnection cancelServer() {
         Object previous = server.getAndSet(CANCELLED);
+        // (Before what the caller does with the connection, which may wait.)
+        waits.leaving();
         return previous instanceof ServerConnection c ? c : null;
     }
 

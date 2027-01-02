@@ -195,6 +195,8 @@ class GroupLoginTest extends GroupLoginSetup {
         for (boolean bound : new boolean[] {false, true}) {
             Answer same = null;
             for (Map.Entry<String, String[]> wrong : wrongFor(bound ? RED : null).entrySet()) {
+                // (Those of before whose request goes on in its filter: a closed connection is its group's until that ends.)
+                int others = GroupRulesProbe.connections(proxy, RED);
                 try (Client c = client(http)) {
                     Waiting open = null;
                     if (bound) {
@@ -212,7 +214,7 @@ class GroupLoginTest extends GroupLoginSetup {
                     }
                     c.ended();
                     for (String[] then : List.of(wrong.getValue(), new String[] {ANN}, new String[] {BOB})) assertEquals(Answer.NONE, c.ask(then), wrong.getKey());
-                    if (bound) assertEquals(1, GroupRulesProbe.connections(proxy, RED));
+                    if (bound) assertEquals(others + 1, GroupRulesProbe.connections(proxy, RED));
                 }
             }
         }

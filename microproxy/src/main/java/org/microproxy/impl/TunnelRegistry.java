@@ -475,6 +475,7 @@ final class TunnelRegistry {
                 long left = deadline - System.nanoTime();
                 if (left <= 0) return null;
                 LockSupport.parkNanos(Math.min(pause, left));
+                ClientWaits.check();
                 if (Thread.interrupted()) {
                     Thread.currentThread().interrupt();
                     throw new java.io.InterruptedIOException("interrupted waiting for a tunnel stream to " + backend);

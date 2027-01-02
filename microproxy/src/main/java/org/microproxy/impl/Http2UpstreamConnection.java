@@ -1238,15 +1238,18 @@ final class Http2UpstreamConnection extends Http2Endpoint {
      * if there is none, or the connection takes no new streams. The stream that reaches the
      * upstream max_requests_per_connection is the connection's last: it is retired as that stream
      * is reserved. One past the upstream max_connection_duration is retired instead of reserving.
-     * An agent's {@link #tunnel} is retired by neither limit.
+     * An agent's {@link #tunnel} is retired by neither limit. Nor is a stream reserved for a client
+     * that has left ({@link ClientWaits#ended}; or {@link ClientWaits#overForStream}, if it is the {@code first} one, for the
+     * request that made the connection).
      */
-    StreamState reserve(boolean headRequest, String logPrefix, FullFlowContext flowContext) {
+    StreamState reserve(boolean first, boolean headRequest, String logPrefix, FullFlowContext flowContext) {
         UpstreamConnectionLimits limits = server.upstreamLimits;
         UpstreamConnectionLimits.Reason retiring = null;
         StreamState s = null;
         stateLock.lock();
         try {
-            if (goingAway || closed || ending || retired != null || unused) return null;
+            if (goingAway || closed || ending || retired != null || unused
+                    || (first ? ClientWaits.overForStream() : ClientWaits.ended())) return null;
             if (agedFrom != null && limits.expired(agedFrom, System.nanoTime())) {
                 retiring = retired = UpstreamConnectionLimits.Reason.MAX_DURATION;
             } else if (reserved < peerSettings.maxConcurrentStreams()) {
@@ -2109,6 +2112,7 @@ final class Http2UpstreamConnection extends Http2Endpoint {
         try {
             // A tunnel is the agent's to close: nothing would make another.
             idleNow = !tunnel && reserved == 0 && now - lastActiveNanos > idleNanos;
+            if (idleNow) goingAway = true; // (no stream from now on)
         } finally {
             stateLock.unlock();
         }

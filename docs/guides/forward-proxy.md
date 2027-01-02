@@ -477,6 +477,12 @@ MicroProxy.bootstrap()
 
 When the pool is full, a request waits up to the connect timeout, then gets `503`.
 
+When an HTTP/2 or HTTP/3 client leaves, or resets a stream, its requests end, whatever they wait for. Only a connection that
+others may share is made to its end: the request that makes it, and its record, last until then, or until the connect and TLS
+handshake timeouts. For HTTP/3 that is [the handshake timeout](http3.md), 1 second by default. A chained proxy that does not
+answer a `CONNECT` or a SOCKS handshake adds the time it has for that: the connect timeout, but at least 70 seconds, and not
+more than the idle timeout, if there is one.
+
 <details markdown>
 <summary>What is kept apart, and metrics</summary>
 

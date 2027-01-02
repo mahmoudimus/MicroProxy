@@ -40,6 +40,15 @@ public final class Http3TrustProbe {
         origins(proxy).trust(trust, false);
     }
 
+    /** {@link #look} for a client that has left, which fails. */
+    public static void lookForNobody(HttpProxyServer proxy, X509TrustManager trust) throws IOException {
+        ClientWaits waits = new ClientWaits();
+        waits.leaving();
+        try (ClientWaits.Scope own = waits.enter()) {
+            look(proxy, trust);
+        }
+    }
+
     /** On which UDP port others' requests go to {@code server} over HTTP/3; -1 for none. */
     public static int http3Port(HttpProxyServer proxy, String server) {
         return origins(proxy).http3Port(server);

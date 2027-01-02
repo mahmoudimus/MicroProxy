@@ -5,17 +5,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.microproxy.extras.BasicCredentials;
 import org.microproxy.http.HttpRequest;
 import org.microproxy.impl.GroupRulesProbe;
@@ -618,6 +623,86 @@ class GroupDestinationsTest extends GroupLoginSetup {
         Socket s = own.connections.getFirst();
         TestSupport.eventually("the end of the tunnel", s::isClosed);
         assertEquals(1, own.heads.size());
+    }
+
+    static List<org.junit.jupiter.params.provider.Arguments> connects() {
+        List<org.junit.jupiter.params.provider.Arguments> all = new ArrayList<>();
+        for (Http h : Http.values()) {
+            for (Form f : List.of(Form.PLAIN, Form.TLS, Form.CONNECT)) {
+                for (Change c : Change.values()) {
+                    if (c == Change.CONNECT_PORT && f != Form.CONNECT) continue;
+                    if (c != Change.CONNECT_PORT) all.add(org.junit.jupiter.params.provider.Arguments.of(h, f, c, false, false));
+                    all.add(org.junit.jupiter.params.provider.Arguments.of(h, f, c, true, false));
+                }
+                all.add(org.junit.jupiter.params.provider.Arguments.of(h, f, Change.SEALED, false, true));
+                all.add(org.junit.jupiter.params.provider.Arguments.of(h, f, Change.MOVED, false, true));
+            }
+        }
+        return all;
+    }
+
+    /** A connect that is under way ends with what allowed it, also at the {@code second} address of its server: nothing is connected after that. */
+    @ParameterizedTest
+    @MethodSource("connects")
+    void aConnectEndsWithItsRight(Http http, Form form, Change what, boolean reload, boolean second) throws Exception {
+        assumeTrue(Files.exists(CONNECTIONS.getFirst()), "the connections of this host are not listed");
+        GroupRulesProbe.watch(reload ? Duration.ofDays(1) : Duration.ofMillis(50), Duration.ofDays(2));
+        int port = TestSupport.onFreePorts(() -> TestSupport.atLocalAddress(InetAddress.getByName("127.0.0.2"), closing::add,
+                a -> HappyEyeballsProxyTest.silent(closing::add, "127.0.0.2", a.getPort()))).getLocalPort();
+        // (Nobody listens at the first of two.)
+        dns("app.test", "127.0.0.2");
+        if (second) {
+            dns.put("app.test", List.of(new InetSocketAddress(InetAddress.getByName("127.0.0.3"), 0), new InetSocketAddress(InetAddress.getByName("127.0.0.2"), 0)));
+        }
+        serveOutbound(with(red("app.test"), GroupSettings.builder(BLUE)), b -> b);
+        long before = connections(port);
+        String server = "app.test:" + port;
+        switch (http) {
+            case H1 -> TestSupport.write(connect("red.test").getOutputStream(), (form == Form.CONNECT ? "CONNECT " + server : "GET "
+                    + (form == Form.TLS ? "https://" : "http://") + server + "/") + " HTTP/1.1\r\nHost: " + server + "\r\nProxy-Authorization: " + ANN + "\r\n\r\n");
+            case H2 -> {
+                H2TestClient c = H2TestClient.over(connect("red.test", "h2"), "app.test").handshake();
+                closing.add(c);
+                c.headers(1, head(form, server, ANN).stream().map(f -> new io.github.mahmoudimus.http2.HeaderField(f[0], f[1])).toList(), form != Form.CONNECT);
+            }
+            case H3 -> {
+                H3TestClient c = H3TestClient.connect(at(), "red.test", CA.getCertificate());
+                closing.add(c);
+                c.send(head(form, server, ANN).stream().map(f -> new io.github.mahmoudimus.http3.HeaderField(f[0], f[1])).toList(), form != Form.CONNECT);
+            }
+        }
+        TestSupport.eventually("it connects", () -> connections(port) == before + 1);
+        Groups now = changed(what, port);
+        if (!reload) {
+            groups.now = now;
+        } else {
+            proxy.reload(b -> {
+                if (what == Change.CONNECT_PORT) b.withDestinationPolicy(DestinationPolicy.builder().allow("127.0.0.0/8").connectPorts("443").build());
+                else b.withGroups(now, GroupDirection.OUTBOUND);
+            });
+        }
+        // (The server takes none until the test is over: one that is gone was not made.)
+        TestSupport.eventually("the end of the connect", () -> connections(port) == before);
+        TestSupport.eventually("the record", () -> records.size() == 1);
+        assertEquals(before, connections(port));
+    }
+
+    /** Where Linux lists the connections of the host, each with its two ends. */
+    private static final List<Path> CONNECTIONS = List.of(Path.of("/proc/net/tcp"), Path.of("/proc/net/tcp6"));
+
+    /** How many connections to {@code port} of 127.0.0.2 there are, in any state: those that are being made too. */
+    private static long connections(int port) {
+        String to = String.format("0200007F:%04X", port);
+        long n = 0;
+        for (Path p : CONNECTIONS) {
+            if (!Files.exists(p)) continue;
+            try {
+                n += Files.readAllLines(p).stream().skip(1).filter(l -> l.trim().split(" +")[2].endsWith(to)).count();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+        return n;
     }
 
     /** What is open at one address is not another group's by a change that is none for it. */

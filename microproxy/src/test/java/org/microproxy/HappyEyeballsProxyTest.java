@@ -195,7 +195,7 @@ class HappyEyeballsProxyTest {
     }
 
     /** Listens on {@code port} of {@code address}, or any port for 0, where connections hang: its backlog is full. */
-    private static ServerSocket silent(java.util.function.Consumer<AutoCloseable> closing, String address, int port) throws IOException {
+    static ServerSocket silent(java.util.function.Consumer<AutoCloseable> closing, String address, int port) throws IOException {
         ServerSocket full;
         try {
             full = new ServerSocket(port, 1, InetAddress.getByName(address));
@@ -794,5 +794,40 @@ class HappyEyeballsProxyTest {
         FlowRecord ended = flows.await("its record", r -> r.request() != null);
         assertEquals("downstream_local_disconnect", ended.responseCodeDetails());
         assertFalse(org.microproxy.impl.OutlierDetectionProbe.ejected(proxy, null, "two.test:" + port), "the server's fault");
+    }
+
+    /**
+     * So it does where the server's connection would be for other clients too: a client over HTTP/1.1, with a request, a
+     * {@code CONNECT} that is intercepted, or over SOCKS, takes the attempt with it, and its request never comes after it.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Way.class, names = {"HTTP", "CONNECT", "SOCKS"})
+    void aClientThatLeavesEndsAllAddressesOfASharedConnection(Way way) throws Exception {
+        int port = blackHole(V4, 0).getLocalPort();
+        blackHole(V6, port);
+        HttpProxyServerBootstrap b = watched().withConnectTimeout(3_600_000).withSharedServerConnectionPool(true)
+                .withPoolSharedMitmConnections(true).withManInTheMiddle(mitm());
+        if (way == Way.HTTP) b.withReverseProxy("h2c://two.test:" + port);
+        else b.withSocksDetection(true);
+        proxy = b.start();
+        Socket s = client();
+        switch (way) {
+            case HTTP -> TestSupport.write(s.getOutputStream(), "POST / HTTP/1.1\r\nHost: two.test\r\nContent-Length: 2\r\n\r\nok");
+            case CONNECT -> TestSupport.write(s.getOutputStream(), "CONNECT two.test:" + port + " HTTP/1.1\r\nHost: two.test\r\n\r\n");
+            default -> {
+                s.getOutputStream().write(new byte[] {5, 1, 0});
+                assertEquals(5, s.getInputStream().read());
+                assertEquals(0, s.getInputStream().read());
+                java.io.ByteArrayOutputStream connect = new java.io.ByteArrayOutputStream();
+                connect.write(new byte[] {5, 1, 0, 3, 8});
+                connect.write("two.test".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                connect.write(new byte[] {(byte) (port >> 8), (byte) port});
+                s.getOutputStream().write(connect.toByteArray());
+            }
+        }
+        TestSupport.eventually("the attempt began", () -> events.contains("started"));
+        s.close();
+        TestSupport.eventually("the attempt ended", () -> events.contains("failed"));
+        assertEquals("downstream_remote_disconnect", flows.await("its record", r -> true).responseCodeDetails());
     }
 }

@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.microproxy.impl.CircuitBreakerProbe;
+import org.microproxy.impl.ConnectionLimitsProbe;
 import org.microproxy.impl.Http2OriginsProbe;
 import org.microproxy.impl.Http3Probe;
 import org.microproxy.tls.CertificateAuthority;
@@ -65,6 +66,7 @@ class MaxStreamDurationSharedSetupTest {
     private final AtomicInteger connected = new AtomicInteger();
     /** What a test adds to the proxy. */
     private Consumer<HttpProxyServerBootstrap> more = b -> {};
+    private org.microproxy.tls.BrowserProfile http3Profile;
     private Runnable slowFilter = () -> {};
     /** Requests are {@code CONNECT}s, whose sessions the proxy intercepts. */
     private boolean connects;
@@ -159,7 +161,7 @@ class MaxStreamDurationSharedSetupTest {
             relay.dropping = true;
             proxy = b.withReverseProxy("https://localhost:" + relay.port()).withHttp3Upstream(true)
                     .withHttp3UpstreamHosts("^localhost:")
-                    .withHttp3Options(Http3Options.builder().upstreamHandshakeTimeout(OTHERS).build()).start();
+                    .withHttp3Options(Http3Options.builder().upstreamProfile(http3Profile).upstreamHandshakeTimeout(OTHERS).build()).start();
             return;
         }
         TestSupport.RawServer server = closing(TestSupport.rawServer(s -> {
@@ -333,9 +335,9 @@ class MaxStreamDurationSharedSetupTest {
         answer();
         assertEquals(408, status(second));
         TestSupport.eventually("both records", () -> flows.records.size() == 2);
-        // (Its connection to the server was made, and is told of as any other. One to a chained HTTP/2 proxy,
-        // or HTTP/3's, is as a request has a stream on it; the chained proxy hears of it all the same.)
-        boolean toServer = way.compareTo(Way.HTTP2_PROXY) < 0;
+        // (Its connection to the server was made, and is told of as any other. One to a chained HTTP/2 proxy
+        // is as a request has a stream on it; the chained proxy hears of it all the same.)
+        boolean toServer = way.compareTo(Way.HTTP2_PROXY) < 0 || way == Way.HTTP3;
         assertEquals(toServer ? 1 : 0, connected.get());
         assertEquals(way == Way.SERVER || way == Way.HTTP3 ? 0 : 1, proxySucceeded.get());
         assertEquals(0, proxyFailed.get());
@@ -362,6 +364,30 @@ class MaxStreamDurationSharedSetupTest {
         TestSupport.eventually("it was made", () -> way == Way.HTTP3 ? origin.connections.get() == 1 : connections.get() == 2);
         TestSupport.eventually("its age ended it",
                 () -> Http2OriginsProbe.open(proxy) == 0 && Http3Probe.usableConnections(proxy) == 0);
+    }
+
+    /** Nor does it keep its file descriptor from others until then. */
+    @ParameterizedTest
+    @EnumSource(value = Way.class, names = {"SERVER", "HTTP3"})
+    void aConnectionLeftWithoutARequestGivesWay(Way way) throws Exception {
+        more = b -> ConnectionLimitsProbe.descriptors(b, 64);
+        // (So that it has a socket of its own.)
+        http3Profile = org.microproxy.tls.BrowserProfile.chrome156();
+        start(way);
+        assertEquals(408, status(send(LIMITED)));
+        Socket second = send(LIMITED);
+        assertStillConnecting(second);
+        answer();
+        assertEquals(408, status(second));
+        TestSupport.eventually("it was made", () -> way == Way.HTTP3 ? origin.connections.get() == 1 : connections.get() == 2);
+        TestSupport.eventually("it gives way", () -> {
+            try {
+                ConnectionLimitsProbe.fill(proxy, null).close();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            return ConnectionLimitsProbe.servers(proxy) == 0;
+        });
     }
 
     /** The connection made, whose one request is over, goes, and the server answers no other. */

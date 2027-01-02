@@ -80,4 +80,10 @@ public final class Http2OriginsProbe {
         return ((DefaultHttpProxyServer) proxy).circuitBreakers.inUse(UpstreamCircuitBreakers.Resource.REQUESTS, null,
                 hostAndPort);
     }
+
+    /** Takes a stream on the only HTTP/2 connection to a server, as a request that has found it does; says whether it had one. */
+    public static java.util.function.BooleanSupplier stream(HttpProxyServer proxy) {
+        Http2UpstreamConnection c = ((DefaultHttpProxyServer) proxy).http2Origins.connections().getFirst();
+        return () -> c.reserve(false, false, "", null) != null;
+    }
 }

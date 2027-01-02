@@ -317,6 +317,7 @@ final class HappyEyeballs {
         private IOException last;
         private Throwable broken;
         private boolean cancelled;
+        private ClientConnection.ClientFailure refused;
 
         private Race(Addresses addresses, Dial dial, BooleanSupplier gone) {
             this.addresses = addresses;
@@ -367,11 +368,15 @@ final class HappyEyeballs {
             if (!several()) {
                 Socket socket = dial.open();
                 try {
+                    // (First: whatever ends the attempt during the look closes the socket, which then does not connect.)
+                    if (!opened(socket)) throw failure();
                     dial.now(address);
                     socket.connect(address, timeoutMillis);
+                    if (!connected(socket)) throw failure();
                     return socket;
                 } catch (Throwable t) {
                     Tls.closeQuietly(socket);
+                    if (t instanceof IOException && isCancelled()) throw failure();
                     throw t;
                 }
             }
@@ -475,6 +480,8 @@ final class HappyEyeballs {
                 }
                 socket.connect(at, timeout);
                 won = won(socket, at);
+            } catch (ClientConnection.ClientFailure e) {
+                refused(e);
             } catch (IOException e) {
                 failed(at, wasCut(socket) ? new SocketTimeoutException("Connect timed out") : e);
             } catch (Throwable t) {
@@ -492,6 +499,28 @@ final class HappyEyeballs {
                     if (limited) parts.put(socket, clock.getAsLong() + left() / (order.size() - next + 1));
                 }
                 return !over;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        /** The only address's socket is connected, and not closed by {@link #cancel} any more; false if it was. */
+        private boolean connected(Socket socket) {
+            lock.lock();
+            try {
+                if (over) return false;
+                open.remove(socket);
+                over = true;
+                return true;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private boolean isCancelled() {
+            lock.lock();
+            try {
+                return cancelled;
             } finally {
                 lock.unlock();
             }
@@ -526,6 +555,20 @@ final class HappyEyeballs {
             }
             // (An interrupt closes the socket a virtual thread connects: it ends the attempt, not one address.)
             if (Thread.currentThread().isInterrupted()) broke(null);
+        }
+
+        /** Ends the attempt, whose request is not allowed any more: no address is at fault, and none is tried after it. */
+        private void refused(ClientConnection.ClientFailure e) {
+            List<Socket> close;
+            lock.lock();
+            try {
+                if (over) return;
+                refused = e;
+                close = end();
+            } finally {
+                lock.unlock();
+            }
+            close.forEach(Tls::closeQuietly);
         }
 
         /** Ends the attempt, for {@code t} if it is not null. */
@@ -624,6 +667,7 @@ final class HappyEyeballs {
         /** Why no address won: a failure of the kind of the last one, which names what was tried. */
         private IOException failure() throws IOException {
             if (cancelled) return new ClientConnection.ClientFailure(new IOException("the client left"));
+            if (refused != null) return refused;
             if (broken instanceof RuntimeException e) throw e;
             if (broken instanceof Error e) throw e;
             if (Thread.currentThread().isInterrupted()) return new InterruptedIOException("interrupted while connecting");

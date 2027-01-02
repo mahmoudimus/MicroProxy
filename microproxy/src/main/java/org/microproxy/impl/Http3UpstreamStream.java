@@ -61,7 +61,7 @@ final class Http3UpstreamStream extends ServerConnection {
     private final boolean headRequest;
     private final String logPrefix;
     private final AtomicBoolean done = new AtomicBoolean();
-    /** The QUIC connection was made for this stream's exchange: it reports the connection to filters and trackers. */
+    /** The QUIC connection was made for this stream's exchange, whose record has it. */
     volatile boolean newConnection;
     /** How long its exchange may still wait, in nanoseconds; {@link Long#MAX_VALUE} for no limit. */
     private final java.util.function.LongSupplier left;

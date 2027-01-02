@@ -86,7 +86,7 @@ final class Http3Origins {
     private final DefaultHttpProxyServer server;
     private final Http3Options options;
     private final List<Pattern> forced;
-    private final ReentrantLock lock = new ReentrantLock();
+    final ReentrantLock lock = new ReentrantLock();
     /** Signalled when a connection is made, or making one ended. */
     private final Condition changed = lock.newCondition();
     private final Map<String, Http3UpstreamConnection> open = new HashMap<>();
@@ -339,7 +339,7 @@ final class Http3Origins {
     Http3UpstreamStream stream(String key, String hostAndPort, X509TrustManager trust, ClientFlowContext flow, String log,
             boolean headRequest, boolean replaySafe, Resolver resolve) throws IOException {
         return stream(key, hostAndPort, trust, flow, log, headRequest, replaySafe, resolve, null, Long.MAX_VALUE, () -> Long.MAX_VALUE,
-                made -> {});
+                made -> {}, made -> {});
     }
 
     /**
@@ -354,11 +354,13 @@ final class Http3Origins {
      *
      * @param approve given a connection it opens, before any exchange has it: one that this throws for is closed, and what
      *     it threw is thrown here
+     * @param published given a connection it opened, once exchanges have it, whether or not this one gets a stream on it
      * @throws Http3UpstreamConnection.NoStream if the exchange has waited so and goes over TCP: it is not to ask again
      */
     Http3UpstreamStream stream(String key, String hostAndPort, X509TrustManager trust, ClientFlowContext flow, String log,
             boolean headRequest, boolean replaySafe, Resolver resolve, String routed, long waitNanos, LongSupplier left,
-            java.util.function.Consumer<Http3UpstreamConnection> approve) throws IOException {
+            java.util.function.Consumer<Http3UpstreamConnection> approve,
+            java.util.function.Consumer<Http3UpstreamConnection> published) throws IOException {
         int port = http3Port(hostAndPort);
         if (port < 0) return null;
         Alternative triedBy = known(hostAndPort);
@@ -377,53 +379,58 @@ final class Http3Origins {
                 LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
                 return tcpFallback(left, e);
             }
-            boolean made = false;
-            if (c == null) {
-                if (!claimed(connectionKey)) return tcpFallback(left, waited);
-                // (One that takes a working one's place has its handshake done first: no 0-RTT data.)
-                LongSupplier limit = left.getAsLong() < Long.MAX_VALUE && toTheEnd(connectionKey) ? () -> Long.MAX_VALUE : left;
-                c = server.lookups.within(limit).call(() -> connect(serverKey, connectionKey, hostAndPort, port, triedBy, trust,
-                        resolve, log, replaySafe && usable(connectionKey) == null, routed, limit, approve, flow.place()));
-                made = c != null;
-                // (Too late for this exchange: a stream would count against the connection's limits.)
-                if (limit != left && left.getAsLong() <= 0) {
-                    if (made) settled(c);
-                    return null;
-                }
-                // (If it was to replace a tired one, that one goes on.)
-                if (c == null) c = usable(connectionKey);
-                if (c == null || c == waitedOn) return tcpFallback(left, waited);
-            }
+            Http3UpstreamConnection made = null;
             try {
-                Http3UpstreamStream stream = c.open(flow, log, headRequest, replaySafe, waitNanos, left);
-                stream.newConnection = made;
-                return stream;
-            } catch (Http3UpstreamConnection.NoStream e) {
-                waited = e;
-                if (e.busy && waitedOn == null) {
-                    LOG.log(Level.DEBUG, log + e.getMessage() + "; on another connection");
-                    waitedOn = c;
-                    continue;
+                if (c == null) {
+                    if (!claimed(connectionKey)) return tcpFallback(left, waited);
+                    // (One that takes a working one's place has its handshake done first: no 0-RTT data.)
+                    LongSupplier limit = left.getAsLong() < Long.MAX_VALUE && toTheEnd(connectionKey) ? () -> Long.MAX_VALUE : left;
+                    try (ClientWaits.Scope others = ClientWaits.forOthers()) {
+                        c = server.lookups.within(limit).call(() -> connect(serverKey, connectionKey, hostAndPort, port,
+                                triedBy, trust, resolve, log, replaySafe && usable(connectionKey) == null,
+                                routed, limit, approve, flow.place()));
+                    }
+                    made = c;
+                    if (made != null) published.accept(made);
+                    // (Too late for this exchange: a stream would count against the connection's limits.)
+                    if (limit != left && left.getAsLong() <= 0 || ClientWaits.over()) return null;
+                    // (If it was to replace a tired one, that one goes on.)
+                    if (c == null) c = usable(connectionKey);
+                    if (c == null || c == waitedOn) return tcpFallback(left, waited);
                 }
-                if (e.never) {
-                    Runnable hook = foundNone;
-                    if (Tls.TEST_HOOKS && hook != null) hook.run();
-                    allowsNone(serverKey, c, e);
+                try {
+                    Http3UpstreamStream stream = c.open(flow, log, headRequest, replaySafe, waitNanos, left);
+                    stream.newConnection = made != null;
+                    return stream;
+                } catch (ClientConnection.ClientFailure e) {
+                    throw e;
+                } catch (Http3UpstreamConnection.NoStream e) {
+                    waited = e;
+                    if (e.busy && waitedOn == null) {
+                        LOG.log(Level.DEBUG, log + e.getMessage() + "; on another connection");
+                        waitedOn = c;
+                        continue;
+                    }
+                    if (e.never) {
+                        Runnable hook = foundNone;
+                        if (Tls.TEST_HOOKS && hook != null) hook.run();
+                        allowsNone(serverKey, c, e);
+                    }
+                    LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
+                    return tcpFallback(left, waited);
+                } catch (Http3UpstreamConnection.Unprocessed e) {
+                    if (attempt == 0 && c.retired()) {
+                        LOG.log(Level.DEBUG, log + e.getMessage() + "; on a new connection");
+                        continue;
+                    }
+                    LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
+                    return tcpFallback(left, waited);
+                } catch (IOException e) {
+                    LOG.log(Level.DEBUG, log + "no HTTP/3 stream to " + hostAndPort + ": " + e.getMessage() + "; going over TCP");
+                    return tcpFallback(left, waited);
                 }
-                LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
-                return tcpFallback(left, waited);
-            } catch (Http3UpstreamConnection.Unprocessed e) {
-                if (attempt == 0 && c.retired()) {
-                    LOG.log(Level.DEBUG, log + e.getMessage() + "; on a new connection");
-                    continue;
-                }
-                LOG.log(Level.DEBUG, log + e.getMessage() + "; going over TCP");
-                return tcpFallback(left, waited);
-            } catch (IOException e) {
-                LOG.log(Level.DEBUG, log + "no HTTP/3 stream to " + hostAndPort + ": " + e.getMessage() + "; going over TCP");
-                return tcpFallback(left, waited);
             } finally {
-                if (made) settled(c);
+                if (made != null) settled(made);
             }
         }
     }
@@ -431,6 +438,7 @@ final class Http3Origins {
     /** The exchange that {@code c} was made for has its stream on it, or none. */
     private static void settled(Http3UpstreamConnection c) {
         c.startAge();
+        c.settled();
         // (Nobody else can find it: it closes once that stream is done.)
         if (c.alone) c.retire(UpstreamConnectionLimits.Reason.ALONE);
     }
@@ -488,6 +496,7 @@ final class Http3Origins {
         try {
             while (true) {
                 if (closed) throw new IOException("the proxy is stopping");
+                ClientWaits.check();
                 Http3UpstreamConnection c = open.get(key);
                 if (c != null && !c.usable()) {
                     left(c);
@@ -524,7 +533,7 @@ final class Http3Origins {
                 try {
                     while (connecting.get(key) == maker && (remaining = Math.min(deadline - System.nanoTime(), decisionLeft(key))) > 0
                             && !closed) {
-                        changed.awaitNanos(remaining);
+                        ClientWaits.await(changed, remaining);
                     }
                 } finally {
                     waiting--;
@@ -842,6 +851,8 @@ final class Http3Origins {
             lock.lock();
             try {
                 if (closed) throw new IOException("the proxy is stopping");
+                // (One that left takes no other's place.)
+                ClientWaits.check();
                 Trust trust = trusts.get(manager);
                 if (trust == null) {
                     if (trusts.size() >= MAX_TRUSTS) {

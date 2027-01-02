@@ -111,9 +111,13 @@ final class Http3UpstreamConnection extends Http3Endpoint {
     private int streamsTaken;
     /** Run as the server has allowed a request a stream, before the connection knows, with {@link Tls#TEST_HOOKS}. */
     static volatile Runnable granted;
+    /** Run as the wait for a stream has ended by itself, before the request knows, with {@link Tls#TEST_HOOKS}. */
+    static volatile Runnable waited;
 
     /** A request has had a stream here: the server allows some, if not always at once. */
     private boolean served;
+    /** The request that made the connection has its stream, or goes without: until then the connection is not idle. Guarded by stateLock. */
+    private boolean settled;
     /** For how long after a request has waited for a stream in vain others wait {@link #BRIEF_NANOS} only. */
     private static final long FULL_NANOS = TimeUnit.SECONDS.toNanos(10);
     /** Time for the server to say that a stream that has ended is free again. */
@@ -416,7 +420,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
             long waitNanos, java.util.function.LongSupplier left) throws IOException {
         if (!usable()) throw new Unprocessed("the HTTP/3 connection to " + hostAndPort + " takes no new streams");
         if (!replaySafe && !quic.isHandshakeComplete()
-                && !quic.awaitHandshake(Http3Origins.within(server.http3Options.upstreamHandshakeTimeout(), left))) {
+                && !ClientWaits.interruptibly(() -> quic.awaitHandshake(
+                        Http3Origins.within(server.http3Options.upstreamHandshakeTimeout(), left)), done -> {})) {
             throw new Unprocessed("the QUIC handshake with " + hostAndPort + " is not complete");
         }
         take();
@@ -427,8 +432,15 @@ final class Http3UpstreamConnection extends Http3Endpoint {
             boolean briefly = vainLately();
             if (briefly) waitNanos = Math.min(waitNanos, BRIEF_NANOS);
             long own = left.getAsLong();
-            QuicStream s = quic.openBidirectionalStream(java.time.Duration.ofNanos(Math.min(waitNanos, own)));
-            if (s == null) {
+            java.time.Duration most = java.time.Duration.ofNanos(Math.min(waitNanos, own));
+            FullFlowContext context = new FullFlowContext(flow, hostAndPort, null, remote);
+            Http3UpstreamStream stream = ClientWaits.interruptibly(() -> {
+                QuicStream s = quic.openBidirectionalStream(most);
+                Runnable hook = waited;
+                if (Tls.TEST_HOOKS && hook != null) hook.run();
+                return s == null ? null : new Http3UpstreamStream(this, s, context, log, headRequest, left);
+            }, Http3UpstreamStream::abandon);
+            if (stream == null) {
                 // (Its own limit up, the request says nothing of the server.)
                 if (own <= waitNanos) throw new Unprocessed(hostAndPort + " allowed no further HTTP/3 stream in time");
                 NoStream e = noStream(!briefly);
@@ -438,17 +450,19 @@ final class Http3UpstreamConnection extends Http3Endpoint {
             }
             Runnable hook = granted;
             if (Tls.TEST_HOOKS && hook != null) hook.run();
-            FullFlowContext context = new FullFlowContext(flow, hostAndPort, null, remote);
-            Http3UpstreamStream stream = new Http3UpstreamStream(this, s, context, log, headRequest, left);
             stateLock.lock();
             try {
-                if (peerGoAway >= 0 && s.id() >= peerGoAway) {
+                if (ClientWaits.over()) {
+                    stream.abandon();
+                    throw ClientWaits.left();
+                }
+                if (peerGoAway >= 0 && stream.id >= peerGoAway) {
                     stream.abandon();
                     throw new Unprocessed("GOAWAY from " + hostAndPort);
                 }
-                streams.put(s.id(), stream);
+                streams.put(stream.id, stream);
                 if (file != null) stream.user = file.begin(flow.place());
-                if (flow instanceof ClientFlowContext client) uploads.begin(s.id(), client.place());
+                if (flow instanceof ClientFlowContext client) uploads.begin(stream.id, client.place());
                 served = true;
                 vainAt = null;
                 earnFrames();
@@ -458,7 +472,7 @@ final class Http3UpstreamConnection extends Http3Endpoint {
                 stateLock.unlock();
             }
             stats.streamsActive.inc();
-            stream.startReading(server.name + "-h3-upstream-" + s.id());
+            stream.startReading(server.name + "-h3-upstream-" + stream.id);
             return stream;
         } finally {
             if (counted) openedNone();
@@ -492,13 +506,15 @@ final class Http3UpstreamConnection extends Http3Endpoint {
      * max_connection_duration, which is retired instead.
      *
      * @throws Unprocessed if the connection is retired (now or before)
+     * @throws ClientConnection.ClientFailure if the client has left
      */
-    private void take() throws Unprocessed {
+    private void take() throws IOException {
         UpstreamConnectionLimits limits = server.upstreamLimits;
         UpstreamConnectionLimits.Reason retiring = null;
         boolean refused = false;
         stateLock.lock();
         try {
+            ClientWaits.check();
             if (retired != null || none || givenUp) {
                 refused = true;
             } else if (agedFrom != null && limits.expired(agedFrom, System.nanoTime())) {
@@ -573,11 +589,22 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         file.closeable(this::closeIfIdle);
     }
 
+    /** See {@link #settled}: the connection may give way from now on, though no request ever has a stream on it. */
+    void settled() {
+        stateLock.lock();
+        try {
+            settled = true;
+            if (file != null && opening == 0 && streams.isEmpty()) file.idle();
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
     /** Has the connection closed if it has no stream: another needs its file descriptor. */
     private boolean closeIfIdle(long nanos) {
         if (!ServerConnection.lock(stateLock, nanos)) return false;
         try {
-            if (!served || opening != 0 || !streams.isEmpty() || closed || givenUp) return false;
+            if (!served && !settled || opening != 0 || !streams.isEmpty() || closed || givenUp) return false;
             givenUp = true;
         } finally {
             stateLock.unlock();

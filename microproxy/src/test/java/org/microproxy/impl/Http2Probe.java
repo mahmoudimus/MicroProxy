@@ -28,6 +28,13 @@ public final class Http2Probe {
         return origins == null ? 0 : origins.connections().stream().mapToInt(Http2UpstreamConnection::streamCount).sum();
     }
 
+    /** As {@link #streams}, those to chained proxies too. */
+    public static int streamsToAll(HttpProxyServer proxy) {
+        DefaultHttpProxyServer server = (DefaultHttpProxyServer) proxy;
+        return java.util.stream.Stream.of(server.http2Origins, server.http2Proxies).filter(java.util.Objects::nonNull)
+                .flatMap(o -> o.connections().stream()).mapToInt(Http2UpstreamConnection::streamCount).sum();
+    }
+
     /** How many HTTP/2 connections to servers the proxy may open streams on now. */
     public static int connections(HttpProxyServer proxy) {
         Http2Origins origins = ((DefaultHttpProxyServer) proxy).http2Origins;

@@ -448,6 +448,8 @@ final class Http3Connection extends Http3Endpoint {
             stateLock.unlock();
         }
         stats.streamsActive.inc();
+        // (Closed meanwhile, by another thread: it did not see this one.)
+        if (shutDown.get()) endStream(stream);
         flow.startExchange();
         String name = server.name + "-h3-" + connectionFlow.getConnectionId() + "-" + id;
         try {
@@ -484,7 +486,11 @@ final class Http3Connection extends Http3Endpoint {
         Throwable failure = null;
         try {
             HttpRequest request = readRequest(s);
-            if (request != null) client.handleStream(s, request);
+            if (request != null) {
+                try (ClientWaits.Scope own = s.waits.enter()) {
+                    client.handleStream(s, request);
+                }
+            }
         } catch (IOException e) {
             failure = e;
             // (Maybe an answer of the proxy's own that the client stopped, before finishStream forgets the stream.)
@@ -762,6 +768,7 @@ final class Http3Connection extends Http3Endpoint {
         }
         ServerConnection serverConnection = s.cancelServer();
         return () -> {
+            s.waits.end();
             if (serverConnection != null) serverConnection.close();
             if (tunnel) return;
             try {
@@ -953,6 +960,7 @@ final class Http3Connection extends Http3Endpoint {
             // (The end of the server's connection is no failure of the server's then: see cancelled().)
             ServerConnection serverConnection = s.cancelServer();
             if (serverConnection != null) serverConnection.closeAside();
+            s.waits.end();
         }
     }
 
@@ -1007,9 +1015,20 @@ final class Http3Connection extends Http3Endpoint {
         endedBy.by(EndedBy.Side.PROXY);
     }
 
+    /** Ends {@code s}, and what it does, as the connection closes. */
+    private static void endStream(Http3StreamChannel s) {
+        ServerConnection serverConnection = s.cancelServer();
+        s.reader.failWith(new IOException("HTTP/3 connection closed"));
+        s.tellEnded();
+        // (On a thread of its own: none waits for another's.)
+        if (serverConnection != null) serverConnection.closeAside();
+        s.waits.end();
+    }
+
     /**
      * The client connection is closing: its CONNECT-UDP flows give their places back at once, the
-     * QUIC connection closes, and every stream fails at its next wait or write.
+     * QUIC connection closes, and every stream fails at its next wait or write, and its server
+     * connection closes: a stream on one that others share is reset.
      */
     @Override
     void closed() {
@@ -1025,11 +1044,7 @@ final class Http3Connection extends Http3Endpoint {
         } finally {
             stateLock.unlock();
         }
-        IOException cause = new IOException("HTTP/3 connection closed");
-        for (Http3StreamChannel s : open) {
-            s.reader.failWith(cause);
-            s.tellEnded();
-        }
+        open.forEach(Http3Connection::endStream);
         if (quic.isOpen()) quic.close(Http3ErrorCode.H3_NO_ERROR.code(), "");
         if (tracked != null) tracked.close();
         client.close();
