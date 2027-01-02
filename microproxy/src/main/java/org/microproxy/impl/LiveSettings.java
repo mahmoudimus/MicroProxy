@@ -188,6 +188,11 @@ final class LiveSettings {
         this.config = all.config;
     }
 
+    /** Whether these are of a group whose clients log in: they name their servers themselves, and its list says which they may reach. */
+    boolean outbound() {
+        return group != null && routes == null;
+    }
+
     /** Fails if these are of a proxy with groups, and no group's: nobody's request is served by them. */
     void someones() {
         if (groups != null && group == null) throw new IllegalStateException("a request without a group");

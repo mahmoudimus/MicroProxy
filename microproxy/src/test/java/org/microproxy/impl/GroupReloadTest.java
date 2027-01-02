@@ -44,7 +44,6 @@ class GroupReloadTest {
     @BeforeEach
     void start() throws Exception {
         files = new GroupDir(temp);
-        GroupRules.startsForTests = true;
         dir = files.dir;
         CertificateAuthority.generate("listener").save(dir.resolve("listener.p12"), "ks-pa55".toCharArray());
         operators("");

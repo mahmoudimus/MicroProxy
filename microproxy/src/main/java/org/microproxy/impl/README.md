@@ -1468,7 +1468,7 @@ for results of direct connections; through a chained proxy it is the request's r
 ## Groups: `GroupAnswers`, `GroupTable`, `GroupFiles`, `GroupNames`, `GroupRules`
 
 `DefaultHttpProxyServer`'s constructor has `GroupRules.check` judge the settings first, makes its ordinary
-checks, and then `GroupRules.checkAvailable` refuses one with the direction outbound, which is not served yet. What there is:
+checks. What there is:
 
 - **Whose what is.** `Group` is only a name, and always an argument of its own: never a part of a text key, never bound to
   a thread. What it has is in `GroupSettings`, found through the public `Groups`. Ask it by `GroupAnswers` only, which takes an
@@ -1518,6 +1518,16 @@ checks, and then `GroupRules.checkAvailable` refuses one with the direction outb
   request is written, whether its connection was kept or made for it: an address may be another group's by then, though the server's
   name is the same. `mayGo` is the one decision before the write: it asks whose the address is once, nothing goes past it, and no answer is a refusal. So is it for
   `DestinationGuard`, whose reason is `NO_ANSWER` then: that is `503`, and no denial.
+- **Where clients name the server.** With the direction outbound, `LiveSettings.outbound()` is true: there are no routes (`routes` is null) and no servers.
+  `DestinationGuard.outboundVerdict` is the one place that says where a request may go: the group's list, the rules for `CONNECT`, the whole policy, and then, in
+  one question, whose the name and the address are. That order matters. What is not listed costs no question, and no answer but that
+  of the last step depends on the other groups: it is given as for a name that does not resolve. `admit` and `checkConnectTarget` ask it before DNS, `judge` with the
+  address. `verifyGroups` and `notGroups`, which the connect, the write, the watch and a reload go through, know whether it is a `CONNECT`. No destination is ever an `Own` there:
+  neither the list nor the group's `servers` exempt anything from the policy.
+  A thread that serves no group is refused (`someones`), in both directions: the proxy's own settings are nobody's. So have a thread of its own carry whom it connects for (`carry`).
+- **A user's connections.** `userKey` is in the keys of connections to servers, as the streams of a client's connection may be those of several users.
+- **Asked together.** What a reload judges at once goes through `GroupAnswers.together()`: each question is asked once, and all who have it share the answer. So few users with many
+  tunnels do not take the group's places from each other. Nothing else may share an answer: a request is judged by one that was asked for it. Answers of other `Groups` are never mixed up.
 - **Ending.** `GroupConnections.watch` asks for each group that has connections, one question after the other, and `look` ends what the group
   has no more: connections, and requests in progress by the address that they are at, each address asked about once in each look. Only its own answers are signs of life (`Kept.answered`), not those to requests. What ends is cut first and logged then. A reload
   does not wait for the next question: `reloaded` fixes what it goes by, its own settings and the connections of that moment, before

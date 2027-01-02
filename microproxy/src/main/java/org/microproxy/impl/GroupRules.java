@@ -8,6 +8,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
 import org.microproxy.DestinationPolicy;
+import org.microproxy.Group;
 import org.microproxy.GroupDirection;
 import org.microproxy.Groups;
 import org.microproxy.OverloadManager;
@@ -50,6 +51,9 @@ public final class GroupRules {
             "fitMemoryLimit", "cloned", "clonedFit",
             "upstreamMaxRequestsPerConnection", "upstreamMaxConnectionDuration", "upstreamDrainTimeout",
             "maxWebSocketFrameBufferSize", "maxWebSocketMessageSize", "overloadManager", "commandLineOptions", "fileWithoutGroups");
+
+    /** Those of them that say something about the groups' own servers only: as they are by default, where the clients name the servers. */
+    static final Set<String> INBOUND_ONLY = Set.of("keepHostHeader");
 
     /**
      * The settings that must be as they are by default. One that is in neither set is refused whatever its value: these
@@ -256,26 +260,15 @@ public final class GroupRules {
             throw new IllegalStateException("groups (withGroups, groups) need a TLS listener: add a certificate"
                     + " (withSslContextSource, listener_cert and listener_key)");
         }
+        Group with = b.groupDirection == GroupDirection.OUTBOUND && b.groups instanceof GroupTable t ? t.withDestinationsOfLogins() : null;
+        if (with != null) {
+            throw new IllegalStateException("a login of the group " + with + " has upstream destinations of its own (upstream=, ports=), which do not go"
+                    + " with the direction outbound: what the users of a group may reach is the same for all (destinations)");
+        }
     }
 
     /** Has other settings go with groups, with {@link Tls#TEST_HOOKS}: what keeps groups apart must do so whatever they are. */
     static volatile boolean anySettingsForTests;
-
-    /** Has any proxy with groups start, with {@link Tls#TEST_HOOKS}: one for outbound serves nothing by group. */
-    static volatile boolean startsForTests;
-
-    /**
-     * Refuses a proxy whose clients log in to groups, for now: nothing is served by login yet.
-     *
-     * @param b the settings, which are valid
-     * @throws IllegalStateException if it has groups
-     */
-    static void checkAvailable(DefaultHttpProxyServerBootstrap b) {
-        if (b.groups == null || b.groupDirection == GroupDirection.INBOUND || Tls.TEST_HOOKS && startsForTests) return;
-        b.listenAddress(); // (its port may be none)
-        throw new IllegalStateException("groups with the direction outbound (withGroups, groups_direction) are not available"
-                + " yet: these settings are valid, but no login is served by group so far, so the proxy does not start");
-    }
 
     /** The settings of {@code b} that do not go with groups. */
     static Set<String> refused(DefaultHttpProxyServerBootstrap b) {
@@ -287,7 +280,9 @@ public final class GroupRules {
         DefaultHttpProxyServerBootstrap untouched = new DefaultHttpProxyServerBootstrap();
         Set<String> not = new TreeSet<>();
         for (String name : names) {
-            boolean goes = ALLOWED.contains(name) ? right(name, b)
+            boolean inbound = !INBOUND_ONLY.contains(name) || b.groupDirection != GroupDirection.OUTBOUND
+                    || same(name, LiveFields.value(name, b), LiveFields.value(name, untouched));
+            boolean goes = ALLOWED.contains(name) ? inbound && right(name, b)
                     : DEFAULT_ONLY.contains(name) && same(name, LiveFields.value(name, b), LiveFields.value(name, untouched));
             if (!goes) not.add(name);
         }

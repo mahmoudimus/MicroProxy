@@ -73,7 +73,7 @@ class GroupRulesTest {
                 .withSslContextSource(new SelfSignedSslContextSource()).withGroups(GROUPS, GroupDirection.INBOUND);
     }
 
-    /** As {@link #plain}, with the direction that nothing is served in yet. */
+    /** As {@link #plain}, where the clients name the servers. */
     private static HttpProxyServerBootstrap outbound() {
         return plain().withGroups(GROUPS, GroupDirection.OUTBOUND);
     }
@@ -83,10 +83,6 @@ class GroupRulesTest {
             HttpProxyServer server = b.start();
             server.abort();
         }).getMessage();
-    }
-
-    private static void assertNotYet(String said) {
-        assertTrue(said.startsWith("groups with the direction outbound (withGroups, groups_direction) are not available yet"), said);
     }
 
     private static List<Field> settings() {
@@ -240,13 +236,66 @@ class GroupRulesTest {
     }
 
     @Test
-    void aProxyWhoseClientsLogInToGroupsDoesNotStartYet() {
-        assertNotYet(refused(outbound()));
+    void bothDirectionsStart() {
+        outbound().start().abort();
+        outbound().withAddress(new InetSocketAddress("0.0.0.0", 0)).start().abort(); // (it is open to nobody)
         plain().start().abort();
         String said = refused(plain().withAllowTrace(true).withAdmin(new InetSocketAddress(0)).withAdminToken("s3cret"));
         assertTrue(said.contains("adminAddress, adminToken, allowTrace: only"), said);
         assertFalse(said.contains("s3cret"), said);
-        assertTrue(refused(plain().withSslContextSource(null)).contains("need a TLS listener"));
+        for (HttpProxyServerBootstrap b : List.of(plain(), outbound())) {
+            assertTrue(refused(b.withSslContextSource(null)).contains("need a TLS listener"));
+        }
+    }
+
+    /** What is asked for on a thread that serves no group is refused, not judged as by a proxy without groups: whatever the policy allows. */
+    @Test
+    void nobodyReachesAnything() throws Exception {
+        GroupRulesProbe.anySettings();
+        InetSocketAddress open = new InetSocketAddress(java.net.InetAddress.getByName("8.8.8.8"), 443);
+        for (DestinationPolicy policy : List.of(DestinationPolicy.denyInternal(), DestinationPolicy.permitAll())) {
+            for (HttpProxyServerBootstrap b : List.of(plain(), outbound(), org.microproxy.MicroProxy.bootstrap().withPort(0))) {
+                DefaultHttpProxyServer proxy = (DefaultHttpProxyServer) b.withDestinationPolicy(policy).start();
+                try {
+                    DestinationGuard asked = proxy.destinations;
+                    List<org.junit.jupiter.api.function.Executable> all = List.of(() -> asked.checkDestination("a.test:443", false),
+                            () -> asked.checkDestination("8.8.8.8:443", true), () -> asked.checkConnectTarget("a.test:443", false),
+                            () -> asked.checkConnectTarget("a.test:443", true), () -> asked.checkConnect(open, "a.test"),
+                            () -> asked.verifyConnect(open, null), () -> asked.verifyDatagrams(open, "a.test"));
+                    for (org.junit.jupiter.api.function.Executable one : all) {
+                        if (proxy.live().groups == null) org.junit.jupiter.api.Assertions.assertDoesNotThrow(one);
+                        else assertEquals(DestinationPolicy.Reason.NO_ANSWER,
+                                assertThrows(DestinationDeniedException.class, one).verdict().reason());
+                    }
+                } finally {
+                    proxy.abort();
+                }
+            }
+        }
+    }
+
+    /** What is about the groups' own servers does nothing where the clients name the servers: it is refused, as all that has no effect. */
+    @Test
+    void eachDirectionHasItsSettings() throws Exception {
+        assertTrue(GroupRules.ALLOWED.containsAll(GroupRules.INBOUND_ONLY));
+        assertEquals(Set.of(), GroupRules.refused((DefaultHttpProxyServerBootstrap) outbound()));
+        for (Field f : settings()) {
+            if (GroupRules.ALLOWED.contains(f.getName()) && !GroupRules.INBOUND_ONLY.contains(f.getName())) continue;
+            DefaultHttpProxyServerBootstrap b = (DefaultHttpProxyServerBootstrap) outbound();
+            if (f.getName().equals("activityTrackers")) b.activityTrackers.add(new org.microproxy.ActivityTrackerAdapter());
+            else f.set(b, another(f, f.get(b)));
+            assertEquals(Set.of(f.getName()), GroupRules.refused(b), f.getName());
+        }
+        assertEquals(Set.of(), GroupRules.refused((DefaultHttpProxyServerBootstrap) plain().withKeepHostHeader(true)));
+        assertTrue(refused(outbound().withKeepHostHeader(true)).contains("as they are: keepHostHeader: only"));
+    }
+
+    /** Whatever else is set, no client is taken for the only one. */
+    @Test
+    void groupsAreOtherUsers() {
+        for (HttpProxyServerBootstrap b : List.of(plain(), outbound())) {
+            assertTrue(DefaultHttpProxyServer.otherUsers((DefaultHttpProxyServerBootstrap) b.withAddress(new InetSocketAddress("127.0.0.1", 0))) != null);
+        }
     }
 
     @Test
@@ -254,10 +303,9 @@ class GroupRulesTest {
         GroupRules.javaForTests = 24;
         assertTrue(refused(plain()).startsWith("groups (withGroups, groups) need Java 25 or later to run, and this is Java 24"));
         GroupRules.javaForTests = 0;
-        String said = refused(outbound());
         int java = Runtime.version().feature();
-        if (java < 25) assertTrue(said.contains("need Java 25 or later to run, and this is Java " + java), said);
-        else assertNotYet(said);
+        if (java < 25) assertTrue(refused(outbound()).contains("need Java 25 or later to run, and this is Java " + java));
+        else outbound().start().abort();
         // (Without groups any Java does.)
         GroupRules.javaForTests = 21;
         new DefaultHttpProxyServerBootstrap().withPort(0).start().abort();
@@ -273,7 +321,7 @@ class GroupRulesTest {
             String said = assertThrows(IllegalStateException.class,
                     () -> server.reload(b -> b.withGroups(GROUPS, GroupDirection.INBOUND).withAllowTrace(true))).getMessage();
             assertTrue(said.contains("as they are: allowTrace: only"), said);
-            assertNotYet(refused(server.clone().withGroups(GROUPS, GroupDirection.OUTBOUND)));
+            server.clone().withGroups(GROUPS, GroupDirection.OUTBOUND).start().abort();
             // (It goes on as it was.)
             server.reload(b -> b.withAllowTrace(true));
         } finally {
@@ -332,8 +380,7 @@ class GroupRulesTest {
         }
         // (One that has them takes others.)
         files.write("proxy.properties", "port=0\ngroups=" + groupsFile() + "\ngroups_direction=outbound\n");
-        assertNotYet(refused(org.microproxy.MicroProxy.bootstrapFromFile(config).withSslContextSource(tls)
-                .withGroups(GROUPS, GroupDirection.OUTBOUND)));
+        org.microproxy.MicroProxy.bootstrapFromFile(config).withSslContextSource(tls).withGroups(GROUPS, GroupDirection.OUTBOUND).start().abort();
         // (And is the operator's alone.)
         GroupDir.mode(config, "rw-rw-r--");
         assertEquals("the configuration file, which has groups: others than its owner can write " + config.toRealPath() + ": chmod go-w it",
@@ -343,11 +390,10 @@ class GroupRulesTest {
     /** Valid is what would start. */
     @Test
     void theOrdinaryChecksAreMadeToo() {
-        String port = assertThrows(RuntimeException.class, () -> plain().withPort(70000).start().abort()).getMessage();
-        assertFalse(port.contains("not available yet"), port);
+        assertThrows(RuntimeException.class, () -> plain().withPort(70000).start().abort());
         String http3 = refused(plain().withHttp3(true).withSslContextSource(new SelfSignedSslContextSource(false, false)));
         assertTrue(http3.startsWith("HTTP/3 needs the TLS listener's certificate and key"), http3);
-        assertNotYet(refused(outbound().withHttp3(true)));
+        outbound().withHttp3(true).start().abort();
     }
 
     @Test
@@ -469,6 +515,7 @@ class GroupRulesTest {
         for (String key : GroupRules.KEYS) {
             if (key.startsWith("listener_") || key.startsWith("groups")) continue;
             Set<String> changed = new TreeSet<>();
+            boolean inbound = key.equals("keep_host_header"); // (which says something of the groups' own servers)
             for (String value : List.of("true", "5", "8", "500", "127.0.0.1", "10.1.0.0/16", "reject", "gradual", "TLSv1.3", "0.9,0.95", "a.test:1",
                     "REJECT_REQUEST", "0.8", "50%", "1000000000", "immediate")) {
                 DefaultHttpProxyServerBootstrap b;
@@ -476,6 +523,7 @@ class GroupRulesTest {
                     Properties p = withGroups();
                     if (key.startsWith("overload.")) p.setProperty("overload.connections", "true"); // (which the others need)
                     if (key.endsWith("fail_readiness")) p.setProperty("overload.action.stop_accepting_requests", "0.95"); // (and this one)
+                    if (inbound) p.setProperty("groups_direction", "inbound");
                     p.setProperty(key, value);
                     b = DefaultHttpProxyServerBootstrap.fromProperties(p);
                     p.remove(key);
@@ -484,7 +532,7 @@ class GroupRulesTest {
                 } catch (IllegalArgumentException | IllegalStateException e) {
                     continue; // (another kind of value)
                 }
-                assertEquals(GroupDirection.OUTBOUND, b.groupDirection);
+                assertEquals(inbound ? GroupDirection.INBOUND : GroupDirection.OUTBOUND, b.groupDirection);
                 assertEquals(Set.of(), GroupRules.refused(b), key + "=" + value);
             }
             assertEquals(SETS.getOrDefault(key, Set.of(camel(key))), changed, key);

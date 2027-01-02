@@ -47,8 +47,8 @@ final class DestinationGuard {
     /** The TCP and UDP addresses the proxy itself listens on, asked when judging a connection (they are bound after the guard is made). */
     private volatile Supplier<java.util.List<InetSocketAddress>> ownTcp = java.util.List::of;
     private volatile Supplier<java.util.List<InetSocketAddress>> ownUdp = java.util.List::of;
-    /** What a final check is of: a TCP connection or UDP datagrams (the proxy's own ports differ), or only the policy. */
-    private enum Transport { NONE, TCP, UDP }
+    /** What a final check is of: a TCP connection, also a {@code CONNECT}'s, or UDP datagrams (the proxy's own ports differ), or only the policy. */
+    private enum Transport { NONE, TCP, CONNECT, UDP }
     private volatile LocalAddresses locals = new LocalAddresses(0, java.util.Set.of());
 
     /** The destinations the operator configured: allowed as the policy says, by exact {@code host:port}. */
@@ -237,7 +237,8 @@ final class DestinationGuard {
     private boolean isConfigured(Configured entry) {
         LiveSettings by = settings();
         // (A group's request has the group's servers only, by their names and addresses as they are written for it.)
-        if (by != null && by.group != null) return !entry.looked() && by.group.hasServer(host(entry), entry.port());
+        // (Where its clients name the servers, none is exempt, not even one of its own.)
+        if (by != null && by.group != null) return !by.outbound() && !entry.looked() && by.group.hasServer(host(entry), entry.port());
         if (configured.contains(entry)) return true;
         return by != null && by.servers.contains(entry);
     }
@@ -354,9 +355,42 @@ final class DestinationGuard {
         if (v.denied() && (c.literal() != null || v.reason() != Reason.OWN_PLATFORM && by.group.hasAddress(c.name(), c.port(), address))) {
             v = policy().checkConfigured(address);
         }
-        if (v.denied()) return v;
+        return v.denied() ? v : ofOthers(by, null, address, port, v);
+    }
+
+    /**
+     * The verdict on a destination that the client of a group chose, which logged in: whether the group's list has it, and then whether the
+     * policy allows it to anybody, and then whether it is written for another group, which alone is asked about. So nothing but a
+     * refusal for that depends on the other groups, and that is answered as a name that does not resolve.
+     *
+     * @param name the name it is reached by; null for an address as the client wrote it
+     * @param address the address; null while the name is not looked up, and it may be one of the list for its address then
+     * @param connect whether it is for a {@code CONNECT}, whose ports and IP literals have rules of their own
+     */
+    private Verdict outboundVerdict(LiveSettings by, String name, InetAddress address, int port, boolean connect) {
+        DestinationPolicy.Scope list = by.group.destinations().orElse(null);
+        boolean listed = list != null && list.permits(name, address, port);
+        if (!listed && (list == null || address != null || !list.hasAddresses() || !list.permitsPort(port))) {
+            return new Verdict(false, Reason.NOT_LISTED, address, address);
+        }
+        if (connect && !policy().allowsConnectPort(port, false)) return new Verdict(false, Reason.CONNECT_PORT, address, address);
+        if (connect && name == null && !policy().allowsConnectLiteral(address)) {
+            return new Verdict(false, Reason.CONNECT_IP_LITERAL, address, address);
+        }
+        Verdict v = address == null ? policy().checkName(name) : policy().check(name, address);
+        // (While only its address could be listed, that is looked up first: nobody is asked about what is not.)
+        return v.denied() || !listed ? v : ofOthers(by, name != null ? name : address.getHostAddress(), address, port, v);
+    }
+
+    /**
+     * {@code v}, or a refusal if the destination is written for another group than the one that {@code by} is of, or nobody knows.
+     *
+     * @param host what the client calls it; null if the operator chose it
+     * @param address its address; null while that is not known
+     */
+    private Verdict ofOthers(LiveSettings by, String host, InetAddress address, int port, Verdict v) {
         try {
-            return by.groups.mayReach(by.group.group(), address, port) ? v : others;
+            return by.groups.mayReach(by.group.group(), host, address, port) ? v : new Verdict(false, Reason.ANOTHER_GROUP, address, v.judged());
         } catch (RuntimeException e) {
             // (Who only asks says it, once all else is done.)
             if (!standing().asked()) {
@@ -374,24 +408,37 @@ final class DestinationGuard {
      * Whether what is open to {@code hostAndPort} at {@code remote}, a server of the group whose settings the calling thread goes
      * by, might be opened now: null if so, else why not, which may be that there was no answer ({@link Reason#NO_ANSWER}). Neither
      * counted nor logged. Null for {@code remote} is through a chained proxy, which resolves it.
+     *
+     * @param connect whether it is a {@code CONNECT}'s
      */
-    Reason notGroups(String hostAndPort, InetSocketAddress remote) {
+    Reason notGroups(String hostAndPort, InetSocketAddress remote, boolean connect) {
         HostAndPort to = HostAndPort.parse(hostAndPort, 80);
-        Own own = ownOperator(to.host(), to.port());
+        Own own = outbound() == null ? ownOperator(to.host(), to.port()) : null;
         if (own == Own.NONE) return Reason.ANOTHER_GROUP;
+        // (No client's own choice goes through a chained proxy: nobody would know its address.)
+        if (own == null && remote == null) return Reason.ANOTHER_GROUP;
         if (remote == null) return to(own).call(() -> admits(hostAndPort, null, false, false)) ? null : Reason.ANOTHER_GROUP;
         try {
             // (Its address is all there is to judge: the name is the operator's, and no client's binding is about it.)
-            asking.run(() -> verifyGroups(hostAndPort, remote));
+            asking.run(() -> verifyGroups(hostAndPort, remote, connect));
             return null;
         } catch (DestinationDeniedException e) {
             return e.verdict().reason();
         }
     }
 
-    /** As {@link #verifyConnect}, of a server of the group whose settings the calling thread goes by, and refused if it is none. */
-    void verifyGroups(String hostAndPort, InetSocketAddress remote) throws DestinationDeniedException {
+    /**
+     * As {@link #verifyConnect}, of a server of the group whose settings the calling thread goes by, and refused if it is none; or, where
+     * the group's clients name the servers, of one that they may reach.
+     *
+     * @param connect whether it is a {@code CONNECT}'s
+     */
+    void verifyGroups(String hostAndPort, InetSocketAddress remote, boolean connect) throws DestinationDeniedException {
         HostAndPort to = HostAndPort.parse(hostAndPort, 80);
+        if (outbound() != null) {
+            judge(remote, to.host(), false, connect ? Transport.CONNECT : Transport.TCP);
+            return;
+        }
         to(ownOperator(to.host(), to.port())).call(() -> verifyConnect(remote, to.host()));
     }
 
@@ -473,6 +520,12 @@ final class DestinationGuard {
         return by != null && by.group != null;
     }
 
+    /** The settings of the group whose request the calling thread serves, if its client chose the destination; else null. */
+    private LiveSettings outbound() {
+        LiveSettings by = settings();
+        return by != null && by.outbound() ? by : null;
+    }
+
     private Configured configuredFor(String name, InetAddress address, int port) {
         Configured c = standing().now().exempt();
         if (c == null || c.port() != port) return null;
@@ -522,8 +575,19 @@ final class DestinationGuard {
     /** {@return whether anything is judged: false for a policy that permits all} */
     boolean active() {
         DestinationPolicy policy = policy();
-        // (A denylist is judged even when everything else is permitted.)
-        return !policy.permitsAll() || policy.hasDenylist();
+        // (A denylist is judged even when everything else is permitted, and so is a group's list.)
+        return !policy.permitsAll() || policy.hasDenylist() || outbound() != null || ofNoGroup();
+    }
+
+    /** Whether the proxy has groups, and the calling thread serves none of them. */
+    private boolean ofNoGroup() {
+        LiveSettings by = settings();
+        return by != null && by.groups != null && by.group == null;
+    }
+
+    /** Refuses a destination that is asked for on behalf of no group, where there are groups: the proxy's own settings are nobody's. */
+    private void someones(String host, InetAddress address, int port) throws DestinationDeniedException {
+        if (ofNoGroup()) throw denied(new Verdict(false, Reason.NO_ANSWER, address, address), host, address, port);
     }
 
     /** {@return {@code delegate}, with its host canonicalized and judged before, and its answers after} */
@@ -587,18 +651,20 @@ final class DestinationGuard {
      * @throws DestinationDeniedException if the destination is denied (counted and logged)
      */
     DestinationHost.Target admit(String host, int port) throws DestinationDeniedException {
+        someones(host, null, port);
         DestinationHost.Target target;
         try {
             target = DestinationHost.canonicalize(host);
         } catch (DestinationDeniedException e) {
             throw denied(e, host);
         }
+        LiveSettings outbound = outbound();
         if (target.literal()) {
             DestinationPolicy.Allowance allowance = currentAllowance();
             for (InetAddress address : target.addresses()) {
                 Configured match = target.ambiguous() ? null : configuredFor(null, address, port);
                 // (Whoever asks this judges the address next: whose it is need not be asked twice.)
-                if (match != null && ofGroup()) continue;
+                if (match != null && ofGroup() || outbound != null) continue;
                 Verdict verdict = match != null ? configuredVerdict(match, address) : policy().check(null, address, allowance);
                 if (verdict.denied()) throw denied(verdict, target.host(), address, port);
             }
@@ -607,11 +673,20 @@ final class DestinationGuard {
                         target.addresses().getFirst());
                 throw denied(verdict, host, target.addresses().getFirst(), port);
             }
+        } else if (outbound != null) {
+            judgeName(outbound, target.host(), port, false);
         } else if (configuredFor(target.host(), null, port) == null) {
             Verdict verdict = policy().checkName(target.host());
             if (verdict.denied()) throw denied(verdict, target.host(), null, port);
         }
         return target;
+    }
+
+    /** Judges {@code name}, which a group's client asks for, before it is looked up. */
+    private void judgeName(LiveSettings outbound, String name, int port, boolean connect) throws DestinationDeniedException {
+        Verdict verdict = outboundVerdict(outbound, name, null, port, connect);
+        // (That it is another group's is not for the client to know.)
+        if (verdict.denied()) throw denied(verdict, name, null, port, verdict.reason() == Reason.ANOTHER_GROUP);
     }
 
     /**
@@ -647,6 +722,7 @@ final class DestinationGuard {
             throws DestinationDeniedException {
         InetAddress address = remote.getAddress();
         if (address == null) return remote;
+        someones(host, address, remote.getPort());
         String name = canonicalName(host);
         // The unspecified address (0.0.0.0/8, ::) is "this host" to the system: refused whatever the policy says.
         if (unspecified(address)) {
@@ -661,6 +737,8 @@ final class DestinationGuard {
             verdict = new Verdict(true, Reason.PERMIT_ALL, address, address);
         } else if (match != null) {
             verdict = configuredVerdict(match, address);
+        } else if (outbound() != null) {
+            verdict = outboundVerdict(outbound(), name, address, remote.getPort(), transport == Transport.CONNECT);
         } else if (ofGroup()) {
             verdict = groupVerdict(settings(), null, address, remote.getPort());
         } else {
@@ -942,6 +1020,20 @@ final class DestinationGuard {
             target = HostAndPort.parse(hostAndPort, 443);
         } catch (IllegalArgumentException e) {
             return; // not a target: the destination check refuses it
+        }
+        someones(target.host(), null, target.port());
+        LiveSettings outbound = outbound();
+        if (outbound != null && !udp) {
+            DestinationHost.Target its;
+            try {
+                its = DestinationHost.canonicalize(target.host());
+            } catch (DestinationDeniedException e) {
+                return; // refused, and counted, by the destination check
+            }
+            if (its.ambiguous()) return; // (as well)
+            if (!its.literal()) judgeName(outbound, its.host(), target.port(), true);
+            for (InetAddress a : its.addresses()) judge(new InetSocketAddress(a, target.port()), null, false, Transport.CONNECT);
+            return;
         }
         if (checkPort && !policy().allowsConnectPort(target.port(), udp)) {
             throw denied(Verdict.denied(Reason.CONNECT_PORT), target.host(), null, target.port());

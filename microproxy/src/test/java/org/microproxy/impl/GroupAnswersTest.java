@@ -280,6 +280,61 @@ class GroupAnswersTest {
         throw (X) t;
     }
 
+    /** Those who ask together share each answer, and the lack of one; nobody else does. */
+    @Test
+    void whoAsksTogetherAsksOnce() throws Exception {
+        Hanging groups = new Hanging(true);
+        groups.hangs = about -> false;
+        GroupAnswers answers = of(groups);
+        ScopedState.Within together = GroupAnswers.together();
+        List<Thread> all = new java.util.ArrayList<>();
+        AtomicInteger right = new AtomicInteger();
+        for (int i = 0; i < 100; i++) {
+            String user = "u" + i % 3;
+            all.add(Thread.ofVirtual().start(() -> together.run(() -> {
+                if (answers.current(RED).isPresent() && answers.byLogin(RED, user, "pw").isEmpty()
+                        && answers.mayReach(RED, "a.test", InetAddress.getLoopbackAddress(), 1)) right.incrementAndGet();
+            })));
+        }
+        for (Thread t : all) t.join();
+        assertEquals(100, right.get());
+        int asked = groups.asked.get();
+        assertTrue(asked <= 6, "asked " + asked);
+        // (Another password is another question, and so is the same one at another time.)
+        together.run(() -> answers.byLogin(RED, "u0", "other"));
+        assertEquals(asked + 1, groups.asked.get());
+        answers.current(RED);
+        GroupAnswers.together().run(() -> answers.current(RED));
+        assertEquals(asked + 3, groups.asked.get());
+        // (Nor do others answer for these, though they are asked the same and together.)
+        GroupAnswers none = of(new Hanging(true) {
+            @Override
+            public Optional<GroupSettings> current(Group group) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                return true;
+            }
+
+            @Override
+            public int hashCode() {
+                return groups.hashCode();
+            }
+        });
+        GroupAnswers.together().run(() -> {
+            assertTrue(answers.current(RED).isPresent());
+            assertTrue(none.current(RED).isEmpty());
+        });
+        groups.hangs = about -> true;
+        GroupAnswers.together().run(() -> {
+            noAnswer(() -> answers.current(RED));
+            noAnswer(() -> answers.current(RED));
+        });
+        assertEquals(asked + 5, groups.asked.get());
+    }
+
     /** Groups that are in memory are asked on the thread that asks. */
     @Test
     void aTableIsAskedDirectly() {
@@ -323,7 +378,7 @@ class GroupAnswersTest {
         List<Throwable> got = new CopyOnWriteArrayList<>();
         Thread asks = Thread.ofVirtual().start(() -> {
             try {
-                answers.mayReach(RED, InetAddress.getLoopbackAddress(), 1);
+                answers.mayReach(RED, null, InetAddress.getLoopbackAddress(), 1);
             } catch (Throwable t) {
                 got.add(t);
             }

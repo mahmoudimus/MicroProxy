@@ -16,7 +16,7 @@ import org.microproxy.impl.GroupTable;
  * login is, and what each group has. {@link #fromFiles} reads them from files, {@link #of} takes them as they are.
  * Implement this to keep them elsewhere, in a database say.
  *
- * <p><b>This may change</b> until a release serves both directions: no proxy starts with {@link GroupDirection#OUTBOUND} yet.
+ * <p><b>This is new</b> and may still change in a later release.
  *
  * <p>An implementation says who may see what. The proxy takes an answer only if it is for what was asked: that group, that
  * server name, that user. It keeps none, and checks nothing else, so the implementation answers for the rest:
@@ -114,7 +114,11 @@ public interface Groups {
     /**
      * The group of a login, sealed or not. Asked for each request of a client that logs in, and again for what is in progress once
      * {@link #current} returns another object: return one if only a password changes, too. Logins of clients that have none yet are looked at a few at
-     * a time, as many as half the processors, so a check that takes long keeps others waiting.
+     * a time, as many as half the processors, so a check that takes long keeps others waiting. While that many hang, no new client of
+     * any group can log in.
+     *
+     * <p>A login has no upstream destinations of its own ({@link CredentialBinding#upstream}): what a group's users may reach is the
+     * group's to say, {@link GroupSettings#destinations}. One that has is refused.
      *
      * @param user the user's name
      * @param password the password

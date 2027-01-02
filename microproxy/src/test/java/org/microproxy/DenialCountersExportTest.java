@@ -58,7 +58,7 @@ class DenialCountersExportTest {
         String json = admin("/stats?format=json&filter=destination%5C.denied");
         String prometheus = admin("/stats/prometheus?filter=destination%5C.denied");
         // (These are of a proxy with groups only.)
-        List<String> ofGroups = List.of("another_group", "no_answer");
+        List<String> ofGroups = List.of("another_group", "not_listed", "no_answer");
         assertTrue(reasons.containsAll(ofGroups), reasons.toString());
         for (String reason : ofGroups) assertFalse(text.contains(reason) || prometheus.contains(reason), reason + " without groups:\n" + text);
         for (String reason : reasons) {

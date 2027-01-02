@@ -85,7 +85,6 @@ class GroupReloadModelTest extends ReloadModel {
     @Override
     void begin() throws Exception {
         files = new GroupDir(dir);
-        GroupRules.startsForTests = true;
         GroupFiles.pauseNanos = 0;
         number = 0;
         valid.clear();

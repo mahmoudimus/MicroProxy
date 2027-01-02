@@ -124,7 +124,7 @@ Most flags have a properties key of the same name ([Command-line flags](referenc
 | A reverse proxy has one spelling for a path, and refuses `%2F` in it. | `--no-normalize-path`, `--no-merge-slashes`, `--path-with-escaped-slashes` | [Paths](#paths-that-hide-from-your-rules) |
 | A reverse proxy drops headers with `_` in the name. | `--headers-with-underscores` | [Underscores](#header-names-with-underscores) |
 | With a provider of [tokens](guides/jwt.md), every route to a server says which it needs, or the proxy does not start. | `jwt:none` on the route | [JSON Web Tokens](guides/jwt.md) |
-| With [groups](guides/groups.md), the proxy does not start with a setting that is not known to keep them apart. A server name that is nobody's is refused before a certificate is shown. | nothing | [Groups](guides/groups.md) |
+| With [groups](guides/groups.md), the proxy does not start with a setting that is not known to keep them apart. A server name that is nobody's is refused before a certificate is shown. A group's users reach only what its list has, and no server of another group. | nothing | [Groups](guides/groups.md) |
 | A reverse proxy tells servers the client's address itself. What a client says of itself stops there. | `--forwarded-headers` | [What servers are told](#what-your-servers-are-told) |
 | Clients cannot strip protected headers with `Connection`. | `--protected-headers` adds more | [Protected headers](#connection-tokens-and-protected-headers) |
 
@@ -535,11 +535,11 @@ one in the SNI. **Without SNI, any name passes there:** the policy judged the ad
 | transparent TLS | the SNI's host, on `--transparent-tls-port` | the SNI's host, else `421` | the SNI's host |
 | transparent HTTP | the `Host`, for each request | itself | none |
 | reverse proxy | your upstream | nothing: it is replaced, unless `--keep-host-header` | the upstream's host |
-| [groups](guides/groups.md#whose-a-connection-is) | one of the group's own servers | the server name, else `421` | the cluster's server |
+| [groups, inbound](guides/groups.md#whose-a-connection-is) | one of the group's own servers | the server name, else `421` | the cluster's server |
 | relay | the tunnel its route picks | nothing: it is kept, and only picks a route | the agent's own |
 
 - Case, one trailing dot and IDNA are ignored. A missing port is the session's.
-- The port is not compared on a transparent listener, over HTTP/3 or with groups.
+- The port is not compared on a transparent listener, over HTTP/3 or with inbound groups.
 - A filter that rewrites the URI (`map_remote`, `req.uri`) may move the request. The policy judges the new destination.
 - `host.mismatch` and `host.mismatch.<where>` (`mitm`, `transparent_tls`, `transparent_quic`, `group`) count them.
 

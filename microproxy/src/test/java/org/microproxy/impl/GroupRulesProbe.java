@@ -14,11 +14,6 @@ public final class GroupRulesProbe {
         GroupRules.javaForTests = feature;
     }
 
-    /** Has a proxy start with groups though they are not available yet. */
-    public static void starts() {
-        GroupRules.startsForTests = true;
-    }
-
     /** Has other settings go with groups, as they may one day. */
     public static void anySettings() {
         GroupRules.anySettingsForTests = true;

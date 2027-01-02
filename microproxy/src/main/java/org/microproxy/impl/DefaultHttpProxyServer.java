@@ -439,7 +439,6 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         this.http3Keys = b.http3 ? http3Keys(b, () -> upstreamHost(live().config)) : null;
         this.http3ClientTrust = b.http3 && b.requiresClientCertificates()
                 ? http3ClientTrust(b.sslContextSource) : null;
-        GroupRules.checkAvailable(b);
         this.config = b;
         this.name = b.name;
         this.accepts = new AcceptLoop<>(name + " listener", () -> !refusesNewConnections(), this::acceptFailed);
@@ -859,6 +858,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     static String otherUsers(DefaultHttpProxyServerBootstrap b) {
         // (HTTP/3 and transparent QUIC listen on the main listener's address; these two bring others' requests.)
         if (b.agent != null) return "An agent's requests come from its relay's users: leave the option out";
+        if (b.groups != null) return "A proxy with groups has the users of all of them: leave the option out";
         if (b.proxyProtocolMode != ProxyProtocolMode.OFF) {
             return "A proxy that takes PROXY headers has a load balancer's clients: leave the option out";
         }
@@ -1940,7 +1940,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                 if (c.judgedBy != null && c.judgedBy.group != null) theirs.add(c);
                 return false;
             });
-            theirs.removeIf(c -> keeps(c, c.judgedBy.group.group()));
+            GroupAnswers.together().run(() -> theirs.removeIf(c -> keeps(c, c.judgedBy.group.group())));
             if (!theirs.isEmpty()) retireKept(theirs::contains);
         });
         int unjudged = java.util.Collections.frequency(judged.values(), Judged.UNJUDGED);
@@ -2198,8 +2198,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         LiveSettings now = groupConnections.now(group);
         if (now == null) return false;
         // (Though its own settings are the same, its address may be another group's by now.)
-        boolean kept = now.routes != null && now.routes.balancers().stream().anyMatch(b -> b.has(conn.hostAndPort))
-                && decisions.by(now).call(() -> destinations.notGroups(conn.hostAndPort, conn.remoteAddress)) == null;
+        boolean kept = (now.outbound() || now.routes.balancers().stream().anyMatch(b -> b.has(conn.hostAndPort)))
+                && decisions.by(now).call(() -> destinations.notGroups(conn.hostAndPort, conn.remoteAddress, false)) == null;
         if (kept) conn.judgedBy = now;
         return kept;
     }
@@ -2242,10 +2242,12 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private java.util.Map<Held, Judged> judgeAgain(LiveSettings now, List<Held> all) {
         java.util.Map<Held, Judged> done = new java.util.concurrent.ConcurrentHashMap<>();
         java.util.concurrent.CountDownLatch left = new java.util.concurrent.CountDownLatch(all.size());
+        // (There may be many requests of few users.)
+        ScopedState.Within together = GroupAnswers.together();
         for (Held h : all) {
             Thread.ofVirtual().name("microproxy-judge-again").start(() -> {
                 try {
-                    done.put(h, h.judgeAgain(now));
+                    done.put(h, together.call(() -> h.judgeAgain(now)));
                 } catch (RuntimeException e) {
                     LOG.log(Level.WARNING, "what the new settings do not allow could not be closed", e);
                 } finally {
