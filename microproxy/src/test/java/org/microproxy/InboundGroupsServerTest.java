@@ -168,25 +168,24 @@ class InboundGroupsServerTest extends InboundGroupsSetup {
     /** Each line that names a cluster or a server says whose it is, and no answer does. */
     @Test
     void linesNameTheGroupAndAnswersDoNot() throws Exception {
-        int nobody;
-        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            nobody = s.getLocalPort();
-        }
-        Server blue = server("blue");
-        serve(groups(at(RED, "http", "127.0.0.1:" + nobody), at(BLUE, "http", blue.at())), false);
-        List<String> lines = logged(() -> {
-            assertRefused(get("red.test"));
-            assertEquals("blue", asked(BLUE));
-            try (SSLSocket s = connect("blue.test", "h2"); H2TestClient h2 = H2TestClient.over(s, "blue.test").handshake()) {
-                h2.get(1, "/");
-                assertEquals(200, h2.response(1).status());
+        try (Socket closed = TestSupport.refusingPort()) {
+            int nobody = closed.getLocalPort();
+            Server blue = server("blue");
+            serve(groups(at(RED, "http", "127.0.0.1:" + nobody), at(BLUE, "http", blue.at())), false);
+            List<String> lines = logged(() -> {
+                assertRefused(get("red.test"));
+                assertEquals("blue", asked(BLUE));
+                try (SSLSocket s = connect("blue.test", "h2"); H2TestClient h2 = H2TestClient.over(s, "blue.test").handshake()) {
+                    h2.get(1, "/");
+                    assertEquals(200, h2.response(1).status());
+                }
+            });
+            assertTrue(lines.stream().anyMatch(l -> l.contains("127.0.0.1:" + nobody)), lines.toString());
+            assertTrue(lines.stream().anyMatch(l -> l.contains(blue.at())), lines.toString());
+            for (String line : lines) {
+                if (line.contains("127.0.0.1:" + nobody)) assertTrue(line.matches("(?s).*group[ =]red\\b.*"), line);
+                if (line.contains(blue.at())) assertTrue(line.matches("(?s).*group[ =]blue\\b.*"), line);
             }
-        });
-        assertTrue(lines.stream().anyMatch(l -> l.contains("127.0.0.1:" + nobody)), lines.toString());
-        assertTrue(lines.stream().anyMatch(l -> l.contains(blue.at())), lines.toString());
-        for (String line : lines) {
-            if (line.contains("127.0.0.1:" + nobody)) assertTrue(line.matches("(?s).*group[ =]red\\b.*"), line);
-            if (line.contains(blue.at())) assertTrue(line.matches("(?s).*group[ =]blue\\b.*"), line);
         }
     }
 
