@@ -262,37 +262,36 @@ class InboundGroupsSealTest extends InboundGroupsSetup {
     @Test
     void aLaterAttemptDoesNotOutliveASeal() throws Exception {
         GroupRulesProbe.watch(Duration.ofDays(100), Duration.ofDays(200));
-        int nobody;
-        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            nobody = s.getLocalPort();
-        }
-        String first = "127.0.0.1:" + nobody;
-        Groups both = groups(group(RED, first, red.at()), group(BLUE, blue.at()));
-        groups = new Changing(both);
-        AtomicInteger tried = new AtomicInteger();
-        groups.to = (address, port) -> {
-            if (port == nobody) {
-                tried.incrementAndGet();
-                groups.now = groups(group(RED, first, red.at()).state(GroupSettings.State.SEALED), group(BLUE, blue.at()));
+        try (Socket closed = TestSupport.refusingPort()) {
+            int nobody = closed.getLocalPort();
+            String first = "127.0.0.1:" + nobody;
+            Groups both = groups(group(RED, first, red.at()), group(BLUE, blue.at()));
+            groups = new Changing(both);
+            AtomicInteger tried = new AtomicInteger();
+            groups.to = (address, port) -> {
+                if (port == nobody) {
+                    tried.incrementAndGet();
+                    groups.now = groups(group(RED, first, red.at()).state(GroupSettings.State.SEALED), group(BLUE, blue.at()));
+                }
+            };
+            serve(groups, false);
+            // (Whichever the cluster begins with.)
+            for (int i = 0; i < 8 && tried.get() == 0; i++) {
+                try (SSLSocket s = connect("red.test")) {
+                    TestSupport.write(s.getOutputStream(), "GET / HTTP/1.1\r\nHost: red.test\r\nConnection: close\r\n\r\n");
+                    if (tried.get() > 0 || red.asked().get() == i) ends(s);
+                    else assertEquals("red", body(new String(s.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1)));
+                }
             }
-        };
-        serve(groups, false);
-        // (Whichever the cluster begins with.)
-        for (int i = 0; i < 8 && tried.get() == 0; i++) {
+            assertTrue(tried.get() > 0);
+            int before = red.asked().get();
+            groups.to = (address, port) -> { };
+            groups.now = both;
             try (SSLSocket s = connect("red.test")) {
-                TestSupport.write(s.getOutputStream(), "GET / HTTP/1.1\r\nHost: red.test\r\nConnection: close\r\n\r\n");
-                if (tried.get() > 0 || red.asked().get() == i) ends(s);
-                else assertEquals("red", body(new String(s.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1)));
+                assertEquals("red", ask(s, "red.test"));
             }
+            assertEquals(before + 1, red.asked().get());
         }
-        assertTrue(tried.get() > 0);
-        int before = red.asked().get();
-        groups.to = (address, port) -> { };
-        groups.now = both;
-        try (SSLSocket s = connect("red.test")) {
-            assertEquals("red", ask(s, "red.test"));
-        }
-        assertEquals(before + 1, red.asked().get());
     }
 
     /** A name has two addresses, and the group is sealed as the first one fails: the second one is not connected to. */
