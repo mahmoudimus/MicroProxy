@@ -326,13 +326,13 @@ class AdminTest {
     void serverInfoSaysWhatRunsAndRedactsTheCommandLine() throws Exception {
         proxy = withAdmin().withHttp2Cleartext(true).withAdminToken("tok3n")
                 .withCommandLineOptions(List.of("--port", "0", "--metrics", "--admin-token", "tok3n",
-                        "--upstream-proxy", "http://user:pw0rd@proxy.example:3128", "--throttle", "1", "2",
+                        "--upstream-proxy", "http://user:pw0rd@proxy.example:3128,h2://user:pw1rd@next.example", "--throttle", "1", "2",
                         "--ignore-hosts", "a", "--ignore-hosts", "b", "--script-var", "SECRET=hush",
                         "--mitm-ca-password", "capw"))
                 .start();
         HttpResponse<String> r = admin("GET", "/server_info", "Authorization", "Bearer tok3n");
         assertEquals(200, r.statusCode());
-        for (String secret : List.of("tok3n", "pw0rd", "hush", "capw")) {
+        for (String secret : List.of("tok3n", "pw0rd", "pw1rd", "hush", "capw")) {
             assertFalse(r.body().contains(secret), secret + " in " + r.body());
         }
         Map<?, ?> info = (Map<?, ?>) Json.parse(r.body());
@@ -476,7 +476,8 @@ class AdminTest {
         proxy = withAdmin().withAdminToken("adm1n-t0ken")
                 .withSslContextSource(new KeyStoreSslContextSource(keyStore, "ks-pa55".toCharArray()))
                 .withProxyAuthenticator((user, password) -> "alice".equals(user) && "auth-pa55".equals(password))
-                .withChainProxyManager(new UpstreamProxyManager("http://bob:chain-pa55@127.0.0.1:1", null, null))
+                .withChainProxyManager(UpstreamProxyManager.of(
+                        List.of("http://bob:chain-pa55@127.0.0.1:1", "http://bob:next-pa55@127.0.0.1:2"), List.of(), null))
                 .withManInTheMiddle(new CertificateAuthorityMitmManager(ca))
                 .withCommandLineOptions(List.of("--listener-keystore-password", "ks-pa55"))
                 .start();
@@ -484,7 +485,7 @@ class AdminTest {
         assertEquals(200, r.statusCode());
         String body = r.body();
         String key = Base64.getEncoder().encodeToString(ca.getPrivateKey().getEncoded());
-        for (String secret : List.of("adm1n-t0ken", "ks-pa55", "auth-pa55", "chain-pa55", "bob", "PRIVATE KEY",
+        for (String secret : List.of("adm1n-t0ken", "ks-pa55", "auth-pa55", "chain-pa55", "next-pa55", "bob", "PRIVATE KEY",
                 key.substring(key.length() - 40))) {
             assertFalse(body.contains(secret), secret + " in " + body);
         }

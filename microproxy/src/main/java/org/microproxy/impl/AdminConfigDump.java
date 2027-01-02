@@ -666,7 +666,7 @@ final class AdminConfigDump {
             return eq < 0 ? REDACTED : value.substring(0, eq + 1) + REDACTED;
         }
         // (No part of one with a login: it may be written in any way, and one that a later one takes the place of was not judged.)
-        if (PROXY_OPTION.matcher(option).matches()) return value.contains("@") ? REDACTED : ProxyUtils.withoutSecrets(value);
+        if (PROXY_OPTION.matcher(option).matches()) return value.contains("@") ? REDACTED : ProxyUtils.listWithoutSecrets(value);
         return redactUrls(value);
     }
 }

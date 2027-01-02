@@ -464,6 +464,44 @@ public final class ProxyUtils {
     }
 
     /**
+     * Between two URLs of a list: a comma before a scheme. No URL of a proxy that is one alone has that: a
+     * comma may be in its password, but not a slash.
+     */
+    private static final Pattern NEXT_URL = Pattern.compile("\\s*,\\s*(?=[A-Za-z][A-Za-z0-9+.-]*://)");
+
+    /** {@code urls}, a setting's list of proxies that may be malformed, each {@linkplain #withoutSecrets without secrets}. */
+    static String listWithoutSecrets(String urls) {
+        return String.join(",", NEXT_URL.splitAsStream(urls.strip()).map(ProxyUtils::withoutSecrets).toList());
+    }
+
+    /**
+     * The URLs of chained proxies that a setting lists, separated by commas, each checked as {@link
+     * #chainedProxyUrl} does. All but the first need their scheme.
+     *
+     * @param setting the option or property, which the message names
+     * @param urls its value, or null
+     * @return the URLs, in their order; none for null or a blank value
+     * @throws IllegalArgumentException if one is no such URL
+     */
+    public static List<String> chainedProxyUrls(String setting, String urls) {
+        if (urls == null || urls.isBlank()) return List.of();
+        List<String> all = List.of(NEXT_URL.split(urls.strip()));
+        for (String url : all) {
+            try {
+                chainedProxyUrl(setting, url);
+            } catch (IllegalArgumentException e) {
+                // (Where one has a login, any other may be a part of it: nothing of it is said, nor kept as the cause.)
+                if (urls.indexOf('@') >= 0 && url.indexOf('@') < 0) {
+                    throw new IllegalArgumentException(setting + ": number " + (all.indexOf(url) + 1) + " of the list is no proxy's URL");
+                }
+                if (url.indexOf(',') < 0) throw e;
+                throw new IllegalArgumentException(e.getMessage() + " (in a list, each proxy needs its scheme)", e);
+            }
+        }
+        return all;
+    }
+
+    /**
      * Why a reverse proxy refuses {@code request}'s {@code Host} before its filters, or null: two
      * different ones, of which a filter might keep one and the routes judge the other, or one that is no
      * host and port ({@code evil.test/x}), of which the filters' URL would make another.

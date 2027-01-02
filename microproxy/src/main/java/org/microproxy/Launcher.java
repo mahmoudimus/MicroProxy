@@ -395,7 +395,8 @@ public final class Launcher {
                                            a login not confirmed by then ends (default 10000)
               --upstream-proxy <url>       chain to http(s)://[user:pw@]host:port or socks5://...;
                                            h2://... (TLS, ALPN h2) or h2c://... (prior knowledge)
-                                           speaks HTTP/2 to it, tunnels and requests as streams
+                                           speaks HTTP/2 to it, tunnels and requests as streams;
+                                           several with commas: the next is for when one fails
               --upstream-https-proxy <url> different upstream for HTTPS / CONNECT
               --no-proxy <list>            hosts to reach directly (NO_PROXY syntax)
               --env-proxy                  take upstream proxies from http_proxy/https_proxy/no_proxy
@@ -1605,9 +1606,8 @@ public final class Launcher {
         if (!tcpHosts.isEmpty()) bootstrap.withTcpHosts(tcpHosts.toArray(String[]::new));
         if (!quicHosts.isEmpty()) bootstrap.withQuicHosts(quicHosts.toArray(String[]::new));
         if (upstream != null || upstreamHttps != null) {
-            bootstrap.withChainProxyManager(
-                    new UpstreamProxyManager(ProxyUtils.chainedProxyUrl("--upstream-proxy", upstream),
-                            ProxyUtils.chainedProxyUrl("--upstream-https-proxy", upstreamHttps), NoProxyRules.parse(noProxy)));
+            bootstrap.withChainProxyManager(UpstreamProxyManager.of(ProxyUtils.chainedProxyUrls("--upstream-proxy", upstream),
+                    ProxyUtils.chainedProxyUrls("--upstream-https-proxy", upstreamHttps), NoProxyRules.parse(noProxy)));
         } else if (envProxy) {
             UpstreamProxyManager fromEnv = UpstreamProxyManager.fromEnvironment(System.getenv());
             if (fromEnv != null) bootstrap.withChainProxyManager(fromEnv);

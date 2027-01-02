@@ -177,10 +177,10 @@ replay](../guides/addons.md)), and so are `--mitm` and its CA options.
 | `upstream_max_connection_duration` | milliseconds a connection to a server or chained proxy lives before it is retired (`0` = no limit) | `0` |
 | `upstream_drain_timeout` | milliseconds an HTTP/2 or HTTP/3 upstream connection retired for its age keeps its requests in progress (`0` = until they are done) | `5000` |
 | `pool_shared_mitm_connections` / `pool_per_request_in_mitm` | pool intercepted TLS connections, per session / per request | `false` |
-| `upstream_proxy` / `upstream_https_proxy` | chain to `http(s)://[user:pw@]host:port`, `h2://...` or `h2c://...` ([HTTP/2 to the proxy](../guides/chained-proxies.md#http2-to-chained-proxies)) or `socks4/5://...` (HTTPS / CONNECT may use a different upstream) | none |
+| `upstream_proxy` / `upstream_https_proxy` | chain to `http(s)://[user:pw@]host:port`, `h2://...` or `h2c://...` ([HTTP/2 to the proxy](../guides/chained-proxies.md#http2-to-chained-proxies)) or `socks4/5://...` (HTTPS / CONNECT may use a different upstream). Several with commas, each with its scheme: the next is tried when one fails | none |
 | `no_proxy` | hosts reached directly, curl `NO_PROXY` syntax | none |
 | `use_env_proxy` | take upstreams from `http_proxy` / `https_proxy` / `all_proxy` / `no_proxy` | `false` |
-| `upstream_fallback_to_direct` | connect directly if the upstream is unreachable | `false` |
+| `upstream_fallback_to_direct` | connect directly if the upstream is unreachable, or all of them | `false` |
 | `chained_proxy_backoff_initial_ms` / `chained_proxy_backoff_max_ms` | wait between failed chained proxy attempts, doubling from the initial value up to the maximum (see [Retries and backoff](../guides/chained-proxies.md#retries-and-backoff)) | off / 8 × initial |
 | `chained_proxy_backoff_budget_ms` | with `chained_proxy_backoff_initial_ms`: the most all waits of one request may add up to, in milliseconds, or `unlimited` for no limit (`RetryBackoff.withBudget`, `RetryBackoff.unbudgeted`) | the connect timeout, at most 30000 |
 | `chained_proxy_backoff_jitter` | with `chained_proxy_backoff_initial_ms`: `true` waits a random time up to each doubling wait ("full jitter", `RetryBackoff.exponentialWithJitter`); `false` waits exactly the doubling waits (`RetryBackoff.exponential`) | `true` |
