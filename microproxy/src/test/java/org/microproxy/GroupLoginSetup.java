@@ -97,7 +97,6 @@ abstract class GroupLoginSetup extends InboundGroupsSetup {
     Asked asked = new Asked(Groups.of(ALL, logins("pw-a")));
 
     void serveLogins(Groups groups, UnaryOperator<HttpProxyServerBootstrap> more) throws Exception {
-        GroupRulesProbe.starts();
         GroupRulesProbe.anySettings();
         proxy = more.apply(MicroProxy.bootstrap().withPort(0).withSslContextSource(certificates()).withGroups(groups, GroupDirection.OUTBOUND)
                 .withHttp3(true).withFiltersSource(new HttpFiltersSourceAdapter() {

@@ -357,8 +357,7 @@ public interface HttpProxyServerBootstrap {
      * each request belongs to one of them, and one that is nobody's is refused. This is about who can see what, not
      * about fair shares: one group can use up the proxy's connections and memory.
      *
-     * <p><strong>Not available yet:</strong> a proxy with groups checks them and its other settings, and then does not
-     * start. Until one does, this method, {@link Groups} and {@link GroupSettings} may change.
+     * <p>This method, {@link Groups} and {@link GroupSettings} are new, and may still change in a later release.
      *
      * <p>Groups need Java 25 or later at run time, and a TLS listener. Only settings that are known to keep groups
      * apart go with them: with any other the proxy does not start, and says which it is.

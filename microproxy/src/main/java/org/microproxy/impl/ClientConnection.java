@@ -2690,7 +2690,7 @@ final class ClientConnection implements Runnable {
         boolean alone = group == null;
         if (alone) stranger.acquireUninterruptibly();
         String why;
-        int refused;
+        int refused = 0;
         try {
             LoginAnswer answer = closed || refusedLogins.get() >= GroupLogin.MOST_REFUSED ? null
                     : said == null ? new LoginAnswer(null, missing ? "missing" : "rejected") : login(said, flow);
@@ -2706,14 +2706,15 @@ final class ClientConnection implements Runnable {
             }
             why = answer.why();
             byte[] last = lastLogin;
-            if (why.equals("no_answer") && last != null && java.security.MessageDigest.isEqual(last, said.digest())) {
-                // (Its client has logged in so, and is not to forget its password.)
-                refuseRequest(channel, request, HttpResponseStatus.SERVICE_UNAVAILABLE);
-                return null;
-            }
-            refused = refusedLogins.incrementAndGet();
+            boolean known = why.equals("no_answer") && last != null && java.security.MessageDigest.isEqual(last, said.digest());
+            if (!known) refused = refusedLogins.incrementAndGet();
         } finally {
             if (alone) stranger.release();
+        }
+        if (refused == 0) {
+            // (Its client has logged in so, and is not to forget its password.)
+            refuseRequest(channel, request, HttpResponseStatus.SERVICE_UNAVAILABLE);
+            return null;
         }
         if (refused > GroupLogin.MOST_REFUSED) {
             channel.leaveUnprocessed();
@@ -3358,12 +3359,15 @@ final class ClientConnection implements Runnable {
         if (server.groupsLogIn) {
             // (Before the settings are looked at: they are the group's, which this request may be the first to say.)
             deriveClientAddress(server.live(), flow, request);
-            login = loggedIn(channel, request);
-            if (login == null) {
-                requestEnded(flow);
-                if (channel instanceof Http1ClientChannel h1) h1.headDone();
-                return false;
+            try {
+                login = loggedIn(channel, request);
+            } finally {
+                if (login == null) {
+                    requestEnded(flow);
+                    if (channel instanceof Http1ClientChannel h1) h1.headDone();
+                }
             }
+            if (login == null) return false;
         }
         GroupLogin its = login;
         LiveSettings live = its != null ? its.live() : live();
@@ -5419,9 +5423,12 @@ final class ClientConnection implements Runnable {
         return serverLeft(ex, now, hostAndPort) && clusterOf(ex, now) != null;
     }
 
-    /** Why {@code remote} is not a place of {@code hostAndPort}, a server of the group whose settings {@code now} are; null if it is. */
-    org.microproxy.DestinationPolicy.Reason notGroups(LiveSettings now, String hostAndPort, InetSocketAddress remote) {
-        return server.decisions.by(now).call(() -> server.destinations.notGroups(hostAndPort, remote));
+    /**
+     * Why {@code remote} is not a place of {@code hostAndPort}, a server that the group may reach whose settings {@code now} are, by a {@code
+     * CONNECT} or not; null if it is.
+     */
+    org.microproxy.DestinationPolicy.Reason notGroups(LiveSettings now, String hostAndPort, InetSocketAddress remote, boolean connect) {
+        return server.decisions.by(now).call(() -> server.destinations.notGroups(hostAndPort, remote, connect));
     }
 
     /**
@@ -5434,7 +5441,7 @@ final class ClientConnection implements Runnable {
         GroupConnections.Refusal refused = now.refused;
         boolean moved = false;
         if (refused == null && conn.chainedProxy == null) {
-            org.microproxy.DestinationPolicy.Reason reason = notGroups(now, conn.hostAndPort, conn.remoteAddress);
+            org.microproxy.DestinationPolicy.Reason reason = notGroups(now, conn.hostAndPort, conn.remoteAddress, false);
             if (reason == org.microproxy.DestinationPolicy.Reason.NO_ANSWER) refused = GroupConnections.Refusal.NO_ANSWER;
             else moved = reason != null;
         }
@@ -6408,7 +6415,13 @@ final class ClientConnection implements Runnable {
 
     /** The key {@code ex}'s connections to {@code hostAndPort} are kept under for this client. */
     private String connectionKey(Exchange ex, Mode mode, String hostAndPort) {
-        return mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey;
+        return mode + "|" + hostAndPort + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey + userKey(ex);
+    }
+
+    /** Keeps the connections of one user of a group from the others': the streams of a client connection may be those of several. */
+    private static String userKey(Exchange ex) {
+        GroupLogin login = ex.groupLogin;
+        return login == null ? "" : "|user" + login.user().length() + ":" + login.user();
     }
 
     /**
@@ -11967,7 +11980,7 @@ final class ClientConnection implements Runnable {
                 : mode + "|" + routeKey + mitmPoolKey(mode)
                         + (proxyForm ? "|proxy" : "")
                         + (http2Owner(mode, null, proxyForm) == null ? "" : "|conn" + owner.id);
-        return new Http2Origins.Key(isolation + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey + chosenKey,
+        return new Http2Origins.Key(isolation + tlsIdentityKey(ex, mode, hostAndPort) + ex.destinationAllowanceKey + chosenKey + userKey(ex),
                 ex.live.group == null ? null : ex.live.group.group(), hostAndPort);
     }
 
@@ -13640,7 +13653,7 @@ final class ClientConnection implements Runnable {
                 }
                 if (disallowed(now, sockets.ex, false)) throw disallowed();
                 server.decisions.enter(sockets.ex.flow, now).call(() -> {
-                    server.destinations.verifyGroups(hostAndPort, address);
+                    server.destinations.verifyGroups(hostAndPort, address, connects(sockets.ex));
                     return null;
                 });
                 // (The answer may have taken as long as a seal, which has ended the request then.)
@@ -15507,7 +15520,7 @@ final class ClientConnection implements Runnable {
                     InetSocketAddress at = ex.admittedAt;
                     String to = ex.admittedTo;
                     if (to == null || at == null || ex.completed && !ex.lasts) return;
-                    open.computeIfAbsent(new GroupConnections.Place(to, at), p -> new java.util.ArrayList<>()).add(() -> {
+                    open.computeIfAbsent(new GroupConnections.Place(to, at, connects(ex)), p -> new java.util.ArrayList<>()).add(() -> {
                         // (It may be somewhere else by now, or nowhere.)
                         if (ex.admittedAt != at || !to.equals(ex.admittedTo)) return;
                         endUnlessOver(ex);
@@ -15520,7 +15533,6 @@ final class ClientConnection implements Runnable {
                 }
             };
         }
-        ex.over = false;
         server.held.add(ex.held);
         java.util.Set<DefaultHttpProxyServer.Held> its = groupHolds;
         if (its != null) its.add(ex.held);
@@ -15551,6 +15563,11 @@ final class ClientConnection implements Runnable {
         if (disallowedNow(ex)) throw disallowed();
     }
 
+    /** Whether {@code ex} is a {@code CONNECT} of its client's, whose ports and IP literals have rules of their own. */
+    private static boolean connects(Exchange ex) {
+        return ProxyUtils.isCONNECT(ex.request) && ex.socks == 0;
+    }
+
     private static ClientFailure disallowed() {
         return new ClientFailure(new java.net.SocketException("the settings changed, and do not allow the request any more"));
     }
@@ -15573,11 +15590,11 @@ final class ClientConnection implements Runnable {
                 if (!tokensHold(now, ex)) return DefaultHttpProxyServer.Judged.ENDED;
                 String to = where ? ex.admittedTo : null;
                 if (to != null && now.group != null) {
-                    return server.destinations.notGroups(to, ex.admittedAt) == null ? DefaultHttpProxyServer.Judged.GOES_ON
+                    return server.destinations.notGroups(to, ex.admittedAt, connects(ex)) == null ? DefaultHttpProxyServer.Judged.GOES_ON
                             : DefaultHttpProxyServer.Judged.ENDED;
                 }
                 return to == null || server.relay != null || server.agent != null || server.reverseProxy != null
-                        || server.destinations.admits(to, ex.admittedAt, ProxyUtils.isCONNECT(ex.request) && ex.socks == 0, ex.admittedUdp)
+                        || server.destinations.admits(to, ex.admittedAt, connects(ex), ex.admittedUdp)
                         ? DefaultHttpProxyServer.Judged.GOES_ON : DefaultHttpProxyServer.Judged.ENDED;
             });
         } catch (java.util.concurrent.TimeoutException e) {

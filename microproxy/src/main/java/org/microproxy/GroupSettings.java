@@ -14,7 +14,7 @@ import org.microproxy.impl.GroupNames;
  * What a {@link Group} has: the names and servers that the operator assigned to it, and where its requests go. Checked as
  * it is built, so whatever a group itself has a say in stays within what is assigned to it.
  *
- * <p><b>This may change</b> until a release serves both directions: no proxy starts with {@link GroupDirection#OUTBOUND} yet.
+ * <p><b>This is new</b> and may still change in a later release.
  *
  * <p>Immutable. {@link #toString()} has no value but the names.
  */

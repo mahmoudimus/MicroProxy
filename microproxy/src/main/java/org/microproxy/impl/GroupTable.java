@@ -149,6 +149,14 @@ public final class GroupTable implements Groups {
         return new IllegalArgumentException("the " + what + " " + name + " is assigned to two groups: " + a.group() + " and " + b.group());
     }
 
+    /** {@return the group with a login that has destinations of its own; null if there is none} */
+    Group withDestinationsOfLogins() {
+        for (User u : users.values()) {
+            if (u.logins().credentials().values().stream().anyMatch(b -> !b.upstream().isAny())) return u.group();
+        }
+        return null;
+    }
+
     /** {@return what is wrong with the file of each group whose file is not valid: it is sealed, or has what it had before} */
     Map<Group, String> problems() {
         return problems;

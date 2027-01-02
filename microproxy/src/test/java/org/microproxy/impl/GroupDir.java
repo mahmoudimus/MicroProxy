@@ -40,7 +40,6 @@ public final class GroupDir implements AutoCloseable {
     public void close() {
         KeyFiles.goodForTests = null;
         GroupRules.javaForTests = 0;
-        GroupRules.startsForTests = false;
         GroupRules.anySettingsForTests = false;
         GroupConnections.everyNanos = 2_000_000_000L;
         GroupConnections.silenceNanos = 10_000_000_000L;

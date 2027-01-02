@@ -179,6 +179,8 @@ public final class DestinationPolicy {
         CREDENTIAL_UPSTREAM(true),
         /** The address is written for a server of another {@link Group}, or the server is not one of the group's ({@link Groups#ownersOf}). */
         ANOTHER_GROUP(true),
+        /** The destination is not among those of the {@link Group} whose client asked for it ({@link GroupSettings#destinations}). */
+        NOT_LISTED(true),
         /** Whoever knows the {@link Groups} did not say whose the address is: the request is answered {@code 503}, as it may be allowed. */
         NO_ANSWER(true);
 

@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -101,7 +102,7 @@ final class GroupAnswers {
     /** Whose a TLS server name is; empty if it is nobody's. */
     Optional<Group> byServerName(String serverName) {
         String name = GroupNames.asked(serverName);
-        return name == null ? Optional.empty() : ask(places.names, () -> groups.byServerName(name));
+        return name == null ? Optional.empty() : ask(places.names, null, () -> groups.byServerName(name));
     }
 
     /**
@@ -110,24 +111,37 @@ final class GroupAnswers {
      * @param asking the group whose connection it came on, which has places of its own; null if that is nobody's
      */
     Optional<Groups.Login> byLogin(Group asking, String user, String password) {
-        return ask(asking == null ? places.logins : of(asking), () -> groups.byLogin(user, password)).map(login -> {
+        record Of(String user, String password) {}
+        return ask(asking == null ? places.logins : of(asking), new Of(user, password), () -> groups.byLogin(user, password)).map(login -> {
             if (!login.user().equals(user)) throw other("a login", "another user");
+            // (Judged nowhere: Groups.byLogin says that there are none.)
+            if (!login.binding().upstream().isAny()) throw other("a login", "one that has destinations of its own");
             return login;
         });
     }
 
     /** What a group has now, for one request; empty if there is no such group any more. */
     Optional<GroupSettings> current(Group group) {
-        return ask(of(group), () -> groups.current(group)).map(g -> {
+        return ask(of(group), group, () -> groups.current(group)).map(g -> {
             if (!g.group().equals(group)) throw other("a group", "another group");
             return g;
         });
     }
 
-    /** Whether {@code group} may reach {@code address}: what is written for another group too is reached only if both share it. */
-    boolean mayReach(Group group, InetAddress address, int port) {
-        // (The set is somebody's own: it is read within the question.)
-        return ask(of(group), () -> mayReach(group, groups.ownersOf(address, port)));
+    /**
+     * Whether {@code group} may reach a destination: none that is another group's server, as it is called, and no address that is written for
+     * another group too, unless both share it. Both are one question.
+     *
+     * @param host what the client calls it; null if the operator chose it, as the group's own
+     * @param address its address; null while that is not known
+     */
+    boolean mayReach(Group group, String host, InetAddress address, int port) {
+        record Destination(Group group, String host, InetAddress address, int port) {}
+        return ask(of(group), new Destination(group, host, address, port), () -> {
+            if (host != null && groups.ownerOf(host, port).filter(o -> !o.equals(group)).isPresent()) return false;
+            // (The set is somebody's own: it is read within the question.)
+            return address == null || mayReach(group, groups.ownersOf(address, port));
+        });
     }
 
     private static boolean mayReach(Group group, Set<Groups.Owner> owners) {
@@ -153,8 +167,49 @@ final class GroupAnswers {
     /** An answer, and when it was given. */
     private record Given<T>(T answer, long at) {}
 
-    private <T> T ask(Semaphore its, Supplier<T> question) {
+    /** What is asked, and whom: others may say something else, and may be asked in the same pass, as a reload brings them. */
+    private record Question(Groups asked, Object what) {
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Question q && q.asked == asked && q.what.equals(what);
+        }
+
+        @Override
+        public int hashCode() {
+            return what.hashCode();
+        }
+    }
+
+    /** The questions of those who ask together, and their answers. */
+    private static final ScopedState<Map<Question, FutureTask<Object>>> TOGETHER = ScopedState.create();
+
+    /**
+     * {@return what has several threads ask together} Each question is asked once then, and all who have it get the same answer, or none: for
+     * all that is judged again at one moment, which would take the places from each other. Nothing else shares an answer.
+     */
+    static ScopedState.Within together() {
+        return TOGETHER.with(new ConcurrentHashMap<>());
+    }
+
+    /** @param what the question, equal to another that is the same; null for one that is never shared */
+    @SuppressWarnings("unchecked") // (a question has answers of one type)
+    private <T> T ask(Semaphore its, Object what, Supplier<T> question) {
         if (groups instanceof GroupTable) return question.get();
+        Map<Question, FutureTask<Object>> together = what == null ? null : TOGETHER.orNull();
+        if (together == null) return ask(its, question);
+        FutureTask<Object> asked = together.computeIfAbsent(new Question(groups, what), w -> new FutureTask<>(() -> ask(its, question)));
+        asked.run(); // (once, by whoever is first)
+        try {
+            return (T) asked.get();
+        } catch (ExecutionException e) {
+            throw new NoAnswer("gave no answer to one who asked the same", e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new NoAnswer("were not waited for", null);
+        }
+    }
+
+    private <T> T ask(Semaphore its, Supplier<T> question) {
         long now = System.nanoTime();
         long until = latest != null && latest - now < withinNanos ? latest : now + withinNanos;
         CompletableFuture<Given<T>> answer = new CompletableFuture<>();

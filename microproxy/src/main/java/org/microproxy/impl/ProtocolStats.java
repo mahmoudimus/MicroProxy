@@ -225,6 +225,7 @@ final class ProtocolStats {
             denied = registry.counter("destination.denied", "Destinations the policy refused, by any reason");
             for (org.microproxy.DestinationPolicy.Reason reason : org.microproxy.DestinationPolicy.Reason.values()) {
                 boolean ofGroups = reason == org.microproxy.DestinationPolicy.Reason.ANOTHER_GROUP
+                        || reason == org.microproxy.DestinationPolicy.Reason.NOT_LISTED
                         || reason == org.microproxy.DestinationPolicy.Reason.NO_ANSWER;
                 if (reason.denied() && (groups || !ofGroups)) {
                     deniedBy.put(reason, registry.counter("destination.denied." + reason.code(),

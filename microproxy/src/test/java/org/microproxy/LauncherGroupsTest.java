@@ -68,15 +68,24 @@ class LauncherGroupsTest {
         return e.getMessage();
     }
 
-    private static void assertNotYet(String said) {
-        assertTrue(said.startsWith("groups with the direction outbound (withGroups, groups_direction) are not available yet"), said);
+    /** Beyond loopback too: who has no login gets nowhere. */
+    @Test
+    void theProxyStarts() throws Exception {
+        for (String more : List.of("", "--port 0 --server --name x --config-watch")) {
+            List<String> args = new ArrayList<>(List.of("--config", config.toString()));
+            if (!more.isEmpty()) args.addAll(List.of(more.split(" ")));
+            Launcher.start(args.toArray(String[]::new), new PrintStream(new ByteArrayOutputStream())).abort();
+        }
     }
 
+    /** What is wrong with a login that a file has, and says nothing of whose it is. */
     @Test
-    void theProxyDoesNotStartYet() {
-        assertNotYet(refused());
-        // (Not because it would be open to all, which is for later to say.)
-        assertNotYet(refused("--port", "0", "--address", "127.0.0.1", "--server", "--name", "x", "--config-watch"));
+    void aLoginWithDestinationsOfItsOwnIsRefused() throws Exception {
+        files.write("red.logins", "ann:pw-a upstream=api.test\n");
+        files.write("groups.properties", "directory=groups\ngroup.red.login_file=red.logins\n");
+        String said = refused();
+        assertTrue(said.contains("a login of the group red has upstream destinations of its own"), said);
+        assertFalse(said.contains("ann") || said.contains("pw-a"), said);
     }
 
     @Test

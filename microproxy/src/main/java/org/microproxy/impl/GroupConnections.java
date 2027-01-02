@@ -84,17 +84,17 @@ final class GroupConnections {
     /** That a connection is a group's. */
     final class Binding {
         private final Kept kept;
-        private final String serverName;
+        private final Named by;
         private final ClientConnection connection;
-        /** The settings that have been seen to have {@link #serverName}. */
+        /** The settings that have been seen to have its server name. */
         private volatile GroupSettings named;
         private volatile Refusal ended;
         /** What the group had as this was made. */
         private LiveSettings first;
 
-        private Binding(Kept kept, String serverName, ClientConnection connection) {
+        private Binding(Kept kept, Named by, ClientConnection connection) {
             this.kept = kept;
-            this.serverName = serverName;
+            this.by = by;
             this.connection = connection;
         }
 
@@ -104,7 +104,7 @@ final class GroupConnections {
 
         /** The name that the client asked for, as it is compared; null if it logs in. */
         String serverName() {
-            return serverName;
+            return by.serverName();
         }
 
         /** What a request goes by that comes now, or is looked at again now; with {@link LiveSettings#refused} if there is nothing. */
@@ -131,7 +131,7 @@ final class GroupConnections {
         /** Why {@code own} are not for this connection; null if they are. */
         private Refusal refusal(GroupSettings own) {
             if (own != null && own == named && own.state() == GroupSettings.State.ACTIVE) return null;
-            Refusal refusal = GroupConnections.refusal(own, serverName);
+            Refusal refusal = GroupConnections.refusal(own, by);
             if (refusal == null) named = own;
             return refusal;
         }
@@ -174,7 +174,7 @@ final class GroupConnections {
      *
      * @param serverName the name as it is compared; null for none, and for a client that logged in
      */
-    record Named(String serverName, Group group, Refusal refusal) {}
+    record Named(String serverName, boolean loggedIn, Group group, Refusal refusal) {}
 
     /** Whose {@code serverName} is, which is as the client sent it. What the group has now is not asked. */
     Named named(String serverName) {
@@ -184,13 +184,13 @@ final class GroupConnections {
     private Named named(String serverName, GroupAnswers groups) {
         String name = GroupNames.asked(serverName);
         // (TLS has no name with a final dot: the JDK would take it for none, and choose the certificate as for none.)
-        if (name == null || serverName.endsWith(".")) return new Named(null, null, Refusal.NO_SERVER_NAME);
+        if (name == null || serverName.endsWith(".")) return new Named(null, false, null, Refusal.NO_SERVER_NAME);
         try {
             Group group = groups.byServerName(name).orElse(null);
-            return new Named(name, group, group == null ? Refusal.UNKNOWN_SERVER_NAME : null);
+            return new Named(name, false, group, group == null ? Refusal.UNKNOWN_SERVER_NAME : null);
         } catch (RuntimeException e) {
             failed(null, e);
-            return new Named(name, null, Refusal.NO_ANSWER);
+            return new Named(name, false, null, Refusal.NO_ANSWER);
         }
     }
 
@@ -210,25 +210,26 @@ final class GroupConnections {
      * work: who is refused is not to see from the time it took that the password was right.
      */
     Named loggedIn(Group group, GroupAnswers groups) {
-        return looked(new Named(null, group, null), groups);
+        return looked(new Named(null, true, group, null), groups);
     }
 
     private Named looked(Named named, GroupAnswers groups) {
         if (named.refusal() != null) return named;
         Refusal refusal;
         try {
-            refusal = refusal(groups.current(named.group()).orElse(null), named.serverName());
+            refusal = refusal(groups.current(named.group()).orElse(null), named);
         } catch (RuntimeException e) {
             failed(named.group(), e);
             refusal = Refusal.NO_ANSWER;
         }
-        return refusal == null ? named : new Named(named.serverName(), named.group(), refusal);
+        return refusal == null ? named : new Named(named.serverName(), named.loggedIn(), named.group(), refusal);
     }
 
-    /** Why {@code own}, what a group has, is not for a client that asked for {@code serverName}, or logged in if that is null; null if it is. */
-    private static Refusal refusal(GroupSettings own, String serverName) {
+    /** Why {@code own}, what a group has, is not for a client that came to it by {@code named}; null if it is. */
+    private static Refusal refusal(GroupSettings own, Named named) {
         if (own == null || own.state() != GroupSettings.State.ACTIVE) return Refusal.SEALED;
-        return serverName == null || own.hasServerName(serverName) ? null : Refusal.UNKNOWN_SERVER_NAME;
+        if (named.loggedIn()) return null;
+        return named.serverName() != null && own.hasServerName(named.serverName()) ? null : Refusal.UNKNOWN_SERVER_NAME;
     }
 
     /**
@@ -244,7 +245,7 @@ final class GroupConnections {
             Binding[] made = new Binding[1];
             kept.compute(named.group(), (g, k) -> {
                 Kept its = k != null ? k : watched(new Kept(g));
-                made[0] = new Binding(its, named.serverName(), connection);
+                made[0] = new Binding(its, named, connection);
                 its.connections.add(made[0]);
                 return its;
             });
@@ -359,8 +360,8 @@ final class GroupConnections {
         return everyNanos;
     }
 
-    /** Where a request of a group's is: a server of its, and the address that this is at. */
-    record Place(String hostAndPort, java.net.InetSocketAddress at) {}
+    /** Where a request of a group's is: a server that it may reach, the address that this is at, and whether by a {@code CONNECT}. */
+    record Place(String hostAndPort, java.net.InetSocketAddress at, boolean connect) {}
 
     /** @param answered whether there was an answer to all that was asked; @param say logs what came of it */
     private record Looked(boolean answered, Runnable say) {}
@@ -387,7 +388,8 @@ final class GroupConnections {
         if (own != null && own.state() == GroupSettings.State.ACTIVE) {
             LiveSettings now = its.live(all, own);
             if (own != its.judged) {
-                for (Binding b : those) Thread.ofVirtual().name("microproxy-group-judge").start(() -> b.connection.judgeAgain(now));
+                ScopedState.Within together = GroupAnswers.together();
+                for (Binding b : those) Thread.ofVirtual().name("microproxy-group-judge").start(() -> together.run(() -> b.connection.judgeAgain(now)));
                 its.judged = own;
             }
             answered = look(now, those, moved);
@@ -424,7 +426,7 @@ final class GroupConnections {
             asking.add(Thread.ofVirtual().name("microproxy-group-judge").start(() -> {
                 org.microproxy.DestinationPolicy.Reason reason = org.microproxy.DestinationPolicy.Reason.NO_ANSWER;
                 try {
-                    reason = asks.notGroups(now, p.hostAndPort(), p.at());
+                    reason = asks.notGroups(now, p.hostAndPort(), p.at(), p.connect());
                 } finally {
                     if (reason != null) not.put(p, reason);
                 }

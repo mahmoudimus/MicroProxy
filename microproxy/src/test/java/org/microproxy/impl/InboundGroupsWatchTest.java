@@ -23,7 +23,7 @@ class InboundGroupsWatchTest {
         GroupRulesProbe.watch(Duration.ofMillis(20), Duration.ofMinutes(10));
         try {
             // (Bound first, and then asked for.)
-            assertThrows(InternalError.class, () -> groups.bind(null, new GroupConnections.Named("red.test", new Group("red"), null), (g, why) -> { }));
+            assertThrows(InternalError.class, () -> groups.bind(null, new GroupConnections.Named("red.test", false, new Group("red"), null), (g, why) -> { }));
             TestSupport.eventually("more looks", () -> looks.get() > 5);
         } finally {
             groups.stop();
