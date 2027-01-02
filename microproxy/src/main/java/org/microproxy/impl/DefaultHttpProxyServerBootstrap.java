@@ -16,6 +16,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.microproxy.ActivityTracker;
 import org.microproxy.AgentOptions;
+import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyManager;
 import org.microproxy.CircuitBreakers;
 import org.microproxy.DefaultHostResolver;
@@ -221,6 +222,10 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     RetryPolicy retryPolicy;
     /** Envoy's outlier detection ({@link #withOutlierDetection}); null for none. */
     OutlierDetection outlierDetection;
+    /** The active health check of chained proxies ({@link #withChainedProxyHealthCheck}); null for none. */
+    org.microproxy.ChainedProxyHealthCheck chainedProxyHealthCheck;
+    /** The proxies it checks besides those of an {@link UpstreamProxyManager}. */
+    List<ChainedProxy> healthCheckedProxies = List.of();
     Duration poolIdleTimeout;
     /** Epic #93's upstream connection limits: requests per connection (0 = none), lifetime (zero = none), drain. */
     int upstreamMaxRequestsPerConnection;
@@ -411,6 +416,8 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         c.circuitBreakersGiven = circuitBreakersGiven;
         c.retryPolicy = retryPolicy;
         c.outlierDetection = outlierDetection;
+        c.chainedProxyHealthCheck = chainedProxyHealthCheck;
+        c.healthCheckedProxies = healthCheckedProxies;
         c.poolIdleTimeout = poolIdleTimeout;
         c.upstreamMaxRequestsPerConnection = upstreamMaxRequestsPerConnection;
         c.upstreamMaxConnectionDuration = upstreamMaxConnectionDuration;
@@ -758,6 +765,12 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
         } else if (bool(p, "use_env_proxy")) {
             UpstreamProxyManager fromEnv = UpstreamProxyManager.fromEnvironment(System.getenv());
             if (fromEnv != null) withChainProxyManager(fromEnv);
+        }
+        if (p.containsKey("chained_proxy_health_check")) {
+            withChainedProxyHealthCheck(org.microproxy.ChainedProxyHealthCheck.parse(p.getProperty("chained_proxy_health_check")),
+                    healthChecked("chained_proxy_health_check_for", p.getProperty("chained_proxy_health_check_for")));
+        } else if (p.containsKey("chained_proxy_health_check_for")) {
+            throw new IllegalArgumentException("chained_proxy_health_check_for needs chained_proxy_health_check");
         }
         if (p.containsKey("chained_proxy_backoff_initial_ms")) {
             Duration initial = Duration.ofMillis(Long.parseLong(p.getProperty("chained_proxy_backoff_initial_ms").strip()));
@@ -2327,6 +2340,19 @@ public final class DefaultHttpProxyServerBootstrap implements HttpProxyServerBoo
     @Override
     public HttpProxyServerBootstrap withOutlierDetection(OutlierDetection outlierDetection) {
         this.outlierDetection = outlierDetection;
+        return this;
+    }
+
+    /** The proxies that {@code setting} lists for the health check. */
+    public static List<ChainedProxy> healthChecked(String setting, String urls) {
+        return ProxyUtils.chainedProxyUrls(setting, urls).stream().map(UpstreamProxyManager::proxy).toList();
+    }
+
+    @Override
+    public HttpProxyServerBootstrap withChainedProxyHealthCheck(org.microproxy.ChainedProxyHealthCheck check,
+            List<ChainedProxy> proxies) {
+        this.chainedProxyHealthCheck = check;
+        this.healthCheckedProxies = List.copyOf(proxies);
         return this;
     }
 

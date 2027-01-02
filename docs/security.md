@@ -187,6 +187,7 @@ that others use.
 | `tunnel_allow_plaintext` | `--tunnel-allow-plaintext` |
 | `tls_protocols` with a version below 1.2 | `--tls-protocols` |
 | **Where clients get to** | |
+| `chained_proxy_health_check` with `to_direct=true` | `--chained-proxy-health-check` |
 | `allow_all_destinations`, `allow_internal` with an address of instance metadata | `--allow-all-destinations`, `--allow-internal` |
 | `connect_any_port`, `connect_udp_any_port`, also as a range of most ports; `connect_ip_literals` | the flags of those names, `--connect-port`, `--connect-udp-port` |
 | a rule or pattern for servers that also finds one that others can name, as `bank.test` is found in `bank.test.evil.example` | `--ignore-hosts`, `--tcp-hosts`, `--quic-hosts`, `--modify-headers`, `--modify-body`, `--map-remote`, `--stickycookie` |

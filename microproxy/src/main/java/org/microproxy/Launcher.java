@@ -398,6 +398,13 @@ public final class Launcher {
                                            speaks HTTP/2 to it, tunnels and requests as streams;
                                            several with commas: the next is for when one fails
               --upstream-https-proxy <url> different upstream for HTTPS / CONNECT
+              --chained-proxy-health-check <spec>  open a tunnel through each upstream proxy to a
+                                           target of yours every interval, and try those that fail
+                                           last: target=<host>:<port>[;...][,interval_ms=10000]
+                                           [,timeout_ms=5000][,unhealthy_threshold=3]
+                                           [,healthy_threshold=2][,uneject=true][,to_direct=false]
+              --chained-proxy-health-check-for <urls>  more proxies to check, those a script
+                                           chooses; with commas
               --no-proxy <list>            hosts to reach directly (NO_PROXY syntax)
               --env-proxy                  take upstream proxies from http_proxy/https_proxy/no_proxy
               --strip-tracing-headers      remove traceparent, tracestate, baggage, B3 and other
@@ -1047,6 +1054,8 @@ public final class Launcher {
         boolean connectIpLiterals = false;
         String upstream = null;
         String upstreamHttps = null;
+        String proxyHealthCheck = null;
+        String proxyHealthCheckFor = null;
         String noProxy = null;
         boolean envProxy = false;
         String dnssecResolver = null;
@@ -1328,6 +1337,8 @@ public final class Launcher {
                 case "--reload-login-timeout" -> bootstrap.withReloadLoginTimeout(millis(queue, arg));
                 case "--upstream-proxy" -> upstream = value(queue, arg);
                 case "--upstream-https-proxy" -> upstreamHttps = value(queue, arg);
+                case "--chained-proxy-health-check" -> proxyHealthCheck = value(queue, arg);
+                case "--chained-proxy-health-check-for" -> proxyHealthCheckFor = value(queue, arg);
                 case "--no-proxy" -> noProxy = value(queue, arg);
                 case "--env-proxy" -> envProxy = true;
                 case "--strip-tracing-headers" -> bootstrap.withoutTracingHeadersUpstream();
@@ -1611,6 +1622,12 @@ public final class Launcher {
         } else if (envProxy) {
             UpstreamProxyManager fromEnv = UpstreamProxyManager.fromEnvironment(System.getenv());
             if (fromEnv != null) bootstrap.withChainProxyManager(fromEnv);
+        }
+        if (proxyHealthCheck != null) {
+            bootstrap.withChainedProxyHealthCheck(ChainedProxyHealthCheck.parse(proxyHealthCheck),
+                    org.microproxy.impl.DefaultHttpProxyServerBootstrap.healthChecked("--chained-proxy-health-check-for", proxyHealthCheckFor));
+        } else if (proxyHealthCheckFor != null) {
+            throw new IllegalArgumentException("--chained-proxy-health-check-for needs --chained-proxy-health-check");
         }
         DestinationPolicy destinationPolicy = null;
         if (allowAllDestinations || !allowInternal.isEmpty() || !denyDestination.isEmpty() || !connectPorts.isEmpty()

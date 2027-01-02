@@ -31,6 +31,8 @@ import java.util.Objects;
 import java.util.Queue;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import org.microproxy.ChainedProxy;
@@ -147,6 +149,21 @@ final class HealthProbes {
     static int http(DefaultHttpProxyServer server, Dial dial, String path, String host, long deadline)
             throws IOException {
         return within(limit -> http(server, dial, path, host, deadline, limit));
+    }
+
+    /**
+     * Opens a tunnel to {@code target}, {@code host:port}, through {@code proxy} alone, as a request's
+     * {@code CONNECT} would be: over HTTP/2 if the proxy is spoken to in that, and with the proxy's
+     * credentials. Then closes it: nothing is sent through it.
+     *
+     * @throws IOException if it does not stand by {@code deadline}
+     */
+    static void tunnel(DefaultHttpProxyServer server, ChainedProxy proxy, String target, long deadline) throws IOException {
+        Dial dial = Dial.of(server, ReverseProxyMode.parse("http://" + target));
+        within(limit -> {
+            Tls.closeQuietly(dial.scope().get().call(() -> openIn(server, dial, proxy, deadline, limit, true, Alpn.ANY, null, true)));
+            return null;
+        });
     }
 
     /**
@@ -436,12 +453,23 @@ final class HealthProbes {
                         && !"h2".equals(tls.getApplicationProtocol())) {
                     throw new IOException("the server did not choose HTTP/2 (ALPN h2) for a gRPC health check");
                 }
-                return GrpcHealth.check(socket, host, dial.connect().tls() ? "https" : "http", serviceName, deadline);
+                boolean tls = dial.connect().tls();
+                String verdict = GrpcHealth.check(socket, host, tls ? "https" : "http", serviceName, deadline);
+                // (Without TLS to the server it may be the proxy that answers.)
+                return proxy == null || tls ? verdict : inOwnWords(verdict);
             } finally {
                 Tls.closeQuietly(socket);
             }
         }
         throw skipped != null ? skipped : last;
+    }
+
+    /** What {@link GrpcHealth#check} said, without the texts of the peer that it quotes. */
+    private static String inOwnWords(String verdict) {
+        if (verdict == null) return null;
+        if (verdict.startsWith("content-type ")) return "no gRPC content-type";
+        int message = verdict.startsWith("grpc-status ") ? verdict.indexOf(':') : -1;
+        return message < 0 ? verdict : verdict.substring(0, message);
     }
 
     /** Reads until the answer holds each block in order; null if it does, else why not. */
@@ -505,6 +533,8 @@ final class HealthProbes {
     /** Ends the check's connection at the check's deadline: a server that answers a byte at a time has no more time. */
     static final class Limit implements AutoCloseable {
         private Tls.TimeLimit of;
+        /** Whether a chained proxy was spoken to, which had its login by then. */
+        private boolean proxied;
 
         void on(Socket plain, long deadline) {
             close(); // (of the route before)
@@ -533,9 +563,27 @@ final class HealthProbes {
                 if (limit.of != null) limit.of.kept(TIMED_OUT);
                 return result;
             } catch (IOException e) {
-                throw limit.of == null ? e : limit.of.failure(e, TIMED_OUT);
+                IOException failure = limit.of == null ? e : limit.of.failure(e, TIMED_OUT);
+                throw limit.proxied ? inOwnWords(failure) : failure;
             }
         }
+    }
+
+    /**
+     * {@code e}, or if its message or a cause's may quote what the peer sent, another without that: a chained proxy may
+     * send back the login it was sent, and the admin listener shows why a check failed.
+     */
+    private static IOException inOwnWords(IOException e) {
+        if (e instanceof SSLException) {
+            return new SSLHandshakeException("no TLS: " + org.microproxy.ProxyFailure.TlsFailed.Reason.of(e).code());
+        }
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof HttpParseException
+                    || Http2Support.available() && t instanceof io.github.mahmoudimus.http2.Http2Exception) {
+                return new java.net.ProtocolException("no valid answer");
+            }
+        }
+        return e;
     }
 
     /** The routes the chained proxy manager gives a {@code method path} with {@code Host: hostHeader}; direct without one. */
@@ -551,7 +599,8 @@ final class HealthProbes {
         Queue<ChainedProxy> queue = new ArrayDeque<>();
         // (No client's details: a check is the proxy's own.)
         manager.lookupChainedProxies(request, queue, new ClientDetails());
-        return new ArrayList<>(queue);
+        List<ChainedProxy> route = new ArrayList<>(queue);
+        return server.chainedProxyHealth == null ? route : server.chainedProxyHealth.order(route);
     }
 
     /**
@@ -570,11 +619,23 @@ final class HealthProbes {
     private static Socket open(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
             boolean tunnel, Alpn alpn, SSLContext trust) throws IOException {
         // (The server is the operator's own: exempt here, on this thread, for it alone.)
-        return dial.scope().get().call(() -> openIn(server, dial, proxy, deadline, limit, tunnel, alpn, trust));
+        return dial.scope().get().call(() -> openIn(server, dial, proxy, deadline, limit, tunnel, alpn, trust, false));
     }
 
+    /** A chained proxy answered {@code CONNECT} with another status than a {@code 2xx}. */
+    static final class Refused extends ConnectException {
+        private static final long serialVersionUID = 1L;
+        final int status;
+
+        Refused(int status) {
+            super("the chained proxy answered CONNECT with status " + status);
+            this.status = status;
+        }
+    }
+
+    /** With {@code only}, the tunnel is all that is wanted: nothing goes through it. */
     private static Socket openIn(DefaultHttpProxyServer server, Dial dial, ChainedProxy proxy, long deadline, Limit limit,
-            boolean tunnel, Alpn alpn, SSLContext trust) throws IOException {
+            boolean tunnel, Alpn alpn, SSLContext trust, boolean only) throws IOException {
         ReverseProxyMode target = dial.connect();
         HappyEyeballs.Addresses addresses;
         InetSocketAddress configured = proxy == null ? null : proxy.getChainedProxyAddress();
@@ -600,6 +661,7 @@ final class HealthProbes {
             plain.setSoTimeout(remainingMillis(deadline));
             limit.on(plain, deadline);
             Socket active = plain;
+            limit.proxied |= proxy != null;
             if (proxy != null && proxy.requiresEncryption()) {
                 SSLContext context = proxy.getSslContext();
                 if (context == null) {
@@ -645,10 +707,11 @@ final class HealthProbes {
                     status = TunnelDialer.readConnectResponse(active.getInputStream());
                 }
                 if (status / 100 != 2) {
-                    throw new ConnectException("chained proxy " + remote + " answered CONNECT with status " + status);
+                    throw new Refused(status);
                 }
                 active.setSoTimeout(remainingMillis(deadline));
             }
+            if (only) return active;
             if (server.sendProxyProtocol && (proxy == null || type == ChainedProxyType.HTTP)) {
                 OutputStream out = active.getOutputStream();
                 // From the check's address to the connection's far end, as connectVia names a request's.

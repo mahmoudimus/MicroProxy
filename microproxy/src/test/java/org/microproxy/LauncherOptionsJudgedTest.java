@@ -105,6 +105,8 @@ class LauncherOptionsJudgedTest {
         m.put("--proxy-protocol-trusted-sources any --accept-proxy-protocol", List.of("proxy_protocol_trusted_sources"));
         m.put("--trusted-proxies 0.0.0.0/0", List.of("trusted_proxies"));
         m.put("--log-query-values", List.of("log_query_values"));
+        m.put("--chained-proxy-health-check target=probe.test:443,to_direct=true --upstream-proxy http://a.test:3128",
+                List.of("chained_proxy_health_check"));
         // (A space that is part of a value is a no-break one here.)
         String keys = Files.writeString(dir.resolve("keys.json"), new JwtTestSupport.Signer("k", "ES256").jwks()).toString();
         String provider = "corp=issuer:https://id.test\u00a0audiences:api\u00a0local_jwks:" + keys;
@@ -128,7 +130,7 @@ class LauncherOptionsJudgedTest {
             // (The client chooses the name, as with --keep-host-header.)
             "--forwarded-host",
             "--ignore-hosts", "--allow-hosts", "--tcp-hosts", "--quic-hosts", "--map-local", "--tunnel-backend-access", "--tunnel-tcp-ports",
-            "--tunnel-forward-user", "--statsd", "--dogstatsd", "--upstream-proxy", "--upstream-https-proxy", "--tunnel-via");
+            "--tunnel-forward-user", "--chained-proxy-health-check-for", "--statsd", "--dogstatsd", "--upstream-proxy", "--upstream-https-proxy", "--tunnel-via");
 
     /** Options that take no protection away: they add one, or change what no attacker gains by. */
     private static final Set<String> HARMLESS = Set.of("--check-ready", "--fit-memory-limit", "--happy-eyeballs-delay", "--no-happy-eyeballs",

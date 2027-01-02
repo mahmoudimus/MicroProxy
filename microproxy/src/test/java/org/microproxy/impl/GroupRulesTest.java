@@ -143,7 +143,8 @@ class GroupRulesTest {
                 ReverseProxyMode.parse("http://127.0.0.1:1"), ReverseRoutes.of(List.of(ReverseRoutes.route().to(api).build())),
                 RelayOptions.builder().tunnelPort(0).allowPlaintextForTests(true).authenticator(tunnel -> null).build(),
                 RequestDecompression.create(), ProxyProtocol.TrustedSources.ANY, CircuitBreakers.defaults(), RetryPolicy.builder().build(),
-                OutlierDetection.defaults(), RetryBackoff.fixed(Duration.ofSeconds(1)), Http2Options.builder().build(),
+                OutlierDetection.defaults(), org.microproxy.ChainedProxyHealthCheck.to("a.test:1"),
+                RetryBackoff.fixed(Duration.ofSeconds(1)), Http2Options.builder().build(),
                 Http3Options.builder().build(), new SocketMemory(1, 1, 1), QuicFraming.defaults().withMaxMessageSize(7),
                 AgentOptions.builder().relay(java.net.URI.create("https://relay.test")).backend("b").token(() -> "t")
                         .target(ReverseProxyMode.parse("http://127.0.0.1:1")).build())) {

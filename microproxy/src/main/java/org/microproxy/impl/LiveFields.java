@@ -148,6 +148,8 @@ final class LiveFields {
             restart("sharedDownstreamLimits", b -> b.sharedDownstreamLimits),
             restart("sharedAgentLimits", b -> b.sharedAgentLimits),
             restart("outlierDetection", b -> b.outlierDetection),
+            restart("chainedProxyHealthCheck", b -> b.chainedProxyHealthCheck),
+            restart("healthCheckedProxies", b -> b.healthCheckedProxies),
             restart("poolIdleTimeout", b -> b.poolIdleTimeout),
             restart("upstreamMaxRequestsPerConnection", b -> b.upstreamMaxRequestsPerConnection),
             restart("upstreamMaxConnectionDuration", b -> b.upstreamMaxConnectionDuration),

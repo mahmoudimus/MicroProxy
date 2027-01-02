@@ -401,8 +401,8 @@ Each is the chance, in percent, that a detection ejects. At `0` it is only count
 - **A proxy that hangs** is found some 80 seconds after the first of five requests: each waits for it up to the idle timeout, 70 seconds
   by default, and then it is asked. A shorter `--idle-timeout` or `--connect-timeout` shortens that.
 - **A proxy that answers, but whose way out is dead, is never passed over.** Requests through it get no answer, and each waits up
-  to 70 seconds before it goes to the next proxy, for as long as that lasts. A shorter `--idle-timeout` shortens the wait. To take
-  such a proxy out, use a `ChainedProxyManager` that counts what `connectionFailed` tells.
+  to 70 seconds before it goes to the next proxy, for as long as that lasts. A shorter `--idle-timeout` shortens the wait. A
+  [health check of the proxies](chained-proxies.md#health-checks) finds such a proxy.
 - The request goes on to the next proxy in any case, if it can, and `ChainedProxy.connectionFailed` is called.
 
 - Any other `5xx` ends a run of gateway failures. A status below `500` ends both runs.

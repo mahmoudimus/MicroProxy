@@ -86,6 +86,7 @@ Prometheus gets the variable parts of a name as labels:
 | `envoy_listener_address` | `0.0.0.0_8080`, `[__1]_8080` |
 | `envoy_response_code_class` | `2` for `2xx` |
 | `microproxy_response_flag` | the [response flag](../reference/response-flags.md) |
+| `microproxy_chained_proxy` | the [checked chained proxy](../guides/chained-proxies.md#health-checks), as `proxy_example_com_3128` |
 | `microproxy_direction` | `downstream` or `upstream` |
 | `microproxy_quic_scope`, `microproxy_quic_error`, `microproxy_congestion_controller`, `microproxy_drop_reason` | for QUIC |
 | `microproxy_socks_version`, `microproxy_socks_reply`, `microproxy_reject_reason` | for SOCKS, and for refused CONNECT-UDP requests |

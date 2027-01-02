@@ -98,6 +98,8 @@ tunnel's backend, bounded as clusters are (`--stats-max-clusters`; past it, `oth
 | `cluster.<cluster>.health_check.attempt`, `.success`, `.failure` | counter | [health checks](../guides/reverse-proxy.md#check-that-servers-are-up) made, passed, failed |
 | `cluster.<cluster>.health_check.network_failure` | counter | health checks without a connection or an answer in time |
 | `cluster.<cluster>.health_check.skipped` | counter | health checks that were not made |
+| `chained_proxy.<host_port>.health_check.attempt`, `.success`, `.failure`, `.skipped` | counter | the same of a [checked chained proxy](../guides/chained-proxies.md#health-checks) (`microproxy_chained_proxy`) |
+| `chained_proxy.<host_port>.health_check.healthy` | gauge | whether that proxy is healthy: 1 or 0 |
 | `cluster.<cluster>.health_check.healthy` | gauge | healthy servers now |
 | `cluster.<cluster>.membership_total`, `membership_healthy` | gauge | the cluster's servers, and the healthy ones |
 | `cluster.<cluster>.update_attempt`, `update_success`, `update_failure` | counter | [DNS lookups](../guides/reverse-proxy.md#find-servers-by-dns) of the cluster's names: made, answered, failed |

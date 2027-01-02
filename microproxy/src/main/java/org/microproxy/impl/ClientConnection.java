@@ -5684,6 +5684,7 @@ final class ClientConnection implements Runnable {
                 // (Another spelling of a proxy may be the one the answer has: one outlier detection
                 // ejected takes no request, on a connection at hand either.)
                 dropEjected(askedIdentities, hostAndPort);
+                if (server.chainedProxyHealth != null) server.chainedProxyHealth.giveWay(askedIdentities.values(), asked);
             }
         }
         // Per-request leases always come fresh from the pool; otherwise reuse this client's own.
@@ -10545,7 +10546,10 @@ final class ClientConnection implements Runnable {
             List<ChainedProxy> compared = hop.parent == null ? route : hopRoute(ex, outermost(hop));
             Map<String, ChainedProxy> comparedIdentities = compared == null ? null : identities(compared);
             // (One outlier detection ejected takes no tunnel, the idle one either.)
-            if (comparedIdentities != null && hop.parent == null) dropEjected(comparedIdentities, hop.proxy);
+            if (comparedIdentities != null && hop.parent == null) {
+                dropEjected(comparedIdentities, hop.proxy);
+                if (server.chainedProxyHealth != null) server.chainedProxyHealth.giveWay(comparedIdentities.values(), route);
+            }
             ServerConnection idle = ex.channel.multiplexed() ? takeStreamConnection(key, ex, hop.proxy)
                     : serverConnections.remove(key);
             if (!ex.channel.multiplexed() && idle != null && idle.claim(this) != ServerConnection.Claim.CLAIMED) {
@@ -12406,7 +12410,10 @@ final class ClientConnection implements Runnable {
         Queue<ChainedProxy> queue = new ArrayDeque<>();
         // (The exchange's details: an HTTP/2 or HTTP/3 stream's user is its own.)
         ex.live.chainProxyManager.lookupChainedProxies(request, queue, ex.flow.getClientDetails());
-        return queue.isEmpty() ? null : new ArrayList<>(queue);
+        if (queue.isEmpty()) return null;
+        List<ChainedProxy> route = new ArrayList<>(queue);
+        // (Those whose health checks failed go last.)
+        return server.chainedProxyHealth == null ? route : server.chainedProxyHealth.order(route);
     }
 
     private static boolean hasChainedProxy(List<ChainedProxy> route) {

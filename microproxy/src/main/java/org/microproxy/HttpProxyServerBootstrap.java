@@ -2081,6 +2081,23 @@ public interface HttpProxyServerBootstrap {
     }
 
     /**
+     * Checks chained proxies while the proxy runs: whether a tunnel through each reaches a target of the
+     * operator's. One whose checks fail is tried after the healthy proxies of a request's route ({@link
+     * ChainedProxyHealthCheck}). Those of an {@link UpstreamProxyManager} are checked by themselves; the
+     * proxies that any other {@link ChainedProxyManager} or a script chooses are listed here. A check is
+     * interrupted when its time is up: a {@link ChainedProxy} whose own methods wait and ignore that is
+     * not checked again until they return.
+     *
+     * @param check the check, or null for none
+     * @param proxies more proxies to check, each with the credentials its checks are to use
+     * @return this bootstrap
+     */
+    default HttpProxyServerBootstrap withChainedProxyHealthCheck(ChainedProxyHealthCheck check,
+            java.util.List<ChainedProxy> proxies) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support chained proxy health checks");
+    }
+
+    /**
      * The outlier detection set so far ({@link #withOutlierDetection}).
      *
      * @return the settings, or null for none

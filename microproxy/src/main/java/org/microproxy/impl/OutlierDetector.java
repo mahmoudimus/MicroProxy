@@ -184,7 +184,11 @@ final class OutlierDetector {
      * @return whether it was ejected
      */
     boolean uneject(String hostAndPort) {
-        String key = key(null, hostAndPort);
+        return unejectKey(key(null, hostAndPort));
+    }
+
+    /** {@link #uneject}, for the upstream of {@code key} ({@link #key}): a chained proxy too. */
+    boolean unejectKey(String key) {
         if (!ejected.contains(key)) return false;
         long now = clock.getAsLong();
         boolean[] out = new boolean[1];

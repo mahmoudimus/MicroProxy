@@ -94,7 +94,8 @@ class ConfigurationSecretsTest {
         }
     }
 
-    private static final java.util.List<String> PROXY_FLAGS = java.util.List.of("--upstream-proxy", "--upstream-https-proxy", "--tunnel-via");
+    private static final java.util.List<String> PROXY_FLAGS = java.util.List.of("--upstream-proxy", "--upstream-https-proxy", "--tunnel-via",
+            "--chained-proxy-health-check-for");
 
     private static Map<String, Object> shown(String... args) {
         return BootstrapView.redactedCommandLine(TestBootstrap.bootstrap().withCommandLineOptions(java.util.List.of(args)));
@@ -127,6 +128,7 @@ class ConfigurationSecretsTest {
             for (String flag : PROXY_FLAGS) {
                 look(url, shown(flag, url, "--metrics"), shown);
                 java.util.List<String> args = new java.util.ArrayList<>(java.util.List.of(flag, url));
+                if (flag.equals("--chained-proxy-health-check-for")) args.addAll(java.util.List.of("--chained-proxy-health-check", "target=t.test:1"));
                 if (flag.equals("--tunnel-via")) args.addAll(java.util.List.of("--mode", "agent:https://r.example", "--tunnel-backend", "b"));
                 try {
                     BootstrapView.of(Launcher.parse(args.toArray(String[]::new), console).bootstrap());

@@ -32,6 +32,7 @@ import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.X509TrustManager;
+import org.microproxy.ChainedProxy;
 import org.microproxy.ChainedProxyManager;
 import org.microproxy.DrainStrategy;
 import org.microproxy.FailureResponder;
@@ -110,6 +111,8 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     final ClusterDns clusterDns;
     /** The active health checks of the clusters among {@link #routes} that have one; null for none. */
     final ClusterHealth clusterHealth;
+    /** The active health checks of the chained proxies; null for none. */
+    final ChainedProxyHealth chainedProxyHealth;
     /** The name lookups of the health checks: the clusters' and the agent's. */
     final HealthLookups healthLookups = new HealthLookups();
     /** The relay's options ({@code withRelay}); null when the proxy is no relay. */
@@ -515,6 +518,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
                     if (outlierDetector != null) outlierDetector.uneject(hostAndPort);
                 });
         if (clusterDns != null && clusterHealth != null) clusterDns.onChange(clusterHealth::joined);
+        this.chainedProxyHealth = b.chainedProxyHealthCheck == null ? null : chainedProxyHealth(b.chainedProxyHealthCheck, b);
         if (b.agent != null && b.agent.target() != null) {
             destinations.operatorConfigured(b.agent.target().host(), b.agent.target().port());
         }
@@ -1422,6 +1426,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             if (live.jwt != null) live.jwt.start();
             // (After the first lookups: their members are checked too.)
             if (clusterHealth != null) clusterHealth.start();
+            if (chainedProxyHealth != null) chainedProxyHealth.start();
             goLive();
         } catch (RuntimeException | Error e) {
             // (Nothing left half started: the listeners, and whatever accepts on them, are closed.)
@@ -1492,6 +1497,7 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         overload.registerStats(stats.registry);
         if (clusterDns != null && stats.enabled) clusterDns.register(stats.registry);
         if (clusterHealth != null && stats.enabled) clusterHealth.register(stats.registry);
+        if (chainedProxyHealth != null && stats.enabled) chainedProxyHealth.show(stats.registry, List.of());
         if (live.routes != null && stats.enabled) live.routes.register(stats.registry);
         if (http3) {
             // (Not to clients that came through a load balancer, whose address the port is not at.)
@@ -2011,11 +2017,13 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             List<String> without = now.jwt.startBeside(before.jwt, decisions.by(now));
             if (!without.isEmpty()) throw new NoKeysException(without);
         }
+        ChainedProxyHealth.Prepared chained = chainedProxyHealth == null ? null : chainedProxyHealth.prepare(healthChecked(next));
         List<String> unhealthy = new java.util.ArrayList<>();
         ReadyClusters clusters = prepareClusters(before, now, unhealthy); // (nothing is changed yet if this throws)
         List<String> notDone = new java.util.ArrayList<>();
+        ChainedProxyHealth.Changed checked;
         try {
-            use(now, set);
+            checked = use(now, set, chained);
         } catch (IllegalStateException e) {
             clusters.abandon().run();
             throw e;
@@ -2029,6 +2037,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         try {
             done = forNobody(now).call(() -> {
                 step("the clusters", notDone, clusters.use());
+                step("the checks of chained proxies", notDone, () -> {
+                    if (checked == null) return;
+                    if (stats.enabled) chainedProxyHealth.show(stats.registry, checked.gone());
+                    checked.log();
+                });
                 step("the circuit breakers", notDone, () -> {
                     if (again || !next.circuitBreakers.equals(before.config.circuitBreakers)) circuitBreakers.change(next.circuitBreakers);
                 });
@@ -2101,17 +2114,20 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
     private final java.util.concurrent.locks.ReentrantLock settingsLock = new java.util.concurrent.locks.ReentrantLock();
 
     /** Puts {@code now} in use. What was set by itself since {@code was} was taken stays, unless {@code now} changes it. */
-    private void use(LiveSettings now, DefaultHttpProxyServerBootstrap was) {
+    private ChainedProxyHealth.Changed use(LiveSettings now, DefaultHttpProxyServerBootstrap was, ChainedProxyHealth.Prepared chained) {
         DefaultHttpProxyServerBootstrap next = now.config;
         settingsLock.lock();
         try {
             // (What stops the proxy asks this lock first, and then closes what is in use.)
             if (isStopping()) throw new IllegalStateException("nothing was changed: the proxy is stopping, or has stopped");
+            // (Before the settings are seen: no check by those before counts for these.)
+            ChainedProxyHealth.Changed checked = chained == null ? null : chainedProxyHealth.use(chained);
             live = now;
             if (!next.idleConnectionTimeout.equals(was.idleConnectionTimeout)) idleConnectionTimeout = next.idleConnectionTimeout;
             if (next.connectTimeoutMs != was.connectTimeoutMs) connectTimeoutMs = next.connectTimeoutMs;
             if (next.readThrottleBytesPerSecond != was.readThrottleBytesPerSecond) readLimiter.setRate(next.readThrottleBytesPerSecond);
             if (next.writeThrottleBytesPerSecond != was.writeThrottleBytesPerSecond) writeLimiter.setRate(next.writeThrottleBytesPerSecond);
+            return checked;
         } finally {
             settingsLock.unlock();
         }
@@ -2879,6 +2895,11 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
         if (clusterDns != null) clusterDns.close();
         if (live.jwt != null) live.jwt.close();
         if (clusterHealth != null) clusterHealth.close();
+        if (chainedProxyHealth != null) {
+            chainedProxyHealth.close();
+            // (A clone's stats that go on are its own.)
+            if (stats.enabled) for (ChainedProxyHealth.Checked c : chainedProxyHealth.proxies()) c.unregister(stats.registry, true);
+        }
         if (outlierDetector != null) outlierDetector.checks.close();
         toDraining();
         // A drain in progress ends here: this takes over.
@@ -3014,6 +3035,30 @@ public final class DefaultHttpProxyServer implements HttpProxyServer {
             TimedLookups.Asker client = lookups.client();
             return (host, port) -> lookups.onBehalfOf(client).call(() -> resolveMirrorTarget(host, port));
         }
+    }
+
+    /** The proxies that {@code b} has checked: those it lists, and those of its {@link org.microproxy.UpstreamProxyManager}. */
+    private static List<ChainedProxy> healthChecked(DefaultHttpProxyServerBootstrap b) {
+        List<ChainedProxy> listed = new java.util.ArrayList<>(b.healthCheckedProxies);
+        if (b.chainProxyManager instanceof org.microproxy.UpstreamProxyManager own) listed.addAll(own.proxies());
+        return listed;
+    }
+
+    private ChainedProxyHealth chainedProxyHealth(org.microproxy.ChainedProxyHealthCheck check, DefaultHttpProxyServerBootstrap b) {
+        for (String target : check.targets()) {
+            org.microproxy.ReverseProxyMode to = org.microproxy.ReverseProxyMode.parse("http://" + target);
+            java.net.InetAddress literal = org.microproxy.DestinationPolicy.parseLiteral(to.host());
+            // (Each check would be refused, and every proxy look unhealthy.)
+            if (literal != null && !b.destinationPolicy.checkConfigured(literal).allowed()) {
+                throw new IllegalArgumentException("a chained proxy health check's target is an address of instance metadata: " + target);
+            }
+            destinations.operatorConfigured(to.host(), to.port());
+        }
+        return new ChainedProxyHealth(check, healthChecked(b),
+                (proxy, target, deadline) -> HealthProbes.tunnel(this, proxy, target, deadline),
+                key -> {
+                    if (outlierDetector != null) outlierDetector.unejectKey(key);
+                });
     }
 
     /** The request mirror's configured target, or null. */

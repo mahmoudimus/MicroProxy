@@ -34,7 +34,8 @@ final class AdminConfigDump {
     private static final Pattern SECRET_OPTION = Pattern.compile("(?i).*(password|token|secret|credential).*");
 
     /** Command-line options whose values are the URL of a proxy. */
-    private static final Pattern PROXY_OPTION = Pattern.compile("--upstream-proxy|--upstream-https-proxy|--tunnel-via");
+    private static final Pattern PROXY_OPTION = Pattern.compile("--upstream-proxy|--upstream-https-proxy|--tunnel-via"
+            + "|--chained-proxy-health-check-for");
 
     private AdminConfigDump() {}
 
@@ -357,6 +358,7 @@ final class AdminConfigDump {
                     : b.chainedProxyBackoff.budget().map(AdminConfigDump::duration).orElse("default"));
         }
         boot.put("chained_proxy", chained);
+        boot.put("chained_proxy_health_check", b.chainedProxyHealthCheck == null ? null : b.chainedProxyHealthCheck.toString());
         boot.put("stripped_request_headers", List.copyOf(b.strippedRequestHeaders.values()));
         boot.put("strip_alt_svc_h3", b.stripsAltSvcH3());
         Map<String, Object> h2 = new LinkedHashMap<>();
