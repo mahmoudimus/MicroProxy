@@ -85,6 +85,29 @@ class StatsdSinkTest {
         }
     }
 
+    /** A reload may replace metrics for as long as the proxy runs: the sink lets go of those that were removed. */
+    @Test
+    void removedMetricsAreNotKept() throws Exception {
+        StatsRegistry r = StatsRegistry.create();
+        Counter stays = r.counter("stays");
+        try (StatsdSink sink = StatsdSink.builder(r, target()).build()) {
+            for (int i = 1; i <= 10; i++) {
+                stays.add(1);
+                int seen = i;
+                r.counter("cluster.a.attempt", "Attempts", () -> seen);
+                r.histogram("cluster.a.time").record(5);
+                sink.flush();
+                // (One under a name that was there before is another: it is counted from nothing.)
+                assertEquals(List.of("envoy.cluster.a.attempt:" + i + "|c", "envoy.cluster.a.time:5|ms", "envoy.stays:1|c"), receive());
+                r.remove("cluster.a.attempt");
+                r.remove("cluster.a.time");
+            }
+            assertEquals(3, sink.kept());
+            sink.flush();
+            assertEquals(1, sink.kept());
+        }
+    }
+
     @Test
     void dogStatsdSendsTheTagsWithTheTagExtractedName() throws Exception {
         StatsRegistry r = StatsRegistry.builder().prefix("microproxy").build();

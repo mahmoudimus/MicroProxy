@@ -8,6 +8,8 @@ import java.nio.channels.DatagramChannel;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -42,7 +44,7 @@ public final class StatsdSink implements AutoCloseable {
     private final int maxPacketSize;
     private final String prefix;
     private final DatagramChannel channel;
-    /** What each counter and histogram had at the last flush. Guarded by {@link #flushLock}. */
+    /** What each counter and histogram of the registry had at the last flush. Guarded by {@link #flushLock}. */
     private final Map<Metric, long[]> last = new HashMap<>();
     private final Map<Metric, double[]> lastSums = new HashMap<>();
     private final ReentrantLock flushLock = new ReentrantLock();
@@ -154,7 +156,11 @@ public final class StatsdSink implements AutoCloseable {
     private int flushLocked() {
         StringBuilder packet = new StringBuilder(maxPacketSize);
         int sent = 0;
-        for (Metric m : registry.metrics()) {
+        List<Metric> metrics = registry.metrics();
+        // (Those that were removed are not kept: what they count by may hold much more than a number.)
+        last.keySet().retainAll(new HashSet<>(metrics));
+        lastSums.keySet().retainAll(last.keySet());
+        for (Metric m : metrics) {
             String line = line(m);
             if (line == null) continue;
             if (packet.length() > 0 && packet.length() + 1 + line.length() > maxPacketSize) {
@@ -212,6 +218,16 @@ public final class StatsdSink implements AutoCloseable {
             }
         }
         return sb.toString();
+    }
+
+    /** {@return how many metrics it keeps what they had of} For tests. */
+    int kept() {
+        flushLock.lock();
+        try {
+            return Math.max(last.size(), lastSums.size());
+        } finally {
+            flushLock.unlock();
+        }
     }
 
     private int send(CharSequence packet) {
