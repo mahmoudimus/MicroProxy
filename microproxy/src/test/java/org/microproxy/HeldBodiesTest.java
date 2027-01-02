@@ -247,23 +247,36 @@ class HeldBodiesTest {
     /** A copy for a mirror outlives its exchange, and holds what it holds until it is gone itself. */
     @Test
     void aMirroredCopyHasAShareOfItsOwn() throws Exception {
-        CountDownLatch gone = new CountDownLatch(1);
-        TestSupport.RawServer mirror = TestSupport.rawServer(socket -> {
-            socket.setReceiveBufferSize(4096);
-            gone.await();
-        });
+        // (It takes the connections, and reads nothing. Its buffer is small from the start: one that has grown by the time a
+        // connection is accepted takes megabytes.)
+        java.net.ServerSocket mirror = new java.net.ServerSocket();
         closeables.add(mirror);
-        String target = start(new HttpFiltersSourceAdapter(), b -> b.withMaxHeldBodyBytes(16 << 20)
-                .withRequestMirror(org.microproxy.extras.RequestMirror.builder().target("http://127.0.0.1:" + mirror.port())
+        mirror.setReceiveBufferSize(4096);
+        mirror.bind(new InetSocketAddress(TestSupport.LOOPBACK, 0));
+        List<Socket> copies = new java.util.concurrent.CopyOnWriteArrayList<>();
+        closeables.add(() -> {
+            for (Socket s : copies) s.close();
+        });
+        Thread.ofVirtual().start(() -> {
+            try {
+                while (true) copies.add(mirror.accept());
+            } catch (IOException e) {
+                // the test's end
+            }
+        });
+        // (One copy fits. Two do not, though the proxy's side of each connection takes up to 4 MB, as Linux has it.)
+        int most = 12 << 20;
+        String target = start(new HttpFiltersSourceAdapter(), b -> b.withMaxHeldBodyBytes(most)
+                .withRequestMirror(org.microproxy.extras.RequestMirror.builder().target("http://127.0.0.1:" + mirror.getLocalPort())
                         .bufferBytes(64 << 20).timeout(java.time.Duration.ofSeconds(50)).build()));
         String post = post(target, 12_000_000) + "b".repeat(12_000_000);
         assertEquals(200, RawProxyClient.exchange(open(), post).status());
         assertTrue(HeldBytesProbe.held(proxy) > 1 << 20, HeldBytesProbe.held(proxy) + " held for the copy");
         assertEquals(200, RawProxyClient.exchange(open(), post).status(), "without room there is no copy");
         assertTrue(overflow() > 0);
-        assertTrue(HeldBytesProbe.held(proxy) <= 16 << 20);
-        gone.countDown();
+        assertTrue(HeldBytesProbe.held(proxy) <= most);
         mirror.close();
+        for (Socket s : copies) s.close();
         allGivenBack();
     }
 
