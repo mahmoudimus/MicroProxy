@@ -18,6 +18,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -111,6 +112,8 @@ abstract class InboundGroupsSetup {
     @BeforeEach
     void setUp() throws Exception {
         files = new GroupDir(temp);
+        // (A machine that stands still for a moment is no group that gives no answer. A test of that time sets it back, before it serves.)
+        GroupRulesProbe.answers(Duration.ofSeconds(30));
         for (String name : List.of("red", "blue", "gone")) {
             KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
             g.initialize(256);
@@ -127,8 +130,11 @@ abstract class InboundGroupsSetup {
 
     @AfterEach
     void tearDown() throws Exception {
-        for (AutoCloseable c : closing.reversed()) c.close();
-        files.close();
+        try {
+            for (AutoCloseable c : closing.reversed()) c.close();
+        } finally {
+            files.close();
+        }
     }
 
     Server server(String name) {

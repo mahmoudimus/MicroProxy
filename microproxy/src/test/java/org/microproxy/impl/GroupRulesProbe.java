@@ -25,6 +25,11 @@ public final class GroupRulesProbe {
         GroupConnections.silenceNanos = silence.toNanos();
     }
 
+    /** How long groups have for an answer, in a proxy that is started or loaded again from now on; null for what it is without tests. */
+    public static void answers(java.time.Duration within) {
+        GroupAnswers.withinForTests = within == null ? 0 : within.toNanos();
+    }
+
     /** How many client connections are {@code group}'s now. */
     public static int connections(HttpProxyServer server, org.microproxy.Group group) {
         return ((DefaultHttpProxyServer) server).groupConnections.connections(group);

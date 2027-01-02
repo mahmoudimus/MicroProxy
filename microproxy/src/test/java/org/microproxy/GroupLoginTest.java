@@ -263,10 +263,8 @@ class GroupLoginTest extends GroupLoginSetup {
             for (Answer a; refused < MOST && (a = c.ask(basic("ann", "no"))).status() != 0; refused++) isRefused(a);
             c.ended();
             over.countDown();
-            // (A question has a second. On a host that is busy for so long it is one of the refused itself.)
-            if (refused == MOST) assertEquals(Answer.NONE, atOnce.get());
-            else isRefused(atOnce.get());
-            assertTrue(refused >= MOST - 1, "" + refused);
+            assertEquals(Answer.NONE, atOnce.get());
+            assertEquals(MOST, refused);
             assertEquals(List.of("ann null"), served);
             served.clear();
         }
@@ -378,6 +376,7 @@ class GroupLoginTest extends GroupLoginSetup {
     @ParameterizedTest
     @EnumSource
     void strangersTakeNoPlacesOfThoseLoggedIn(Http http) throws Exception {
+        GroupRulesProbe.answers(null);
         serveLogins();
         Client red = client(http);
         isServed("ann", red.ask(ANN));
