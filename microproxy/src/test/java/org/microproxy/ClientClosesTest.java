@@ -46,6 +46,7 @@ import org.microproxy.http.HttpRequest;
 import org.microproxy.http.HttpResponse;
 import org.microproxy.http.HttpResponseStatus;
 import org.microproxy.http.HttpVersion;
+import org.microproxy.impl.ConnectionLimitsProbe;
 import org.microproxy.impl.Http2OriginsProbe;
 import org.microproxy.impl.Http2Probe;
 import org.microproxy.impl.Http3Probe;
@@ -972,6 +973,36 @@ class ClientClosesTest {
         assertEquals(List.of("localhost:" + origin.port() + " " + origin.port()), serversTold);
         assertEquals(List.of(), arrived);
         assertEquals(List.of(), failures);
+    }
+
+    /** The connection that it leaves behind, which nobody has used, gives its file descriptor to another that needs it. */
+    @ParameterizedTest
+    @EnumSource(value = Closes.class, names = {"H2_CLOSE", "H2_RESET", "H3_CLOSE", "H3_RESET"})
+    void anHttp3ConnectionThatNobodyUsedGivesWay(Closes how) throws Exception {
+        Pause pause = new Pause();
+        closing.add(pause::goOn);
+        H3TestOrigin origin = http3(CertificateAuthority.generate("Client Closes CA"), how, b -> {
+            ConnectionLimitsProbe.descriptors(b, 64);
+            // (With a profile each connection has a socket of its own.)
+            return b.withHttp3Options(Http3Options.builder().upstreamProfile(org.microproxy.tls.BrowserProfile.chrome156())
+                    .upstreamHandshakeTimeout(Duration.ofSeconds(20)).build()).withServerResolver((host, port) -> {
+                        pause.run();
+                        return new InetSocketAddress(TestSupport.LOOPBACK, port);
+                    });
+        });
+        LookupsProbe.times(proxy, Duration.ofSeconds(50), Duration.ofSeconds(50));
+        Client maker = client(how);
+        maker.send("GET", "/late", false);
+        pause.await();
+        leave(maker, how);
+        pause.goOn();
+        how.check(flows.await("the record", f -> f.request().uri().endsWith("/late")));
+        // (Its own end of the handshake comes after the proxy has done with it.)
+        TestSupport.eventually("the server has it", () -> origin.connections.get() == 1);
+        assertEquals(1, ConnectionLimitsProbe.servers(proxy));
+        ConnectionLimitsProbe.fill(proxy, null).close();
+        TestSupport.eventually("it is closed", () -> ConnectionLimitsProbe.servers(proxy) == 0);
+        assertEquals(List.of(), arrived);
     }
 
     /** One whose client left as the HTTP/3 connection was made does not go to the server over an idle TCP connection instead. */

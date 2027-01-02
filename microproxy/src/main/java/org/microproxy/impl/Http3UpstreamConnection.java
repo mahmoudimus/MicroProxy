@@ -116,6 +116,8 @@ final class Http3UpstreamConnection extends Http3Endpoint {
 
     /** A request has had a stream here: the server allows some, if not always at once. */
     private boolean served;
+    /** The request that made the connection has its stream, or goes without: until then the connection is not idle. Guarded by stateLock. */
+    private boolean settled;
     /** For how long after a request has waited for a stream in vain others wait {@link #BRIEF_NANOS} only. */
     private static final long FULL_NANOS = TimeUnit.SECONDS.toNanos(10);
     /** Time for the server to say that a stream that has ended is free again. */
@@ -587,11 +589,22 @@ final class Http3UpstreamConnection extends Http3Endpoint {
         file.closeable(this::closeIfIdle);
     }
 
+    /** See {@link #settled}: the connection may give way from now on, though no request ever has a stream on it. */
+    void settled() {
+        stateLock.lock();
+        try {
+            settled = true;
+            if (file != null && opening == 0 && streams.isEmpty()) file.idle();
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
     /** Has the connection closed if it has no stream: another needs its file descriptor. */
     private boolean closeIfIdle(long nanos) {
         if (!ServerConnection.lock(stateLock, nanos)) return false;
         try {
-            if (!served || opening != 0 || !streams.isEmpty() || closed || givenUp) return false;
+            if (!served && !settled || opening != 0 || !streams.isEmpty() || closed || givenUp) return false;
             givenUp = true;
         } finally {
             stateLock.unlock();

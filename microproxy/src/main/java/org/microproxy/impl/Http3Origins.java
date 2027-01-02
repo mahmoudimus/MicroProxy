@@ -438,6 +438,7 @@ final class Http3Origins {
     /** The exchange that {@code c} was made for has its stream on it, or none. */
     private static void settled(Http3UpstreamConnection c) {
         c.startAge();
+        c.settled();
         // (Nobody else can find it: it closes once that stream is done.)
         if (c.alone) c.retire(UpstreamConnectionLimits.Reason.ALONE);
     }
