@@ -43,7 +43,8 @@ class LittleProxyCompatibilityTest {
 
     /** The recorded hooks up to the request being sent, in order. */
     private static List<String> untilSending(RecordingFilters filters) {
-        List<String> events = filters.events;
+        // (A copy: the last hooks may run after the client has its answer.)
+        List<String> events = List.copyOf(filters.events);
         return events.subList(0, events.indexOf("proxyToServerRequestSending"));
     }
 

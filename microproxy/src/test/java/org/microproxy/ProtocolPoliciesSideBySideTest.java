@@ -91,7 +91,9 @@ class ProtocolPoliciesSideBySideTest {
         return c;
     }
 
-    private static List<String> untilSending(List<String> events) {
+    private static List<String> untilSending(List<String> recorded) {
+        // (A copy: the last hooks may run after the client has its answer.)
+        List<String> events = List.copyOf(recorded);
         return events.subList(0, events.indexOf("proxyToServerRequestSending"));
     }
 
